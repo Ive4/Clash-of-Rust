@@ -301,11 +301,15 @@ pub async fn check() {
     engine.start().await.unwrap();
     engine.select_proxy_mode(ProxyMode::Tun).await.unwrap();
     assert!(engine.poll(super::Scope::Home).await.unwrap().tun);
+    let version: serde_json::Value = engine.api.get("version").await.unwrap();
+    println!("Core version: {version}");
     let proxy_port = engine.settings.mixed_port;
-    let base: Value = yaml_serde::from_str(
+    let mut base: Value = yaml_serde::from_str(
         &std::fs::read_to_string(store.runtime().join("config.yaml")).unwrap(),
     )
     .unwrap();
+    // Some hosts enable TUN with a controller PATCH after writing the startup config.
+    base["tun"]["enable"] = Value::Bool(true);
     let rule = Value::from(path_rule(&bound));
     let fallback_rule = Value::from("MATCH,FALLBACK");
 
