@@ -131,12 +131,10 @@ async fn download_agent(
     let raw = String::from_utf8(bytes).map_err(|_| compatibility::Incompatible::Format)?;
     // Captive portals and error pages can return HTTP 200. Try the next route
     // before allowing any caller to replace its cached subscription.
-    compatibility::validate(&raw)?;
-    Ok(DownloadedSubscription {
-        raw,
-        usage,
-        name: name::from_headers(response.headers()),
-    })
+    let document = compatibility::validate(&raw)?;
+    let name =
+        name::from_document(&raw, &document).or_else(|| name::from_headers(response.headers()));
+    Ok(DownloadedSubscription { raw, usage, name })
 }
 
 #[cfg(test)]
@@ -202,6 +200,38 @@ mod tests {
             "clash.meta mihomo ClashMeta clash-verge ClashVerge ClashMetaForAndroid clash-of-rust"
         );
         assert!(request.contains("application/yaml"));
+    }
+
+    #[tokio::test]
+    async fn downloaded_name_prefers_explicit_names_in_the_document() {
+        for (body, expected) in [
+            (
+                "profile-title: Example title\nname: Alternate\nproxies: []\n",
+                "Example title",
+            ),
+            ("# profile-title: base64:5rWL6K+V\nproxies: []\n", "测试"),
+            (
+                "name: Example plan\nproxies: [{name: Example node}]\n",
+                "Example plan",
+            ),
+            ("proxies: [{name: Example node}]\n", "Header title"),
+            (
+                "profile-title: base64:???\nname: []\nproxies: []\n",
+                "Header title",
+            ),
+        ] {
+            let wire = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Disposition: attachment;filename*=UTF-8''Header%20title\r\n\r\n{body}",
+                body.len()
+            );
+            let (url, server) = server(wire.into_bytes()).await;
+            let downloaded = download_routes(&Url::parse(&url).unwrap(), &routes(None, None))
+                .await
+                .unwrap();
+            assert_eq!(downloaded.raw, body);
+            assert_eq!(downloaded.name.as_deref(), Some(expected));
+            server.await.unwrap();
+        }
     }
 
     #[tokio::test]

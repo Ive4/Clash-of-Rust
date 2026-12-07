@@ -2,6 +2,29 @@ use base64::{Engine, engine::general_purpose};
 use regex::Regex;
 use reqwest::header::{CONTENT_DISPOSITION, HeaderMap};
 use std::sync::LazyLock;
+use yaml_serde::{Mapping, Value};
+
+pub(super) fn from_document(raw: &str, document: &Mapping) -> Option<String> {
+    document
+        .get("profile-title")
+        .and_then(Value::as_str)
+        .and_then(profile_title)
+        .or_else(|| {
+            raw.trim_start_matches('\u{feff}')
+                .lines()
+                .take(10)
+                .filter_map(|line| line.strip_prefix('#'))
+                .filter_map(|comment| comment.split_once(':'))
+                .filter(|(key, _)| key.trim().eq_ignore_ascii_case("profile-title"))
+                .find_map(|(_, title)| profile_title(title))
+        })
+        .or_else(|| {
+            document
+                .get("name")
+                .and_then(Value::as_str)
+                .and_then(usable_title)
+        })
+}
 
 pub(super) fn from_headers(headers: &HeaderMap) -> Option<String> {
     headers

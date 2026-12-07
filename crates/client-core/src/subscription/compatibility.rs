@@ -1,7 +1,7 @@
 //! Subscription format negotiation; these aliases do not change node protocols.
 use anyhow::{Result, bail};
 use std::fmt;
-use yaml_serde::Value;
+use yaml_serde::{Mapping, Value};
 
 pub(super) const USER_AGENT: &str =
     "clash.meta mihomo ClashMeta clash-verge ClashVerge ClashMetaForAndroid clash-of-rust";
@@ -26,7 +26,7 @@ impl fmt::Display for Incompatible {
 
 impl std::error::Error for Incompatible {}
 
-pub(super) fn validate(raw: &str) -> Result<()> {
+pub(super) fn validate(raw: &str) -> Result<Mapping> {
     // Parser diagnostics may contain subscription credentials or node links.
     let map = crate::config::parse_profile(raw).map_err(|_| Incompatible::Format)?;
     if map
@@ -43,10 +43,10 @@ pub(super) fn validate(raw: &str) -> Result<()> {
         .and_then(Value::as_mapping)
         .is_some_and(|providers| !providers.is_empty())
     {
-        return Ok(());
+        return Ok(map);
     }
     let Some(proxies) = map.get(Value::from("proxies")).and_then(Value::as_sequence) else {
-        return Ok(());
+        return Ok(map);
     };
     let has_hint = proxies.iter().any(|proxy| {
         proxy
@@ -57,7 +57,7 @@ pub(super) fn validate(raw: &str) -> Result<()> {
             })
     });
     let Some(first) = proxies.first().and_then(Value::as_mapping) else {
-        return Ok(());
+        return Ok(map);
     };
     // Some panels clone one dummy SS endpoint into several help-message nodes.
     // A real node or provider alongside the hint must remain usable.
@@ -76,7 +76,7 @@ pub(super) fn validate(raw: &str) -> Result<()> {
     {
         bail!(Incompatible::Hint);
     }
-    Ok(())
+    Ok(map)
 }
 
 #[cfg(test)]
