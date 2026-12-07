@@ -294,6 +294,15 @@ def workspace_restore_identity(source, family, receipt_directory, compiler=None,
         inputs['linux'] = baseline.get('upstream', {}).get('linux', {})
         dockerfile = source/'resources/linux/ubuntu20.Dockerfile'
         inputs['dockerfile'] = digest(dockerfile) if dockerfile.is_file() else None
+    elif system == 'windows':
+        mingw = baseline.get('upstream', {}).get('llvm_mingw', {})
+        arch = family.rsplit('-', 1)[-1]
+        inputs['llvm_mingw'] = {'version': mingw.get('version'),
+                                'archive': mingw.get('architectures', {}).get(arch)}
+        setup = source/'scripts/windows_gnu.py'
+        inputs['windows_gnu_setup'] = digest(setup) if setup.is_file() else None
+        if (libclang := environment.get('LIBCLANG_PATH')) and Path(libclang).is_file():
+            inputs['libclang_sha256'] = digest(libclang)
     compatible = rust_environment_key(compiler, environment) + hashlib.sha256(
         json.dumps(inputs, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     cargo = Path(environment.get('CARGO_HOME', str(Path.home()/'.cargo'))).resolve()

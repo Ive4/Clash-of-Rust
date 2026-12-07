@@ -93,7 +93,8 @@ def constraints():
     paths = subprocess.check_output(['git', 'ls-files', 'Cargo.toml', 'apps/**/Cargo.toml',
                                      'crates/**/Cargo.toml', 'vendor/**/Cargo.toml', '.cargo/*', 'apps/android/gradle.properties',
                                      'resources/linux/ubuntu20.Dockerfile', 'scripts/linux_ci.py',
-                                     'scripts/ubuntu_vm_environment.py', 'resources/meow-desktop.patch',
+                                     'scripts/ubuntu_vm_environment.py', 'scripts/windows_gnu.py',
+                                     'resources/meow-desktop.patch',
                                      '.github/build-versions.json'],
                                     cwd=ROOT, text=True).splitlines()
     return {path: hashlib.sha256(original(path)).hexdigest() for path in paths}
@@ -427,6 +428,10 @@ def toolchain_report(system):
     commands = {'rustc': ['-vV'], 'cargo': ['--version']}
     if system == 'android':
         commands.update({'java': ['-version'], 'gradle': ['--version']})
+    elif system == 'windows':
+        commands['clang'] = ['--version']
+        if (libclang := os.environ.get('LIBCLANG_PATH')) and Path(libclang).is_file():
+            tools['libclang_sha256'] = sha256(libclang)
     for name, args in commands.items():
         if executable := shutil.which(name):
             result = subprocess.run([executable, *args], capture_output=True, text=True, timeout=60)

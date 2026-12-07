@@ -126,14 +126,14 @@ RSS 完整计入共享页，PSS 按比例分摊。这些是 Linux 短时测量�
 
 ### 本地编译
 
-准备 Rust stable、Python 3.11+ 和原生工具链。Windows 使用 MSVC，macOS 使用 Xcode Command Line Tools，Linux 需要 C/C++、pkg-config 及 GLib、Fontconfig/FreeType、XKB、Wayland/X11 开发库。在仓库根目录运行以下命令。
+准备 Rust 1.100.1、Python 3.11+ 和原生工具链。Windows 按[GNU 工具链说明](docs/workflows/local-development.md#windows-gnu)准备并执行构建。macOS 使用 Xcode Command Line Tools。Linux 需要 C/C++、pkg-config 及 GLib、Fontconfig/FreeType、XKB、Wayland/X11 开发库。macOS 和 Linux 在仓库根目录运行以下命令。
 
 ```sh
 python3 scripts/prepare-resources.py
 cargo build --target-dir target/desktop -p clash-of-rust -p clash-desktop-ui -p clash-cli --bins --locked
 ```
 
-桌面程序生成在 `target/desktop/debug/`，内核与 Geo 资源在 `bundle/`。桌面宿主与界面程序需放在同一目录。Windows 可用 `python` 运行第一条命令。
+桌面程序生成在 `target/desktop/debug/`，内核与 Geo 资源在 `bundle/`。桌面宿主与界面程序需放在同一目录。
 
 ### GitHub Actions
 

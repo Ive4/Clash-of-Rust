@@ -16,9 +16,22 @@
 
 桌面打包须在与目标系统、架构一致的机器上进行。除 README 中的原生编译依赖外，Linux 打包需 `dpkg-dev`，macOS 需系统 `hdiutil`、`codesign`，Windows 的 NSIS 由脚本下载并校验。Android 所需的 NDK 和 SDK 另见[Android 构建说明](../../apps/android/README.md#本地构建)。
 
-`prepare-resources.py` 从工具基线固定的 Meow-rs 源码构建内核。本机可设置 `MEOW_SOURCE_DIR` 指向 Meow-rs Git 仓库。脚本从该仓库取同一固定提交，将桌面补丁应用到独立目录。Linux 需要 CMake 3.22+、Clang、libclang 和 Ninja，脚本校验及安装规定的 Zig，并从 Cargo 锁文件构建 cargo-zigbuild。Windows 使用原生 MSVC 工具、CMake 和 libclang，x64 另需 NASM。ARM64 的 BoringSSL 使用可移植实现，继续静态链接 Windows C 运行库。macOS 使用 Xcode 工具链和 CMake。桌面内核编译对象写入 `target/meow-desktop/`。
+`prepare-resources.py` 从工具基线固定的 Meow-rs 源码构建内核。本机可设置 `MEOW_SOURCE_DIR` 指向 Meow-rs Git 仓库。脚本从该仓库取同一固定提交，将桌面补丁应用到独立目录。Linux 需要 CMake 3.22+、Clang、libclang 和 Ninja，脚本校验及安装规定的 Zig，并从 Cargo 锁文件构建 cargo-zigbuild。Windows 使用 GNU Rust、LLVM-MinGW、CMake 和 Ninja。BoringSSL 在 GNU x64 上使用可移植实现，ARM64 由 LLVM 汇编。macOS 使用 Xcode 工具链和 CMake。桌面内核编译对象写入 `target/meow-desktop/`。
 
 桌面与移动端构建、测试均须遵守[平台编译边界](../development.md#平台编译边界)。涉及代理或 TUN 的测试在可丢弃的隔离环境中执行。
+
+### Windows GNU
+
+Windows x64 和 ARM64 分别使用 `x86_64-pc-windows-gnullvm` 和 `aarch64-pc-windows-gnullvm`。在本机架构的 PowerShell 中安装对应的 Rust，再由同一脚本准备 LLVM-MinGW 并运行构建命令。
+
+```powershell
+$rustArch = if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq 'Arm64') { 'aarch64' } else { 'x86_64' }
+rustup toolchain install "1.100.1-$rustArch-pc-windows-gnullvm" --profile minimal --component clippy --component rustfmt
+python scripts/windows_gnu.py run -- python scripts/prepare-resources.py
+python scripts/windows_gnu.py run -- cargo build --target-dir target/desktop -p clash-of-rust -p clash-desktop-ui -p clash-cli --bins --locked
+```
+
+GNU 脚本也可运行以下打包步骤中的 Cargo 命令。编译机需能在 `PATH` 找到 CMake 和 Ninja。Meow 的 bindgen 从本机 LLVM 查找 `libclang.dll`，也可用 `LIBCLANG_PATH` 指向 Clang 安装的 `bin` 目录，解析由工具链选定的 MinGW 头文件。
 
 在仓库根目录执行以下命令。`resolve` 只冻结当前提交的锁文件、Android 声明与已确认工具基线，不查询或应用升级，也不修改源码依赖文件；这些文件须与当前提交一致。依赖升级与工具更新按[依赖维护](../development.md#依赖维护)执行，不能用旧快照覆盖当前声明。
 

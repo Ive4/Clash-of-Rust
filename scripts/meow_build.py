@@ -14,10 +14,11 @@ import zipfile
 
 from build_support import ROOT, download, host_arch, host_system, sha256, validate_binary_arch, write_json
 import build_inputs
+from windows_gnu import MINGW_TARGETS, WINDOWS_GNU_TARGETS, llvm_mingw_identity, windows_gnu_environment
 
 TARGETS = {
-    ('windows', 'x64'): 'x86_64-pc-windows-msvc',
-    ('windows', 'arm64'): 'aarch64-pc-windows-msvc',
+    ('windows', 'x64'): WINDOWS_GNU_TARGETS['x64'],
+    ('windows', 'arm64'): WINDOWS_GNU_TARGETS['arm64'],
     ('macos', 'x64'): 'x86_64-apple-darwin',
     ('macos', 'arm64'): 'aarch64-apple-darwin',
     ('linux', 'x64'): 'x86_64-unknown-linux-musl',
@@ -91,12 +92,14 @@ def meow_cargo_environment(env):
     return env
 
 
-def write_meow_licenses(source, destination):
-    sections = ('LICENSE', 'crates/meow-anytls/LICENSE',
-                'crates/meow-lwip/COPYING', 'crates/meow-wireguard/LICENSE')
+def write_meow_licenses(source, destination, *, extra_sections=()):
+    names = ('LICENSE', 'crates/meow-anytls/LICENSE',
+             'crates/meow-lwip/COPYING', 'crates/meow-wireguard/LICENSE')
+    sections = [(name, source/name) for name in names]
+    sections.extend(extra_sections)
     destination.write_text('\n\n'.join(
-        name + '\n\n' + (source/name).read_text(encoding='utf-8').strip()
-        for name in sections) + '\n', encoding='utf-8')
+        name + '\n\n' + path.read_text(encoding='utf-8').strip() for name, path in sections
+    ) + '\n', encoding='utf-8')
 
 
 def linux_build_tools(pin, proxy, env, cargo):
@@ -136,6 +139,32 @@ def stage_wintun(resources, target, pin, proxy):
                          'arm64' if architecture == 'arm64' else 'x64')
 
 
+def meow_windows_environment(env, target_dir, arch, proxy):
+    env = windows_gnu_environment(arch, env, proxy)
+    suffix = WINDOWS_GNU_TARGETS[arch].replace('-', '_')
+    processor = {'x64': 'AMD64', 'arm64': 'ARM64'}[arch]
+    toolchain = target_dir/'boringssl-gnu.cmake'
+    # An explicit toolchain bypasses boring-sys's Visual Studio cross-build defaults.
+    settings = (
+        'set(CMAKE_SYSTEM_NAME Windows)\n'
+        f'set(CMAKE_SYSTEM_PROCESSOR {processor})\n'
+        'set(CMAKE_C_COMPILER "$ENV{CC}")\n'
+        'set(CMAKE_CXX_COMPILER "$ENV{CXX}")\n'
+        'set(CMAKE_ASM_COMPILER "$ENV{CC}")\n'
+        'set(CMAKE_AR "$ENV{AR}")\n'
+        'set(CMAKE_RANLIB "$ENV{RANLIB}")\n')
+    if arch == 'x64':
+        # The COFF build lacks the FIAT P-256 ADX objects selected by GNU x64.
+        settings += 'set(OPENSSL_NO_ASM ON)\n'
+    toolchain.write_text(settings, encoding='utf-8')
+    env['CMAKE_TOOLCHAIN_FILE_'+suffix] = str(toolchain)
+    env['BORING_BSSL_RUST_CPPLIB_'+suffix] = 'static:-bundle=c++'
+    # BoringSSL's MinGW objects reference pthreads. Link the toolchain archive in Rust targets.
+    env['CARGO_ENCODED_RUSTFLAGS'] = '\x1f'.join((
+        '-C', 'target-feature=+crt-static', '-C', 'link-arg=-l:libwinpthread.a'))
+    return env
+
+
 def stage_desktop_core(resources, system, arch, proxy=''):
     from build_support import core_filename, core_resource_names, validate_core_resources
 
@@ -146,7 +175,14 @@ def stage_desktop_core(resources, system, arch, proxy=''):
                     patch_sha256=sha256(DESKTOP_PATCH), rust=build_inputs.tool_versions()['rust'])
     if system == 'windows':
         identity['wintun_archive_sha256'] = pin['wintun']['sha256']
-        if arch == 'arm64':
+        toolchain = llvm_mingw_identity()
+        host = host_arch()
+        identity['llvm_mingw'] = {
+            'version': toolchain['version'],
+            'host': host,
+            'sha256': toolchain['architectures'][host]['sha256'],
+        }
+        if arch == 'x64':
             identity['boringssl_asm'] = False
     elif system == 'linux':
         identity['linux_tools'] = pin['linux']
@@ -163,14 +199,14 @@ def stage_desktop_core(resources, system, arch, proxy=''):
     if system != host_system():
         raise ValueError(f'Build the {system} Meow core on a {system} toolchain host')
     rust = identity['rust']
-    if system == 'windows':
-        rust += '-' + TARGETS['windows', host_arch()]
     env = dict(os.environ, RUSTUP_TOOLCHAIN=rust, CARGO_INCREMENTAL='0',
                MEOW_VERSION_SUFFIX='+g'+pin['revision'][:12])
-    cargo = ['rustup', 'run', rust, 'cargo']
     fingerprint = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     target_dir = ROOT/'target/meow-desktop'/fingerprint[:16]
     target_dir.mkdir(parents=True, exist_ok=True)
+    if system == 'windows':
+        env = meow_windows_environment(env, target_dir, arch, proxy)
+    cargo = ['rustup', 'run', env['RUSTUP_TOOLCHAIN'], 'cargo']
     with tempfile.TemporaryDirectory(prefix='.stage-meow-', dir=resources) as temporary, meow_source() as source:
         staging = Path(temporary)
         subprocess.run(['git', 'apply', '--check', DESKTOP_PATCH], cwd=source, check=True)
@@ -184,20 +220,6 @@ def stage_desktop_core(resources, system, arch, proxy=''):
             stage_wintun(staging, target, pin, proxy)
             # Use these exact verified bytes for the embedded and installed copies.
             env['MEOW_WINTUN_DLL'] = str(staging/'wintun.dll')
-            env['RUSTFLAGS'] = '-C target-feature=+crt-static'
-            env.setdefault('CMAKE_GENERATOR', 'Ninja')
-            includes = ' '.join(f'-isystem "{path}"' for path in env.get('INCLUDE', '').split(';') if path)
-            env['BINDGEN_EXTRA_CLANG_ARGS_'+target.replace('-', '_')] = (
-                f'--target={target} -fms-extensions -fms-compatibility {includes}')
-            if arch == 'arm64':
-                # BoringSSL's generic ARM64 ASM language has no MSVC CRT
-                # mapping on the native Ninja runner. Keep the static C/C++
-                # runtime and use BoringSSL's portable implementation.
-                toolchain = staging/'boringssl-arm64.cmake'
-                toolchain.write_text(
-                    'set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreaded)\n'
-                    'set(OPENSSL_NO_ASM ON)\n', encoding='utf-8')
-                env['CMAKE_TOOLCHAIN_FILE_'+target.replace('-', '_')] = str(toolchain.resolve())
             identity['wintun_sha256'] = sha256(staging/'wintun.dll')
         if system == 'macos':
             env['MACOSX_DEPLOYMENT_TARGET'] = '14.0'
@@ -212,7 +234,15 @@ def stage_desktop_core(resources, system, arch, proxy=''):
                 raise ValueError('Built Meow version differs from the approved source')
         identity['exe_sha256'] = sha256(binary)
         shutil.copy2(binary, staging/executable)
-        write_meow_licenses(source, staging/'Meow-LICENSE.txt')
+        notices = ()
+        if system == 'windows':
+            toolchain = Path(env['CC']).parent.parent
+            notices = (
+                ('LLVM-MinGW/LICENSE.TXT', toolchain/'LICENSE.TXT'),
+                ('LLVM-MinGW/COPYING.winpthreads.txt',
+                 toolchain/MINGW_TARGETS[arch]/'share/mingw32/COPYING.winpthreads.txt'),
+            )
+        write_meow_licenses(source, staging/'Meow-LICENSE.txt', extra_sections=notices)
         write_json(staging/'core.json', identity)
         validate_core_resources(staging, system)
         for name in (*core_resource_names(system), 'core.json'):

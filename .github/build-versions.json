@@ -9,12 +9,10 @@
     "actions/download-artifact": "v8",
     "actions/setup-java": "v6",
     "dtolnay/rust-toolchain": "stable",
-    "Swatinem/rust-cache": "v2",
-    "ilammy/msvc-dev-cmd": "v1",
-    "ilammy/setup-nasm": "v1"
+    "Swatinem/rust-cache": "v2"
   },
   "tools": {
-    "rust": "1.100.0",
+    "rust": "1.100.1",
     "java": "25.0.5+8",
     "python": "3.15.2",
     "python_windows": "3.15.2",
@@ -54,6 +52,19 @@
         "linux-x64": {
           "url": "https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5%2B8/OpenJDK25U-jdk_x64_linux_hotspot_25.0.5_8.tar.gz",
           "sha256": "68982529869257d0ee6b824ec5aa270ff8b118bb438670da0b97ebdab178d7fb"
+        }
+      }
+    },
+    "llvm_mingw": {
+      "version": "20261202",
+      "architectures": {
+        "x64": {
+          "url": "https://github.com/mstorsjo/llvm-mingw/releases/download/20261202/llvm-mingw-20261202-ucrt-x86_64.zip",
+          "sha256": "89853ceeae5863c9e69b13576d0da910b586aff5b250a3a4c2951cd71b497158"
+        },
+        "arm64": {
+          "url": "https://github.com/mstorsjo/llvm-mingw/releases/download/20261202/llvm-mingw-20261202-ucrt-aarch64.zip",
+          "sha256": "cd0f47fbc4ce22b9b584fc57e0b9a0107fca4230c462c26302415834fa880d0a"
         }
       }
     },

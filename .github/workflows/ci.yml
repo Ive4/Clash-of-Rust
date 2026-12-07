@@ -485,12 +485,12 @@ jobs:
           - os: windows-latest
             system: windows
             arch: x64
-            target: x86_64-pc-windows-msvc
+            target: x86_64-pc-windows-gnullvm
             python: '3.15'
           - os: windows-11-arm
             system: windows
             arch: arm64
-            target: aarch64-pc-windows-msvc
+            target: aarch64-pc-windows-gnullvm
             python: '3.15'
           - os: ubuntu-22.04
             system: linux
@@ -552,6 +552,12 @@ jobs:
         with:
           toolchain: ${{ env.COR_RUST }}-${{ matrix.target }}
           components: rustfmt, clippy
+      - name: Prepare pinned native LLVM-MinGW tools
+        if: runner.os == 'Windows'
+        timeout-minutes: 15
+        run: |
+          import subprocess, sys
+          subprocess.run([sys.executable, 'scripts/windows_gnu.py', 'actions', '--arch', '${{ matrix.arch }}'], check=True)
       - name: Identify compatible native compiler objects
         if: ${{ matrix.system != 'linux' && !inputs.cold_cache }}
         id: rust_identity
@@ -612,11 +618,13 @@ jobs:
           cleanup: compiler
       - name: Verify native architecture
         run: |
-          import subprocess, sys
+          import os, subprocess, sys
           sys.path.insert(0, 'scripts')
           from build_support import host_arch
           assert host_arch() == '${{ matrix.arch }}'
-          assert 'host: ${{ matrix.target }}' in subprocess.check_output(['rustc', '-vV'], text=True)
+          rustc = subprocess.check_output(['rustc', '-vV'], text=True).splitlines()
+          assert 'host: ${{ matrix.target }}' in rustc
+          assert 'release: ' + os.environ['COR_RUST'] in rustc
       - name: Prepare Ubuntu baseline download paths
         if: runner.os == 'Linux'
         uses: ./.github/actions/linux-download-cache
@@ -633,21 +641,6 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends clang libclang-dev cmake ninja-build
-      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
-        if: runner.os == 'Windows'
-        with:
-          arch: ${{ matrix.arch }}
-      - uses: ilammy/setup-nasm@72793074d3c8cdda771dba85f6deafe00623038b
-        if: runner.os == 'Windows' && matrix.arch == 'x64'
-        with:
-          version: '3.01'
-      - name: Locate libclang for the Windows build
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $llvm = Join-Path $env:ProgramFiles 'LLVM/bin'
-          if (!(Test-Path -LiteralPath "$llvm/libclang.dll")) { throw 'Missing libclang.dll' }
-          "LIBCLANG_PATH=$llvm" >> $env:GITHUB_ENV
       - name: Prepare frozen native resources on the host
         env:
           GH_TOKEN: ${{ github.token }}

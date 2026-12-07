@@ -126,14 +126,14 @@ RSS counts shared pages in full. PSS counts a proportional share. These are shor
 
 ### Local Build
 
-Install stable Rust, Python 3.11+, and your platform's native tools. Windows uses MSVC. Linux needs C/C++ tools, pkg-config, and development libraries for GLib, Fontconfig/FreeType, XKB, and Wayland/X11. macOS uses the Xcode Command Line Tools. Run these commands from the repository root.
+Install Rust 1.100.1, Python 3.11+, and your platform's native tools. For Windows, follow the [GNU toolchain instructions](docs/workflows/local-development.md#windows-gnu). Linux needs C/C++ tools, pkg-config, and development libraries for GLib, Fontconfig/FreeType, XKB, and Wayland/X11. macOS uses the Xcode Command Line Tools. On macOS and Linux, run these commands from the repository root.
 
 ```sh
 python3 scripts/prepare-resources.py
 cargo build --target-dir target/desktop -p clash-of-rust -p clash-desktop-ui -p clash-cli --bins --locked
 ```
 
-Desktop binaries go into `target/desktop/debug/`. Core and Geo resources go into `bundle/`. Keep the desktop host and UI executable in the same directory. On Windows, you can use `python` for the first command.
+Desktop binaries go into `target/desktop/debug/`. Core and Geo resources go into `bundle/`. Keep the desktop host and UI executable in the same directory.
 
 ### GitHub Actions
 

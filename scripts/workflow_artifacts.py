@@ -142,16 +142,25 @@ def test_binaries(messages):
 
 
 def export_build(system, arch, tests, output, binaries=None):
+    from build_inputs import tool_versions, verified_manifest, toolchain_report
+
     output.mkdir(parents=True, exist_ok=True)
     archive = output/ARCHIVE_NAME
     if archive.exists():
         raise ValueError('Build archive already exists')
+    rustc = subprocess.check_output(['rustc', '-Vv'], text=True).strip()
+    if system == 'windows':
+        from windows_gnu import WINDOWS_GNU_TARGETS, verify_runtime_imports
+        lines = rustc.splitlines()
+        if (f'host: {WINDOWS_GNU_TARGETS[arch]}' not in lines
+                or 'release: ' + tool_versions()['rust'] not in lines):
+            raise ValueError('Windows build export requires the approved native GNU Rust toolchain')
     with tempfile.TemporaryDirectory(prefix='ci-payload-') as directory:
         root = Path(directory)
         payload = root/'payload'
         stage_resources(bundle_directory(system, arch)/'resources', payload, system)
         extension = '.exe' if system == 'windows' else ''
-        for name in ('clash-of-rust', 'clash-desktop-ui', 'clash-tun-launcher', 'cor'):
+        for name in sorted(RELEASE_BINARIES):
             source = (binaries or ROOT/'target/release')/(name+extension)
             validate_binary_arch(source, system, arch)
             shutil.copy2(source, payload/source.name)
@@ -166,6 +175,12 @@ def export_build(system, arch, tests, output, binaries=None):
             destination.parent.mkdir(exist_ok=True)
             shutil.copy2(source, destination)
             paths[name] = relative
+        if system == 'windows':
+            verify_runtime_imports([
+                *(payload/(name+extension) for name in sorted(RELEASE_BINARIES)),
+                payload/'resources'/core_filename(system),
+                *(root/relative for relative in paths.values()),
+            ])
         records = {}
         for path in sorted(root.rglob('*')):
             if path.is_file():
@@ -177,9 +192,8 @@ def export_build(system, arch, tests, output, binaries=None):
         manifest = {'schema': BUILD_SCHEMA, 'commit': commit(), 'version': package_version(),
                     'system': system, 'arch': arch, 'profile': 'release',
                     'cargo_lock_sha256': sha256(ROOT/'Cargo.lock'),
-                    'rustc': subprocess.check_output(['rustc', '-Vv'], text=True).strip(),
+                    'rustc': rustc,
                     'tests': paths, 'files': records}
-        from build_inputs import verified_manifest, toolchain_report
         manifest['build_inputs'] = verified_manifest()
         manifest['toolchain'] = toolchain_report(system)
         if system == 'linux' and (os.environ.get('GITHUB_ACTIONS') == 'true'

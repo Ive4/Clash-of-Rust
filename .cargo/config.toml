@@ -1,4 +1,9 @@
-# Keep Windows packages self-contained: no separately installed MSVC runtime.
-# Other platform targets retain their normal toolchain configuration.
-[target.x86_64-pc-windows-msvc]
+# Link the GNU runtime support libraries into the Windows binaries.
+[target.'cfg(all(windows, target_env = "gnu"))']
 rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.x86_64-pc-windows-gnullvm]
+linker = "x86_64-w64-mingw32-clang"
+
+[target.aarch64-pc-windows-gnullvm]
+linker = "aarch64-w64-mingw32-clang"

@@ -20,6 +20,7 @@ import zipfile
 
 import build_support as build
 import linux_guest_environment as guest
+import windows_gnu
 import workflow_artifacts as artifacts
 
 
@@ -138,6 +139,32 @@ class LinuxGuestTests(unittest.TestCase):
                 self.assertFalse(guest.is_disposable_test_environment())
             with patch.dict(os.environ, {'GITHUB_ACTIONS': 'true'}, clear=True):
                 self.assertTrue(guest.is_disposable_test_environment())
+
+
+class WindowsBuildTests(unittest.TestCase):
+    def test_windows_export_rejects_the_same_rust_release_with_the_wrong_host_abi(self):
+        rust = windows_gnu.build_inputs.tool_versions()['rust']
+        version = f'host: x86_64-pc-windows-msvc\nrelease: {rust}\n'
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(artifacts.subprocess, 'check_output', return_value=version):
+            output = Path(directory)
+            with self.assertRaisesRegex(ValueError, 'approved native GNU Rust toolchain'):
+                artifacts.export_build('windows', 'x64', {}, output)
+            self.assertFalse((output/artifacts.ARCHIVE_NAME).exists())
+
+    def test_windows_export_blocks_redistributable_runtime_imports(self):
+        toolchain = Path('pinned-llvm-mingw')
+        binary = Path('program.exe')
+        allowed = 'Import {\n  Name: ucrtbase.dll\n}\nImport {\n  Name: KERNEL32.dll\n}\n'
+        blocked = 'DelayImport {\n  Name: LIBC++.dll\n}\nImport {\n  Name: VCRUNTIME140_1.dll\n}\n'
+        with patch.object(windows_gnu, 'host_system', return_value='windows'), \
+                patch.object(windows_gnu, 'host_arch', return_value='x64'), \
+                patch.object(windows_gnu, 'prepare_toolchain', return_value=toolchain), \
+                patch.object(windows_gnu.subprocess, 'check_output', side_effect=(allowed, allowed+blocked)) as inspect:
+            windows_gnu.verify_runtime_imports([binary])
+            with self.assertRaisesRegex(ValueError, r'LIBC\+\+\.dll, VCRUNTIME140_1\.dll'):
+                windows_gnu.verify_runtime_imports([binary])
+        inspect.assert_called_with([toolchain/'bin/llvm-readobj.exe', '--coff-imports', binary], text=True, timeout=60)
 
 
 class ArtifactTests(unittest.TestCase):
