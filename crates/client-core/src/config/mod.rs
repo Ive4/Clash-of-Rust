@@ -812,6 +812,10 @@ pub fn runtime_config_with_rule_sets(
 ) -> Result<String> {
     settings.validate()?;
     let mut map = parse_profile(raw)?;
+    let sets = sets.filter(|view| !view.bindings.is_empty());
+    if sets.is_some() {
+        map = rule_sets::resolve_merges(map)?;
+    }
     if let Some(rules) = rules {
         crate::rule_manager::apply(&mut map, rules, builtin)?;
     } else if !builtin {
@@ -821,7 +825,7 @@ pub fn runtime_config_with_rule_sets(
         global_override.apply(&mut map)?;
     }
     if let Some(sets) = sets {
-        rule_sets::inject_rule_sets(&mut map, sets)?;
+        rule_sets::inject_into_resolved(&mut map, sets)?;
     }
     // Preserve the rule admission default used before Meow 0.30.0-f3.
     let strict = map.entry(Value::from("strict")).or_insert(Value::Null);

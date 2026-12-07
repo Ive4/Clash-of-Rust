@@ -121,6 +121,10 @@ fn existing_provider_paths(map: &Mapping) -> BTreeSet<String> {
             continue;
         };
         for (name, provider) in providers {
+            let Some(kind @ ("file" | "http")) = provider.get("type").and_then(Value::as_str)
+            else {
+                continue;
+            };
             let path = provider
                 .get("path")
                 .and_then(Value::as_str)
@@ -131,11 +135,11 @@ fn existing_provider_paths(map: &Mapping) -> BTreeSet<String> {
                 && let Some(name) = name.as_str()
             {
                 // Match the pinned Meow cache defaults for file-backed providers.
-                let implicit = match (section, provider.get("type").and_then(Value::as_str)) {
-                    ("rule-providers", Some("file" | "http")) => {
+                let implicit = match (section, kind) {
+                    ("rule-providers", _) => {
                         format!("rule-providers/{name}.yaml")
                     }
-                    ("proxy-providers", Some("http")) => format!("provider_{name}.yaml"),
+                    ("proxy-providers", "http") => format!("provider_{name}.yaml"),
                     _ => continue,
                 };
                 paths.extend(relative_provider_path(&implicit));
@@ -145,11 +149,52 @@ fn existing_provider_paths(map: &Mapping) -> BTreeSet<String> {
     paths
 }
 
+pub(super) fn resolve_merges(map: Mapping) -> Result<Mapping> {
+    let mut value = Value::Mapping(map);
+    expand_merges(&mut value).context("无法展开规则集候选配置的 YAML 合并键")?;
+    let Value::Mapping(map) = value else {
+        unreachable!("merge expansion keeps the root mapping")
+    };
+    Ok(map)
+}
+
+fn expand_merges(value: &mut Value) -> Result<()> {
+    match value {
+        Value::Mapping(map) => {
+            // Expand each merge source first so earlier sequence entries keep precedence.
+            for child in map.values_mut() {
+                expand_merges(child)?;
+            }
+            if map.get("<<").is_some_and(Value::is_null) {
+                // Meow treats a null merge source as an empty map.
+                map.remove("<<");
+            } else if map.contains_key("<<") {
+                value.apply_merge()?;
+            }
+        }
+        Value::Sequence(values) => {
+            for child in values {
+                expand_merges(child)?;
+            }
+        }
+        Value::Tagged(tagged) => expand_merges(&mut tagged.value)?,
+        _ => {}
+    }
+    Ok(())
+}
+
 pub fn inject_rule_sets(map: &mut Mapping, view: RuleSetView<'_>) -> Result<()> {
     if view.bindings.is_empty() {
         return Ok(());
     }
 
+    let mut candidate = resolve_merges(map.clone())?;
+    inject_into_resolved(&mut candidate, view)?;
+    *map = candidate;
+    Ok(())
+}
+
+pub(super) fn inject_into_resolved(map: &mut Mapping, view: RuleSetView<'_>) -> Result<()> {
     let mut sets = BTreeMap::new();
     for set in view.sets {
         ensure!(
@@ -449,14 +494,17 @@ rules:
             aliases.push(format!(r"RULE-SETS\{id}.YAML"));
         }
         for section in ["rule-providers", "proxy-providers"] {
-            for path in &aliases {
-                let raw =
-                    format!("{PROFILE}\n{section}:\n  foreign: {{type: file, path: '{path}'}}");
-                let mut map: Mapping = yaml_serde::from_str(&raw).unwrap();
-                let original = map.clone();
-                let error = inject_rule_sets(&mut map, view).unwrap_err();
-                assert!(error.to_string().contains(&sets[0].snapshot_path()));
-                assert_eq!(map, original);
+            for provider_type in ["file", "http"] {
+                for path in &aliases {
+                    let raw = format!(
+                        "{PROFILE}\n{section}:\n  foreign: {{type: {provider_type}, url: 'https://rules.example.test', path: '{path}'}}"
+                    );
+                    let mut map: Mapping = yaml_serde::from_str(&raw).unwrap();
+                    let original = map.clone();
+                    let error = inject_rule_sets(&mut map, view).unwrap_err();
+                    assert!(error.to_string().contains(&sets[0].snapshot_path()));
+                    assert_eq!(map, original);
+                }
             }
 
             let raw = format!(
@@ -467,6 +515,31 @@ rules:
             inject_rule_sets(&mut map, view).unwrap();
             assert_eq!(map[section]["foreign"], foreign);
         }
+    }
+
+    #[test]
+    fn rule_sets_preserve_inline_rule_providers_with_an_unused_path() {
+        let sets = [rule_set(1, Format::Yaml, Behavior::Domain)];
+        let bindings = [binding(&sets[0], "DIRECT")];
+        let raw = format!(
+            "{PROFILE}\nrule-providers:\n  foreign:\n    type: inline\n    behavior: domain\n    payload: ['example.test']\n    path: '{}'",
+            sets[0].snapshot_path()
+        );
+        let mut map: Mapping = yaml_serde::from_str(&raw).unwrap();
+        let foreign = map["rule-providers"]["foreign"].clone();
+        inject_rule_sets(
+            &mut map,
+            RuleSetView {
+                sets: &sets,
+                bindings: &bindings,
+            },
+        )
+        .unwrap();
+        assert_eq!(map["rule-providers"]["foreign"], foreign);
+        assert_eq!(
+            map["rule-providers"][format!("cor-set-{}", sets[0].id.0)]["path"],
+            sets[0].snapshot_path()
+        );
     }
 
     #[test]
@@ -495,14 +568,74 @@ rules:
     }
 
     #[test]
+    fn rule_sets_check_inherited_provider_path_collisions() {
+        let sets = [rule_set(1, Format::Yaml, Behavior::Domain)];
+        let bindings = [binding(&sets[0], "DIRECT")];
+        let view = RuleSetView {
+            sets: &sets,
+            bindings: &bindings,
+        };
+        for section in ["rule-providers", "proxy-providers"] {
+            let raw = format!(
+                "{PROFILE}\nprovider-defaults: &provider {{type: file, behavior: domain, path: '{}'}}\nnested: &nested {{<<: *provider}}\n{section}:\n  foreign: {{<<: [*nested, {{path: 'different.yaml'}}]}}",
+                sets[0].snapshot_path()
+            );
+            let mut map: Mapping = yaml_serde::from_str(&raw).unwrap();
+            let original = map.clone();
+            let error = inject_rule_sets(&mut map, view).unwrap_err();
+            assert!(error.to_string().contains(&sets[0].snapshot_path()));
+            assert_eq!(map, original);
+        }
+    }
+
+    #[test]
+    fn rule_sets_resolve_inherited_rules_before_applying_the_overlay() {
+        let sets = [rule_set(1, Format::Yaml, Behavior::Domain)];
+        let bindings = [binding(&sets[0], "DIRECT")];
+        let overlay =
+            GlobalOverride::parse("append-rules: ['DOMAIN,overlay.example.test,DIRECT']").unwrap();
+        let raw = "
+proxies: []
+profile-defaults: &defaults
+  rules:
+    - DOMAIN,inherited.example.test,DIRECT
+    - MATCH,DIRECT
+unrelated: {<<: null}
+<<: *defaults
+";
+        let output = runtime_config_with_rule_sets(
+            raw,
+            &settings(),
+            None,
+            false,
+            Some(&overlay),
+            Some(RuleSetView {
+                sets: &sets,
+                bindings: &bindings,
+            }),
+        )
+        .unwrap();
+        let result: Value = yaml_serde::from_str(&output).unwrap();
+        assert_eq!(result["rules"][0], "DOMAIN,inherited.example.test,DIRECT");
+        assert_eq!(result["rules"][1], "DOMAIN,overlay.example.test,DIRECT");
+        assert_eq!(
+            result["rules"][2],
+            format!("RULE-SET,cor-set-{},DIRECT", sets[0].id.0)
+        );
+        assert_eq!(result["rules"][3], "MATCH,DIRECT");
+        assert!(result.get("<<").is_none());
+    }
+
+    #[test]
     fn rule_sets_empty_preserves_existing_runtime_yaml() {
         let overlay = GlobalOverride::parse("prepend-rules: ['DOMAIN,local.test,DIRECT']").unwrap();
         let settings = settings();
         let sets = [rule_set(1, Format::Yaml, Behavior::Domain)];
+        let raw = format!("{PROFILE}\nextra: {{<<: {{enabled: true}}}}");
         for builtin in [true, false] {
-            let old =
-                runtime_config_with_override(PROFILE, &settings, None, builtin, Some(&overlay))
-                    .unwrap();
+            let old = runtime_config_with_override(&raw, &settings, None, builtin, Some(&overlay))
+                .unwrap();
+            assert!(old.contains("<<:"));
             for view in [
                 None,
                 Some(RuleSetView {
@@ -512,7 +645,7 @@ rules:
             ] {
                 assert_eq!(
                     runtime_config_with_rule_sets(
-                        PROFILE,
+                        &raw,
                         &settings,
                         None,
                         builtin,
