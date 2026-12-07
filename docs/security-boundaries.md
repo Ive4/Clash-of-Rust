@@ -10,6 +10,8 @@ macOS 内核程序和运行数据分别固定在 root 私有临时目录。数�
 
 特权启动固定工作与临时目录，并启用 [Meow 的桌面管理模式](../resources/meow-desktop.patch)。该模式限制配置重载为内联内容，关闭可执行代理插件，并约束 Geo 和 provider 路径。Windows 服务持有安装目录及内核、Wintun 的校验句柄，Linux 只接受固定授权入口。客户端配置关闭内核的持久连接历史和流量明细，沿用有界日志。
 
+Linux 的 HTTPS 测速与加密 DNS 使用随包公共根证书和系统信任库，继续核验证书链与服务器名。隔离验收将测试 CA 临时挂载到虚拟机的系统信任库。
+
 ### Linux 原生调用
 
 内核启动器借用存活文件句柄查询扩展属性，以 C 布局的 [capset V3 头和两个数据项](https://man7.org/linux/man-pages/man2/capget.2.html)提交 capabilities；版本头提供可写指针以接纳内核在版本不匹配时的回写，数据项只读，内存只在同步调用内借用。启动器及终端认证代理的 `prctl` 可变参数显式使用 `libc::c_ulong`，未使用参数为零，遵循 [Linux 手册的参数宽度约束](https://man7.org/linux/man-pages/man2/prctl.2.html#CAVEATS)，不依赖默认整数宽度。

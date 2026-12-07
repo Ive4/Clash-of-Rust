@@ -146,6 +146,8 @@ def stage_desktop_core(resources, system, arch, proxy=''):
                     patch_sha256=sha256(DESKTOP_PATCH), rust=build_inputs.tool_versions()['rust'])
     if system == 'windows':
         identity['wintun_archive_sha256'] = pin['wintun']['sha256']
+        if arch == 'arm64':
+            identity['boringssl_asm'] = False
     elif system == 'linux':
         identity['linux_tools'] = pin['linux']
     receipt = resources/'core.json'
@@ -187,6 +189,15 @@ def stage_desktop_core(resources, system, arch, proxy=''):
             includes = ' '.join(f'-isystem "{path}"' for path in env.get('INCLUDE', '').split(';') if path)
             env['BINDGEN_EXTRA_CLANG_ARGS_'+target.replace('-', '_')] = (
                 f'--target={target} -fms-extensions -fms-compatibility {includes}')
+            if arch == 'arm64':
+                # BoringSSL's generic ARM64 ASM language has no MSVC CRT
+                # mapping on the native Ninja runner. Keep the static C/C++
+                # runtime and use BoringSSL's portable implementation.
+                toolchain = staging/'boringssl-arm64.cmake'
+                toolchain.write_text(
+                    'set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreaded)\n'
+                    'set(OPENSSL_NO_ASM ON)\n', encoding='utf-8')
+                env['CMAKE_TOOLCHAIN_FILE_'+target.replace('-', '_')] = str(toolchain.resolve())
             identity['wintun_sha256'] = sha256(staging/'wintun.dll')
         if system == 'macos':
             env['MACOSX_DEPLOYMENT_TARGET'] = '14.0'

@@ -553,3 +553,37 @@ index c75d196..5fc365b 100644
                          return Err(Box::new(io::Error::other("TUN adapter DNS setup failed")));
                      }
                      info!("dns-guard setup took {dns_ms:.0}ms (active: {dns_active})");
+diff --git a/crates/meow-proxy/src/health.rs b/crates/meow-proxy/src/health.rs
+--- a/crates/meow-proxy/src/health.rs
++++ b/crates/meow-proxy/src/health.rs
+@@ -986,7 +986,12 @@
+         // Same TlsLayer the proxies dial with (BoringSSL by default). Both
+         // backends memoise the TLS context per (alpn, skip_cert_verify), so
+         // building a layer per probe is a hash lookup, not a root-store clone.
+-        let tls = TlsLayer::new(&TlsConfig::new(parsed.host.to_string()))
++        let tls_config = TlsConfig::new(parsed.host.to_string());
++        let tls = if cfg!(target_os = "linux") {
++            TlsLayer::with_system_roots(&tls_config)
++        } else {
++            TlsLayer::new(&tls_config)
++        }
+             .map_err(|e| UrlTestError::from_error("tls sni", &e))?;
+         let tls = tls
+             .connect(Box::new(conn))
+diff --git a/crates/meow-dns/src/client.rs b/crates/meow-dns/src/client.rs
+--- a/crates/meow-dns/src/client.rs
++++ b/crates/meow-dns/src/client.rs
+@@ -3253,7 +3253,12 @@
+         additional_roots: extra_roots.to_vec(),
+         ..TlsConfig::new(sni)
+     };
+-    TlsLayer::new(&config).map_err(|e| ClientError::Tls(format!("invalid SNI '{sni}': {e}")))
++    let layer = if cfg!(target_os = "linux") {
++        TlsLayer::with_system_roots(&config)
++    } else {
++        TlsLayer::new(&config)
++    };
++    layer.map_err(|e| ClientError::Tls(format!("invalid SNI '{sni}': {e}")))
+ }
+ 
+ #[cfg(test)]

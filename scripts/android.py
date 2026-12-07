@@ -504,6 +504,9 @@ def build(arch, gradle_offline=False):
     llvm = ndk/'toolchains/llvm/prebuilt/linux-x86_64'
     toolchain = llvm/'bin'
     clang = toolchain/(clang_target+'26-clang')
+    libclang = llvm/'lib/libclang.so'
+    if not libclang.is_file():
+        raise FileNotFoundError(f'Android NDK libclang is missing: {libclang}')
     target_env = target.replace('-', '_')
     cmake = cargo_output/target/'android-toolchain.cmake'
     cmake.parent.mkdir(parents=True, exist_ok=True)
@@ -529,12 +532,19 @@ def build(arch, gradle_offline=False):
         env[f'GIT_CONFIG_VALUE_{git_config}'] = value
         git_config += 1
     env['GIT_CONFIG_COUNT'] = str(git_config)
+    # Use lwIP's literal <errno.h> include when Bionic has defined errno.
+    lwip_errno = '-DLWIP_ERRNO_STDINCLUDE=1'
+    cflags = 'CFLAGS_'+target_env
     env.update({
         'CARGO_TARGET_'+target_env.upper()+'_LINKER':str(clang),
         'CC_'+target_env:str(clang),
         'CXX_'+target_env:str(clang)+'++',
         'AR_'+target_env:str(toolchain/'llvm-ar'),
-        'BINDGEN_EXTRA_CLANG_ARGS_'+target_env:clang_flags,
+        cflags:f'{env.get(cflags, "")} {lwip_errno}'.strip(),
+        'BINDGEN_EXTRA_CLANG_ARGS_'+target_env:f'{clang_flags} {lwip_errno}',
+        # Bindgen must parse libc++ with the compiler that ships its headers.
+        'CLANG_PATH':str(toolchain/'clang'),
+        'LIBCLANG_PATH':str(libclang),
         'CMAKE_TOOLCHAIN_FILE_'+target_env:str(cmake),
         'BORING_BSSL_RUST_CPPLIB_'+target_env:'c++_shared',
         'CMAKE_GENERATOR':'Ninja',

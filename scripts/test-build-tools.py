@@ -3644,10 +3644,13 @@ class BuildTests(unittest.TestCase):
             ndk.mkdir()
             versions = build_inputs.android_versions()
             (ndk/'source.properties').write_text(f"Pkg.Revision = {versions['ndk']}\n")
+            libclang = ndk/'toolchains/llvm/prebuilt/linux-x86_64/lib/libclang.so'
+            libclang.parent.mkdir(parents=True)
+            libclang.touch()
             mobile_core = build.ROOT/'apps/android/app/src/main/java/org/clashofrust/android/MobileCore.java'
             exports = '\n'.join(
                 f'Java_org_clashofrust_android_MobileCore_{method} T 0 0'
-                for method in re.findall(r'\bnative\s+\w+\s+(\w+)\(', mobile_core.read_text()))
+                for method in re.findall(r'\bnative\s+\w+\s+(\w+)\(', mobile_core.read_text(encoding='utf-8')))
             with patch.dict(os.environ, {'ANDROID_NDK_ROOT': str(ndk)}, clear=True), \
                     patch.object(android_build, 'ROOT', root), \
                     patch.object(android_build, 'ANDROID', root/'apps/android'), \
@@ -8567,6 +8570,38 @@ runpy.run_path(str(script), run_name='__main__')
                 self.assertTrue((other_abi/'object.rmeta').is_file())
                 self.assertEqual(build_command.call_args_list,
                                  [call(command, cwd=root)] * (2 if expected_clean else 1))
+
+    def test_android_cross_build_uses_ndk_libclang_and_literal_lwip_errno(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            ndk = root/'ndk'
+            llvm = ndk/'toolchains/llvm/prebuilt/linux-x86_64'
+            libclang = llvm/'lib/libclang.so'
+            libclang.parent.mkdir(parents=True)
+            libclang.touch()
+            (ndk/'source.properties').write_text(
+                f"Pkg.Revision = {android_build.android_versions()['ndk']}\n", encoding='utf-8')
+            supplied = {
+                'ANDROID_NDK_ROOT': str(ndk),
+                'CARGO_TARGET_DIR': str(root/'target'),
+                'LIBCLANG_PATH': '/host/libclang.so',
+                'CFLAGS_armv7_linux_androideabi': '-g0',
+            }
+            with patch.object(os, 'environ', supplied), \
+                 patch.object(android_build, 'run'), \
+                 patch.object(android_build, 'cargo_build',
+                              side_effect=[None, subprocess.CalledProcessError(101, 'cargo')]) as build:
+                with self.assertRaises(subprocess.CalledProcessError):
+                    android_build.build('armv7')
+            host, target = (entry.kwargs['env'] for entry in build.call_args_list)
+            self.assertEqual(host['LIBCLANG_PATH'], supplied['LIBCLANG_PATH'])
+            self.assertEqual(host['CFLAGS_armv7_linux_androideabi'], '-g0')
+            self.assertEqual(target['LIBCLANG_PATH'], str(libclang))
+            self.assertEqual(target['CLANG_PATH'], str(llvm/'bin/clang'))
+            self.assertEqual(target['CFLAGS_armv7_linux_androideabi'],
+                             '-g0 -DLWIP_ERRNO_STDINCLUDE=1')
+            self.assertIn('-DLWIP_ERRNO_STDINCLUDE=1',
+                          target['BINDGEN_EXTRA_CLANG_ARGS_armv7_linux_androideabi'].split())
 
     def test_android_sdk_retries_closed_downloads_without_retrying_package_errors(self):
         for detail, retries in (
