@@ -149,52 +149,42 @@ fn existing_provider_paths(map: &Mapping) -> BTreeSet<String> {
     paths
 }
 
-pub(super) fn resolve_merges(map: Mapping) -> Result<Mapping> {
-    let mut value = Value::Mapping(map);
-    expand_merges(&mut value).context("无法展开规则集候选配置的 YAML 合并键")?;
-    let Value::Mapping(map) = value else {
-        unreachable!("merge expansion keeps the root mapping")
-    };
-    Ok(map)
+pub(super) fn parse_managed_yaml(raw: &str) -> Result<Value> {
+    // Match Meow 0.30.0-f3 config parsing, including its depth bound and stack.
+    std::thread::scope(|scope| {
+        let parser = std::thread::Builder::new()
+            .name("managed-config-yaml".into())
+            .stack_size(8 << 20)
+            .spawn_scoped(scope, move || {
+                let options = serde_saphyr::options! {
+                    strict_booleans: true,
+                    reject_unsupported_tags: true,
+                    ignore_binary_tag_for_string: true,
+                    non_finite_float_policy: serde_saphyr::NonFiniteFloatPolicy::PassThrough,
+                    budget: serde_saphyr::budget! { max_depth: 32 },
+                };
+                serde_saphyr::from_str_with_options(raw, options)
+            })
+            .context("无法启动 YAML 配置解析线程")?;
+        parser
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            .context("YAML 配置格式错误")
+    })
 }
 
-fn expand_merges(value: &mut Value) -> Result<()> {
-    match value {
-        Value::Mapping(map) => {
-            // Expand each merge source first so earlier sequence entries keep precedence.
-            for child in map.values_mut() {
-                expand_merges(child)?;
-            }
-            if map.get("<<").is_some_and(Value::is_null) {
-                // Meow treats a null merge source as an empty map.
-                map.remove("<<");
-            } else if map.contains_key("<<") {
-                value.apply_merge()?;
-            }
-        }
-        Value::Sequence(values) => {
-            for child in values {
-                expand_merges(child)?;
-            }
-        }
-        Value::Tagged(tagged) => expand_merges(&mut tagged.value)?,
-        _ => {}
-    }
-    Ok(())
+pub(super) fn serialize_managed_yaml(map: &Mapping) -> Result<String> {
+    // The serializer quotes literal merge-key names such as a provider named "<<".
+    let options = serde_saphyr::ser_options! { folded_wrap_chars: usize::MAX };
+    serde_saphyr::to_string_with_options(map, options).context("无法序列化候选 YAML 配置")
 }
 
+/// Inject into a mapping parsed with YAML merges already resolved.
 pub fn inject_rule_sets(map: &mut Mapping, view: RuleSetView<'_>) -> Result<()> {
     if view.bindings.is_empty() {
         return Ok(());
     }
 
-    let mut candidate = resolve_merges(map.clone())?;
-    inject_into_resolved(&mut candidate, view)?;
-    *map = candidate;
-    Ok(())
-}
-
-pub(super) fn inject_into_resolved(map: &mut Mapping, view: RuleSetView<'_>) -> Result<()> {
     let mut sets = BTreeMap::new();
     for set in view.sets {
         ensure!(
@@ -580,11 +570,10 @@ rules:
                 "{PROFILE}\nprovider-defaults: &provider {{type: file, behavior: domain, path: '{}'}}\nnested: &nested {{<<: *provider}}\n{section}:\n  foreign: {{<<: [*nested, {{path: 'different.yaml'}}]}}",
                 sets[0].snapshot_path()
             );
-            let mut map: Mapping = yaml_serde::from_str(&raw).unwrap();
-            let original = map.clone();
-            let error = inject_rule_sets(&mut map, view).unwrap_err();
+            let error =
+                runtime_config_with_rule_sets(&raw, &settings(), None, false, None, Some(view))
+                    .unwrap_err();
             assert!(error.to_string().contains(&sets[0].snapshot_path()));
-            assert_eq!(map, original);
         }
     }
 
@@ -624,6 +613,87 @@ unrelated: {<<: null}
         );
         assert_eq!(result["rules"][3], "MATCH,DIRECT");
         assert!(result.get("<<").is_none());
+    }
+
+    fn compile_managed_profile(raw: &str) -> Result<Value> {
+        let sets = [rule_set(1, Format::Yaml, Behavior::Domain)];
+        let bindings = [binding(&sets[0], "DIRECT")];
+        let output = runtime_config_with_rule_sets(
+            raw,
+            &settings(),
+            None,
+            false,
+            None,
+            Some(RuleSetView {
+                sets: &sets,
+                bindings: &bindings,
+            }),
+        )?;
+        parse_managed_yaml(&output)
+    }
+
+    #[test]
+    fn rule_sets_accept_null_members_of_yaml_merges() {
+        let result =
+            compile_managed_profile("proxies: []\n<<: [null, {rules: ['MATCH,DIRECT']}]").unwrap();
+        assert_eq!(result["rules"][1], "MATCH,DIRECT");
+    }
+
+    #[test]
+    fn rule_sets_preserve_a_quoted_literal_merge_key_as_a_provider_name() {
+        let raw = "
+proxies: []
+rule-providers:
+  '<<': {type: inline, behavior: domain, payload: ['example.test']}
+rules: ['RULE-SET,<<,DIRECT', 'MATCH,DIRECT']
+";
+        let result = compile_managed_profile(raw).unwrap();
+        assert_eq!(result["rule-providers"]["<<"]["type"], "inline");
+        assert_eq!(result["rules"][0], "RULE-SET,<<,DIRECT");
+    }
+
+    #[test]
+    fn rule_sets_expand_an_explicit_merge_tag() {
+        let raw = "
+proxies: []
+defaults: &defaults {rules: ['MATCH,DIRECT']}
+!!merge <<: *defaults
+";
+        let result = compile_managed_profile(raw).unwrap();
+        assert_eq!(result["rules"][1], "MATCH,DIRECT");
+    }
+
+    #[test]
+    fn rule_sets_preserve_explicit_dns_policy_order_and_append_merged_keys() {
+        let raw = "
+proxies: []
+defaults: &defaults {shared.test: 1.0.0.1, inherited.test: 9.9.9.9}
+dns:
+  enable: true
+  nameserver: [1.1.1.1]
+  nameserver-policy:
+    first.test: 1.1.1.1
+    <<: *defaults
+    shared.test: 8.8.8.8
+    last.test: 1.0.0.1
+";
+        let result = compile_managed_profile(raw).unwrap();
+        let policy = result["dns"]["nameserver-policy"].as_mapping().unwrap();
+        assert_eq!(
+            policy
+                .keys()
+                .map(|key| key.as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["first.test", "shared.test", "last.test", "inherited.test"]
+        );
+        assert_eq!(policy["shared.test"], "8.8.8.8");
+    }
+
+    #[test]
+    fn rule_sets_enforce_the_managed_yaml_depth_budget() {
+        let raw = format!("proxies: []\nextra: {}0{}", "[".repeat(40), "]".repeat(40));
+        let error = compile_managed_profile(&raw).unwrap_err();
+        assert!(format!("{error:#}").contains("depth"));
     }
 
     #[test]

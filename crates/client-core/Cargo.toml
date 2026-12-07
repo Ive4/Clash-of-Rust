@@ -16,6 +16,7 @@ reqwest = { workspace = true }
 webpki-root-certs = "1"
 hyper-util = { version = "0.1", features = ["client-legacy", "tokio"] }
 serde = { workspace = true }
+serde-saphyr = "=2.0.0"
 serde_json = { workspace = true }
 yaml_serde = { workspace = true }
 libyaml-rs = "0.3"
