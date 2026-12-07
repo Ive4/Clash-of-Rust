@@ -1453,8 +1453,16 @@ async fn rule_set_cli_uses_catalog_generation_and_reports_pending_activation() {
                 "bindings": {"inactive": [{"set_id": sibling, "target": "Proxy"},
                     {"set_id": id, "target": "Proxy"}]},
                 "status": {(id): {"id": id, "last_success_unix": 1800000000,
-                    "last_error": "Refresh failed", "pending_activation": true}},
+                    "last_error": "更新失败，已保留上次成功的快照", "pending_activation": true},
+                    (sibling): {"id": sibling, "last_success_unix": 1800000000,
+                    "last_error": "更新失败，运行配置未确认恢复，请检查内核状态"}},
             }}),
+            Some("rule-set-preview") => {
+                assert_eq!(operation["id"], id);
+                assert!(operation.get("include_revision").is_none());
+                json!({"result": {"id": id, "format": "Text", "behavior": "Domain",
+                    "bytes": 11, "excerpt": "sample.test", "rule_count": null}})
+            }
             Some("rule-set-bindings") => {
                 assert_eq!(operation["profile_id"], "inactive");
                 assert_eq!(operation["expected"], 42);
@@ -1468,8 +1476,35 @@ async fn rule_set_cli_uses_catalog_generation_and_reports_pending_activation() {
             None => panic!("missing backend command"),
         }
     }).await;
+    let mut command = cor();
+    command
+        .args(["--lang", "en", "--timeout=2", "--data-dir"])
+        .arg(root.path())
+        .args(["rule-set", "list"]);
+    let output = tokio::process::Command::from(command)
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let human = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        human.contains("Refresh failed. The last successful snapshot was kept."),
+        "{human}"
+    );
+    assert!(
+        human.contains(
+            "Refresh failed. Check the core because runtime recovery could not be confirmed."
+        ),
+        "{human}"
+    );
+
     for arguments in [
         vec!["rule-set", "list"],
+        vec!["rule-set", "preview", id],
         vec![
             "rule-set",
             "bind",
@@ -1480,7 +1515,7 @@ async fn rule_set_cli_uses_catalog_generation_and_reports_pending_activation() {
             "DIRECT",
         ],
     ] {
-        let listing = arguments[1] == "list";
+        let subcommand = arguments[1];
         let mut command = cor();
         command
             .args(["--json", "--timeout=2", "--data-dir"])
@@ -1497,10 +1532,20 @@ async fn rule_set_cli_uses_catalog_generation_and_reports_pending_activation() {
         );
         let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
         let data = &envelope["data"];
-        if listing {
+        if subcommand == "list" {
             assert_eq!(data[0]["references"], json!(["inactive"]));
-            assert_eq!(data[0]["last_error"], "Refresh failed");
+            assert_eq!(data[0]["last_error"], "更新失败，已保留上次成功的快照");
+            assert_eq!(
+                data[1]["last_error"],
+                "更新失败，运行配置未确认恢复，请检查内核状态"
+            );
             assert_eq!(data[0]["pending_activation"], json!(true));
+        } else if subcommand == "preview" {
+            assert_eq!(
+                data,
+                &json!({"id": id, "format": "Text", "behavior": "Domain",
+                "bytes": 11, "excerpt": "sample.test", "rule_count": null})
+            );
         } else {
             assert_eq!(data["pending_activation"], json!(true));
         }

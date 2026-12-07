@@ -383,9 +383,18 @@ impl Engine {
         Ok(catalog)
     }
 
-    pub async fn rule_set_preview(&self, id: RuleSetId) -> Result<serde_json::Value> {
+    pub async fn rule_set_preview(
+        &self,
+        id: RuleSetId,
+        include_revision: bool,
+    ) -> Result<serde_json::Value> {
         if let Some(remote) = &self.remote {
-            return remote.request(ControlCommand::RuleSetPreview { id }).await;
+            return remote
+                .request(ControlCommand::RuleSetPreview {
+                    id,
+                    include_revision,
+                })
+                .await;
         }
         let catalog = Catalog::load(&self.store.root)?;
         let set = catalog.find(id)?;
@@ -414,9 +423,15 @@ impl Engine {
         } else {
             None
         };
-        Ok(
-            json!({"id":id,"format":set.format,"behavior":set.behavior,"bytes":bytes.len(),"excerpt":excerpt,"rule_count":rule_count}),
-        )
+        let mut preview = json!({
+            "id": id, "format": set.format, "behavior": set.behavior,
+            "bytes": bytes.len(), "excerpt": excerpt, "rule_count": rule_count,
+        });
+        if include_revision {
+            preview["revision"] = json!(set.revision);
+            preview["catalog_generation"] = json!(catalog.generation);
+        }
+        Ok(preview)
     }
 
     pub async fn acquire_rule_set(
@@ -497,8 +512,8 @@ impl Engine {
             let notice = match error.downcast_ref::<Recovery>() {
                 // Never write status into a catalog whose disk recovery still needs attention.
                 Some(Recovery::FilesFailed | Recovery::FilesAndRuntimeFailed) => return result,
-                Some(Recovery::RuntimeFailed) => "更新失败，运行配置未确认恢复，请检查内核状态",
-                _ => "更新失败，已保留上次成功的快照",
+                Some(Recovery::RuntimeFailed) => REFRESH_FAILED_RECOVERY_UNCONFIRMED,
+                _ => REFRESH_FAILED_SNAPSHOT_KEPT,
             };
             let _transition = engine.store.protection_transition_lock()?;
             let mut catalog = engine.current_catalog(expected)?;

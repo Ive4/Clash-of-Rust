@@ -266,11 +266,18 @@ pub(super) async fn execute(
             Action::LoadRules(_) => Ok(String::new()),
             Action::RuleLibrary(command) => {
                 match command {
-                    Command::RuleSetPreview { id } => {
-                        library_effect =
-                            Some(engine.rule_set_preview(id).await.and_then(|value| {
-                                Ok(Effect::Previewed(serde_json::from_value(value)?))
-                            }));
+                    Command::RuleSetPreview {
+                        id,
+                        include_revision,
+                    } => {
+                        library_effect = Some(
+                            engine
+                                .rule_set_preview(id, include_revision)
+                                .await
+                                .and_then(|value| {
+                                    Ok(Effect::Previewed(serde_json::from_value(value)?))
+                                }),
+                        );
                     }
                     Command::RuleSetBindings {
                         profile_id,

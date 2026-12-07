@@ -1,7 +1,7 @@
 use super::*;
 use anyhow::{Context, Result, ensure};
 use clash_client_core::config::rule_sets::{
-    Behavior, Catalog, Format, RuleSetId, RuleSetImport, RuleSetSource,
+    Behavior, Catalog, Format, RuleSetId, RuleSetImport, RuleSetSource, refresh_error_in,
 };
 use clash_client_runtime::control::Command;
 use clash_desktop_protocol::{Choice, Intent, UiData, models::ViewModels};
@@ -50,9 +50,30 @@ impl Default for State {
 #[derive(Clone, Debug, Deserialize)]
 pub(super) struct Preview {
     id: RuleSetId,
+    format: Format,
+    revision: Option<[u8; 32]>,
+    catalog_generation: Option<u64>,
     bytes: u64,
     excerpt: Option<String>,
     rule_count: Option<u64>,
+}
+
+impl Preview {
+    fn verified(mut self, catalog: &Catalog) -> Option<Self> {
+        let set = catalog.find(self.id).ok()?;
+        if self.revision.is_none() || self.revision != set.revision || self.format != set.format {
+            return None;
+        }
+        if self.catalog_generation != Some(catalog.generation)
+            || catalog
+                .status
+                .get(&self.id)
+                .is_some_and(|status| status.pending_activation)
+        {
+            self.rule_count = None;
+        }
+        Some(self)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -72,28 +93,15 @@ pub(super) struct Reply {
 
 impl State {
     pub(super) fn accept(&mut self, reply: Reply) {
-        let mut preview_is_current = false;
         match reply.catalog {
             Ok(catalog) => {
-                let revision = |catalog: &Catalog, id: RuleSetId| {
-                    catalog.find(id).ok().and_then(|set| set.revision)
-                };
-                if let Some(id) = self.selected {
-                    let pending = |catalog: &Catalog| {
-                        catalog
-                            .status
-                            .get(&id)
-                            .is_some_and(|status| status.pending_activation)
-                    };
-                    preview_is_current = revision(&self.catalog, id) == revision(&catalog, id)
-                        && pending(&self.catalog) == pending(&catalog);
-                    if !preview_is_current {
-                        self.preview = None;
-                    }
-                    if catalog.find(id).is_err() {
-                        self.selected = None;
-                        self.target.clear();
-                    }
+                self.preview = self
+                    .preview
+                    .take()
+                    .and_then(|preview| preview.verified(&catalog));
+                if self.selected.is_some_and(|id| catalog.find(id).is_err()) {
+                    self.selected = None;
+                    self.target.clear();
                 }
                 self.catalog = catalog;
                 self.loaded = true;
@@ -101,6 +109,7 @@ impl State {
             }
             Err(error) => {
                 self.loaded = false;
+                self.preview = None;
                 self.catalog_error = error;
             }
         }
@@ -118,10 +127,14 @@ impl State {
                         self.replacement.clear();
                         self.preview = None;
                     }
-                    Effect::Previewed(preview)
-                        if preview_is_current && self.selected == Some(preview.id) =>
-                    {
-                        self.preview = Some(preview);
+                    Effect::Previewed(preview) if self.loaded => {
+                        if self.selected == Some(preview.id)
+                            && let Some(preview) = preview.verified(&self.catalog)
+                        {
+                            self.preview = Some(preview);
+                        } else {
+                            self.error = "无法确认预览对应当前快照，请重试".into();
+                        }
                     }
                     _ => {}
                 }
@@ -325,7 +338,10 @@ impl App {
             }
             Intent::RuleSetImport if state.loaded => state.import(language),
             Intent::RuleSetRefresh if state.loaded && selected.is_some() => state.refresh(language),
-            Intent::RuleSetPreview if let Some(id) = selected => Ok(Command::RuleSetPreview { id }),
+            Intent::RuleSetPreview if let Some(id) = selected => Ok(Command::RuleSetPreview {
+                id,
+                include_revision: true,
+            }),
             Intent::RuleSetBind | Intent::RuleSetUnbind if state.loaded && selected.is_some() => {
                 match profile {
                     Some(profile) => {
@@ -481,18 +497,7 @@ impl App {
         let last_error = status
             .and_then(|status| status.last_error.as_deref())
             .unwrap_or_default();
-        let last_error = match last_error {
-            "更新失败，已保留上次成功的快照" => language.text(
-                last_error,
-                "Refresh failed. The last successful snapshot was kept.",
-            ),
-            "更新失败，运行配置未确认恢复，请检查内核状态" => language.text(
-                last_error,
-                "Refresh failed. Check the core because runtime recovery could not be confirmed.",
-            ),
-            _ => last_error,
-        };
-        data.set_rule_set_last_error(last_error.into());
+        data.set_rule_set_last_error(refresh_error_in(last_error, language).into());
         data.set_rule_set_metadata(
             selected
                 .map_or_else(String::new, |set| {
@@ -529,5 +534,129 @@ impl App {
                 .unwrap_or_default()
                 .into(),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clash_client_core::config::rule_sets::RuleSet;
+
+    #[test]
+    fn rule_library_accepts_preview_of_current_revision_on_first_click() {
+        let id = RuleSetId(uuid::Uuid::new_v4());
+        let catalog = |revision| Catalog {
+            generation: u64::from(revision),
+            sets: vec![RuleSet {
+                id,
+                label: "Fixture".into(),
+                source: RuleSetSource::LocalSnapshot,
+                format: Format::Text,
+                behavior: Behavior::Domain,
+                revision: Some([revision; 32]),
+            }],
+            ..Catalog::default()
+        };
+        let effect = |revision, excerpt| {
+            Some(Ok(Effect::Previewed(
+            serde_json::from_value(serde_json::json!({
+                "id": id, "format": "Text", "revision": vec![revision; 32], "catalog_generation": revision,
+                "bytes": 8, "excerpt": excerpt, "rule_count": null
+            })).unwrap(),
+        )))
+        };
+        let mut state = State {
+            catalog: catalog(1),
+            selected: Some(id),
+            ..State::default()
+        };
+        state.accept(Reply {
+            catalog: Ok(catalog(2)),
+            effect: effect(2u8, "new.test"),
+            critical: false,
+        });
+        assert_eq!(
+            state
+                .preview
+                .as_ref()
+                .and_then(|preview| preview.excerpt.as_deref()),
+            Some("new.test")
+        );
+
+        state.accept(Reply {
+            catalog: Ok(catalog(3)),
+            effect: effect(2u8, "new.test"),
+            critical: false,
+        });
+        assert!(state.preview.is_none());
+        assert!(!state.error.is_empty());
+
+        state.accept(Reply {
+            catalog: Ok(Catalog::default()),
+            effect: effect(3u8, "stale.test"),
+            critical: false,
+        });
+        assert!(state.preview.is_none());
+        assert!(!state.error.is_empty());
+    }
+    #[test]
+    fn rule_library_hides_a_live_count_when_catalog_context_changes() {
+        let id = RuleSetId(uuid::Uuid::new_v4());
+        let mut catalog = Catalog {
+            generation: 7,
+            sets: vec![RuleSet {
+                id,
+                label: "Fixture".into(),
+                source: RuleSetSource::LocalSnapshot,
+                format: Format::Mrs,
+                behavior: Behavior::Domain,
+                revision: Some([1; 32]),
+            }],
+            ..Catalog::default()
+        };
+        let mut state = State {
+            catalog: catalog.clone(),
+            selected: Some(id),
+            ..State::default()
+        };
+        state.accept(Reply {
+            catalog: Ok(catalog.clone()),
+            effect: Some(Ok(Effect::Previewed(Preview {
+                id,
+                format: Format::Mrs,
+                revision: Some([1; 32]),
+                catalog_generation: Some(7),
+                bytes: 8,
+                excerpt: None,
+                rule_count: Some(5),
+            }))),
+            critical: false,
+        });
+        let rule_count = |state: &State| state.preview.as_ref().unwrap().rule_count;
+        assert_eq!(rule_count(&state), Some(5));
+
+        catalog.status.insert(
+            id,
+            clash_client_core::config::rule_sets::RuleSetStatus {
+                id,
+                last_success_unix: Some(1),
+                last_error: None,
+                pending_activation: true,
+            },
+        );
+        state.accept(Reply {
+            catalog: Ok(catalog.clone()),
+            effect: None,
+            critical: false,
+        });
+        assert_eq!(rule_count(&state), None);
+
+        catalog.status.get_mut(&id).unwrap().pending_activation = false;
+        state.accept(Reply {
+            catalog: Ok(catalog),
+            effect: None,
+            critical: false,
+        });
+        assert_eq!(rule_count(&state), None);
     }
 }

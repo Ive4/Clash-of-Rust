@@ -222,6 +222,7 @@ pub(super) async fn execute_rule_set(args: &Args) -> Result<()> {
             args,
             Command::RuleSetPreview {
                 id: rule_set_id(args)?,
+                include_revision: false,
             },
         )
         .await?;

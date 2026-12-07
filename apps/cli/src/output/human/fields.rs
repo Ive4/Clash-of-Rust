@@ -126,6 +126,9 @@ fn string_value(key: &str, value: &str, language: Language) -> String {
             .to_string();
     }
     let translated = match (key, value) {
+        ("last_error", _) => {
+            clash_client_core::config::rule_sets::refresh_error_in(value, language)
+        }
         ("mode" | "run_mode", "rule") => messages::output_column_rule(language),
         ("mode" | "run_mode", "global") => messages::output_value_mode_global(language),
         ("mode" | "run_mode", "direct") => messages::output_builtin_direct(language),

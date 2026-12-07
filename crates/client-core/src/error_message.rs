@@ -3,6 +3,9 @@ use std::borrow::Cow;
 
 fn legacy_message(message: &str, language: Language) -> Option<&'static str> {
     Some(match message {
+        "无法确认预览对应当前快照，请重试" => {
+            "The preview could not be verified against the current snapshot. Try again."
+        }
         "请输入有效的网站地址" => messages::network_tool_invalid_website(language),
         "请输入域名或 HTTP/HTTPS 地址" => {
             messages::network_tool_invalid_domain_or_url(language)

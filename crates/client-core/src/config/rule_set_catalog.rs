@@ -13,6 +13,24 @@ use uuid::Uuid;
 
 pub const SNAPSHOT_LIMIT: usize = 8 * 1024 * 1024;
 
+pub const REFRESH_FAILED_SNAPSHOT_KEPT: &str = "更新失败，已保留上次成功的快照";
+pub const REFRESH_FAILED_RECOVERY_UNCONFIRMED: &str =
+    "更新失败，运行配置未确认恢复，请检查内核状态";
+
+pub fn refresh_error_in(message: &str, language: super::Language) -> &str {
+    match message {
+        REFRESH_FAILED_SNAPSHOT_KEPT => language.text(
+            message,
+            "Refresh failed. The last successful snapshot was kept.",
+        ),
+        REFRESH_FAILED_RECOVERY_UNCONFIRMED => language.text(
+            message,
+            "Refresh failed. Check the core because runtime recovery could not be confirmed.",
+        ),
+        _ => message,
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RuleSetImport {
     pub id: Option<RuleSetId>,

@@ -92,7 +92,7 @@ async fn rule_set_refresh_pinned_engine_commits_and_recovers() {
     std::fs::remove_file(local).unwrap();
     let mut engine = Arc::try_unwrap(shared).ok().unwrap().into_inner();
     assert_eq!(
-        engine.rule_set_preview(id).await.unwrap()["excerpt"],
+        engine.rule_set_preview(id, false).await.unwrap()["excerpt"],
         "example.test\n"
     );
     let first = Catalog::load(&store.root)
@@ -258,7 +258,7 @@ async fn rule_set_refresh_pinned_engine_commits_and_recovers() {
         old["rule-providers"][&key]
     );
     assert_eq!(
-        engine.rule_set_preview(id).await.unwrap()["excerpt"],
+        engine.rule_set_preview(id, false).await.unwrap()["excerpt"],
         "next.example.test\n"
     );
     assert_ne!(
@@ -507,4 +507,38 @@ async fn rule_set_refresh_cleanup_and_private_sibling_status() {
             .deferred
             .is_none()
     );
+}
+
+#[tokio::test]
+async fn rule_set_preview_reports_revision_of_the_installed_snapshot() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::at(tmp.path().into()).unwrap();
+    let engine = super::super::test_support::fixture(store.clone());
+    let mut catalog = Catalog::default();
+    let draft = RuleSetImport {
+        id: None,
+        label: "Example".into(),
+        source: RuleSetSource::LocalSnapshot,
+        format: Format::Text,
+        behavior: Behavior::Domain,
+    };
+    let bytes = b"example.test\n";
+    let set = catalog
+        .candidate(&draft, bytes, catalog.generation)
+        .unwrap();
+    set.install_snapshot(&store.runtime(), bytes).unwrap();
+    catalog.select(set.clone(), 1).unwrap();
+    atomic_write(
+        &store.root.join("rule-sets.json"),
+        &serde_json::to_vec(&catalog).unwrap(),
+    )
+    .unwrap();
+    let legacy = engine.rule_set_preview(set.id, false).await.unwrap();
+    assert!(legacy.get("revision").is_none());
+    assert!(legacy.get("catalog_generation").is_none());
+
+    let preview = engine.rule_set_preview(set.id, true).await.unwrap();
+    assert_eq!(preview["revision"], json!(set.revision));
+    assert_eq!(preview["catalog_generation"], catalog.generation);
+    assert_eq!(preview["excerpt"], "example.test\n");
 }

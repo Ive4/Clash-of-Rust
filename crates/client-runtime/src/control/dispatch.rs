@@ -299,7 +299,12 @@ pub(super) async fn execute(
         Command::RuleSetList => {
             return json_payload(engine.rule_set_list().await?);
         }
-        Command::RuleSetPreview { id } => return json_payload(engine.rule_set_preview(id).await?),
+        Command::RuleSetPreview {
+            id,
+            include_revision,
+        } => {
+            return json_payload(engine.rule_set_preview(id, include_revision).await?);
+        }
         Command::RuleSetBindings {
             profile_id,
             bindings,

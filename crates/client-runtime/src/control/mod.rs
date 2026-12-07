@@ -124,6 +124,8 @@ pub enum Command {
     },
     RuleSetPreview {
         id: RuleSetId,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        include_revision: bool,
     },
     RuleSetBindings {
         profile_id: String,
