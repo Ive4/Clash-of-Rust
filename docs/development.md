@@ -48,16 +48,11 @@ flock --shared --nonblock --conflict-exit-code 75 9 || exit "$?"
 
 ## 版本管理
 
-维护者的修复与新功能直接在 `main` 开发，不要求另建分支或因开始任务自动改版本。准备新版本时，先确认发布授权；预发布使用合法 SemVer，可在下一 patch 后附类型、递增序号和简短内容。正式版为 `0.7.0` 时：
+维护者的修复与新功能在 `main` 开发。应用沿用 Meow-rs 的维护版命名。根 [Cargo.toml](../Cargo.toml) 的 `[workspace.package].version` 保存基础版本，[fork-revision.txt](../crates/client-core/fork-revision.txt) 保存从 `1` 开始的正整数维护号。程序和安装包把两者组合为 `0.7.5-f1`，对应发布标签 `v0.7.5-f1`。
 
-| 版本用途 | 版本示例 |
-| --- | --- |
-| 功能预发布 | `0.7.1-dev.1.fake-ip-sources` |
-| 修复预发布 | `0.7.1-fix.1.android-protection` |
+同一基础版本发布维护包时递增维护号。切换到新基础版本时同步 workspace 和 `Cargo.lock`，维护号从 `1` 开始。历史版本仍使用其原来的版本标识。准备发布或调整版本前确认维护者的授权，并重新生成同提交的构建产物与 CI 回执。
 
-序号在相同基础版本和类型中递增，首次为 `1`；再次提供该类型的预发布安装包时递增序号，内容描述不承担排序。描述只用 ASCII 字母、数字和连字符，多个标识用点分隔；`0.7.1-dev:描述` 不符合 Cargo/打包器的 SemVer 格式。`0.7.0 < 0.7.1-dev.1.fake-ip-sources < 0.7.1`；`dev` 与 `fix` 仍按 SemVer 字典序比较，不代表开发先后顺序。
-
-版本的权威来源为根 `Cargo.toml` 的 `[workspace.package].version`。同步 `Cargo.lock` 中所有 workspace 包、Android Gradle 的版本默认值和离线预览 fixture；不改第三方包版本或历史 Release 文档。正式发布去除后缀、跳版本及其他例外仍需维护者明确授权。版本变化后必须重新取得同提交 CI，不能复用旧版本的构建产物。
+维护号按数字比较，同一基础版本按 `0.7.5 < 0.7.5-f1 < 0.7.5-f9 < 0.7.5-f10` 排序。正式与预发布发布方式由 [发布工作流](workflows/release.md) 控制。
 
 安装包版本核验及高版本本地包的更新行为见[版本与更新通道](workflows/versions.md#版本与更新通道)。
 

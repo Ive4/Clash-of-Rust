@@ -679,7 +679,7 @@ mod process_memory {
             serde_json::to_writer(
                 &mut *output,
                 &serde_json::json!({
-                    "type": "metadata", "tool_version": env!("CARGO_PKG_VERSION"),
+                    "type": "metadata", "tool_version": clash_client_core::VERSION,
                     "os": std::env::consts::OS, "arch": std::env::consts::ARCH,
                     "client_pid": root, "client_start_time": identity,
                     "tui_pid": frontend, "tui_start_time": frontend_identity,

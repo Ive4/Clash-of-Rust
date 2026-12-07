@@ -144,7 +144,7 @@ pub async fn prepare_startup(store: &crate::config::Store) -> Result<Preparation
         let bundle_meta = std::fs::metadata(bundle)?;
         let executable_meta = std::fs::metadata(&executable)?;
         let identity = serde_json::to_vec(&serde_json::json!({
-            "version": env!("CARGO_PKG_VERSION"), "bundle": bundle,
+            "version": crate::VERSION, "bundle": bundle,
             "created": time(bundle_meta.created()), "modified": time(executable_meta.modified()),
             "bundle_inode": bundle_meta.ino(), "executable_inode": executable_meta.ino(),
         }))?;

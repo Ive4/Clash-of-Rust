@@ -523,7 +523,7 @@ fn newest_channel(
             },
             version: version.to_string(),
             url: url.into(),
-            preview: release.prerelease || !version.pre.is_empty(),
+            preview: release.is_preview(),
         }
     }))
 }

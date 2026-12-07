@@ -95,7 +95,9 @@ fn arch_version(value: &str) -> Result<String> {
     let version = semver::Version::parse(value).context("Arch 安装包版本号无效")?;
     ensure!(version.build.is_empty(), "Arch 安装包版本号无效");
     let base = format!("{}.{}.{}", version.major, version.minor, version.patch);
-    if version.pre.is_empty() {
+    if let Some(revision) = clash_client_core::update::channel::maintenance_revision(&version) {
+        Ok(format!("{base}.{revision}-1"))
+    } else if version.pre.is_empty() {
         Ok(format!("{base}-1"))
     } else {
         Ok(format!(
@@ -112,6 +114,7 @@ mod tests {
     #[test]
     fn arch_versions_match_the_native_package_recipe() {
         assert_eq!(arch_version("0.7.2").unwrap(), "0.7.2-1");
+        assert_eq!(arch_version("0.7.5-f10").unwrap(), "0.7.5.10-1");
         assert_eq!(
             arch_version("0.7.3-dev.1.tui-and-lists").unwrap(),
             "0.7.3pre.dev.1.tui+and+lists-1"

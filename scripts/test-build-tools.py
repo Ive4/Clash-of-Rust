@@ -38,6 +38,7 @@ import linux_desktop_login
 import linux_gui
 import linux_mint_desktop
 import linux_mint_install
+import linux_native_package
 import ubuntu_vm_environment
 import tun_dns_fixture
 import tun_ipv6_lifecycle
@@ -8944,6 +8945,23 @@ runpy.run_path(str(script), run_name='__main__')
             self.assertEqual(build.desktop_directory(root), root/'apps/desktop')
             self.assertEqual(build.core_directory(root), root/'crates/client-core')
 
+    def test_maintenance_version_is_derived_from_the_workspace_and_revision(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root/'Cargo.toml').write_text('[workspace.package]\nversion = "0.7.5"\n')
+            revision = root/'crates/client-core/fork-revision.txt'
+            revision.parent.mkdir(parents=True)
+            for number in ('1', '10'):
+                revision.write_text(number+'\n')
+                version = f'0.7.5-f{number}'
+                self.assertEqual(build.package_version(root), version)
+                self.assertEqual(build.deb_version(version), f'0.7.5+f{number}')
+                self.assertEqual(linux_native_package.native_version(version, 'pre.'), f'0.7.5.{number}')
+            for invalid in ('0', '01', '2.1', 'f2'):
+                revision.write_text(invalid)
+                with self.assertRaises(ValueError):
+                    build.package_version(root)
+
     def test_release_job_protocol_matches_workflow_display_names(self):
         workflow = (build.ROOT/'.github/workflows/ci.yml').read_text()
         self.assertNotIn('  ubuntu_latest:', workflow)
@@ -10876,12 +10894,25 @@ class ReleaseTests(unittest.TestCase):
                 release.verified_run(self.client(changes), self.commit, 77, **mode)
 
     def test_release_version_and_notes_are_read_from_tested_commit(self):
-        with patch.object(release,'git',return_value='[package]\nversion="0.4.11"'), patch.object(release.subprocess,'check_output',return_value=self.notes):
+        with patch.object(release, 'git_package_version', return_value='0.4.11'), \
+                patch.object(release.subprocess, 'check_output', return_value=self.notes):
             self.assertEqual(release.release_metadata(self.commit),(self.version,self.tag,self.notes))
             with self.assertRaises(ValueError):release.release_metadata(self.commit,'v0.4.12')
             with tempfile.TemporaryDirectory() as folder:
                 path=Path(folder)/'notes.md';path.write_text('Uncommitted notes')
                 with self.assertRaises(ValueError):release.release_metadata(self.commit,notes_path=path)
+
+    def test_release_version_combines_the_base_and_maintenance_number_from_the_tested_commit(self):
+        revision_path = build.FORK_REVISION_FILE
+        git_calls = {
+            ('show', f'{self.commit}:Cargo.toml'): '[workspace.package]\nversion="0.7.5"\n',
+            ('ls-tree', self.commit, '--', revision_path): revision_path,
+            ('show', f'{self.commit}:{revision_path}'): '1\n',
+        }
+        with patch.object(release, 'git', side_effect=lambda *args: git_calls[args]):
+            self.assertEqual(release.release_metadata(self.commit, check_only=True),
+                             ('0.7.5-f1', 'v0.7.5-f1', ''))
+        self.assertFalse(build.is_prerelease('0.7.5-f1'))
 
     def test_download_badges_target_each_asset_for_stable_and_prerelease(self):
         for version, expanded in [('0.6.6', False), ('0.6.7-fix.1.example', True)]:
@@ -10973,22 +11004,22 @@ class ReleaseTests(unittest.TestCase):
             release.verified_run(self.client(changes), self.commit, 77, check_only=True, prerelease=True)
         with self.assertRaises(ValueError):
             release.verified_run(self.client(changes, main='b'*40), self.commit, 77, prerelease=True)
-        with patch.object(release, 'git', return_value='[package]\nversion=\"0.6.5\"'):
+        with patch.object(release, 'git_package_version', return_value='0.6.5'):
             with self.assertRaises(ValueError):
                 release.release_metadata(self.commit, prerelease=True)
-        with patch.object(release, 'git', return_value='[package]\nversion=\"0.6.5-fix.2.android-parity\"'), \
+        with patch.object(release, 'git_package_version', return_value='0.6.5-fix.2.android-parity'), \
              patch.object(release.subprocess, 'check_output', return_value=self.notes):
             self.assertEqual(release.release_metadata(self.commit, prerelease=True)[1], 'v0.6.5-fix.2.android-parity')
 
     def test_preview_packaging_requires_no_release_notes_and_still_checks_version(self):
-        with patch.object(release,'git',return_value='[package]\nversion="0.5.2-dev.1"'), \
+        with patch.object(release,'git_package_version',return_value='0.5.2-dev.1'), \
              patch.object(release.subprocess,'check_output') as notes:
             self.assertEqual(release.release_metadata(self.commit,check_only=True),
                              ('0.5.2-dev.1','v0.5.2-dev.1',''))
             notes.assert_not_called()
             with self.assertRaises(ValueError):
                 release.release_metadata(self.commit,'v0.5.1',check_only=True)
-        with patch.object(release,'git',return_value='[package]\nversion="invalid"'):
+        with patch.object(release,'git_package_version',return_value='invalid'):
             with self.assertRaises(ValueError):
                 release.release_metadata(self.commit,check_only=True)
 

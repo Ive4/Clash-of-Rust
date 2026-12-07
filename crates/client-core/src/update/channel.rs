@@ -1,9 +1,34 @@
 //! One release-selection policy for desktop, CLI and Android.
 use crate::messages;
 use semver::Version;
+use std::cmp::Ordering;
 
 pub const PRERELEASE_WARNING: &str = "预发布版本可能存在尚未发现的风险与 Bug，可能导致程序崩溃、网络异常或配置兼容问题。建议先备份配置，确认后再下载安装。";
 pub const PRERELEASE_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+pub fn maintenance_revision(version: &Version) -> Option<&str> {
+    let revision = version.pre.as_str().strip_prefix('f')?;
+    (!revision.is_empty()
+        && !revision.starts_with('0')
+        && revision.bytes().all(|byte| byte.is_ascii_digit()))
+    .then_some(revision)
+}
+
+pub(crate) fn is_prerelease(version: &Version) -> bool {
+    !version.pre.is_empty() && maintenance_revision(version).is_none()
+}
+
+pub(crate) fn cmp_precedence(left: &Version, right: &Version) -> Ordering {
+    (left.major, left.minor, left.patch)
+        .cmp(&(right.major, right.minor, right.patch))
+        .then_with(|| {
+            let left_revision = maintenance_revision(left).map(|value| (value.len(), value));
+            let right_revision = maintenance_revision(right).map(|value| (value.len(), value));
+            left_revision
+                .cmp(&right_revision)
+                .then_with(|| left.cmp_precedence(right))
+        })
+}
 
 pub struct Consent {
     version: String,
@@ -41,16 +66,16 @@ pub fn select<T>(
                 return None;
             }
             let version = Version::parse(tag.strip_prefix('v').unwrap_or(tag)).ok()?;
-            if !include_prereleases && (prerelease || !version.pre.is_empty()) {
+            if !include_prereleases && (prerelease || is_prerelease(&version)) {
                 return None;
             }
             Some((version, release))
         })
-        .max_by(|(left, _), (right, _)| left.cmp_precedence(right))
+        .max_by(|(left, _), (right, _)| cmp_precedence(left, right))
         // Compare only the channel maximum, or an equal installed version
         // could be filtered out and expose an older release as an update.
         .filter(|(target, _)| {
-            let order = target.cmp_precedence(current);
+            let order = cmp_precedence(target, current);
             if include_prereleases {
                 order.is_gt()
             } else {
@@ -79,7 +104,7 @@ pub fn description_in(
     } else if Version::parse(current)
         .ok()
         .zip(Version::parse(version).ok())
-        .is_some_and(|(current, target)| target.cmp_precedence(&current).is_lt())
+        .is_some_and(|(current, target)| cmp_precedence(&target, &current).is_lt())
     {
         messages::update_channel_stable_available(language, version)
     } else {
@@ -187,5 +212,32 @@ mod tests {
             assert!(selected(&releases, "0.6.5-dev.1", true).is_none());
             releases.reverse();
         }
+    }
+
+    #[test]
+    fn maintenance_releases_follow_the_base_version_in_numeric_order() {
+        let releases = [
+            ("v0.7.5", false, false),
+            ("v0.7.5-f10", false, false),
+            ("v0.7.5-f9", false, false),
+            ("v0.7.5-f11", false, true),
+        ];
+        assert_eq!(
+            selected(&releases, "0.7.5", false).as_deref(),
+            Some("0.7.5-f10")
+        );
+        assert_eq!(
+            selected(&releases, "0.7.5-f9", false).as_deref(),
+            Some("0.7.5-f10")
+        );
+        assert_eq!(
+            selected(&releases, "0.7.5-f10", true).as_deref(),
+            Some("0.7.5-f11")
+        );
+        assert!(selected(&releases, "0.7.5-f10", false).is_none());
+        assert_eq!(
+            description("0.7.5-f10", false, "0.7.5-f9"),
+            "发现新版本 0.7.5-f10"
+        );
     }
 }

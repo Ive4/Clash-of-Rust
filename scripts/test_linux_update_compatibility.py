@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from urllib.error import HTTPError
 from types import SimpleNamespace
 from unittest.mock import Mock, call, mock_open, patch
 
@@ -96,10 +97,13 @@ class LinuxPublishedUpdateTests(unittest.TestCase):
 
         def client(path):
             seen.append(path)
+            if path.startswith('/contents/crates/client-core/fork-revision.txt'):
+                raise HTTPError(path, 404, 'Missing revision', {}, None)
             return response
 
         self.assertEqual(update.previous_version(client, 'a'*40), '0.7.3-dev.1.old')
-        self.assertEqual(seen, ['/contents/Cargo.toml?ref=' + 'a'*40])
+        self.assertEqual(seen, ['/contents/Cargo.toml?ref=' + 'a'*40,
+                               '/contents/crates/client-core/fork-revision.txt?ref=' + 'a'*40])
         for changes in ({'size': 1}, {'encoding': 'utf-8'}, {'content': '***'}):
             with self.subTest(changes=changes):
                 response.update(changes)
@@ -107,6 +111,22 @@ class LinuxPublishedUpdateTests(unittest.TestCase):
                     update.previous_version(client, 'a'*40)
                 response = {'type': 'file', 'encoding': 'base64', 'size': len(content),
                             'content': base64.b64encode(content).decode()}
+
+    def test_previous_manifest_reads_the_maintenance_number_at_the_same_commit(self):
+        commit = 'a'*40
+        contents = {
+            f'/contents/Cargo.toml?ref={commit}': b'[workspace.package]\nversion="0.7.5"\n',
+            f'/contents/crates/client-core/fork-revision.txt?ref={commit}': b'10\n',
+        }
+
+        def client(path):
+            value = contents[path]
+            return {'type': 'file', 'encoding': 'base64', 'size': len(value),
+                    'content': base64.b64encode(value).decode()}
+
+        self.assertEqual(update.previous_version(client, commit), '0.7.5-f10')
+        self.assertGreater(update.version_precedence('0.7.5-f10'), update.version_precedence('0.7.5-f9'))
+        self.assertGreater(update.version_precedence('0.7.5-f9'), update.version_precedence('0.7.5'))
 
     def test_prepare_rejects_downgrades_before_fetching_artifacts(self):
         for previous, published in (('2.0.0', '1.0.0'), ('2.0.0', '2.0.0-rc.1'),

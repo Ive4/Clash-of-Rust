@@ -14,12 +14,15 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-import tomllib
+import sys
 
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parent
 REPO = ROOT.parent
+sys.path.insert(0, str(REPO / "scripts"))
+from build_support import git_package_version
+
 SRC = ROOT / "src"
 RAW = SRC / "art" / "raw"
 OUT = SRC / "assets"
@@ -99,8 +102,9 @@ def screenshots(options):
 def source_version(commit):
     if not commit or not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise ValueError("Capture source must be a full Git commit")
-    manifest = subprocess.check_output(["git", "show", f"{commit}:Cargo.toml"], cwd=REPO, text=True)
-    return tomllib.loads(manifest)["workspace"]["package"]["version"]
+    return git_package_version(
+        commit, lambda *args: subprocess.check_output(["git", *args], cwd=REPO, text=True)
+    )
 
 
 def terminal_records(previews, commit):

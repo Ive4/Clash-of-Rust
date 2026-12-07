@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from build_support import ROOT, run, sha256, validate_version, write_json
+from build_support import ROOT, maintenance_revision, run, sha256, validate_version, write_json
 
 RPM_ARCHITECTURES = {'x64': 'x86_64', 'arm64': 'aarch64'}
 RPM_REQUIREMENTS = (
@@ -25,6 +25,8 @@ RPM_REQUIREMENTS = (
 
 def native_version(version, separator):
     base, _, prerelease = validate_version(version).partition('-')
+    if revision := maintenance_revision(version):
+        return f'{base}.{revision}'
     return base + (separator + prerelease.replace('-', '+') if prerelease else '')
 
 

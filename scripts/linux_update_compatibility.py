@@ -14,10 +14,12 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 
 import compatibility
-from build_support import (ROOT, deb_version, download, host_arch, manifest_version,
-                           sha256, validate_version, write_json)
+from build_support import (FORK_REVISION_FILE, ROOT, deb_version, download, host_arch,
+                           is_prerelease, maintenance_revision, manifest_version, sha256,
+                           validate_version, write_json)
 from linux_guest_environment import is_disposable_test_environment, is_local_guest
 from linux_native_package import arch_filename, native_version, rpm_filename
 from linux_update_retry import RATE_LIMIT_MESSAGES, ReleaseRateLimit, retry_release_check
@@ -41,16 +43,28 @@ def version_precedence(version):
     base, separator, prerelease = validate_version(version).partition('-')
     identifiers = tuple((0, len(part), part) if part.isdigit() else (1, 0, part)
                         for part in prerelease.split('.')) if separator else ()
-    return tuple(map(int, base.split('.'))), not separator, identifiers
+    revision = maintenance_revision(version)
+    maintenance = (len(revision), revision) if revision is not None else (0, '')
+    return tuple(map(int, base.split('.'))), maintenance, not separator, identifiers
 
 
 def previous_version(client, commit):
-    value = client('/contents/Cargo.toml?ref=' + commit)
-    require(value.get('type') == 'file' and value.get('encoding') == 'base64'
-            and 0 < value.get('size', 0) <= 256*1024, 'Invalid previous source manifest')
-    content = base64.b64decode(''.join(value['content'].split()), validate=True)
-    require(len(content) == value['size'], 'Previous source manifest size differs')
-    return validate_version(manifest_version(content.decode('utf-8')))
+    def text(path):
+        value = client(f'/contents/{path}?ref={commit}')
+        require(value.get('type') == 'file' and value.get('encoding') == 'base64'
+                and 0 < value.get('size', 0) <= 256*1024, 'Invalid previous source version file')
+        content = base64.b64decode(''.join(value['content'].split()), validate=True)
+        require(len(content) == value['size'], 'Previous source version file size differs')
+        return content.decode('utf-8')
+
+    manifest = text('Cargo.toml')
+    try:
+        revision = text(FORK_REVISION_FILE)
+    except urllib.error.HTTPError as error:
+        if error.code != 404:
+            raise
+        revision = None
+    return validate_version(manifest_version(manifest, revision))
 
 
 def release_asset(client, tag, package_format, arch):
@@ -59,7 +73,8 @@ def release_asset(client, tag, package_format, arch):
     release = client('/releases/tags/' + tag)
     require(release.get('tag_name') == tag and release.get('draft') is False
             and type(release.get('prerelease')) is bool
-            and release['prerelease'] == ('-' in version),
+            and (maintenance_revision(version) is not None
+                 or release['prerelease'] == is_prerelease(version)),
             'The requested release is not published')
     if package_format == 'deb':
         suffix = {'x64': 'amd64', 'arm64': 'arm64'}[arch]

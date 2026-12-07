@@ -19,7 +19,7 @@ import urllib.parse
 import urllib.request
 import zipfile
 
-from build_support import ROOT, opener, sha256, validate_version, manifest_version
+from build_support import ROOT, git_package_version, is_prerelease, opener, sha256, validate_version
 import compatibility
 from linux_native_package import arch_filename, rpm_filename
 
@@ -215,9 +215,8 @@ def verified_run(client, commit, run_id=None, check_only=False, prerelease=False
 
 def release_metadata(commit, tag=None, notes_path=None, check_only=False, prerelease=False):
     require(bool(re.fullmatch(r'[0-9a-f]{40}', commit)), 'Invalid release commit')
-    version = validate_version(manifest_version(git('show', commit + ':Cargo.toml')))
-    require(not prerelease or '-' in version.split('+', 1)[0],
-            'Prerelease publishing requires a SemVer prerelease version in Cargo.toml')
+    version = validate_version(git_package_version(commit, git))
+    require(not prerelease or '-' in version, 'Prerelease publishing requires a version suffix')
     expected_tag = 'v' + version
     require(tag is None or tag == expected_tag, 'Release tag differs from the tested Cargo version')
     if check_only:
@@ -483,8 +482,8 @@ def verify_tag(client, tag, commit, allow_missing=False):
     require(obj['type'] == 'commit' and obj['sha'] == commit, 'Existing version tag points to a different commit')
 
 
-def verify_release(release, tag, notes, files):
-    preview = '-' in tag.removeprefix('v')
+def verify_release(release, tag, notes, files, *, prerelease=False):
+    preview = prerelease or is_prerelease(tag.removeprefix('v'))
     require(release['tag_name'] == tag and release['body'] == notes and release['prerelease'] == preview, 'Release metadata mismatch')
     assets = release['assets']
     require(len(assets) == len(files) and {a['name'] for a in assets} == set(files), 'Release attachment list differs from tested packages')
@@ -516,8 +515,9 @@ def verify_update_capacity(client, draft, preview):
 
 
 def publish(client, commit, tag, notes, files, source_branch='main', prerelease=False):
-    preview = '-' in tag.removeprefix('v')
-    require(not prerelease or preview, 'Prerelease publishing requires a prerelease tag')
+    version = tag.removeprefix('v')
+    require(not prerelease or '-' in version, 'Prerelease publishing requires a version suffix')
+    preview = prerelease or is_prerelease(version)
     require(source_branch == 'main' or (prerelease and preview),
             'Publishing from a branch requires explicit prerelease mode')
     release = find_release(client, tag)
@@ -545,7 +545,7 @@ def publish(client, commit, tag, notes, files, source_branch='main', prerelease=
                 and asset.get('digest') == 'sha256:' + sha256(path), 'Uploaded asset mismatch: ' + name)
     draft = client(f"/releases/{release['id']}")
     require(draft['draft'], 'Release changed while uploading')
-    verify_release(draft, tag, notes, files)
+    verify_release(draft, tag, notes, files, prerelease=prerelease)
     verify_update_capacity(client, draft, preview)
     require(client('/branches/' + urllib.parse.quote(source_branch, safe=''))['commit']['sha'] == commit,
             'Source branch changed while uploading; leaving draft unpublished')
@@ -553,7 +553,7 @@ def publish(client, commit, tag, notes, files, source_branch='main', prerelease=
     client(f"/releases/{release['id']}", 'PATCH', {'draft': False, 'prerelease': preview, 'make_latest': 'false' if preview else 'true'})
     published = client('/releases/tags/' + tag)
     require(not published['draft'], 'Release is still a draft')
-    verify_release(published, tag, notes, files)
+    verify_release(published, tag, notes, files, prerelease=prerelease)
     verify_tag(client, tag, commit)
     print('Published and verified:', published['html_url'])
     return published['html_url']

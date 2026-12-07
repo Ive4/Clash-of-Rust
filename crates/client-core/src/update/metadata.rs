@@ -44,7 +44,10 @@ impl Release {
     }
 
     pub fn is_preview(&self) -> bool {
-        self.prerelease || self.version().is_ok_and(|version| !version.pre.is_empty())
+        self.prerelease
+            || self
+                .version()
+                .is_ok_and(|version| super::channel::is_prerelease(&version))
     }
 
     pub fn installer_asset(&self, name: &str) -> Option<&Asset> {

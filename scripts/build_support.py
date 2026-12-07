@@ -17,6 +17,7 @@ import urllib.request
 import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
+FORK_REVISION_FILE = 'crates/client-core/fork-revision.txt'
 MEOW_VERSION = re.compile(r'\d+\.\d+\.\d+(?:-f[1-9]\d*)?')
 RESOURCE_NAMES = ('default.yaml', 'settings-defaults.json')
 GEO_NAMES = ('GeoIP.dat', 'GeoSite.dat', 'Country.mmdb', 'ASN.mmdb')
@@ -51,15 +52,35 @@ def sha256(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-def manifest_version(text):
+def manifest_version(text, revision=None):
     import tomllib
 
     manifest = tomllib.loads(text)
-    return manifest.get('package', manifest.get('workspace', {}).get('package', {}))['version']
+    base = manifest.get('package', manifest.get('workspace', {}).get('package', {}))['version']
+    if revision is None:
+        return base
+    revision = revision.strip()
+    if not re.fullmatch(r'[1-9][0-9]*', revision):
+        raise ValueError('fork-revision.txt must contain a positive decimal revision without leading zeros')
+    if '-' in base or '+' in base:
+        raise ValueError('Cargo workspace version must be a bare base version')
+    return validate_version(f'{base}-f{revision}')
 
 
 def package_version(source=None):
-    return manifest_version(((Path(source) if source else ROOT)/'Cargo.toml').read_text(encoding='utf-8'))
+    source = Path(source) if source else ROOT
+    try:
+        revision = (source/FORK_REVISION_FILE).read_text(encoding='utf-8')
+    except FileNotFoundError:
+        revision = None
+    return manifest_version((source/'Cargo.toml').read_text(encoding='utf-8'), revision)
+
+
+def git_package_version(commit, git):
+    manifest = git('show', f'{commit}:Cargo.toml')
+    revision = (git('show', f'{commit}:{FORK_REVISION_FILE}')
+                if git('ls-tree', commit, '--', FORK_REVISION_FILE).strip() else None)
+    return manifest_version(manifest, revision)
 
 
 def desktop_cargo_scope(source=ROOT):
@@ -146,9 +167,18 @@ def numeric_version(version):
     return validate_version(version).partition('-')[0]+'.0'
 
 
+def maintenance_revision(version):
+    match = re.fullmatch(r'f([1-9][0-9]*)', version.partition('-')[2])
+    return match[1] if match else None
+
+
+def is_prerelease(version):
+    return '-' in version and maintenance_revision(version) is None
+
+
 def deb_version(version):
-    # Debian must consider a development build older than its final release.
-    return validate_version(version).replace('-', '~', 1)
+    version = validate_version(version)
+    return version.replace('-', '~' if is_prerelease(version) else '+', 1)
 
 
 def file_version(path):

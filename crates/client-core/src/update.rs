@@ -135,7 +135,7 @@ fn select_channel(
     if let Some((version, release)) = release {
         if suffix.starts_with("android-")
             && suffix.ends_with(".apk")
-            && version.cmp_precedence(&current).is_lt()
+            && channel::cmp_precedence(&version, &current).is_lt()
         {
             return Ok(None);
         }
@@ -145,7 +145,7 @@ fn select_channel(
             .with_context(|| format!("版本 {version} 缺少本平台安装包或校验文件（{suffix}）"))?;
         let url = release.installer_url(&name);
         return Ok(Some(Package {
-            preview: release.prerelease || !version.pre.is_empty(),
+            preview: release.is_preview(),
             version: version.to_string(),
             name,
             size: asset.size,

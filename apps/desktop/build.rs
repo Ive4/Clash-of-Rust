@@ -1,5 +1,7 @@
 use std::{env, fs, path::PathBuf, process::Command};
 
+#[path = "../../crates/client-core/build_version.rs"]
+mod build_version;
 #[path = "../../translations/compile_catalog.rs"]
 mod compile_catalog;
 
@@ -12,9 +14,7 @@ fn main() {
     );
     println!("cargo:rerun-if-changed=../../resources/icons/app.ico");
     println!("cargo:rerun-if-env-changed=WINDRES");
-    println!("cargo:rerun-if-env-changed=CLASH_OF_RUST_BUILD_VERSION");
-    let version = env::var("CLASH_OF_RUST_BUILD_VERSION")
-        .unwrap_or_else(|_| env::var("CARGO_PKG_VERSION").unwrap());
+    let version = build_version::resolve();
     let parsed = semver::Version::parse(&version).expect("Build version must be valid SemVer");
     assert!(
         [parsed.major, parsed.minor, parsed.patch]

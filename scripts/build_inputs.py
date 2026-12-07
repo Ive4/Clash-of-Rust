@@ -17,7 +17,8 @@ import urllib.error
 import urllib.parse
 import zipfile
 
-from build_support import ROOT, download, download_asset, host_arch, host_system, read_json, sha256, write_json
+from build_support import (FORK_REVISION_FILE, ROOT, download, download_asset, host_arch,
+                           host_system, read_json, sha256, write_json)
 
 FILES = ('Cargo.lock', 'apps/android/build.gradle.kts', 'apps/android/app/build.gradle.kts')
 SNAPSHOT = ROOT / 'target/dependency-snapshot'
@@ -90,7 +91,7 @@ def current_commit():
 
 
 def constraints():
-    paths = subprocess.check_output(['git', 'ls-files', 'Cargo.toml', 'apps/**/Cargo.toml',
+    paths = subprocess.check_output(['git', 'ls-files', 'Cargo.toml', FORK_REVISION_FILE, 'apps/**/Cargo.toml',
                                      'crates/**/Cargo.toml', 'vendor/**/Cargo.toml', '.cargo/*', 'apps/android/gradle.properties',
                                      'resources/linux/ubuntu20.Dockerfile', 'scripts/linux_ci.py',
                                      'scripts/ubuntu_vm_environment.py', 'scripts/windows_gnu.py',
