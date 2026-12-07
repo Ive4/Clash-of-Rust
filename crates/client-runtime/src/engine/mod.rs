@@ -1818,11 +1818,15 @@ impl Engine {
                 (Ok(()), Ok(())) => {
                     return Err(error.context("配置提交失败，已恢复旧配置与订阅信息"));
                 }
-                (runtime, disk) => bail!(
-                    "配置提交失败：{error}；运行配置恢复：{}；文件恢复：{}",
-                    runtime.err().map_or("成功".into(), |e| e.to_string()),
-                    disk.err().map_or("成功".into(), |e| e.to_string())
-                ),
+                (runtime, disk) => {
+                    let recovery = Recovery::after_attempt(disk.is_ok(), runtime.is_ok());
+                    let detail = format!(
+                        "配置提交失败：{error}；运行配置恢复：{}；文件恢复：{}",
+                        runtime.err().map_or("成功".into(), |e| e.to_string()),
+                        disk.err().map_or("成功".into(), |e| e.to_string())
+                    );
+                    return Err(error.context(recovery).context(detail));
+                }
             }
         }
         if active.is_some() {
@@ -1857,6 +1861,7 @@ impl Engine {
         self.commit_profile(transaction, &payload, settings.active_profile.as_deref())
             .await?;
         self.settings = settings;
+        self.clear_replaced_rule_set_deferral();
         Ok(())
     }
 
@@ -2350,6 +2355,7 @@ impl Engine {
             }
         }
         self.settings = settings;
+        self.clear_replaced_rule_set_deferral();
         self.profiles = profiles;
         Ok(())
     }

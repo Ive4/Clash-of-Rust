@@ -1,6 +1,6 @@
 use super::*;
 
-async fn rejected_reload(listener: tokio::net::TcpListener) -> Vec<String> {
+async fn rejected_reload(listener: tokio::net::TcpListener, recovered: bool) -> Vec<String> {
     use base64::Engine as _;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let mut payloads = Vec::new();
@@ -8,7 +8,11 @@ async fn rejected_reload(listener: tokio::net::TcpListener) -> Vec<String> {
         ("GET", 200, r#"{"mode":"rule"}"#),
         ("PUT", 409, "{}"),
         ("PUT", 200, "{}"),
-        ("GET", 200, r#"{"version":"fixture"}"#),
+        (
+            "GET",
+            if recovered { 200 } else { 503 },
+            r#"{"version":"fixture"}"#,
+        ),
     ] {
         let (socket, _) = listener.accept().await.unwrap();
         let mut socket = BufReader::new(socket);
@@ -169,7 +173,7 @@ async fn rule_set_refresh_pinned_engine_commits_and_recovers() {
     store.save_settings(&engine.settings).unwrap();
     let runtime_path = store.runtime().join("config.yaml");
     std::fs::write(&runtime_path, &before).unwrap();
-    let mock = tokio::spawn(rejected_reload(listener));
+    let mock = tokio::spawn(rejected_reload(listener, true));
     // An exited version probe represents an owned process handle without starting networking.
     let mut child = engine
         .validation_command()
@@ -204,6 +208,32 @@ async fn rule_set_refresh_pinned_engine_commits_and_recovers() {
     assert_eq!(std::fs::read_to_string(&runtime_path).unwrap(), before);
     assert_eq!(Catalog::load(&store.root).unwrap().generation, 2);
     assert_eq!(first.snapshot_bytes(&store.runtime()).unwrap(), bytes);
+    let rejected = catalog.candidate(&refresh, b"rejected.test", 2).unwrap();
+    assert!(
+        !store.runtime().join(rejected.snapshot_path()).exists(),
+        "recovered candidate survived"
+    );
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    engine.settings.controller_port = listener.local_addr().unwrap().port();
+    engine.api = Api::new(&engine.settings).unwrap();
+    store.save_settings(&engine.settings).unwrap();
+    let mock = tokio::spawn(rejected_reload(listener, false));
+    let uncertain = catalog.candidate(&refresh, b"uncertain.test", 2).unwrap();
+    let error = engine
+        .commit_rule_set(refresh.clone(), b"uncertain.test", 2)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<Recovery>(),
+        Some(&Recovery::RuntimeFailed)
+    );
+    mock.await.unwrap();
+    assert_eq!(
+        uncertain.snapshot_bytes(&store.runtime()).unwrap(),
+        b"uncertain.test"
+    );
     engine.child = None;
     engine.private_rule_sets = Some(PrivateRuleSets::capture(&store).unwrap());
     let result = engine
@@ -352,4 +382,129 @@ fn rule_set_refresh_rejects_foreign_destinations_even_on_unbound_profiles() {
     catalog
         .protect_paths(actual.as_mapping().unwrap(), &store.runtime(), profile)
         .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires COR_RULE_SET_TEST_RESOURCES containing the pinned Meow binary"]
+async fn rule_set_refresh_cleanup_and_private_sibling_status() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::at(tmp.path().into()).unwrap();
+    let mut engine = super::super::test_support::fixture(store.clone());
+    engine.resources = PathBuf::from(std::env::var_os("COR_RULE_SET_TEST_RESOURCES").unwrap());
+    let active = uuid::Uuid::new_v4().to_string();
+    let fallback = uuid::Uuid::new_v4().to_string();
+    for (id, builtin) in [(&active, false), (&fallback, true)] {
+        engine.profiles.push(Profile {
+            id: id.clone(),
+            name: id.clone(),
+            source: String::new(),
+            updated: 0,
+            usage: None,
+            builtin,
+        });
+        std::fs::write(
+            store.profile_path(id).unwrap(),
+            "proxies: []\nrules: ['MATCH,DIRECT']",
+        )
+        .unwrap();
+    }
+    store.save_settings(&engine.settings).unwrap();
+    let draft = RuleSetImport {
+        id: None,
+        label: "one".into(),
+        source: RuleSetSource::LocalSnapshot,
+        format: Format::Text,
+        behavior: Behavior::Domain,
+    };
+    let mut catalog = Catalog::default();
+    let mut bindings = Vec::new();
+    for bytes in [b"a.test", b"b.test"] {
+        let set = catalog
+            .candidate(&draft, bytes, catalog.generation)
+            .unwrap();
+        set.install_snapshot(&store.runtime(), bytes).unwrap();
+        bindings.push(Binding {
+            set_id: set.id,
+            target: "DIRECT".into(),
+        });
+        catalog.select(set, 1).unwrap();
+    }
+    let a = bindings[0].set_id;
+    let b = bindings[1].set_id;
+    catalog.bindings.insert(active.clone(), bindings);
+    atomic_write(
+        &store.root.join("rule-sets.json"),
+        &serde_json::to_vec(&catalog).unwrap(),
+    )
+    .unwrap();
+    let update = RuleSetImport {
+        id: Some(b),
+        ..draft
+    };
+    let candidate = catalog
+        .candidate(&update, b"new.test", catalog.generation)
+        .unwrap();
+    std::fs::write(store.profile_path(&active).unwrap(),"proxies: [{name: bad, type: unsupported-test-protocol}]\nstrict: true\nrules: ['MATCH,DIRECT']").unwrap();
+    assert!(
+        engine
+            .commit_rule_set(update.clone(), b"new.test", catalog.generation)
+            .await
+            .is_err()
+    );
+    assert!(
+        !store.runtime().join(candidate.snapshot_path()).exists(),
+        "inactive candidate survived"
+    );
+    std::fs::write(
+        store.profile_path(&active).unwrap(),
+        "proxies: []\nrules: ['MATCH,DIRECT']",
+    )
+    .unwrap();
+    engine.settings.rule_profiles.insert(
+        active.clone(),
+        Arc::new(crate::rule_manager::ProfileRules {
+            enabled: [false; 5],
+            custom: vec![],
+            order: vec![],
+        }),
+    );
+    engine.settings.active_profile = Some(active.clone());
+    store.save_settings(&engine.settings).unwrap();
+    engine.private_rule_sets = Some(PrivateRuleSets::capture(&store).unwrap());
+    engine
+        .commit_rule_set(update, b"new.test", catalog.generation)
+        .await
+        .unwrap();
+    let list = engine.rule_set_list().await.unwrap();
+    assert!(list.status[&b].pending_activation);
+    assert!(
+        !list.status[&a].pending_activation,
+        "unchanged sibling marked pending"
+    );
+    let live = catalog.clone();
+    engine.activate(fallback.clone()).await.unwrap();
+    assert!(!engine.rule_set_list().await.unwrap().status[&b].pending_activation);
+    assert!(
+        engine
+            .private_rule_sets
+            .as_ref()
+            .unwrap()
+            .deferred
+            .is_none()
+    );
+    // Recreate the deferred active owner to exercise the separate deletion/fallback transaction.
+    engine.settings.active_profile = Some(active.clone());
+    store.save_settings(&engine.settings).unwrap();
+    engine.private_rule_sets.as_mut().unwrap().deferred = Some((active.clone(), live));
+    engine.delete_profile(&active).await.unwrap();
+    assert_eq!(engine.settings.active_profile, Some(fallback));
+    assert!(!engine.rule_set_list().await.unwrap().status[&b].pending_activation);
+    assert!(
+        engine
+            .private_rule_sets
+            .as_ref()
+            .unwrap()
+            .deferred
+            .is_none()
+    );
 }

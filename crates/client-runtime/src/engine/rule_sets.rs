@@ -1,5 +1,6 @@
 use super::*;
 use crate::config::rule_sets::*;
+use std::collections::BTreeSet;
 
 pub(super) fn parse_payload(raw: &str, managed: bool) -> Result<yaml_serde::Value> {
     if managed {
@@ -64,7 +65,52 @@ impl Engine {
         self.private_rule_sets
             .as_ref()
             .and_then(|state| state.deferred.as_ref())
-            .is_some_and(|(id, _)| id == profile)
+            .is_some_and(|(id, _)| {
+                id == profile && self.settings.active_profile.as_ref() == Some(id)
+            })
+    }
+
+    fn pending_sets(&self, desired: &Catalog) -> BTreeSet<RuleSetId> {
+        let mut pending = BTreeSet::new();
+        let Some((profile, live)) = self
+            .private_rule_sets
+            .as_ref()
+            .and_then(|state| state.deferred.as_ref())
+            .filter(|(id, _)| self.settings.active_profile.as_ref() == Some(id))
+        else {
+            return pending;
+        };
+        let current = live.view(profile).bindings;
+        let next = desired.view(profile).bindings;
+        for position in 0..current.len().max(next.len()) {
+            let before = current.get(position);
+            let after = next.get(position);
+            if before != after {
+                pending.extend(before.into_iter().chain(after).map(|b| b.set_id));
+            } else if let Some(binding) = after {
+                let provider = |catalog: &Catalog| {
+                    catalog
+                        .find(binding.set_id)
+                        .ok()
+                        .map(|s| (s.revision, s.format, s.behavior))
+                };
+                if provider(live) != provider(desired) {
+                    pending.insert(binding.set_id);
+                }
+            }
+        }
+        pending
+    }
+
+    pub(super) fn clear_replaced_rule_set_deferral(&mut self) {
+        if let Some(state) = &mut self.private_rule_sets
+            && state
+                .deferred
+                .as_ref()
+                .is_some_and(|(id, _)| self.settings.active_profile.as_ref() != Some(id))
+        {
+            state.deferred = None;
+        }
     }
 
     fn current_catalog(&self, expected: u64) -> Result<Catalog> {
@@ -138,7 +184,7 @@ impl Engine {
         } else {
             transaction.prepare()?;
             if let Err(e) = transaction.commit() {
-                transaction.rollback()?;
+                transaction.rollback().context(Recovery::FilesFailed)?;
                 return Err(e);
             }
         }
@@ -208,7 +254,6 @@ impl Engine {
                 self.settings.active_profile.as_deref().unwrap_or_default(),
             )?;
         }
-        let created = set.install_snapshot(&self.store.runtime(), bytes)?;
         // Strict isolated profile makes the core load a provider even before its first user binding.
         let mut probe = yaml_serde::Mapping::new();
         probe.insert("strict".into(), true.into());
@@ -222,25 +267,38 @@ impl Engine {
                 }],
             },
         )?;
-        if let Err(error) = self
-            .validate_candidate(
-                &serialize_managed_yaml(&probe)?,
-                &self.store.runtime(),
-                true,
-            )
-            .await
-        {
+        let probe = serialize_managed_yaml(&probe)?;
+        let created = set.install_snapshot(&self.store.runtime(), bytes)?;
+        let result = async {
+            self.validate_candidate(&probe, &self.store.runtime(), true)
+                .await?;
+            self.save_catalog(&previous, &next, &refs).await
+        }
+        .await;
+        if let Err(error) = result {
+            // An unsuccessful runtime restore can still be serving the new path even when disk rolled back.
             if created
                 && !previous
-                    .sets
-                    .iter()
-                    .any(|old| old.snapshot_path() == set.snapshot_path())
+                    .find(id)
+                    .is_ok_and(|old| old.snapshot_path() == set.snapshot_path())
+                && !error
+                    .downcast_ref::<Recovery>()
+                    .is_some_and(|recovery| recovery.critical())
+                && matches!(
+                    crate::profile_transaction::pending(&self.store.root),
+                    Ok(false)
+                )
+                && Catalog::load(&self.store.root).is_ok_and(|saved| {
+                    !saved
+                        .sets
+                        .iter()
+                        .any(|old| old.snapshot_path() == set.snapshot_path())
+                })
             {
                 self.retire_snapshot(&set);
             }
             return Err(error);
         }
-        self.save_catalog(&previous, &next, &refs).await?;
         if let Ok(old) = previous.find(id)
             && old.snapshot_path() != set.snapshot_path()
         {
@@ -248,14 +306,7 @@ impl Engine {
         }
 
         let mut status = next.status[&id].clone();
-        status.pending_activation =
-            self.settings
-                .active_profile
-                .as_deref()
-                .is_some_and(|profile| {
-                    self.rule_sets_pending(profile)
-                        && next.view(profile).bindings.iter().any(|b| b.set_id == id)
-                });
+        status.pending_activation = self.pending_sets(&next).contains(&id);
         Ok(status)
     }
 
@@ -325,23 +376,9 @@ impl Engine {
             return remote.request(ControlCommand::RuleSetList).await;
         }
         let mut catalog = Catalog::load(&self.store.root)?;
-        if let Some((profile, live)) = self
-            .private_rule_sets
-            .as_ref()
-            .and_then(|state| state.deferred.as_ref())
-        {
-            let ids: Vec<_> = catalog
-                .view(profile)
-                .bindings
-                .iter()
-                .chain(live.view(profile).bindings)
-                .map(|b| b.set_id)
-                .collect();
-            for id in ids {
-                if let Some(status) = catalog.status.get_mut(&id) {
-                    status.pending_activation = true;
-                }
-            }
+        let pending = self.pending_sets(&catalog);
+        for (id, status) in &mut catalog.status {
+            status.pending_activation = pending.contains(id);
         }
         Ok(catalog)
     }
@@ -366,7 +403,7 @@ impl Engine {
         let active = self.settings.active_profile.as_deref().unwrap_or_default();
         let rule_count = if set.format == Format::Mrs
             && self.running()
-            && !self.rule_sets_pending(active)
+            && !self.pending_sets(&catalog).contains(&id)
             && catalog.view(active).bindings.iter().any(|b| b.set_id == id)
         {
             self.api
@@ -454,13 +491,19 @@ impl Engine {
             Ok(bytes) => engine.commit_rule_set(draft, &bytes, expected).await,
             Err(err) => Err(err),
         };
-        if result.is_err()
+        if let Err(error) = &result
             && let Some(id) = id
         {
+            let notice = match error.downcast_ref::<Recovery>() {
+                // Never write status into a catalog whose disk recovery still needs attention.
+                Some(Recovery::FilesFailed | Recovery::FilesAndRuntimeFailed) => return result,
+                Some(Recovery::RuntimeFailed) => "更新失败，运行配置未确认恢复，请检查内核状态",
+                _ => "更新失败，已保留上次成功的快照",
+            };
             let _transition = engine.store.protection_transition_lock()?;
             let mut catalog = engine.current_catalog(expected)?;
             if let Some(status) = catalog.status.get_mut(&id) {
-                status.last_error = Some("更新失败，已保留上次成功的快照".into());
+                status.last_error = Some(notice.into());
                 atomic_write(
                     &engine.store.root.join("rule-sets.json"),
                     &serde_json::to_vec_pretty(&catalog)?,
