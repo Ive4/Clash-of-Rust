@@ -16,7 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const PROTOCOL: u32 = 10;
+const PROTOCOL: u32 = 11;
 const PREFIX: &str = "org.clashofrust.network";
 const LOG_NAME: &str = "network-service.log";
 const LIMIT: u64 = 256 * 1024;

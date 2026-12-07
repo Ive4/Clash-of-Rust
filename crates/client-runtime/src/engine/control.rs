@@ -46,6 +46,7 @@ impl Engine {
             subscription_failure_revision: 0,
             resources: resources.to_owned(),
             child: None,
+            pac_server: Mutex::new(None),
             #[cfg(windows)]
             windows_tun: false,
             #[cfg(target_os = "macos")]

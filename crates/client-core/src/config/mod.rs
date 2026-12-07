@@ -2170,7 +2170,12 @@ dns:
         let tmp = tempfile::tempdir().unwrap();
         let store = Store::at(tmp.path().to_owned()).unwrap();
         for run_mode in ["rule", "global", "direct"] {
-            for proxy_mode in [ProxyMode::Off, ProxyMode::System, ProxyMode::Tun] {
+            for proxy_mode in [
+                ProxyMode::Off,
+                ProxyMode::System,
+                ProxyMode::Tun,
+                ProxyMode::Pac,
+            ] {
                 let settings = Settings {
                     run_mode: run_mode.into(),
                     proxy_mode,

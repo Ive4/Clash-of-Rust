@@ -520,6 +520,7 @@ impl App {
                 ProxyMode::System => 0,
                 ProxyMode::Tun => 1,
                 ProxyMode::Off => 2,
+                ProxyMode::Pac => 3,
             }
         );
         text!(

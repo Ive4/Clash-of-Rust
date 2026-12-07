@@ -1,5 +1,6 @@
 mod control;
 pub(crate) mod downloads;
+mod pac;
 mod recovery;
 mod startup;
 #[cfg(test)]
@@ -212,6 +213,7 @@ pub struct Engine {
     subscription_failure_revision: u64,
     resources: PathBuf,
     child: Option<Child>,
+    pac_server: Mutex<Option<pac::Server>>,
     #[cfg(windows)]
     windows_tun: bool,
     #[cfg(target_os = "macos")]
@@ -241,8 +243,7 @@ pub struct Engine {
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct RestartState {
     mode: String,
-    tun: bool,
-    system_proxy: bool,
+    proxy_mode: ProxyMode,
     selectors: Vec<(String, String)>,
 }
 
@@ -378,6 +379,7 @@ impl Engine {
             subscription_failure: None,
             subscription_failure_revision: 0,
             child: None,
+            pac_server: Mutex::new(None),
             #[cfg(windows)]
             windows_tun: false,
             #[cfg(target_os = "macos")]
@@ -580,7 +582,7 @@ impl Engine {
         #[cfg(target_os = "macos")]
         if std::mem::take(&mut self.retained_startup_proxy) {
             return result.map_err(|error| {
-                let restored = platform::restore(&self.journal()).map(drop);
+                let restored = self.apply_system_proxy(ProxyMode::Off);
                 trace.cleanup(&restored);
                 match restored {
                     Ok(()) => error,
@@ -803,7 +805,7 @@ impl Engine {
                 self.mac_tun = None;
             }
             if std::mem::take(&mut self.retained_startup_proxy) {
-                let restored = platform::restore(&self.journal()).map(drop);
+                let restored = self.apply_system_proxy(ProxyMode::Off);
                 trace.cleanup(&restored);
                 if let Err(restore) = restored {
                     return error.context(format!("启动失败后恢复系统代理也失败：{restore:#}"));
@@ -837,7 +839,8 @@ impl Engine {
         self.app_updates.cancel();
         self.subscription_updates.cancel();
         self.unreachable_recovery.cancel();
-        platform::restore(&self.journal()).context("恢复系统代理失败，暂不停止内核以避免断网")?;
+        self.apply_system_proxy(ProxyMode::Off)
+            .context("恢复系统代理失败，暂不停止内核以避免断网")?;
         self.stop_process().await
     }
 
@@ -1396,10 +1399,14 @@ impl Engine {
         }
         let config: Value = self.api.get("configs").await?;
         let proxies: Proxies = self.api.get("proxies").await?;
+        let proxy_mode = if config["tun"]["enable"].as_bool() == Some(true) {
+            ProxyMode::Tun
+        } else {
+            self.owned_system_proxy()?
+        };
         Ok(Some(RestartState {
             mode: config["mode"].as_str().unwrap_or("rule").into(),
-            tun: config["tun"]["enable"].as_bool().unwrap_or(false),
-            system_proxy: platform::is_owned(&self.journal())?,
+            proxy_mode,
             selectors: proxies
                 .proxies
                 .into_iter()
@@ -1753,7 +1760,7 @@ impl Engine {
         for (group, node) in &state.selectors {
             self.api.select(group, node).await?;
         }
-        if state.tun {
+        if state.proxy_mode == ProxyMode::Tun {
             self.tun(true).await?;
             #[cfg(target_os = "linux")]
             if self.settings.claude_protection.is_some() {
@@ -1762,12 +1769,9 @@ impl Engine {
             #[cfg(target_os = "macos")]
             self.mac_protection_dns(self.settings.claude_protection.is_some())
                 .await?;
-        }
-        if state.system_proxy && !platform::is_owned(&self.journal())? {
-            self.system_proxy(true).await?;
-        }
-        if state.tun {
             self.start_protection_guard();
+        } else if state.proxy_mode.uses_system_proxy() {
+            self.proxy_mode(state.proxy_mode).await?;
         }
         Ok(())
     }
@@ -1906,13 +1910,7 @@ impl Engine {
             node,
             Previous {
                 mode: previous.mode.clone(),
-                proxy_mode: if previous.tun {
-                    ProxyMode::Tun
-                } else if previous.system_proxy {
-                    ProxyMode::System
-                } else {
-                    ProxyMode::Off
-                },
+                proxy_mode: previous.proxy_mode,
                 selectors: previous.selectors.clone(),
             },
         );
@@ -1966,8 +1964,7 @@ impl Engine {
             }
             RestartState {
                 mode: protection.run_mode().into(),
-                tun: true,
-                system_proxy: false,
+                proxy_mode: ProxyMode::Tun,
                 selectors,
             }
         } else {
@@ -1978,13 +1975,13 @@ impl Engine {
                 .previous;
             RestartState {
                 mode: saved.mode.clone(),
-                tun: saved.proxy_mode == ProxyMode::Tun,
-                system_proxy: saved.proxy_mode == ProxyMode::System,
+                proxy_mode: saved.proxy_mode,
                 selectors: saved.selectors.clone(),
             }
         };
         next["mode"] = desired.mode.clone().into();
-        next["tun"]["enable"] = yaml_serde::Value::from(self.running() && desired.tun);
+        next["tun"]["enable"] =
+            yaml_serde::Value::from(self.running() && desired.proxy_mode == ProxyMode::Tun);
         let next = yaml_serde::to_string(&next)?;
         self.validate(&next).await?;
         // Authorization is requested before the durable transaction is opened.
@@ -1993,7 +1990,7 @@ impl Engine {
             self.prepare_protection_tun(true).await?;
         }
         #[cfg(windows)]
-        if protection.is_none() && self.running() && desired.tun {
+        if protection.is_none() && self.running() && desired.proxy_mode == ProxyMode::Tun {
             self.prepare_windows_tun(true).await?;
         }
         #[cfg(target_os = "macos")]
@@ -2001,9 +1998,9 @@ impl Engine {
             // This is an explicit user action, even in a login-started GUI.
             // A saved protection can outlive the old network helper after an
             // upgrade; repair it before restoring the user's original mode.
-            if desired.tun {
+            if desired.proxy_mode == ProxyMode::Tun {
                 self.prepare_mac_tun(true).await?;
-            } else if desired.system_proxy {
+            } else if desired.proxy_mode.uses_system_proxy() {
                 self.prepare_mac_system(true).await?;
             }
         }
@@ -2011,7 +2008,7 @@ impl Engine {
         let mut original: yaml_serde::Value = yaml_serde::from_str(&read_runtime_config(&path)?)?;
         if let Some(previous) = &previous {
             original["mode"] = previous.mode.clone().into();
-            original["tun"]["enable"] = previous.tun.into();
+            original["tun"]["enable"] = (previous.proxy_mode == ProxyMode::Tun).into();
         }
         let original = yaml_serde::to_string(&original)?;
         let mut transaction = crate::profile_transaction::Transaction::new(&self.store.root)?;
@@ -2041,7 +2038,7 @@ impl Engine {
             } else {
                 #[cfg(target_os = "macos")]
                 self.mac_protection_dns(false).await?;
-                platform::restore(&self.journal())?;
+                self.apply_system_proxy(ProxyMode::Off)?;
             }
             transaction.commit()?;
             Ok::<_, anyhow::Error>(())
@@ -2106,21 +2103,14 @@ impl Engine {
             self.api.select(group, node).await?;
         }
         self.mode(&state.mode).await?;
-        self.proxy_mode(if state.tun {
-            ProxyMode::Tun
-        } else if state.system_proxy {
-            ProxyMode::System
-        } else {
-            ProxyMode::Off
-        })
-        .await?;
+        self.proxy_mode(state.proxy_mode).await?;
         #[cfg(target_os = "linux")]
-        if protected && state.tun {
+        if protected && state.proxy_mode == ProxyMode::Tun {
             self.check_protection_tun_routes().await?;
         }
         #[cfg(target_os = "macos")]
         {
-            let port = if protected && state.tun {
+            let port = if protected && state.proxy_mode == ProxyMode::Tun {
                 let config: yaml_serde::Value = yaml_serde::from_str(payload)?;
                 let address: std::net::SocketAddr = config["dns"]["listen"]
                     .as_str()
@@ -2255,23 +2245,7 @@ impl Engine {
             let payload = runtime_config(&raw, &geo_settings)?;
             self.validate_in(&payload, staged).await?;
         }
-        let state = if self.running() {
-            let config: Value = self.api.get("configs").await?;
-            let proxies: Proxies = self.api.get("proxies").await?;
-            Some(RestartState {
-                mode: config["mode"].as_str().unwrap_or("rule").into(),
-                tun: config["tun"]["enable"].as_bool().unwrap_or(false),
-                system_proxy: platform::is_owned(&self.journal())?,
-                selectors: proxies
-                    .proxies
-                    .into_iter()
-                    .filter(|(_, p)| p.kind == "Selector" && !p.now.is_empty())
-                    .map(|(name, p)| (name.to_string(), p.now.to_string()))
-                    .collect(),
-            })
-        } else {
-            None
-        };
+        let state = self.restart_state().await?;
         // MMDB uses mmap and Windows may deny replacing open database files.
         // Stop only after all downloads and validation, then restart with live state.
         if state.is_some() {
@@ -2297,7 +2271,7 @@ impl Engine {
                 if let Some(state) = &state
                     && let Err(restart) = self.resume(state).await
                 {
-                    platform::restore(&self.journal())?;
+                    self.apply_system_proxy(ProxyMode::Off)?;
                     bail!("Geo 文件已恢复，但内核重新启动失败：{restart}");
                 }
                 return Err(error.context("Geo 更新失败，已恢复旧数据"));
@@ -2376,7 +2350,7 @@ impl Engine {
     }
 
     pub async fn select_proxy_mode(&mut self, mode: ProxyMode) -> Result<()> {
-        if mode == ProxyMode::System {
+        if mode.uses_system_proxy() {
             platform::ensure_system_proxy_supported()?;
         }
         if self.remote.is_some() {
@@ -2387,7 +2361,7 @@ impl Engine {
             bail!("Claude 保护正在接管 TUN，请先在 A÷检测中关闭保护");
         }
         #[cfg(target_os = "macos")]
-        if mode == ProxyMode::System {
+        if mode.uses_system_proxy() {
             self.prepare_mac_system(true).await?;
         }
         #[cfg(windows)]
@@ -2466,7 +2440,7 @@ impl Engine {
             return Ok(());
         }
         #[cfg(target_os = "macos")]
-        if self.settings.proxy_mode == ProxyMode::System {
+        if self.settings.proxy_mode.uses_system_proxy() {
             let interactive = !std::env::args_os().any(|arg| arg == "--background");
             self.prepare_mac_system(interactive)
                 .await
@@ -2673,8 +2647,7 @@ impl Engine {
         if enabled {
             self.proxy_mode(ProxyMode::System).await
         } else {
-            platform::restore(&self.journal())?;
-            Ok(())
+            self.apply_system_proxy(ProxyMode::Off)
         }
     }
 
@@ -2702,11 +2675,41 @@ impl Engine {
             return remote.request(ControlCommand::Proxy { mode }).await;
         }
         if mode == ProxyMode::Off && !self.running() {
-            platform::restore(&self.journal())?;
-            return Ok(());
+            return self.apply_system_proxy(ProxyMode::Off);
         }
         self.healthy().await?;
         crate::proxy::select(self, mode).await
+    }
+
+    fn owned_system_proxy(&self) -> Result<ProxyMode> {
+        let server = self.pac_server.lock().expect("PAC server lock");
+        let mode = platform::owned_proxy_mode(&self.journal())?;
+        if mode == ProxyMode::Pac && !server.as_ref().is_some_and(pac::Server::running) {
+            return Ok(ProxyMode::Off);
+        }
+        Ok(mode)
+    }
+
+    fn apply_system_proxy(&self, mode: ProxyMode) -> Result<()> {
+        ensure!(mode != ProxyMode::Tun, "无效的系统代理模式");
+        let mut server = self.pac_server.lock().expect("PAC server lock");
+        let journal = self.journal();
+        platform::restore(&journal)?;
+        server.take();
+        if mode == ProxyMode::Off {
+            return Ok(());
+        }
+        if mode == ProxyMode::Pac {
+            *server = Some(pac::Server::start(self.settings.mixed_port)?);
+        }
+        let result = match server.as_ref() {
+            Some(server) => platform::enable_pac(&journal, server.url()),
+            None => platform::enable(&journal, self.settings.mixed_port),
+        };
+        if result.is_err() && !journal.exists() {
+            server.take();
+        }
+        result
     }
 
     async fn set_tun_state(&self, enabled: bool) -> Result<()> {
@@ -2940,7 +2943,7 @@ impl Engine {
             self.set_logs(false);
             #[cfg(target_os = "macos")]
             self.mac_protection_dns(false).await?;
-            platform::restore(&self.journal())?;
+            self.apply_system_proxy(ProxyMode::Off)?;
             append(
                 &self.logs,
                 format!("[客户端] 内核意外退出：{status}，已尝试恢复系统代理"),
@@ -2977,7 +2980,9 @@ impl Engine {
             }
             self.mac_dns_error = error;
         }
-        snapshot.system_proxy = platform::is_owned(&self.journal())?;
+        let system_mode = self.owned_system_proxy()?;
+        snapshot.system_proxy = system_mode == ProxyMode::System;
+        snapshot.pac = system_mode == ProxyMode::Pac;
         self.set_logs(scope == Scope::Logs);
         if scope == Scope::Logs {
             snapshot.logs = self
@@ -3087,20 +3092,14 @@ impl crate::proxy::Backend for Engine {
         let config: Value = self.api.get("configs").await?;
         Ok(config["tun"]["enable"].as_bool().unwrap_or(false))
     }
-    fn system_enabled(&self) -> Result<bool> {
-        platform::is_owned(&self.journal())
+    fn system_mode(&self) -> Result<ProxyMode> {
+        self.owned_system_proxy()
     }
     async fn set_tun(&self, enabled: bool) -> Result<()> {
         self.set_tun_state(enabled).await
     }
-    fn set_system(&self, enabled: bool) -> Result<()> {
-        if enabled {
-            platform::restore(&self.journal())?;
-            platform::enable(&self.journal(), self.settings.mixed_port)
-        } else {
-            platform::restore(&self.journal())?;
-            Ok(())
-        }
+    fn set_system_mode(&self, mode: ProxyMode) -> Result<()> {
+        self.apply_system_proxy(mode)
     }
 }
 
@@ -3111,7 +3110,7 @@ impl Drop for Engine {
         }
         // Best-effort recovery also covers initialization/runtime errors. A failed
         // restore leaves its journal for the next launch.
-        let _ = platform::restore(&self.journal());
+        let _ = self.apply_system_proxy(ProxyMode::Off);
         #[cfg(target_os = "macos")]
         let _ = platform::macos::service::protection_dns(false);
         if let Some(handle) = self.log_pump.take() {

@@ -926,7 +926,7 @@ fn home_mode_choices_have_visible_hit_targets_and_dispatch_each_action() {
         ("直连", Intent::Mode, "2"),
         ("系统代理", Intent::ProxyMode, "0"),
         ("TUN", Intent::ProxyMode, "1"),
-        ("仅端口", Intent::ProxyMode, "2"),
+        ("PAC 模式", Intent::ProxyMode, "3"),
     ] {
         let key = format!("button:{title}");
         let bounds = target_bounds(&key);
@@ -5096,9 +5096,15 @@ fn recreated_window_models_project_live_proxy_state_instead_of_saved_preferences
     let mut app = fixture(Page::Home);
     app.snapshot.running = true;
     app.settings.proxy_mode = ProxyMode::Off;
-    for (system, tun, expected) in [(true, false, 0), (false, true, 1), (false, false, 2)] {
+    for (system, tun, pac, expected) in [
+        (true, false, false, 0),
+        (false, true, false, 1),
+        (false, false, false, 2),
+        (false, false, true, 3),
+    ] {
         app.snapshot.system_proxy = system;
         app.snapshot.tun = tun;
+        app.snapshot.pac = pac;
         app.snapshot.retain_scope(Scope::Other);
         for _ in 0..3 {
             let data = clash_desktop_protocol::UiData::default();
@@ -5108,6 +5114,7 @@ fn recreated_window_models_project_live_proxy_state_instead_of_saved_preferences
             assert_eq!(data.get_proxy_mode(), expected);
             assert_eq!(app.snapshot.system_proxy, system);
             assert_eq!(app.snapshot.tun, tun);
+            assert_eq!(app.snapshot.pac, pac);
             assert_eq!(app.settings.proxy_mode, ProxyMode::Off);
         }
     }

@@ -122,11 +122,12 @@ pub async fn execute(args: &Args) -> Result<()> {
                     "off" => ProxyMode::Off,
                     "system" => ProxyMode::System,
                     "tun" => ProxyMode::Tun,
+                    "pac" => ProxyMode::Pac,
                     _ => bail!(
                         "{}",
                         args.language().text(
-                            "代理状态应为 system、tun 或 off",
-                            "Proxy mode must be system, tun or off"
+                            "代理状态应为 system、tun、pac 或 off",
+                            "Proxy mode must be system, tun, pac or off"
                         )
                     ),
                 };

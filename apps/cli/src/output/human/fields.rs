@@ -129,6 +129,7 @@ fn string_value(key: &str, value: &str, language: Language) -> String {
         ("proxy" | "proxy_mode", "off") => messages::output_value_proxy_off(language),
         ("proxy" | "proxy_mode", "system") => messages::output_value_proxy_system(language),
         ("proxy" | "proxy_mode", "tun") => "TUN",
+        ("proxy" | "proxy_mode", "pac") => messages::output_value_proxy_pac(language),
         ("owner", "gui") => messages::output_value_owner_gui(language),
         ("owner", "daemon") => messages::output_value_owner_daemon(language),
         ("source", "Custom") => messages::output_value_source_custom(language),
