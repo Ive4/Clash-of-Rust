@@ -1,0 +1,383 @@
+use super::*;
+use crate::control::{
+    DesktopApplicationRulesChange, DesktopApplicationRulesDocument,
+    DesktopApplicationRulesStatus as Status,
+};
+use clash_client_core::desktop_application_rules::{self as rules, Rule};
+use std::path::Path;
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct AppliedRules {
+    profile: String,
+    source_digest: String,
+    rules_revision: String,
+}
+
+pub(super) struct ProfilePayload {
+    pub(super) ordinary: String,
+    rule_tun: Option<String>,
+    receipt: Option<AppliedRules>,
+}
+
+impl ProfilePayload {
+    pub(super) fn compile(
+        raw: &str,
+        ordinary: String,
+        settings: &Settings,
+        id: &str,
+        qualified: bool,
+    ) -> Result<Self> {
+        let binding = settings
+            .desktop_application_rules
+            .get(id)
+            .filter(|r| qualified && settings.claude_protection.is_none() && !r.is_empty());
+        let (rule_tun, receipt) = if let Some(binding) = binding {
+            // Keep the ordinary configuration intact, including its groups. A live
+            // profile commit chooses the variant after reading the controller state.
+            let mut eligible = settings.clone();
+            eligible.run_mode = "rule".into();
+            let yaml = rules::runtime(raw, &ordinary, &eligible, id, true)?;
+            let receipt = AppliedRules {
+                profile: id.into(),
+                source_digest: digest(raw),
+                rules_revision: revision(binding)?,
+            };
+            ((yaml != ordinary).then_some(yaml), Some(receipt))
+        } else {
+            (None, None)
+        };
+        Ok(Self {
+            ordinary,
+            rule_tun,
+            receipt,
+        })
+    }
+
+    pub(super) fn selected(&self, mode: &str, tun: bool) -> &str {
+        if tun
+            && mode.eq_ignore_ascii_case("rule")
+            && let Some(yaml) = &self.rule_tun
+        {
+            return yaml;
+        }
+        &self.ordinary
+    }
+
+    pub(super) fn receipt(&self, mode: &str, tun: bool) -> Option<AppliedRules> {
+        self.receipt
+            .as_ref()
+            .filter(|_| tun && mode.eq_ignore_ascii_case("rule"))
+            .cloned()
+    }
+
+    pub(super) fn preview(&self, settings: &Settings) -> &str {
+        self.selected(&settings.run_mode, settings.proxy_mode == ProxyMode::Tun)
+    }
+}
+
+pub(super) fn live_yaml(raw: &str, mode: &str, tun: bool) -> Result<String> {
+    let mut yaml: yaml_serde::Value = yaml_serde::from_str(raw)?;
+    yaml["mode"] = mode.into();
+    yaml["tun"]["enable"] = tun.into();
+    Ok(yaml_serde::to_string(&yaml)?)
+}
+
+fn canonical_image(path: &str) -> Result<String> {
+    let path = Path::new(path);
+    ensure!(path.is_absolute(), "请选择本机可执行文件的完整路径");
+    let canonical =
+        std::fs::canonicalize(path).context("无法打开所选应用，请重新选择可执行文件")?;
+    let metadata = canonical.metadata()?;
+    ensure!(metadata.is_file(), "请选择可执行文件");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        ensure!(
+            metadata.permissions().mode() & 0o111 != 0,
+            "所选文件缺少执行权限"
+        );
+    }
+    let path = canonical.to_str().context("应用路径无法表示为文本")?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::GetBinaryTypeW;
+        let wide: Vec<_> = canonical.as_os_str().encode_wide().chain(Some(0)).collect();
+        let mut kind = 0;
+        // SAFETY: canonicalize succeeded, so this path has no embedded NUL.
+        // The terminated UTF-16 buffer and the writable DWORD outlive the call.
+        ensure!(
+            unsafe { GetBinaryTypeW(wide.as_ptr(), &mut kind) } != 0,
+            "请选择可启动的 Windows 可执行映像"
+        );
+        // The handle-derived extended path must match QueryFullProcessImageNameW's
+        // ordinary Win32 namespace, preserving canonical component casing.
+        if let Some(unc) = path.strip_prefix(r"\\?\UNC\") {
+            return Ok(format!(r"\\{unc}"));
+        }
+        let path = path.strip_prefix(r"\\?\").unwrap_or(path);
+        ensure!(
+            matches!(path.as_bytes(), [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic()),
+            "此映像路径无法与 Windows 进程路径对应"
+        );
+        Ok(path.to_owned())
+    }
+    #[cfg(not(windows))]
+    Ok(path.to_owned())
+}
+
+fn digest(raw: &str) -> String {
+    clash_client_core::file_hash::hex(Sha256::digest(raw.as_bytes()))
+}
+
+fn revision(rules: &[Rule]) -> Result<String> {
+    Ok(clash_client_core::file_hash::hex(Sha256::digest(
+        serde_json::to_vec(rules)?,
+    )))
+}
+
+impl Engine {
+    pub(super) fn set_desktop_receipt(&self, receipt: Option<AppliedRules>) {
+        *self.desktop_receipt.lock().expect("desktop rules receipt") = receipt;
+    }
+
+    pub(super) fn desktop_qualified(&self) -> bool {
+        // No distributed core/platform pair has completed native acceptance.
+        // Qualification must not derive from the controller's version string.
+        #[cfg(test)]
+        return self.test_desktop.as_ref().is_some_and(|f| f.qualified);
+        #[cfg(not(test))]
+        false
+    }
+
+    pub(super) fn has_qualified_bindings(&self) -> bool {
+        self.desktop_qualified()
+            && self.settings.claude_protection.is_none()
+            && self
+                .settings
+                .active_profile
+                .as_ref()
+                .and_then(|id| self.settings.desktop_application_rules.get(id))
+                .is_some_and(|r| !r.is_empty())
+    }
+
+    /// Mode and proxy selection already own the settings transaction. Reload its
+    /// live config in the same mutation lane and undo a partial controller change.
+    pub(super) async fn transition_application_ingress(
+        &self,
+        current: &ConfigStatus,
+        mode: &str,
+        tun: bool,
+    ) -> Result<bool> {
+        if !self.has_qualified_bindings()
+            || (current.mode.eq_ignore_ascii_case("rule") && current.tun.enable)
+                == (mode.eq_ignore_ascii_case("rule") && tun)
+        {
+            return Ok(false);
+        }
+        let id = self
+            .settings
+            .active_profile
+            .as_deref()
+            .context("未选择订阅")?;
+        let (_, raw) = self.rule_source(id)?;
+        let payload = self.profile_payload(&raw, &self.settings, id)?;
+        let path = self.store.runtime().join("config.yaml");
+        let previous = live_yaml(
+            &read_runtime_config(&path)?,
+            &current.mode,
+            current.tun.enable,
+        )?;
+        let next = live_yaml(payload.selected(mode, tun), mode, tun)?;
+        self.validate(&next).await?;
+        let changed = async {
+            self.reload_application_ingress(&next, mode, tun).await?;
+            atomic_write(&path, next.as_bytes())
+        }
+        .await;
+        if let Err(error) = changed {
+            let rollback = self
+                .reload_application_ingress(&previous, &current.mode, current.tun.enable)
+                .await;
+            if let Err(restore) = rollback {
+                self.set_desktop_receipt(None);
+                return Err(
+                    error.context(format!("应用规则切换失败，运行配置恢复失败：{restore:#}"))
+                );
+            }
+            return Err(error.context("应用规则切换失败，已恢复原配置"));
+        }
+        self.set_desktop_receipt(payload.receipt(mode, tun));
+        Ok(true)
+    }
+
+    pub(super) async fn validate_staged_application_rules(
+        &self,
+        payload: &ProfilePayload,
+        private: bool,
+    ) -> Result<()> {
+        if let Some(yaml) = &payload.rule_tun {
+            self.validate_candidate(
+                &live_yaml(yaml, "rule", true)?,
+                &self.store.runtime(),
+                private,
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    async fn reload_application_ingress(&self, yaml: &str, mode: &str, tun: bool) -> Result<()> {
+        self.api.reload(yaml).await?;
+        self.healthy().await?;
+        self.check_application_ingress(mode, tun).await
+    }
+
+    pub(super) async fn check_application_ingress(&self, mode: &str, tun: bool) -> Result<()> {
+        let status: ConfigStatus = self.api.get("configs").await?;
+        ensure!(
+            status.mode.eq_ignore_ascii_case(mode) && status.tun.enable == tun,
+            "内核未应用候选模式"
+        );
+        Ok(())
+    }
+
+    pub fn supports_desktop_application_rules_document(&self) -> bool {
+        !self.is_remote() || self.remote_desktop_documents
+    }
+
+    pub async fn desktop_application_rules_document(
+        &self,
+        profile: &str,
+    ) -> Result<DesktopApplicationRulesDocument> {
+        if let Some(remote) = &self.remote {
+            ensure!(
+                self.remote_desktop_documents,
+                "请更新桌面后台以管理应用规则"
+            );
+            return remote
+                .request(ControlCommand::DesktopApplicationRulesDocument {
+                    profile: profile.into(),
+                })
+                .await;
+        }
+        let (_, raw) = self.rule_source(profile)?;
+        let rules = self
+            .settings
+            .desktop_application_rules
+            .get(profile)
+            .map(|r| r.as_ref().clone())
+            .unwrap_or_default();
+        let rules_revision = revision(&rules)?;
+        let source_digest = digest(&raw);
+        let status = if !self.desktop_qualified() {
+            Status::Unqualified
+        } else if self.settings.claude_protection.is_some() {
+            Status::Protected
+        } else if !self.running() {
+            Status::Stopped
+        } else if self.settings.active_profile.as_deref() != Some(profile) {
+            Status::InactiveProfile
+        } else {
+            let live: ConfigStatus = self.api.get("configs").await?;
+            if !live.tun.enable {
+                Status::TunRequired
+            } else if !live.mode.eq_ignore_ascii_case("rule") {
+                Status::RuleModeRequired
+            } else if rules.is_empty() {
+                Status::NoRules
+            } else if !self
+                .desktop_receipt
+                .lock()
+                .expect("desktop rules receipt")
+                .as_ref()
+                .is_some_and(|r| {
+                    r.profile == profile
+                        && r.source_digest == source_digest
+                        && r.rules_revision == rules_revision
+                })
+            {
+                Status::RuntimeUnconfirmed
+            } else {
+                Status::Applied
+            }
+        };
+        Ok(DesktopApplicationRulesDocument {
+            profile: profile.into(),
+            source_digest,
+            applied_rules_revision: (status == Status::Applied).then(|| rules_revision.clone()),
+            rules_revision,
+            rules,
+            targets: rules::targets(&raw)?,
+            status,
+        })
+    }
+
+    pub async fn save_desktop_application_rules(
+        &mut self,
+        mut change: DesktopApplicationRulesChange,
+    ) -> Result<()> {
+        if self.remote.is_some() {
+            ensure!(
+                self.remote_desktop_documents,
+                "请更新桌面后台以管理应用规则"
+            );
+            self.remote_mutate(ControlCommand::DesktopApplicationRules { change })
+                .await?;
+            return Ok(());
+        }
+        self.settings.require_mutable()?;
+        ensure!(
+            self.desktop_qualified(),
+            "请更新到已验证本平台 TUN 应用分流的内核及客户端"
+        );
+        let id = &change.profile;
+        let (_, raw) = self.rule_source(id)?;
+        let old = self
+            .settings
+            .desktop_application_rules
+            .get(id)
+            .map_or(&[][..], |r| r.as_slice());
+        ensure!(
+            change.expected_source_digest == digest(&raw),
+            "订阅已刷新，请重新检查应用规则"
+        );
+        ensure!(
+            change.expected_rules_revision == revision(old)?,
+            "应用规则已被另一客户端修改，请刷新后重试"
+        );
+        rules::validate(&change.rules)?;
+        for rule in &mut change.rules {
+            if !old
+                .iter()
+                .any(|existing| existing.image_path == rule.image_path)
+            {
+                rule.image_path = canonical_image(&rule.image_path)?;
+            }
+        }
+        let mut settings = self.settings.clone();
+        if change.rules.is_empty() {
+            settings.desktop_application_rules.remove(id);
+        } else {
+            settings
+                .desktop_application_rules
+                .insert(id.clone(), Arc::new(change.rules));
+        }
+        settings.validate()?;
+        let payload = self.profile_payload(&raw, &settings, id)?;
+        let mut transaction = crate::profile_transaction::Transaction::new(&self.store.root)?;
+        transaction.stage(
+            &self.store.root.join("settings.json"),
+            &serde_json::to_vec_pretty(&settings)?,
+        )?;
+        self.commit_profile(
+            transaction,
+            &payload,
+            self.settings.active_profile.as_ref() == Some(id),
+        )
+        .await?;
+        self.settings = settings;
+        self.invalidate_views();
+        Ok(())
+    }
+}

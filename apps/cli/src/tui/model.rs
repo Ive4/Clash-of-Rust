@@ -1022,6 +1022,7 @@ pub(super) fn demo_poll() -> Poll {
     .unwrap();
     Poll {
         meta: Meta {
+            desktop_application_rules_document: false,
             view_revision: 0,
             measurements: Vec::new(),
             settings: Default::default(),

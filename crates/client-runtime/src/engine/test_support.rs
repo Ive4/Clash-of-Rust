@@ -40,9 +40,18 @@ pub(crate) fn fixture(store: Store) -> Engine {
         _instance_lock: None,
         remote: None,
         remote_running: false,
+        remote_desktop_documents: false,
+        desktop_receipt: Default::default(),
+        test_desktop: None,
         control_server: None,
         external_logs_until: None,
         view_revision: 0,
         network_monitor: Default::default(),
     }
+}
+
+pub(super) struct DesktopController {
+    pub qualified: bool,
+    pub running: bool,
+    pub validate: fn(&str) -> Result<()>,
 }

@@ -58,6 +58,7 @@ where
 
 pub(crate) fn meta(engine: &Engine, owner: Owner) -> Result<Meta> {
     Ok(Meta {
+        desktop_application_rules_document: true,
         view_revision: engine.view_revision(),
         measurements: engine.api.measurement_diagnostics(),
         settings: engine.settings.clone(),
@@ -241,12 +242,23 @@ pub(super) async fn execute(
             return Ok(json!({"shutdown":owner==Owner::Daemon}).into());
         }
         Command::Settings { settings, expected } => {
-            anyhow::ensure!(
-                expected.is_none_or(|expected| serde_json::to_value(&engine.settings)
-                    .is_ok_and(|current| current == expected)),
-                "设置已被另一客户端修改，请刷新后重试"
-            );
+            if let Some(mut expected) = expected {
+                let mut current = serde_json::to_value(&engine.settings)?;
+                // Dedicated edits do not invalidate an older window's general settings.
+                for snapshot in [&mut current, &mut expected] {
+                    if let Some(fields) = snapshot.as_object_mut() {
+                        fields.remove("desktop_application_rules");
+                    }
+                }
+                anyhow::ensure!(current == expected, "设置已被另一客户端修改，请刷新后重试");
+            }
             engine.save_settings(settings).await?;
+        }
+        Command::DesktopApplicationRulesDocument { profile } => {
+            return json_payload(engine.desktop_application_rules_document(&profile).await?);
+        }
+        Command::DesktopApplicationRules { change } => {
+            engine.save_desktop_application_rules(change).await?
         }
         Command::RuleOverrides { overrides } => engine.save_rule_overrides(overrides).await?,
         Command::ConfigSet { key, value } => {

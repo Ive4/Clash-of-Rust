@@ -161,7 +161,7 @@ impl Engine {
             .context("请选择订阅")?;
         let raw = read_profile(&self.store.profile_path(id)?)?;
         let candidate: yaml_serde::Value =
-            yaml_serde::from_str(&self.profile_payload(&raw, &self.settings, id)?)?;
+            yaml_serde::from_str(&self.profile_payload(&raw, &self.settings, id)?.ordinary)?;
         let mut current: yaml_serde::Value = yaml_serde::from_str(&payload)?;
         let mut changed = false;
         let dns = crate::config::DNS_UPSTREAM_FIELDS

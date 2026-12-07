@@ -405,3 +405,34 @@ fn desktop_paths_round_trip_by_profile_through_settings_store() {
     assert!(store.save_settings(&invalid).is_err());
     assert_eq!(store.read_settings().unwrap(), reloaded);
 }
+
+#[test]
+fn desktop_document_catalog_matches_the_compilers_named_outbounds() {
+    let raw = r#"
+proxies:
+  - {name: Ambiguous, type: direct}
+  - {name: DIRECT, type: direct}
+  - {name: Leaf, type: direct}
+inherited: &groups
+  proxy-groups:
+    - {name: ' Group, One ', type: select, proxies: [Leaf]}
+    - {name: Ambiguous, type: select, proxies: [Leaf]}
+<<: *groups
+"#;
+    let catalog = super::targets(raw).unwrap();
+    let names: Vec<_> = catalog
+        .iter()
+        .filter(|t| !t.name.is_empty())
+        .map(|t| t.name.as_str())
+        .collect();
+    assert_eq!(names, [" Group, One ", "Leaf"]);
+    assert_eq!(
+        catalog
+            .iter()
+            .find(|t| t.name == "Leaf")
+            .unwrap()
+            .fingerprint
+            .len(),
+        64
+    );
+}

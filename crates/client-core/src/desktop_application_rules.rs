@@ -137,6 +137,45 @@ fn outbounds(config: &Mapping) -> Outbounds<'_> {
     names
 }
 
+fn selectable_name(name: &str) -> bool {
+    // Meow retains these built-ins even when a subscription tries to shadow them.
+    !name.trim().is_empty()
+        && !matches!(
+            name,
+            "DIRECT" | "REJECT" | "REJECT-DROP" | "COMPATIBLE" | "PASS" | "PASS-RULE"
+        )
+}
+
+/// The editor and runtime resolve names in the same subscription namespace.
+pub fn targets(raw: &str) -> Result<Vec<Target>> {
+    let config = parse_profile(raw)?;
+    let mut choices: Vec<_> = [TargetKind::Follow, TargetKind::Direct, TargetKind::Reject]
+        .into_iter()
+        .map(|kind| Target {
+            kind,
+            ..Default::default()
+        })
+        .collect();
+    for (name, entry) in outbounds(&config) {
+        if let Some((kind, value)) = entry
+            && selectable_name(name)
+        {
+            let fingerprint = if kind == TargetKind::Node {
+                fingerprint(value)?
+            } else {
+                String::new()
+            };
+            choices.push(Target {
+                kind,
+                name: name.into(),
+                fingerprint,
+                ..Default::default()
+            });
+        }
+    }
+    Ok(choices)
+}
+
 fn named_target_matches(
     target: &Target,
     source: &Outbounds<'_>,
@@ -144,13 +183,7 @@ fn named_target_matches(
     udp: bool,
 ) -> Result<bool> {
     let name = target.name.as_str();
-    // Meow retains these built-ins even when a subscription tries to shadow them.
-    if name.trim().is_empty()
-        || matches!(
-            name,
-            "DIRECT" | "REJECT" | "REJECT-DROP" | "COMPATIBLE" | "PASS" | "PASS-RULE"
-        )
-    {
+    if !selectable_name(name) {
         return Ok(false);
     }
     let (Some(Some((source_kind, source))), Some(Some((payload_kind, payload)))) =

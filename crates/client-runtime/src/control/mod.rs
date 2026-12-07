@@ -37,6 +37,8 @@ pub enum Owner {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Meta {
     #[serde(default)]
+    pub desktop_application_rules_document: bool,
+    #[serde(default)]
     pub view_revision: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub measurements: Vec<clash_client_core::api::MeasurementDiagnostic>,
@@ -53,6 +55,40 @@ pub struct Meta {
 pub struct Poll {
     pub meta: Meta,
     pub snapshot: crate::engine::Snapshot,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DesktopApplicationRulesChange {
+    pub profile: String,
+    pub expected_source_digest: String,
+    pub expected_rules_revision: String,
+    pub rules: Vec<clash_client_core::desktop_application_rules::Rule>,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DesktopApplicationRulesStatus {
+    /// Install a core/client pair qualified for application routing on this OS.
+    Unqualified,
+    Protected,
+    Stopped,
+    InactiveProfile,
+    TunRequired,
+    RuleModeRequired,
+    NoRules,
+    RuntimeUnconfirmed,
+    Applied,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DesktopApplicationRulesDocument {
+    pub profile: String,
+    pub source_digest: String,
+    pub rules_revision: String,
+    pub applied_rules_revision: Option<String>,
+    pub rules: Vec<clash_client_core::desktop_application_rules::Rule>,
+    pub targets: Vec<clash_client_core::application_rules::Target>,
+    pub status: DesktopApplicationRulesStatus,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -122,6 +158,12 @@ pub enum Command {
         rules: crate::rule_manager::ProfileRules,
         expected: Option<String>,
     },
+    DesktopApplicationRulesDocument {
+        profile: String,
+    },
+    DesktopApplicationRules {
+        change: DesktopApplicationRulesChange,
+    },
     GlobalOverrideDocument,
     SubscriptionSource {
         request: crate::config::source_view::Request,
@@ -190,7 +232,12 @@ pub enum Command {
 impl Command {
     pub(crate) fn check_protection(&self, settings: &Settings) -> anyhow::Result<()> {
         match self {
-            Self::Settings { settings: next, .. } => settings.require_settings_change(next),
+            Self::Settings { settings: next, .. } => {
+                let mut next = next.clone();
+                next.desktop_application_rules
+                    .clone_from(&settings.desktop_application_rules);
+                settings.require_settings_change(&next)
+            }
             Self::ConfigSet { key, value } => {
                 let next = mutations::setting(settings, key, value.clone())?;
                 settings.require_settings_change(&next)
@@ -199,6 +246,7 @@ impl Command {
             | Self::Start
             | Self::Snapshot { .. }
             | Self::RuleDocument { .. }
+            | Self::DesktopApplicationRulesDocument { .. }
             | Self::GlobalOverrideDocument
             | Self::SubscriptionSource { .. }
             | Self::TrayNodes
@@ -225,6 +273,7 @@ impl Command {
             | Self::EditProfile { .. }
             | Self::Activate { .. }
             | Self::DeleteProfile { .. }
+            | Self::DesktopApplicationRules { .. }
             | Self::SaveRules { .. }
             | Self::SaveGlobalOverride { .. }
             | Self::CheckGlobalOverride { .. }

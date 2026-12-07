@@ -1,4 +1,6 @@
 mod control;
+mod desktop_application;
+use desktop_application::{ProfilePayload, live_yaml};
 pub(crate) mod downloads;
 mod recovery;
 mod startup;
@@ -232,6 +234,10 @@ pub struct Engine {
     _instance_lock: Option<File>,
     remote: Option<crate::control::Remote>,
     remote_running: bool,
+    remote_desktop_documents: bool,
+    desktop_receipt: Mutex<Option<desktop_application::AppliedRules>>,
+    #[cfg(test)]
+    test_desktop: Option<test_support::DesktopController>,
     pub(crate) control_server: Option<crate::control::Server>,
     external_logs_until: Option<Instant>,
     pub(crate) view_revision: u64,
@@ -397,6 +403,10 @@ impl Engine {
             _instance_lock: Some(instance),
             remote: None,
             remote_running: false,
+            remote_desktop_documents: false,
+            desktop_receipt: Default::default(),
+            #[cfg(test)]
+            test_desktop: None,
             control_server: None,
             external_logs_until: None,
             view_revision: 0,
@@ -405,6 +415,10 @@ impl Engine {
     }
 
     pub fn running(&self) -> bool {
+        #[cfg(test)]
+        if let Some(fixture) = &self.test_desktop {
+            return fixture.running;
+        }
         if self.is_remote() {
             self.remote_running
         } else {
@@ -500,6 +514,10 @@ impl Engine {
         private: bool,
     ) -> Result<()> {
         use std::io::Write;
+        #[cfg(test)]
+        if let Some(fixture) = &self.test_desktop {
+            return (fixture.validate)(payload);
+        }
 
         let mut candidate = tempfile::Builder::new()
             .prefix(".candidate-")
@@ -525,6 +543,13 @@ impl Engine {
         .await
         .context("内核配置校验超时")??;
         if !status.success() {
+            // Core diagnostics can quote managed rules, including local image paths.
+            ensure!(
+                !payload
+                    .lines()
+                    .any(|line| line.starts_with("local-application-rules:")),
+                "内核拒绝应用规则，请检查目标与内核兼容性"
+            );
             ensure!(!private, "内核拒绝全局覆写，请检查规则和规则集配置");
             let error = format!(
                 "{}\n{}",
@@ -675,7 +700,7 @@ impl Engine {
             .as_ref()
             .context("请先导入并选择一个订阅配置")?;
         let raw = read_profile(&self.store.profile_path(id)?)?;
-        let payload = self.profile_payload(&raw, &self.settings, id)?;
+        let payload = self.profile_payload(&raw, &self.settings, id)?.ordinary;
         drop(raw);
         trace.stage("validate_config");
         self.validate(&payload).await?;
@@ -750,6 +775,7 @@ impl Engine {
                 .and_then(|result| result);
             trace.probe(probe, result.as_ref().err());
             if let Ok(version) = result {
+                self.set_desktop_receipt(None);
                 self.version = format!("Meow {version}");
                 append(&self.logs, "[客户端] Meow 已启动，控制接口可用");
                 return Ok(());
@@ -926,21 +952,22 @@ impl Engine {
         .await
     }
 
-    fn profile_payload(&self, raw: &str, settings: &Settings, id: &str) -> Result<String> {
+    fn profile_payload(&self, raw: &str, settings: &Settings, id: &str) -> Result<ProfilePayload> {
         let builtin = self.profiles.iter().any(|p| p.id == id && p.is_default());
-        Self::stored_profile_payload(&self.store, raw, settings, id, builtin)
-    }
-
-    fn stored_profile_payload(
-        store: &Store,
-        raw: &str,
-        settings: &Settings,
-        id: &str,
-        builtin: bool,
-    ) -> Result<String> {
-        let overrides =
-            overrides::GlobalOverride::applied(store, settings.global_override_enabled, builtin)?;
-        Self::profile_payload_with_override(store, raw, settings, id, builtin, overrides.as_ref())
+        let overrides = overrides::GlobalOverride::applied(
+            &self.store,
+            settings.global_override_enabled,
+            builtin,
+        )?;
+        Self::profile_payload_with_override(
+            &self.store,
+            raw,
+            settings,
+            id,
+            builtin,
+            overrides.as_ref(),
+            self.desktop_qualified(),
+        )
     }
 
     fn profile_payload_with_override(
@@ -950,7 +977,8 @@ impl Engine {
         id: &str,
         builtin: bool,
         overrides: Option<&overrides::GlobalOverride>,
-    ) -> Result<String> {
+        desktop_qualified: bool,
+    ) -> Result<ProfilePayload> {
         let payload = crate::config::runtime_config_with_override(
             raw,
             settings,
@@ -975,7 +1003,13 @@ impl Engine {
         )?;
         #[cfg(not(any(windows, target_os = "macos")))]
         let _ = store;
-        Ok(yaml_serde::to_string(&config)?)
+        ProfilePayload::compile(
+            raw,
+            yaml_serde::to_string(&config)?,
+            settings,
+            id,
+            desktop_qualified,
+        )
     }
 
     pub async fn subscription_source(
@@ -984,7 +1018,7 @@ impl Engine {
         mut cancellation: Option<tokio::sync::watch::Receiver<bool>>,
     ) -> Result<source_view::Page> {
         use source_view::View;
-        let (store, settings, builtin, applied, input, overrides) = {
+        let (store, settings, builtin, applied, input, overrides, qualified) = {
             let engine = shared.lock().await;
             if let Some(remote) = engine.remote.clone() {
                 drop(engine);
@@ -1023,7 +1057,15 @@ impl Engine {
                 !applied && runtime && settings.global_override_enabled,
                 builtin,
             )?;
-            (store, settings, builtin, applied, input, overrides)
+            (
+                store,
+                settings,
+                builtin,
+                applied,
+                input,
+                overrides,
+                engine.desktop_qualified(),
+            )
         };
         let acquire = SOURCE_SLOT.acquire();
         let slot = if let Some(cancellation) = &mut cancellation {
@@ -1052,8 +1094,11 @@ impl Engine {
                             &request.profile,
                             builtin,
                             overrides.as_ref(),
+                            qualified,
                         )
-                        .map_err(|_| anyhow::anyhow!("无法按已保存设置生成运行 YAML"))?,
+                        .map_err(|_| anyhow::anyhow!("无法按已保存设置生成运行 YAML"))?
+                        .preview(&settings)
+                        .to_owned(),
                     )
                 } else {
                     None
@@ -1112,8 +1157,9 @@ impl Engine {
                 active,
                 builtin,
                 Some(&overrides),
+                self.desktop_qualified(),
             )?;
-            self.validate_candidate(&payload, &self.store.runtime(), true)
+            self.validate_candidate(payload.preview(&self.settings), &self.store.runtime(), true)
                 .await?;
         }
         Ok(())
@@ -1141,6 +1187,7 @@ impl Engine {
             active,
             builtin,
             change.enabled.then_some(&overrides),
+            self.desktop_qualified(),
         )?;
         drop(raw);
         let mut transaction = crate::profile_transaction::Transaction::new(&self.store.root)?;
@@ -1299,6 +1346,9 @@ impl Engine {
     }
 
     pub async fn save_settings(&mut self, mut settings: Settings) -> Result<()> {
+        settings
+            .desktop_application_rules
+            .clone_from(&self.settings.desktop_application_rules);
         settings.normalize();
         settings.direct_download_port = self.settings.direct_download_port;
         if self.remote.is_some() {
@@ -1627,7 +1677,7 @@ impl Engine {
     async fn commit_profile(
         &self,
         transaction: crate::profile_transaction::Transaction,
-        payload: &str,
+        payload: &ProfilePayload,
         active: bool,
     ) -> Result<()> {
         self.commit_profile_checked(transaction, payload, active, None)
@@ -1637,31 +1687,39 @@ impl Engine {
     async fn commit_profile_checked(
         &self,
         mut transaction: crate::profile_transaction::Transaction,
-        payload: &str,
+        payload: &ProfilePayload,
         active: bool,
         override_change: Option<&overrides::Change>,
     ) -> Result<()> {
         let private = override_change.is_some() || self.settings.global_override_enabled;
         let running = active && self.running();
-        let (previous, next) = if running {
+        let live = if running {
             let path = self.store.runtime().join("config.yaml");
             let current: ConfigStatus = self.api.get("configs").await?;
-            let preserved = |raw: &str| -> Result<String> {
-                let mut value: yaml_serde::Value = yaml_serde::from_str(raw)?;
-                value["mode"] = yaml_serde::Value::from(current.mode.clone());
-                value["tun"]["enable"] = yaml_serde::Value::from(current.tun.enable);
-                Ok(yaml_serde::to_string(&value)?)
-            };
-            let previous = preserved(&read_runtime_config(&path)?)?;
-            let next = preserved(payload)?;
+            let previous = live_yaml(
+                &read_runtime_config(&path)?,
+                &current.mode,
+                current.tun.enable,
+            )?;
+            let next = live_yaml(
+                payload.selected(&current.mode, current.tun.enable),
+                &current.mode,
+                current.tun.enable,
+            )?;
             self.validate_candidate(&next, &self.store.runtime(), private)
                 .await?;
             transaction.stage(&path, next.as_bytes())?;
-            (Some(previous), Some(next))
+            if !current.tun.enable || !current.mode.eq_ignore_ascii_case("rule") {
+                self.validate_staged_application_rules(payload, private)
+                    .await?;
+            }
+            Some((previous, next, current))
         } else {
-            self.validate_candidate(payload, &self.store.runtime(), private)
+            self.validate_candidate(&payload.ordinary, &self.store.runtime(), private)
                 .await?;
-            (None, None)
+            self.validate_staged_application_rules(payload, private)
+                .await?;
+            None
         };
         if let Some(change) = override_change {
             self.require_current_override_settings()?;
@@ -1671,7 +1729,7 @@ impl Engine {
         }
         transaction.prepare()?;
         let changed = async {
-            if let Some(next) = &next {
+            if let Some((_, next, current)) = &live {
                 self.api
                     .reload(next)
                     .await
@@ -1679,6 +1737,11 @@ impl Engine {
                 self.healthy()
                     .await
                     .map_err(|error| (ApplyStage::HealthCheck, error))?;
+                if self.desktop_qualified() {
+                    self.check_application_ingress(&current.mode, current.tun.enable)
+                        .await
+                        .map_err(|error| (ApplyStage::HealthCheck, error))?;
+                }
             }
             transaction
                 .commit()
@@ -1687,10 +1750,14 @@ impl Engine {
         .await;
         if let Err((stage, error)) = changed {
             // Always attempt both recoveries, even if the controller is unreachable.
-            let runtime = if let Some(previous) = previous {
+            let runtime = if let Some((previous, _, current)) = &live {
                 async {
-                    self.api.reload(&previous).await?;
+                    self.api.reload(previous).await?;
                     self.healthy().await?;
+                    if self.desktop_qualified() {
+                        self.check_application_ingress(&current.mode, current.tun.enable)
+                            .await?;
+                    }
                     Ok::<_, anyhow::Error>(())
                 }
                 .await
@@ -1698,6 +1765,9 @@ impl Engine {
                 Ok(())
             };
             let disk = transaction.rollback();
+            if running && (runtime.is_err() || disk.is_err()) {
+                self.set_desktop_receipt(None);
+            }
             if override_change.is_some() {
                 return Err(Recovery::after_attempt(disk.is_ok(), runtime.is_ok())
                     .with_failure(stage, &error));
@@ -1712,6 +1782,9 @@ impl Engine {
                     disk.err().map_or("成功".into(), |e| e.to_string())
                 ),
             }
+        }
+        if let Some((_, _, current)) = live {
+            self.set_desktop_receipt(payload.receipt(&current.mode, current.tun.enable));
         }
         if active {
             self.node_root.lock().expect("header route lock").take();
@@ -1953,8 +2026,7 @@ impl Engine {
             .as_deref()
             .context("请先选择订阅")?;
         let raw = read_profile(&self.store.profile_path(id)?)?;
-        let mut next: yaml_serde::Value =
-            yaml_serde::from_str(&self.profile_payload(&raw, &candidate, id)?)?;
+        let payload = self.profile_payload(&raw, &candidate, id)?;
         drop(raw);
         let desired = if let Some(protection) = &protection {
             let mut selectors = previous
@@ -1983,9 +2055,8 @@ impl Engine {
                 selectors: saved.selectors.clone(),
             }
         };
-        next["mode"] = desired.mode.clone().into();
-        next["tun"]["enable"] = yaml_serde::Value::from(self.running() && desired.tun);
-        let next = yaml_serde::to_string(&next)?;
+        let tun = self.running() && desired.tun;
+        let next = live_yaml(payload.selected(&desired.mode, tun), &desired.mode, tun)?;
         self.validate(&next).await?;
         // Authorization is requested before the durable transaction is opened.
         // Cancellation therefore cannot leave an enabled preference behind.
@@ -2024,6 +2095,11 @@ impl Engine {
         // disable recovers the protection and its *original* restoration record.
         transaction.prepare()?;
         self.protection_guard = None;
+        let previous_receipt = self
+            .desktop_receipt
+            .lock()
+            .expect("desktop rules receipt")
+            .clone();
         let changed = async {
             if self.running() {
                 self.apply_protection_runtime(&next, &desired, protection.is_some())
@@ -2068,6 +2144,11 @@ impl Engine {
             }
             .await;
             let disk = transaction.rollback();
+            self.set_desktop_receipt(if runtime.is_ok() && disk.is_ok() {
+                previous_receipt
+            } else {
+                None
+            });
             self.start_protection_guard();
             return Err(error.context(format!(
                 "Claude 保护切换失败；运行状态恢复：{}；配置恢复：{}",
@@ -2075,6 +2156,7 @@ impl Engine {
                 disk.err().map_or("成功".into(), |e| e.to_string())
             )));
         }
+        self.set_desktop_receipt(payload.receipt(&desired.mode, tun));
         self.settings = candidate;
         self.start_protection_guard();
         self.node_root.lock().expect("header route lock").take();
@@ -2188,6 +2270,7 @@ impl Engine {
         let mut settings = self.settings.clone();
         settings.rule_profiles.remove(id);
         settings.application_rules.remove(id);
+        settings.desktop_application_rules.remove(id);
         let payload = if active {
             let default = self
                 .profiles
@@ -2655,6 +2738,15 @@ impl Engine {
             bail!("模式无效");
         }
         self.healthy().await?;
+        if self.has_qualified_bindings() {
+            let current: ConfigStatus = self.api.get("configs").await?;
+            if self
+                .transition_application_ingress(&current, mode, current.tun.enable)
+                .await?
+            {
+                return Ok(());
+            }
+        }
         self.api.patch(json!({"mode": mode})).await
     }
 
@@ -2730,7 +2822,15 @@ impl Engine {
         let previous = before["tun"]["enable"]
             .as_bool()
             .context("未取得实际 TUN 状态")?;
+        let reloaded = if previous != enabled && self.has_qualified_bindings() {
+            let current: ConfigStatus = serde_json::from_value(before)?;
+            self.transition_application_ingress(&current, &current.mode, enabled)
+                .await?
+        } else {
+            false
+        };
         if previous != enabled
+            && !reloaded
             && let Err(error) = self.api.patch_tun(enabled).await
         {
             // Wait in the same mutation lane even if a read still shows the
@@ -3600,3 +3700,6 @@ mod memory_tests {
         assert_eq!(validation_error_detail(" \n\r\t"), "内核未返回错误详情");
     }
 }
+
+#[cfg(test)]
+mod desktop_application_tests;

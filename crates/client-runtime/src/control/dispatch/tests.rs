@@ -174,3 +174,58 @@ async fn protected_display_patch_persists_without_starting_or_changing_protectio
     assert_eq!(engine.settings, settings);
     assert_eq!(engine.store.load_settings().unwrap(), settings);
 }
+
+#[tokio::test]
+async fn desktop_application_rules_wire_defaults_and_general_settings_conflicts() {
+    use clash_client_core::desktop_application_rules::Rule;
+    let root = tempfile::tempdir().unwrap();
+    let mut engine = crate::engine::test_support::fixture(Store::at(root.path().into()).unwrap());
+    let id = uuid::Uuid::new_v4().to_string();
+    let rule = Rule {
+        image_path: "/opt/Desktop/App".into(),
+        target: Default::default(),
+        reject_missing: true,
+    };
+    let legacy_settings = serde_json::to_value(&engine.settings).unwrap();
+    engine
+        .settings
+        .desktop_application_rules
+        .insert(id.clone(), Arc::new(vec![rule.clone()]));
+    engine.store.save_settings(&engine.settings).unwrap();
+    let mut legacy_meta = serde_json::to_value(meta(&engine, Owner::Daemon).unwrap()).unwrap();
+    assert_eq!(legacy_meta["desktop_application_rules_document"], true);
+    legacy_meta
+        .as_object_mut()
+        .unwrap()
+        .remove("desktop_application_rules_document");
+    legacy_meta["settings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("desktop_application_rules");
+    let old: Meta = serde_json::from_value(legacy_meta).unwrap();
+    assert!(!old.desktop_application_rules_document);
+    assert!(old.settings.desktop_application_rules.is_empty());
+
+    let shared = Arc::new(Mutex::new(engine));
+    let mut changed: Settings = serde_json::from_value(legacy_settings.clone()).unwrap();
+    changed.text_scale = 125;
+    let patch = Command::Settings {
+        settings: changed,
+        expected: Some(legacy_settings),
+    };
+    execute(&shared, patch.clone(), Owner::Gui, None)
+        .await
+        .unwrap();
+    assert!(execute(&shared, patch, Owner::Gui, None).await.is_err());
+    let engine = shared.lock().await;
+    assert_eq!(engine.settings.text_scale, 125);
+    assert_eq!(
+        engine
+            .store
+            .read_settings()
+            .unwrap()
+            .desktop_application_rules[&id]
+            .as_ref(),
+        &[rule]
+    );
+}

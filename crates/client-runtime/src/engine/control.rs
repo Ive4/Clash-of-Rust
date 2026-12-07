@@ -65,6 +65,10 @@ impl Engine {
             _instance_lock: None,
             remote: Some(remote),
             remote_running: meta.running,
+            remote_desktop_documents: meta.desktop_application_rules_document,
+            desktop_receipt: Default::default(),
+            #[cfg(test)]
+            test_desktop: None,
             control_server: None,
             external_logs_until: None,
             view_revision: meta.view_revision,
@@ -81,6 +85,7 @@ impl Engine {
         self.profiles = meta.profiles;
         self.geo_manifest = meta.geo;
         self.remote_running = meta.running;
+        self.remote_desktop_documents = meta.desktop_application_rules_document;
         self.view_revision = meta.view_revision;
         Ok(())
     }
@@ -156,7 +161,10 @@ impl Engine {
     }
 
     pub(crate) fn effective_profile(&self, raw: &str, id: &str) -> Result<String> {
-        self.profile_payload(raw, &self.settings, id)
+        Ok(self
+            .profile_payload(raw, &self.settings, id)?
+            .preview(&self.settings)
+            .to_owned())
     }
     pub(crate) async fn check_payload(&self, payload: &str) -> Result<()> {
         self.validate(payload).await
