@@ -863,10 +863,11 @@ pub fn runtime_config_with_override(
     // missing-file fallback must not attempt Internet downloads during startup.
     map.insert(Value::from("geo-auto-update"), Value::from(false));
     map.insert(Value::from("geox-url"), yaml_serde::from_str("geoip: http://127.0.0.1:1/offline\ngeosite: http://127.0.0.1:1/offline\nmmdb: http://127.0.0.1:1/offline\nasn: http://127.0.0.1:1/offline\n")?);
-    let mut tun = match map.remove(Value::from("tun")) {
-        Some(Value::Mapping(tun)) => tun,
-        _ => Mapping::new(),
-    };
+    let tun = map.entry(Value::from("tun")).or_insert(Value::Null);
+    if !tun.is_mapping() {
+        *tun = Value::Mapping(Mapping::new());
+    }
+    let tun = tun.as_mapping_mut().expect("TUN mapping was initialized");
     tun.insert(Value::from("enable"), Value::from(false));
     tun.insert(Value::from("stack"), Value::from("lwip"));
     tun.insert(Value::from("auto-route"), Value::from(true));
@@ -885,7 +886,6 @@ pub fn runtime_config_with_override(
             }
         }
     }
-    map.insert(Value::from("tun"), Value::Mapping(tun));
     apply_sniffer(&mut map)?;
     let managed_dns = dns::apply(&mut map, settings)?;
     crate::claude_check::protection::apply(&mut map, settings)?;
@@ -1717,7 +1717,12 @@ dns:
                         }
                     }
                 }
-                assert_eq!(result["dns"], expected);
+                let mut expected_config = Mapping::new();
+                expected_config.insert(Value::from("dns"), expected);
+                dns::compile_meow_fake_ip_filters(&mut expected_config).unwrap();
+                let expected_config = Value::Mapping(expected_config);
+                assert_eq!(result["dns"], expected_config["dns"]);
+                assert_eq!(result["rule-providers"], expected_config["rule-providers"]);
                 // Applying the same settings again must not grow or erase DNS fields.
                 let reapplied: Value = yaml_serde::from_str(
                     &runtime_config(&yaml_serde::to_string(&result).unwrap(), &settings).unwrap(),
@@ -1823,7 +1828,9 @@ dns:
             .unwrap(),
         )
         .unwrap();
-        let filters = runtime["dns"]["fake-ip-filter"].as_sequence().unwrap();
+        let filters = runtime["rule-providers"]["COR-FakeIP-Domains"]["payload"]
+            .as_sequence()
+            .unwrap();
         for domain in ["+.fu021.shop", "ds.fu021.shop"] {
             assert!(filters.contains(&Value::from(domain)));
         }
@@ -1955,7 +1962,7 @@ dns:
                 yaml_serde::from_str(&runtime_config(&raw, &loaded).unwrap()).unwrap();
             let bypasses = |config: &Value, pattern: &str| {
                 if mode == "blacklist" {
-                    config["dns"]["fake-ip-filter"]
+                    config["rule-providers"]["COR-FakeIP-Domains"]["payload"]
                         .as_sequence()
                         .unwrap()
                         .contains(&Value::from(pattern))
@@ -2001,7 +2008,7 @@ dns:
             .unwrap();
         let result: Value = yaml_serde::from_str(&runtime_config(raw, &settings).unwrap()).unwrap();
         assert!(
-            result["dns"]["fake-ip-filter"]
+            result["rule-providers"]["COR-FakeIP-Domains"]["payload"]
                 .as_sequence()
                 .unwrap()
                 .contains(&Value::from("+.tailscale.com"))

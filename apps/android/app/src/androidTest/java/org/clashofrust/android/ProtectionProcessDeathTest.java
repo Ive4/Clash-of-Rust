@@ -150,7 +150,10 @@ public class ProtectionProcessDeathTest {
         assertTrue(settings.isNull("claude_protection"));
         settings.put("active_profile", PROFILE).put("run_mode", "rule");
         persist(settingsPath, settings.toString());
-        CoreBridge.reload(context, CONFIG);
+        String running = CoreBridge.config();
+        String controller = JSONObject.quote(ProxyTunTest.value(running, "external-controller"));
+        String secret = JSONObject.quote(ProxyTunTest.value(running, "secret"));
+        CoreBridge.reload(context, "external-controller: " + controller + "\nsecret: " + secret + "\n" + CONFIG);
         appMethod(TunnelService.class, "start", new Class<?>[]{Context.class, boolean.class}, context, false);
         await("The original process did not establish a real VPN", () -> {
             JSONObject platform = CoreBridge.state(context);

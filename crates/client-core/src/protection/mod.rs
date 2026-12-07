@@ -1040,7 +1040,7 @@ mod tests {
         .unwrap();
         for domain in ["+.tail-fixture.ts.net", "+.corp.fixture.test"] {
             assert!(
-                runtime["dns"]["fake-ip-filter"]
+                runtime["rule-providers"]["COR-FakeIP-Domains"]["payload"]
                     .as_sequence()
                     .unwrap()
                     .contains(&Value::from(domain))

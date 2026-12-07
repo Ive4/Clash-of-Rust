@@ -75,11 +75,11 @@ pub const DEFAULT_FAKE_IP_EXCLUSIONS: &[&str] = &[
 /// Returns whether the application manages Fake-IP exclusions. IPv6
 /// independently follows the user's preference.
 pub(super) fn apply(map: &mut Mapping, settings: &Settings) -> Result<bool> {
-    let mut dns = match map.remove(Value::from("dns")) {
-        None | Some(Value::Null) => Mapping::new(),
-        Some(Value::Mapping(dns)) => dns,
-        _ => bail!("订阅 dns 必须是配置对象"),
-    };
+    let dns = map.entry(Value::from("dns")).or_insert(Value::Null);
+    if dns.is_null() {
+        *dns = Value::Mapping(Mapping::new());
+    }
+    let dns = dns.as_mapping_mut().context("订阅 dns 必须是配置对象")?;
     dns.remove(Value::from("listen"));
     let managed = settings.dns_override || dns.is_empty();
     let fake_ip = settings.fake_ip_enabled();
@@ -110,7 +110,6 @@ pub(super) fn apply(map: &mut Mapping, settings: &Settings) -> Result<bool> {
     dns.insert(Value::from("ipv6"), Value::from(settings.ipv6));
     dns.entry(Value::from("ipv6-timeout"))
         .or_insert(Value::from(DEFAULT_IPV6_TIMEOUT_MS));
-    map.insert(Value::from("dns"), Value::Mapping(dns));
     Ok(managed)
 }
 
@@ -345,6 +344,11 @@ pub(super) fn fake_ip_exceptions(map: &mut Mapping, exclusions: &[&str]) -> Resu
     for filter in &filters {
         filter.as_str().context("fake-ip-filter 条目必须是字符串")?;
     }
+    if mode == "blacklist" && filters.iter().any(|filter| filter == "+.*") {
+        // The native filter already skips every hostname. On a generated
+        // config, response rules supply the explicit Fake-IP exceptions.
+        return Ok(());
+    }
     let mut providers = None;
     match mode.as_str() {
         "blacklist" => {
@@ -360,7 +364,7 @@ pub(super) fn fake_ip_exceptions(map: &mut Mapping, exclusions: &[&str]) -> Resu
         "rule" | "whitelist" => {
             // A whitelist match means fake-IP. Appending the exceptions there
             // would do the opposite of what we need. An ordered real-IP prefix
-            // takes precedence; native domain-set matching preserves old globs.
+            // takes precedence over the converted subscription whitelist.
             let mut rules = exception_rules(exclusions);
             if mode == "whitelist" {
                 let mut domain_patterns = vec![];
@@ -407,13 +411,16 @@ pub(super) fn fake_ip_exceptions(map: &mut Mapping, exclusions: &[&str]) -> Resu
     }
     dns.insert(Value::from("fake-ip-filter"), Value::Sequence(filters));
     if let Some(patterns) = providers {
-        let name = inline_dns_provider(map, "COR-FakeIP-Whitelist", "domain", patterns)?;
+        let providers = inline_fake_ip_domains(map, "COR-FakeIP-Whitelist", patterns)?;
         let filters = map["dns"]["fake-ip-filter"]
             .as_sequence_mut()
             .expect("DNS filters were just constructed");
-        filters.insert(
-            filters.len() - 1,
-            Value::from(format!("RULE-SET,{name},fake-ip")),
+        let fallback = filters.len() - 1;
+        filters.splice(
+            fallback..fallback,
+            providers
+                .into_iter()
+                .map(|name| Value::from(format!("RULE-SET,{name},fake-ip"))),
         );
     }
     Ok(())
@@ -446,6 +453,42 @@ fn inline_dns_provider(
     provider.insert(Value::from("payload"), Value::Sequence(patterns));
     providers.insert(Value::from(name.clone()), Value::Mapping(provider));
     Ok(name)
+}
+
+fn needs_wildcard_translation(pattern: &str) -> bool {
+    let pattern = pattern.trim();
+    pattern != "*"
+        && pattern
+            .strip_prefix("*.")
+            .unwrap_or(pattern)
+            .split('.')
+            .any(|label| label == "*")
+}
+
+fn inline_fake_ip_domains(
+    map: &mut Mapping,
+    base: &str,
+    patterns: Vec<Value>,
+) -> Result<Vec<String>> {
+    let (wildcards, domains): (Vec<_>, Vec<_>) = patterns
+        .into_iter()
+        .partition(|pattern| needs_wildcard_translation(pattern.as_str().expect("domain pattern")));
+    let mut providers = Vec::new();
+    if !domains.is_empty() {
+        providers.push(inline_dns_provider(map, base, "domain", domains)?);
+    }
+    if !wildcards.is_empty() {
+        let rules = wildcards
+            .iter()
+            .map(|pattern| {
+                let regex = domain_set_wildcard(pattern.as_str().expect("domain pattern"));
+                Value::from(format!("DOMAIN-REGEX,{regex}"))
+            })
+            .collect();
+        let base = format!("{base}-Wildcards");
+        providers.push(inline_dns_provider(map, &base, "classical", rules)?);
+    }
+    Ok(providers)
 }
 
 /// Preserve Clash Meta filter ordering on Meow's response-rule interface.
@@ -511,7 +554,14 @@ pub(super) fn compile_meow_fake_ip_filters(map: &mut Mapping) -> Result<()> {
             }
             "fake-ip"
         }
-        "blacklist" if !patterns.iter().any(|pattern| refs(pattern)) => return Ok(()),
+        "blacklist"
+            if !patterns
+                .iter()
+                .any(|pattern| refs(pattern) || needs_wildcard_translation(pattern))
+                || patterns.contains(&"+.*") =>
+        {
+            return Ok(());
+        }
         "blacklist" | "whitelist" => {
             let (action, default) = if mode == "whitelist" {
                 ("fake-ip", "forward")
@@ -526,8 +576,7 @@ pub(super) fn compile_meow_fake_ip_filters(map: &mut Mapping) -> Result<()> {
                     domains.push(Value::from(pattern));
                 }
             }
-            if !domains.is_empty() {
-                let provider = inline_dns_provider(map, "COR-FakeIP-Domains", "domain", domains)?;
+            for provider in inline_fake_ip_domains(map, "COR-FakeIP-Domains", domains)? {
                 response_rules.push(meow_response_rule(&format!("rule-set:{provider}"), action)?);
             }
             default
@@ -558,27 +607,36 @@ fn meow_response_rule(matcher: &str, action: &str) -> Result<Value> {
     }))?)
 }
 
+// Meow's native trie accepts a leading wildcard, while legacy domain sets
+// also allow wildcard labels inside the suffix. Each star matches one label.
+fn domain_set_wildcard(pattern: &str) -> String {
+    let pattern = pattern.trim().trim_end_matches('.');
+    let (prefix, suffix) = if let Some(suffix) = pattern.strip_prefix("+.") {
+        ("(?:[^.]+\\.)*", suffix)
+    } else if let Some(suffix) = pattern.strip_prefix('.') {
+        ("(?:[^.]+\\.)+", suffix)
+    } else {
+        ("", pattern)
+    };
+    let labels: Vec<_> = suffix
+        .split('.')
+        .map(|label| {
+            if label == "*" {
+                "[^.]+".to_owned()
+            } else {
+                regex::escape(label)
+            }
+        })
+        .collect();
+    format!("(?i)^{prefix}{}$", labels.join("\\."))
+}
+
 fn exception_rules(exclusions: &[&str]) -> Vec<Value> {
     exclusions
         .iter()
         .map(|domain| {
             let rule = if domain.contains('*') {
-                // Generated compatibility patterns only. Subscription patterns
-                // use mihomo's native domain provider, not a translated glob.
-                let (prefix, suffix) = domain
-                    .strip_prefix("+.")
-                    .map_or(("^", *domain), |suffix| ("^([^.]+\\.)*", suffix));
-                let labels: Vec<_> = suffix
-                    .split('.')
-                    .map(|label| {
-                        if label == "*" {
-                            "[^.]+".to_owned()
-                        } else {
-                            regex::escape(label)
-                        }
-                    })
-                    .collect();
-                format!("DOMAIN-REGEX,{prefix}{}$,real-ip", labels.join("\\."))
+                format!("DOMAIN-REGEX,{},real-ip", domain_set_wildcard(domain))
             } else if let Some(suffix) = domain.strip_prefix("+.") {
                 format!("DOMAIN-SUFFIX,{suffix},real-ip")
             } else {
@@ -775,6 +833,29 @@ mod tests {
             let mut map = config(&format!("  enhanced-mode: fake-ip\n{tail}"));
             assert!(fake_ip_exceptions(&mut map, &[]).is_err(), "{tail}");
         }
+    }
+
+    #[test]
+    fn legacy_blacklist_wildcards_forward_stun_and_keep_ordinary_fake_ip() {
+        let mut map =
+            config("  enhanced-mode: fake-ip\n  fake-ip-filter: ['+.stun.*.*.*', '*.lan']\n");
+        compile_meow_fake_ip_filters(&mut map).unwrap();
+        let rules = map["dns"]["response-rules"].as_sequence().unwrap();
+        let matcher = rules[1]["match"].as_str().unwrap();
+        let provider = matcher.strip_prefix("rule-set:").unwrap();
+        let payload = map["rule-providers"][provider]["payload"][0]
+            .as_str()
+            .unwrap();
+        let regex = regex::Regex::new(payload.strip_prefix("DOMAIN-REGEX,").unwrap()).unwrap();
+        for host in ["stun.l.google.com", "sub.STUN.l.google.com"] {
+            assert!(regex.is_match(host), "{host}");
+        }
+        for host in ["www.google.com", "notstun.l.google.com", "stun.google.com"] {
+            assert!(!regex.is_match(host), "{host}");
+        }
+        assert_eq!(rules[1]["action"], "forward");
+        assert_eq!(rules[2]["match"], "*");
+        assert_eq!(rules[2]["action"], "fake-ip");
     }
 
     #[test]
