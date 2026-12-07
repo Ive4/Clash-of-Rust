@@ -12,6 +12,7 @@ const FORBIDDEN: &[&str] = &[
     "external-controller-cors",
     "external-doh-server",
     "tunnels",
+    "subscriptions",
     "authentication",
     "cor-application-rules",
     "iptables",

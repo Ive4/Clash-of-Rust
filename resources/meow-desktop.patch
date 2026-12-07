@@ -1,0 +1,555 @@
+diff --git a/crates/meow-api/src/routes.rs b/crates/meow-api/src/routes.rs
+index 3f6b0b1..e8eeff7 100644
+--- a/crates/meow-api/src/routes.rs
++++ b/crates/meow-api/src/routes.rs
+@@ -5282,6 +5282,43 @@ struct PutConfigsBody {
+     payload: Option<String>,
+ }
+ 
++impl PutConfigsBody {
++    async fn read(self, allow_file: bool) -> Result<String, String> {
++        match (self.path, self.payload) {
++            (Some(_), _) if !allow_file => Err("managed desktop requires a config payload".into()),
++            (Some(path), _) => tokio::fs::read_to_string(path)
++                .await
++                .map_err(|e| e.to_string()),
++            (_, Some(encoded)) => {
++                use base64::engine::general_purpose::STANDARD;
++                use base64::Engine as _;
++                let bytes = STANDARD
++                    .decode(encoded)
++                    .map_err(|_| "payload is not valid base64".to_string())?;
++                String::from_utf8(bytes).map_err(|_| "payload is not valid UTF-8".to_string())
++            }
++            _ => Err("request body must contain 'path' or 'payload'".into()),
++        }
++    }
++}
++
++#[cfg(test)]
++#[tokio::test]
++async fn managed_config_reload_accepts_only_inline_payloads() {
++    let encoded = "cnVsZXM6IFtdCg==".to_string();
++    let body = PutConfigsBody {
++        path: None,
++        payload: Some(encoded.clone()),
++    };
++    assert_eq!(body.read(false).await.unwrap(), "rules: []\n");
++    let temp = tempfile::NamedTempFile::new().unwrap();
++    let body = PutConfigsBody {
++        path: Some(temp.path().to_string_lossy().into_owned()),
++        payload: Some(encoded),
++    };
++    assert!(body.read(false).await.is_err());
++}
++
+ async fn put_configs(
+     State(state): State<Arc<AppState>>,
+     Query(params): Query<HashMap<String, String>>,
+@@ -5290,30 +5327,9 @@ async fn put_configs(
+ ) -> Response {
+     let force = params.get("force").is_some_and(|v| v == "true");
+ 
+-    let yaml = match (body.path, body.payload) {
+-        (Some(p), _) => match tokio::fs::read_to_string(&p).await {
+-            Ok(s) => s,
+-            Err(e) => return reload_rejected(StatusCode::BAD_REQUEST, &e.to_string()),
+-        },
+-        (_, Some(b64)) => {
+-            use base64::engine::general_purpose::STANDARD;
+-            use base64::Engine as _;
+-            let Ok(bytes) = STANDARD.decode(&b64) else {
+-                return reload_rejected(StatusCode::BAD_REQUEST, "payload is not valid base64");
+-            };
+-            match String::from_utf8(bytes) {
+-                Ok(s) => s,
+-                Err(_) => {
+-                    return reload_rejected(StatusCode::BAD_REQUEST, "payload is not valid UTF-8")
+-                }
+-            }
+-        }
+-        _ => {
+-            return reload_rejected(
+-                StatusCode::BAD_REQUEST,
+-                "request body must contain 'path' or 'payload'",
+-            )
+-        }
++    let yaml = match body.read(!meow_config::managed_desktop()).await {
++        Ok(yaml) => yaml,
++        Err(message) => return reload_rejected(StatusCode::BAD_REQUEST, &message),
+     };
+ 
+     // YAML syntax check — always 400 even with force=true (per spec).
+diff --git a/crates/meow-app/src/main.rs b/crates/meow-app/src/main.rs
+index 04aa64a..cfaf06a 100644
+--- a/crates/meow-app/src/main.rs
++++ b/crates/meow-app/src/main.rs
+@@ -125,6 +125,15 @@ struct Args {
+     #[arg(long)]
+     no_external_plugins: bool,
+ 
++    /// Restrict a delegated desktop process to the host's privilege boundary.
++    #[arg(long, hide = true)]
++    managed_desktop: bool,
++
++    /// Absolute path to the host's fixed per-link resolver command.
++    #[cfg(target_os = "linux")]
++    #[arg(long, hide = true, requires = "managed_desktop")]
++    tun_resolvectl: Option<PathBuf>,
++
+     #[command(subcommand)]
+     command: Option<Command>,
+ }
+@@ -247,6 +256,24 @@ fn main() -> Result<()> {
+ 
+     let args = Args::parse();
+     meow_config::set_external_plugins_allowed(!args.no_external_plugins);
++    if args.managed_desktop {
++        meow_config::enable_managed_desktop();
++        #[cfg(all(target_os = "windows", feature = "listener-tun"))]
++        meow_listener::tun::require_packaged_wintun()?;
++        #[cfg(all(target_os = "macos", feature = "listener-tun"))]
++        meow_listener::tun::leave_system_dns_to_host();
++        #[cfg(all(target_os = "linux", feature = "listener-tun"))]
++        {
++            if args
++                .tun_resolvectl
++                .as_ref()
++                .is_some_and(|path| !path.is_absolute())
++            {
++                anyhow::bail!("the managed resolver command must be an absolute path");
++            }
++            meow_listener::tun::require_link_dns(args.tun_resolvectl.clone());
++        }
++    }
+ 
+     // Hard-error on unsupported flags instead of silently ignoring them.
+     if args.post_up.is_some() {
+@@ -273,7 +300,21 @@ fn main() -> Result<()> {
+         return handle_subcommand(cmd, &args);
+     }
+ 
+-    run_application(args, &LogTarget::Console, ShutdownSignal::Console, None)
++    let shutdown = ShutdownSignal::Console;
++    #[cfg(target_os = "windows")]
++    let shutdown = if args.managed_desktop && !args.test {
++        let (closed, lease) = tokio::sync::oneshot::channel();
++        std::thread::spawn(move || {
++            // The supervising host holds the only write end of the process lease.
++            let _ = std::io::Read::read(&mut std::io::stdin(), &mut [0]);
++            let _ = closed.send(());
++        });
++        ShutdownSignal::WindowsService(lease)
++    } else {
++        shutdown
++    };
++
++    run_application(args, &LogTarget::Console, shutdown, None)
+ }
+ 
+ #[allow(clippy::unnecessary_wraps)] // WindowsService arm uses `?`
+@@ -2767,6 +2808,10 @@ async fn run(
+     // Wait for shutdown signal
+     let by = shutdown.wait().await?;
+     info!("Shutting down ({by})...");
++    if meow_config::managed_desktop() {
++        #[cfg(feature = "listener-tun")]
++        tunnel.stop_tun().await;
++    }
+     ntp_supervisor.shutdown().await;
+     meow_common::logbook::engine_stopped(meow_common::logbook::Stop::Requested(by));
+     meow_common::traffic_ledger::uninstall();
+diff --git a/crates/meow-config/src/dns_parser.rs b/crates/meow-config/src/dns_parser.rs
+index 846e156..19f4d52 100644
+--- a/crates/meow-config/src/dns_parser.rs
++++ b/crates/meow-config/src/dns_parser.rs
+@@ -1094,8 +1094,23 @@ fn validate_node_policy_proxy_tags(
+                                 })
+                                 .is_some()
+                         });
+-                anyhow::ensure!(is_ip_literal_addr(proxy.addr()) && !chained,
+-                    "dns.proxy-server-nameserver-policy: proxy '{name}' needs independent bootstrap; use an unchained IP-literal node or an untagged nameserver (hostname nodes and groups can re-enter the node resolver)");
++                // A direct adapter connects to the nameserver itself, so that
++                // endpoint must not need the resolver we are constructing.
++                let independent_endpoint =
++                    if proxy.adapter_type() == meow_common::AdapterType::Direct {
++                        match &entry.url {
++                            NameServerUrl::Udp { addr, .. }
++                            | NameServerUrl::Tcp { addr, .. }
++                            | NameServerUrl::Tls { addr, .. }
++                            | NameServerUrl::Https { addr, .. }
++                            | NameServerUrl::Quic { addr, .. } => matches!(addr, HostOrIp::Ip(_)),
++                            _ => false,
++                        }
++                    } else {
++                        is_ip_literal_addr(proxy.addr())
++                    };
++                anyhow::ensure!(independent_endpoint && !chained,
++                    "dns.proxy-server-nameserver-policy: proxy '{name}' needs independent bootstrap; use an unchained IP-literal node, a literal nameserver through unchained DIRECT, or an untagged nameserver (hostname resolution and groups can re-enter the node resolver)");
+             }
+         }
+     }
+@@ -4353,7 +4368,7 @@ mod tests {
+             &self.health
+         }
+         fn adapter_type(&self) -> meow_common::AdapterType {
+-            meow_common::AdapterType::Direct
++            meow_common::AdapterType::Socks5
+         }
+         fn addr(&self) -> &str {
+             &self.addr
+@@ -5626,6 +5641,45 @@ dns:
+         assert!(error.to_string().contains("proxy-server-nameserver-policy"));
+     }
+ 
++    #[tokio::test]
++    async fn node_policy_direct_tag_requires_literal_upstream() {
++        let config = |upstream: &str| {
++            serde_saphyr::from_str(&format!(
++                r#"
++proxies:
++  - {{name: Local, type: direct, interface-name: en0}}
++dns:
++  enable: true
++  nameserver: [rcode://success]
++  proxy-server-nameserver: [rcode://success]
++  proxy-server-nameserver-policy:
++    node.test: '{upstream}'
++"#
++            ))
++            .unwrap()
++        };
++        for upstream in ["udp://192.0.2.53:53#Local", "tcp://[2001:db8::53]:53#Local"] {
++            let resolved = crate::build_config(config(upstream), None).await.unwrap();
++            let resolver = resolved.dns.proxy_resolver.unwrap();
++            let policy = resolver
++                .nameserver_policy()
++                .unwrap()
++                .lookup("node.test")
++                .unwrap();
++            assert!(policy.nameservers[0].is_proxied());
++        }
++        for upstream in ["udp://dns.invalid#Local", "rcode://success#Local"] {
++            let error = crate::build_config(config(upstream), None)
++                .await
++                .err()
++                .expect("direct tags require a literal resolver address");
++            assert!(
++                error.to_string().contains("independent bootstrap"),
++                "{error}"
++            );
++        }
++    }
++
+     #[tokio::test]
+     async fn node_policy_rejects_declared_chain_when_group_selects_reject() {
+         let raw: RawConfig = serde_saphyr::from_str(
+diff --git a/crates/meow-config/src/geodata.rs b/crates/meow-config/src/geodata.rs
+index 30374d1..07c1ff3 100644
+--- a/crates/meow-config/src/geodata.rs
++++ b/crates/meow-config/src/geodata.rs
+@@ -161,7 +161,22 @@ pub fn parse_geodata(raw: &RawConfig) -> Result<GeoDataConfig, anyhow::Error> {
+         warn!("{key} {interval}h exceeds the {MAX_AUTO_UPDATE_INTERVAL_HOURS}h ceiling; clamped");
+     }
+ 
+-    Ok(resolve_fields(raw))
++    let mut config = resolve_fields(raw);
++    if crate::managed_desktop() {
++        // The host supplies these files through its private runtime snapshot.
++        config.auto_update = false;
++        for path in [
++            &mut config.mmdb_path,
++            &mut config.asn_path,
++            &mut config.geosite_path,
++        ]
++        .into_iter()
++        .flatten()
++        {
++            *path = crate::safe_path::resolve_home_contained(path).map_err(|e| anyhow!("{e}"))?;
++        }
++    }
++    Ok(config)
+ }
+ 
+ /// Emit the geo-selector compatibility warnings for one validation pass.
+diff --git a/crates/meow-config/src/lib.rs b/crates/meow-config/src/lib.rs
+index e9b3ede..901b2d8 100644
+--- a/crates/meow-config/src/lib.rs
++++ b/crates/meow-config/src/lib.rs
+@@ -1843,7 +1843,17 @@ pub fn set_external_plugins_allowed(allowed: bool) {
+ }
+ 
+ pub fn external_plugins_allowed() -> bool {
+-    EXTERNAL_PLUGINS_ALLOWED.load(std::sync::atomic::Ordering::Relaxed)
++    !managed_desktop() && EXTERNAL_PLUGINS_ALLOWED.load(std::sync::atomic::Ordering::Relaxed)
++}
++
++static MANAGED_DESKTOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++
++pub fn enable_managed_desktop() {
++    MANAGED_DESKTOP.store(true, std::sync::atomic::Ordering::Relaxed);
++}
++
++pub fn managed_desktop() -> bool {
++    MANAGED_DESKTOP.load(std::sync::atomic::Ordering::Relaxed)
+ }
+ 
+ pub async fn load_config(path: &str) -> Result<Config, anyhow::Error> {
+diff --git a/crates/meow-config/src/safe_path.rs b/crates/meow-config/src/safe_path.rs
+index 9a57a47..cc97b9c 100644
+--- a/crates/meow-config/src/safe_path.rs
++++ b/crates/meow-config/src/safe_path.rs
+@@ -20,7 +20,7 @@ const SKIP_ENV: &str = "SKIP_SAFE_PATH_CHECK";
+ /// so exactly `1`/`t`/`T`/`true`/`TRUE`/`True` enable it; anything else —
+ /// including an unset or empty variable — keeps the check ON.
+ fn skip_safe_path_check() -> bool {
+-    std::env::var(SKIP_ENV).is_ok_and(|v| go_parse_bool_truthy(&v))
++    !crate::managed_desktop() && std::env::var(SKIP_ENV).is_ok_and(|v| go_parse_bool_truthy(&v))
+ }
+ 
+ /// mihomo's `SAFE_PATHS`: extra roots, separated like `PATH`, that provider
+@@ -34,6 +34,10 @@ fn skip_safe_path_check() -> bool {
+ /// per path validated — are computed once and pinned behind a `OnceLock`.
+ fn safe_paths() -> &'static SafePaths {
+     static SAFE_PATHS: std::sync::OnceLock<SafePaths> = std::sync::OnceLock::new();
++    static EMPTY: std::sync::OnceLock<SafePaths> = std::sync::OnceLock::new();
++    if crate::managed_desktop() {
++        return EMPTY.get_or_init(SafePaths::default);
++    }
+     SAFE_PATHS.get_or_init(|| {
+         SafePaths::from_lexical(
+             std::env::var_os("SAFE_PATHS")
+diff --git a/crates/meow-listener/src/tun/dns.rs b/crates/meow-listener/src/tun/dns.rs
+index 1425805..8701d39 100644
+--- a/crates/meow-listener/src/tun/dns.rs
++++ b/crates/meow-listener/src/tun/dns.rs
+@@ -17,6 +17,27 @@ use std::net::{IpAddr, Ipv4Addr};
+ use tracing::debug;
+ use tracing::warn;
+ 
++#[cfg(target_os = "linux")]
++static LINK_DNS: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
++
++#[cfg(target_os = "linux")]
++pub fn require_link_dns(resolver: Option<std::path::PathBuf>) {
++    let _ = LINK_DNS.set(resolver);
++}
++
++#[cfg(target_os = "linux")]
++pub(super) fn needs_link_dns() -> bool {
++    LINK_DNS.get().is_some()
++}
++
++#[cfg(target_os = "macos")]
++static HOST_SYSTEM_DNS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++
++#[cfg(target_os = "macos")]
++pub fn leave_system_dns_to_host() {
++    HOST_SYSTEM_DNS.store(true, std::sync::atomic::Ordering::Relaxed);
++}
++
+ /// Where the guard points the OS resolver on macOS/Linux, and every
+ /// address a run may have pointed it at.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+@@ -56,6 +77,8 @@ pub(super) struct DnsGuard {
+     backup: Vec<(String, Vec<IpAddr>)>,
+     #[cfg(target_os = "linux")]
+     backup: Option<linux::ResolvConfBackup>,
++    #[cfg(target_os = "linux")]
++    _link: Option<linux::LinkDns>,
+ }
+ 
+ impl DnsGuard {
+@@ -64,7 +87,7 @@ impl DnsGuard {
+     /// the backup fails.
+     ///
+     /// Windows sets DNS only on `_interface`, the owned TUN adapter.
+-    pub(super) fn setup(addrs: GuardAddrs, _interface: u32) -> Option<Self> {
++    pub(super) fn setup(addrs: GuardAddrs, _interface: u32, _device: &str) -> Option<Self> {
+         #[cfg(target_os = "windows")]
+         {
+             let _ = (addrs.dns, addrs.own);
+@@ -78,6 +101,9 @@ impl DnsGuard {
+         }
+         #[cfg(target_os = "macos")]
+         {
++            if HOST_SYSTEM_DNS.load(std::sync::atomic::Ordering::Relaxed) {
++                return None;
++            }
+             let dns_addr = addrs.dns;
+             match macos::backup(&addrs.own) {
+                 Ok(backup) => {
+@@ -99,11 +125,28 @@ impl DnsGuard {
+         #[cfg(target_os = "linux")]
+         {
+             let dns_addr = addrs.dns;
++            if let Some(resolver) = LINK_DNS.get() {
++                let Some(resolver) = resolver else {
++                    warn!("tun dns-guard: managed TUN DNS requires resolvectl");
++                    return None;
++                };
++                return match linux::LinkDns::setup(resolver, _device, dns_addr) {
++                    Ok(link) => Some(Self {
++                        backup: None,
++                        _link: Some(link),
++                    }),
++                    Err(e) => {
++                        warn!("tun dns-guard: failed to configure the TUN link: {e}");
++                        None
++                    }
++                };
++            }
+             match linux::backup_and_set(dns_addr) {
+                 Ok(backup) => {
+                     debug!("tun dns-guard: DNS set to {dns_addr} in /etc/resolv.conf");
+                     Some(Self {
+                         backup: Some(backup),
++                        _link: None,
+                     })
+                 }
+                 Err(e) => {
+@@ -544,7 +587,53 @@ mod linux {
+     use std::fs;
+     use std::io;
+     use std::net::IpAddr;
+-    use std::path::PathBuf;
++    use std::path::{Path, PathBuf};
++    use std::process::{Command, Stdio};
++
++    pub(super) struct LinkDns {
++        resolver: &'static Path,
++        device: String,
++    }
++
++    impl LinkDns {
++        pub(super) fn setup(
++            resolver: &'static Path,
++            device: &str,
++            address: IpAddr,
++        ) -> io::Result<Self> {
++            let link = Self {
++                resolver,
++                device: device.to_owned(),
++            };
++            link.apply("dns", &[&address.to_string()])?;
++            link.apply("domain", &["~."])?;
++            link.apply("default-route", &["true"])?;
++            Ok(link)
++        }
++
++        fn apply(&self, operation: &str, args: &[&str]) -> io::Result<()> {
++            let status = Command::new(self.resolver)
++                .arg(operation)
++                .arg(&self.device)
++                .args(args)
++                .stdin(Stdio::null())
++                .status()?;
++            if !status.success() {
++                return Err(io::Error::other(format!(
++                    "resolver {operation} failed ({status})"
++                )));
++            }
++            Ok(())
++        }
++    }
++
++    impl Drop for LinkDns {
++        fn drop(&mut self) {
++            if let Err(e) = self.apply("revert", &[]) {
++                super::warn!("tun dns-guard: failed to reset TUN link DNS: {e}");
++            }
++        }
++    }
+ 
+     const MARKER: &str = "# Generated by meow-rs TUN dns-guard";
+     /// On-disk copy of the pre-meow resolv.conf, written before we touch
+diff --git a/crates/meow-listener/src/tun/mod.rs b/crates/meow-listener/src/tun/mod.rs
+index c75d196..5fc365b 100644
+--- a/crates/meow-listener/src/tun/mod.rs
++++ b/crates/meow-listener/src/tun/mod.rs
+@@ -129,6 +129,10 @@ const TUN_SNIFF_WINDOW: Duration = crate::stream_sniff::STREAM_SNIFF_WINDOW;
+ 
+ use route::RouteGuard;
+ 
++#[cfg(target_os = "macos")]
++pub use dns::leave_system_dns_to_host;
++#[cfg(target_os = "linux")]
++pub use dns::require_link_dns;
+ pub use outbound_binding::OutboundBinding;
+ #[cfg(any(target_os = "macos", target_os = "windows"))]
+ pub use route::MissingIpv4DefaultRoute;
+@@ -915,18 +919,26 @@ impl TunListener {
+             );
+         }
+         #[cfg(target_os = "windows")]
+-        let (route_nets, strict_routes) = {
+-            let mut nets = route_nets;
+-            let mut strict = strict_routes;
+-            if cfg.auto_route && cfg.dns_hijack && self.tcp_dns_hijack {
+-                let server = dns::GuardAddrs::new(used_addr, used_addr).dns;
+-                if !nets.iter().any(|net| net.contains(&server)) {
+-                    nets.push(ipnet::IpNet::new(server, 32).map_err(io::Error::other)?);
+-                    strict = true;
+-                }
+-            }
+-            (nets, strict)
++        let managed_link_dns = self.tcp_dns_hijack;
++        #[cfg(target_os = "linux")]
++        let managed_link_dns = self.tcp_dns_hijack && dns::needs_link_dns();
++        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
++        let managed_link_dns = false;
++        let dns_gateway = if cfg!(target_os = "windows") {
++            used_addr
++        } else {
++            fake_ip_gateway.unwrap_or(used_addr)
+         };
++        let local_dns_addr = dns::GuardAddrs::new(dns_gateway, used_addr);
++        let mut route_nets = route_nets;
++        let mut strict_routes = strict_routes;
++        if cfg.auto_route && cfg.dns_hijack && managed_link_dns {
++            let server = local_dns_addr.dns;
++            if !route_nets.iter().any(|net| net.contains(&server)) {
++                route_nets.push(ipnet::IpNet::new(server, 32).map_err(io::Error::other)?);
++                strict_routes = true;
++            }
++        }
+ 
+         // RouteManager::add() calls into OS routing APIs that may block
+         // (PowerShell on Windows), so it runs on a blocking thread. The
+@@ -972,17 +984,19 @@ impl TunListener {
+         // if cancelling startup leaves the blocking setup running.
+         let _dns_guard = if cfg.dns_hijack && cfg.auto_route {
+             let t_dns = Instant::now();
+-            #[cfg(target_os = "windows")]
+-            let addrs = self
+-                .tcp_dns_hijack
+-                .then(|| dns::GuardAddrs::new(used_addr, used_addr));
+-            #[cfg(not(target_os = "windows"))]
+-            let addrs = fake_ip_gateway.map(|gateway| dns::GuardAddrs::new(gateway, used_addr));
++            let addrs = if managed_link_dns
++                || (!cfg!(target_os = "windows") && fake_ip_gateway.is_some())
++            {
++                Some(local_dns_addr)
++            } else {
++                None
++            };
+             let guard = match addrs {
+                 Some(addrs) => {
+                     let device = Arc::clone(&device);
++                    let name = dev_name.clone();
+                     let g = tokio::task::spawn_blocking(move || {
+-                        (dns::DnsGuard::setup(addrs, if_index), device)
++                        (dns::DnsGuard::setup(addrs, if_index, &name), device)
+                     })
+                     .await
+                     .map_err(|join_err| {
+@@ -992,8 +1006,7 @@ impl TunListener {
+                     })?;
+                     let dns_ms = t_dns.elapsed().as_secs_f64() * 1000.0;
+                     let dns_active = g.0.is_some();
+-                    #[cfg(target_os = "windows")]
+-                    if !dns_active {
++                    if managed_link_dns && !dns_active {
+                         return Err(Box::new(io::Error::other("TUN adapter DNS setup failed")));
+                     }
+                     info!("dns-guard setup took {dns_ms:.0}ms (active: {dns_active})");

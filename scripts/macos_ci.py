@@ -261,7 +261,7 @@ FileHandle.standardOutput.write(data)
                     return result, owned
                 result, owned = wait_for_window(inspect_window, process, label)
                 renderers = {pid for pid,command in owned.items() if Path(command).name == 'clash-desktop-ui'}
-                cores = {pid for pid,command in owned.items() if Path(command).name == 'mihomo'}
+                cores = {pid for pid,command in owned.items() if Path(command).name == 'meow'}
                 if len(renderers) != 1: raise RuntimeError('Installed GUI must have exactly one renderer process')
                 if not cores: raise RuntimeError('Installed GUI has no owned core process')
                 def verify_identity(result, renderers):
@@ -301,7 +301,7 @@ FileHandle.standardOutput.write(data)
                         inspect_window, process, f'{label}-reopened-{cycle}')
                     renderers = {pid for pid,command in current.items() if Path(command).name == 'clash-desktop-ui'}
                     verify_identity(restored,renderers)
-                    if cores != {pid for pid,command in current.items() if Path(command).name == 'mihomo'}:
+                    if cores != {pid for pid,command in current.items() if Path(command).name == 'meow'}:
                         raise RuntimeError('Core restarted after the renderer exited')
                     if previous & current.keys(): raise RuntimeError('Old renderer survived its termination request')
                 with proxy.open(request,timeout=2) as response:
@@ -379,8 +379,11 @@ def installed_package_tests(package, manifest, build):
         if helper_info['CFBundleIdentifier'] != UI_BUNDLE_ID or helper_info.get('LSUIElement') is not True:
             raise ValueError('Renderer must have a unique agent application identity before launch')
         validate_binary_arch(app/UI_APP/'Contents/MacOS/clash-desktop-ui','macos',manifest['arch'])
-        validate_binary_arch(app/'Contents/Resources/resources/mihomo', 'macos', manifest['arch'])
-        validate_resources(app/'Contents/Resources/resources', 'macos')
+        resources = app/'Contents/Resources/resources'
+        validate_binary_arch(resources/'meow', 'macos', manifest['arch'])
+        validate_resources(resources, 'macos')
+        if not (resources/'mihomo').is_symlink() or (resources/'mihomo').readlink() != Path('meow'):
+            raise ValueError('Previous updater cannot verify the installed Meow executable')
         suite('Sealed app signature', lambda: logged('codesign', ['/usr/bin/codesign', '--verify', '--deep', '--strict', app]))
         with tempfile.TemporaryDirectory(prefix='clash-install-') as temporary:
             home = Path(temporary).resolve()
@@ -416,13 +419,13 @@ def diagnostics(arch):
                 'interfaces': ['/sbin/ifconfig'],
                 'session': ['/bin/launchctl', 'print', f'gui/{os.getuid()}'],
                 'processes': ['/bin/ps', '-axo', 'pid,ppid,uid,stat,comm'],
-                'unified-log': ['/usr/bin/log', 'show', '--last', '15m', '--style', 'compact', '--predicate', 'process == "clash-of-rust" OR process == "clash-desktop-ui" OR process == "clash-tun-launcher" OR process == "mihomo"']}
+                'unified-log': ['/usr/bin/log', 'show', '--last', '15m', '--style', 'compact', '--predicate', 'process == "clash-of-rust" OR process == "clash-desktop-ui" OR process == "clash-tun-launcher" OR process == "meow"']}
     for name, command in commands.items():
         try: logged('diagnostic-'+name, command, timeout=30)
         except Exception as error: (REPORT/(name+'-collection-error.txt')).write_text(str(error))
     for crash_dir in (Path.home()/'Library/Logs/DiagnosticReports', Path('/Library/Logs/DiagnosticReports')):
         for path in crash_dir.glob('*'):
-            if path.name.startswith(('clash', 'mihomo')) and path.is_file():
+            if path.name.startswith(('clash', 'meow')) and path.is_file():
                 try: shutil.copy2(path, REPORT/path.name)
                 except OSError: pass
     for pid in subprocess.check_output(['/usr/bin/pgrep', '-x', 'clash-of-rust'], text=True).split() if subprocess.run(['/usr/bin/pgrep', '-x', 'clash-of-rust'], capture_output=True).returncode == 0 else []:

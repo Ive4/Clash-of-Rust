@@ -628,6 +628,7 @@ pub fn apply(map: &mut Mapping, settings: &Settings) -> Result<()> {
     bootstrap(dns, &protection.system_dns)?;
     for key in [
         "nameserver-policy",
+        "response-rules",
         "fallback",
         "fallback-filter",
         "direct-nameserver",
@@ -686,12 +687,11 @@ pub fn apply(map: &mut Mapping, settings: &Settings) -> Result<()> {
         .get_mut(Value::from("tun"))
         .and_then(Value::as_mapping_mut)
         .ok_or_else(|| anyhow::anyhow!("TUN 配置缺失"))?;
-    tun.insert(Value::from("strict-route"), Value::from(true));
-    tun.insert(
-        Value::from("dns-hijack"),
-        yaml_serde::to_value(["any:53", "tcp://any:53"])?,
-    );
+    tun.insert(Value::from("auto-route"), Value::from(true));
+    tun.insert(Value::from("dns-hijack"), yaml_serde::to_value(["any:53"])?);
     for key in [
+        "strict-route",
+        "outbound-interface",
         "route-address",
         "inet4-route-address",
         "inet6-route-address",
@@ -1362,7 +1362,11 @@ mod tests {
                 .map(|value| {
                     let url = reqwest::Url::parse(value.as_str().unwrap()).unwrap();
                     assert_eq!(url.scheme(), "https");
-                    assert_eq!(url.fragment(), Some(route));
+                    assert_eq!(url.fragment(), None);
+                    assert_eq!(
+                        url.query_pairs().find(|(key, _)| key == "proxy").unwrap().1,
+                        route
+                    );
                     url.host_str()
                         .unwrap()
                         .trim_matches(['[', ']'])
@@ -1374,8 +1378,9 @@ mod tests {
             assert!(addresses.iter().any(std::net::IpAddr::is_ipv6));
         }
         assert!(map["dns"]["default-nameserver"].is_null());
-        assert_eq!(map["dns"]["proxy-server-nameserver"][0], "9.9.9.9#DIRECT");
-        assert_eq!(map["tun"]["dns-hijack"].as_sequence().unwrap().len(), 2);
+        assert_eq!(map["dns"]["proxy-server-nameserver"][0], "9.9.9.9");
+        assert_eq!(map["dns"]["nameserver-policy-exclusive"], true);
+        assert_eq!(map["tun"]["dns-hijack"][0], "any:53");
         assert!(map["tun"]["route-address"].is_null());
         assert!(map["dns"]["fallback"].is_null());
         assert!(map["dns"]["direct-nameserver"].is_null());

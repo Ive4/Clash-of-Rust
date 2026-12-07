@@ -87,18 +87,20 @@ fn verify_app(app: &Path, version: &str) -> Result<()> {
         "x64"
     };
     ensure!(
-        record["system"].as_str() == Some("macos") && record["arch"].as_str() == Some(arch),
+        record["engine"].as_str() == Some("meow")
+            && record["system"].as_str() == Some("macos")
+            && record["arch"].as_str() == Some(arch),
         "更新内核平台或架构不匹配"
     );
     ensure!(
-        crate::assets::hash_file(&resources.join("mihomo"))?.0
+        crate::assets::hash_file(&resources.join("meow"))?.0
             == record["exe_sha256"].as_str().context("内核校验记录缺失")?,
         "更新内核校验失败"
     );
     for binary in [
         app.join("Contents/MacOS/clash-of-rust"),
         app.join("Contents/MacOS/clash-tun-launcher"),
-        resources.join("mihomo"),
+        resources.join("meow"),
     ] {
         let mut header = [0; 8];
         fs::File::open(binary)?.read_exact(&mut header)?;

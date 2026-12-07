@@ -876,7 +876,7 @@ def prepare(args, directory, output):
     compiler_cache_checkpoint(source)
     subprocess.run([sys.executable, source/'scripts/prepare-resources.py', '--system', 'linux', '--arch', 'x64'], cwd=source, check=True)
     resources = source/'bundle/linux-x64/resources'
-    validate_resources(resources, 'linux')
+    validate_resources(resources, 'linux', legacy=True)
     for name in ('core.json', 'geodata.json'):
         shutil.copy2(resources/name, output/name)
     metadata['resources'] = {name: json.loads((resources/name).read_text()) for name in ('core.json', 'geodata.json')}

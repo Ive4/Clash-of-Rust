@@ -9,7 +9,8 @@ use std::{
     },
 };
 
-pub(crate) const CORE: &str = "/opt/clash-of-rust/resources/mihomo";
+pub(crate) const CORE: &str = "/opt/clash-of-rust/resources/meow";
+pub(crate) const CORE_NAME: &CStr = c"meow";
 pub(crate) const LAUNCHER: &str = "/opt/clash-of-rust/clash-tun-launcher";
 pub(crate) const DNS_HELPER: &str = "/opt/clash-of-rust/libexec/resolvectl";
 pub(crate) const NETWORK_CAPABILITIES: u64 = (1 << 12) | (1 << 13);

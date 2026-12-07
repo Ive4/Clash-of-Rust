@@ -524,7 +524,7 @@ pub fn install(uid: u32) -> Result<()> {
     fs::set_permissions(&resources, fs::Permissions::from_mode(0o755))?;
     for (source, target) in [
         (&executable, &launcher),
-        (&core, &resources.join("mihomo")),
+        (&core, &resources.join("meow")),
         (
             &core.parent().context("内核目录无效")?.join("core.json"),
             &resources.join("core.json"),
@@ -533,20 +533,20 @@ pub fn install(uid: u32) -> Result<()> {
         copy_contents(source, target)?;
     }
     fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755))?;
-    fs::set_permissions(resources.join("mihomo"), fs::Permissions::from_mode(0o755))?;
+    fs::set_permissions(resources.join("meow"), fs::Permissions::from_mode(0o755))?;
     fs::set_permissions(
         resources.join("core.json"),
         fs::Permissions::from_mode(0o644),
     )?;
     for path in [
         &launcher,
-        &resources.join("mihomo"),
+        &resources.join("meow"),
         &resources.join("core.json"),
     ] {
         root_owned(path, false)?;
     }
     ensure!(
-        crate::assets::hash_file(&resources.join("mihomo"))?.0 == expected,
+        crate::assets::hash_file(&resources.join("meow"))?.0 == expected,
         "安装网络助手期间内核发生变化"
     );
     ensure!(
@@ -601,7 +601,7 @@ pub fn serve(uid: u32) -> Result<()> {
     );
     for path in [
         &executable,
-        &directory.join("resources/mihomo"),
+        &directory.join("resources/meow"),
         &directory.join("resources/core.json"),
     ] {
         root_owned(path, false)?;

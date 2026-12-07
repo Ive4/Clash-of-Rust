@@ -75,7 +75,7 @@ fn same_executable(actual: &File, expected: &File) -> Result<()> {
     let expected = expected.metadata()?;
     ensure!(
         actual.dev() == expected.dev() && actual.ino() == expected.ino(),
-        "DNS 请求不是已安装的 mihomo 发出"
+        "DNS 请求不是已安装的 Meow 内核发出"
     );
     Ok(())
 }
@@ -109,7 +109,7 @@ pub(super) fn run() -> Result<()> {
         "DNS 助手需要一次 TUN 授权"
     );
     let resources = trusted::installed_resources()?;
-    let expected = trusted::open_at(&resources, c"mihomo", false)?;
+    let expected = trusted::open_at(&resources, trusted::CORE_NAME, false)?;
     let parent = unsafe { libc::getppid() };
     // Pin the process and its proc directory, then recheck the parent after all
     // reads. PID recycling or reparenting cannot substitute an unrelated caller.

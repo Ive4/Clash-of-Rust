@@ -8,7 +8,7 @@ GUI、CLI 和 Android 共用运行配置清洗，原始订阅不变。Windows SY
 
 macOS 内核程序和运行数据分别固定在 root 私有临时目录。数据按已打开的目录描述符读取，拒绝符号链接、硬链接文件、可执行文件、其他属主、其他用户可写数据及越界 provider 路径，限制大小、数量和深度。本目录绝对 provider 路径转换为相对路径，运行与重载沿用同一转换。退出后通过目录描述符原子回写节点选择和 provider 缓存，不回写顶层配置、Geo 数据及宿主事务，不跟随目标链接；失败也回收私有快照。缓存回写的保留名称 `.cor-cache-<UUID>` 暂存文件不作为内核输入，强制中断留下的未完成传输不会阻止下一次会话；普通相似名称的 provider 文件照常保留。
 
-Mihomo 路径限制仍是边界的一部分。特权启动清空继承环境，不设置 `SAFE_PATHS` 或 `SKIP_SAFE_PATH_CHECK`，固定工作与临时目录；上游语义见 [v1.19.34 的 `constant/path.go`](https://github.com/MetaCubeX/mihomo/blob/v1.19.34/constant/path.go)。这不是所有内核字段的允许列表，也不隔离已取得控制密钥的同用户进程或内核自身漏洞。
+特权启动固定工作与临时目录，并启用 [Meow 的桌面管理模式](../resources/meow-desktop.patch)。该模式限制配置重载为内联内容，关闭可执行代理插件，并约束 Geo 和 provider 路径。Windows 服务持有安装目录及内核、Wintun 的校验句柄，Linux 只接受固定授权入口。客户端配置关闭内核的持久连接历史和流量明细，沿用有界日志。
 
 ### Linux 原生调用
 

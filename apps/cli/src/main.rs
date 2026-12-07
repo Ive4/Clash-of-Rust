@@ -20,7 +20,7 @@ fn main() {
         .eq([std::ffi::OsString::from("__authorize-tun-for-service")])
     {
         let result = clash_client_runtime::platform::authorize_tun_terminal(std::path::Path::new(
-            "/opt/clash-of-rust/resources/mihomo",
+            "/opt/clash-of-rust/resources/meow",
         ));
         if let Err(error) = result {
             eprintln!("cor: {error:#}");

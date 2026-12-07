@@ -1,6 +1,10 @@
 # 内核备选方案评估
 
-本次评估比较项目现用 [Mihomo v1.19.34](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.34) 与 [meow-rs v0.30.0](https://github.com/meow-rs/meow-rs/releases/tag/v0.30.0)。结论是保留 Mihomo 作为默认。若后续实施，Linux 桌面普通代理可作为手动切换的首个实验范围。内核接入、依赖变更与发布另行评审。
+当前源码锁定 [Ive4/meow-rs v0.30.0](https://github.com/Ive4/meow-rs/tree/fe61ebebcf7fb03d631ec5f537cd676c62495229)。桌面从固定提交构建 Meow 可执行文件，Android 在 Rust JNI 内嵌同源引擎。构建与验证入口见[本地开发](workflows/local-development.md)和 [CI](workflows/ci.md)。
+
+应用保留订阅原文和运行配置的独立生命周期。桌面通过 Base64 配置重载，Android 通过 JNI 重载。首次打开新内核时从旧选择缓存导入策略组选择，Fake-IP 缓存由 Meow 重建。普通启动、代理接管和失败回退沿用存储与后台所有权。
+
+以下是迁移前对 [Mihomo v1.19.34](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.34) 与 [meow-rs v0.30.0](https://github.com/meow-rs/meow-rs/releases/tag/v0.30.0) 的比较。数据对应当时的独立二进制和测试环境。
 
 ## 隔离实测
 

@@ -69,8 +69,6 @@ def lineage(key):
 
 
 def retired(key):
-    if key.startswith('android-go-build-v1-'):
-        return False
     if key.startswith('linux-host-apt-'):
         return not key.startswith(VM_TOOL_CACHE_PREFIXES)
     if re.match(r'^native-(?:(?:main|release)-v\d+-|release-)?(?:linux|ubuntu(?:20)?)-', key):

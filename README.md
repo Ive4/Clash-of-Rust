@@ -23,7 +23,7 @@
   <a href="https://cor.fu021.uk/download"><img src="resources/icons/download-button.svg" width="136" height="44" alt="下载安装：选择平台与架构"></a>
 </p>
 
-Clash of Rust 是基于 **Rust + Slint + mihomo** 的原生代理客户端。桌面 GUI、TUI 和 `cor` 命令行共用后台，Android 提供独立客户端。
+Clash of Rust 是基于 **Rust + Slint + Meow-rs** 的原生代理客户端。桌面 GUI、TUI 和 `cor` 命令行共用后台。Android 通过系统 VPN 使用同源 Meow 内核。
 
 下表列出 **0.7.5 正式版**的安装范围和实测环境。
 
@@ -43,7 +43,7 @@ Clash of Rust 是基于 **Rust + Slint + mihomo** 的原生代理客户端。桌
 | 📱 应用分流 | Android 可纳入或排除应用。Android 10+ 可为单个应用指定直连、策略组或节点。 |
 | 🌐 网络检测 | 检查出口 IP 及 GitHub、AI 和流媒体连通性，支持筛选、重测和导出报告。 |
 | 🛡️ Claude 保护 | 检查地区、DNS、WebRTC 和项目配置。开启保护后锁定节点和网络修改，启用 TUN、加密 DNS 与异常连接拦截，关闭后恢复设置。 |
-| 📦 内置资源与更新 | 内置 mihomo 与 Geo 数据。默认检查正式版，可选包含预发布。支持查看下载进度、取消及核对 SHA256。Android 安装需系统确认。 |
+| 📦 内置资源与更新 | 当前源码构建内置 Meow-rs 与 Geo 数据。默认检查正式版，可选包含预发布。支持查看下载进度、取消及核对 SHA256。Android 安装需系统确认。 |
 | ⚙️ 日常使用 | 托盘切换节点和显示速度，支持后台自启动、单实例及窗口位置记忆。关窗释放界面进程，可在 DNS 覆盖中管理 Fake-IP 和排除项。 |
 | 📝 订阅源码与覆写 | 查看订阅原始或运行 YAML。用全局覆写为各订阅共用规则集与前置、追加规则；桌面、Android、TUI 和 CLI 均可编辑。 |
 
@@ -147,4 +147,4 @@ cargo build --target-dir target/desktop -p clash-of-rust -p clash-desktop-ui -p 
 
 ## License
 
-原创代码采用 [GPL-3.0-only](LICENSE)，复用及派生的 RegionRestrictionCheck IP 检测代码保留 [AGPL-3.0-only](resources/ip-check/SOURCE.md)。组合发行遵守 GPLv3/AGPLv3 第 13 条，包括适用时向远程网络用户提供完整对应源码。mihomo 与 Slint 按 GPL-3.0 使用，其他来源见[第三方声明](resources/THIRD-PARTY-NOTICES.txt)。
+原创代码采用 [GPL-3.0-only](LICENSE)，复用及派生的 RegionRestrictionCheck IP 检测代码保留 [AGPL-3.0-only](resources/ip-check/SOURCE.md)。组合发行遵守 GPLv3/AGPLv3 第 13 条，包括适用时向远程网络用户提供完整对应源码。Meow-rs 使用 MIT 许可，Android 复用的 FlClash 桥接与 Slint 按 GPL-3.0 使用。构建来源见[第三方声明](resources/THIRD-PARTY-NOTICES.txt)。

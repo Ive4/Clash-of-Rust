@@ -46,13 +46,6 @@ codegen-units = 16
 incremental = true
 strip = "symbols"
 
-# Desktop state adapters and generated UI code are dominated by instruction
-# pages. Use one codegen unit to avoid duplicating these adapters across units.
-[profile.release.package.clash-of-rust]
-opt-level = "s"
-codegen-units = 1
-strip = "symbols"
-
 [profile.release.package.clash-desktop-ui]
 opt-level = "s"
 codegen-units = 1

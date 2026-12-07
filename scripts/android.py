@@ -20,17 +20,17 @@ import time
 import uuid
 import zipfile
 
-from build_support import ROOT, download, host_arch, mihomo_go_version, package_version, sha256, write_json, write_mihomo_notice
+from build_support import ROOT, download, host_arch, package_version, sha256, write_core_notice, write_json
 from build_inputs import android_versions
+from meow_build import meow_cargo_environment, meow_identity, meow_source, write_meow_licenses
 
 ANDROID = ROOT / 'apps/android'
 ADB = str(Path(os.environ.get('ANDROID_HOME', '/nonexistent')) / 'platform-tools/adb')
 ABIS = {
-    'arm64': ('arm64-v8a', 'aarch64-linux-android', 'aarch64-linux-android', 'arm64'),
-    'armv7': ('armeabi-v7a', 'armv7-linux-androideabi', 'armv7a-linux-androideabi', 'arm'),
-    'x64': ('x86_64', 'x86_64-linux-android', 'x86_64-linux-android', 'amd64'),
+    'arm64': ('arm64-v8a', 'aarch64-linux-android', 'aarch64-linux-android', 'aarch64-linux-android'),
+    'armv7': ('armeabi-v7a', 'armv7-linux-androideabi', 'armv7a-linux-androideabi', 'arm-linux-androideabi'),
+    'x64': ('x86_64', 'x86_64-linux-android', 'x86_64-linux-android', 'x86_64-linux-android'),
 }
-MOBILE_TOOL = '19777044486779222400e9ca16c4306f9c6dbfa9'
 PROTECTION_DEATH_LAUNCH_FILE = 'cor-protection-death-launch'
 PROTECTION_DEATH_GUEST_LAUNCH = '/data/local/tmp/' + PROTECTION_DEATH_LAUNCH_FILE
 PROTECTION_DEATH_BOOT_COUNT = ['shell', 'settings', 'get', 'global', 'boot_count']
@@ -307,24 +307,6 @@ def configure_emulator_storage(avd, report):
           f'{free / 1024**3:.2f} GiB disk free', flush=True)
 
 
-def ensure_binding_tool(name):
-    package = 'golang.org/x/mobile/cmd/' + name
-    selected = re.search(r'(?m)^(?:require\s+)?\s*golang.org/x/mobile\s+(v\S+)',
-                         (ANDROID/'core/go.mod').read_text())
-    revision = selected[1] if selected else MOBILE_TOOL
-    executable = shutil.which(name)
-    if executable:
-        compiler = subprocess.check_output(['go', 'env', 'GOVERSION'], text=True).strip()
-        metadata = subprocess.run(['go', 'version', '-m', executable], text=True, capture_output=True)
-        records = [line.split() for line in metadata.stdout.splitlines()]
-        if metadata.returncode == 0 and records and records[0][-1] == compiler and ['path', package] in records and any(
-                len(record) >= 3 and record[:2] == ['mod', 'golang.org/x/mobile']
-                and (record[2] == revision or record[2].endswith('-' + revision[:12])) for record in records):
-            print('Reusing verified binding tool:', name, flush=True)
-            return
-    run(['go', 'install', package + '@' + revision])
-
-
 def gradle(*args, arch=None, offline=False):
     code = 1_000_000 + int(os.environ.get('GITHUB_RUN_NUMBER', '1'))
     command = ['gradle', '--no-daemon', '--warning-mode', 'all', '-p', ANDROID,
@@ -352,7 +334,7 @@ def seed_resources():
 
 
 def seed_assets():
-    from build_support import read_json, download_asset
+    from build_support import download_asset
     from build_inputs import resource_release
     target = ANDROID/'app/offline-assets'
     target.mkdir(parents=True, exist_ok=True)
@@ -367,7 +349,12 @@ def seed_assets():
     write_json(target/'geodata.json', {'version':release['tag_name']+' | '+release['published_at'],
                                      'updated':int(time.time()), 'files':records, 'release': release})
     shutil.copy2(ROOT/'LICENSE', target/'LICENSE')
-    write_mihomo_notice(target/'THIRD-PARTY-NOTICES.txt', mihomo_go_version(ANDROID/'core/go.mod'))
+    write_core_notice(target/'THIRD-PARTY-NOTICES.txt', meow_identity(), 'android')
+    licenses = target/'licenses/meow'
+    licenses.mkdir(parents=True, exist_ok=True)
+    with meow_source() as source:
+        write_meow_licenses(source, licenses/'Meow-LICENSE.txt')
+        shutil.copy2(source/'integrations/flclash/LICENSE', licenses/'FlClash-LICENSE.txt')
     for directory in ('fonts', 'countries', 'ip-check'):
         for path in (ROOT/'resources'/directory).iterdir():
             if path.name.startswith(('LICENSE', 'SOURCE')):
@@ -386,8 +373,10 @@ def validate_apk(path, arch):
         libraries = [n for n in names if n.startswith('lib/') and n.endswith('.so')]
         if {n.split('/')[1] for n in libraries} != {abi}:
             raise ValueError('APK ABI differs from selected architecture')
-        if f'lib/{abi}/libclash_mobile.so' not in libraries or f'lib/{abi}/libgojni.so' not in libraries:
-            raise ValueError('APK is missing the UI or mihomo native library')
+        if set(libraries) != {f'lib/{abi}/libclash_mobile.so', f'lib/{abi}/libc++_shared.so'}:
+            raise ValueError('APK native libraries differ from the Meow and Android C++ runtime inventory')
+        if not {'assets/licenses/meow/Meow-LICENSE.txt', 'assets/licenses/meow/FlClash-LICENSE.txt'} <= set(names):
+            raise ValueError('APK Meow source licenses are missing')
         expected_machine = {'arm64':183, 'armv7':40, 'x64':62}[arch]
         for name in libraries:
             data = archive.read(name)
@@ -423,45 +412,11 @@ def apk_identity(metadata, version):
 
 
 
-def bind_core(arch, env):
-    ensure_binding_tool('gomobile')
-    ensure_binding_tool('gobind')
-    aar = ANDROID/'app/libs/mihomo.aar'
-    aar.parent.mkdir(parents=True, exist_ok=True)
-    # VpnService owns routing and package exclusions. The default Android
-    # listener tries to read root-only /data/system/packages.xml; cmfa
-    # selects the upstream app-hosted path. Our TUN explicitly uses gVisor.
-    command = ['gomobile', 'bind', '-target', 'android/'+ABIS[arch][3], '-androidapi', '26',
-               '-tags', 'cmfa,with_gvisor', '-javapkg', 'org.clashofrust.nativecore',
-               '-ldflags=-s -w -extldflags=-Wl,-z,max-page-size=16384', '-o', aar, '.']
-    transient = re.compile(
-        r'reading https://sum\.golang\.org/\S+:[^\r\n]*?'
-        r'(stream error:|connection reset|connection timed out|i/o timeout|unexpected EOF'
-        r'|TLS handshake timeout|(?:429|50[0234])\s+(?:Too Many|Bad Gateway|Service|Gateway))',
-        re.I)
-    for attempt in range(6):
-        status, tail = streamed_command(command, cwd=ANDROID/'core', env=env)
-        if status == 0:
-            return
-        failure = transient.search(tail)
-        if attempt == 5 or not failure:
-            raise subprocess.CalledProcessError(status, command, output=tail)
-        if failure[1].lower() == 'stream error:':
-            debug = [option for option in env.get('GODEBUG', '').split(',')
-                     if option and not option.startswith('http2client=')]
-            env = dict(env, GODEBUG=','.join([*debug, 'http2client=0']))
-        delay = random.uniform(10, 25) * (attempt + 1)
-        print(f'Go checksum service connection failed; retrying binding with the same cache in {delay:.0f}s',
-              flush=True)
-        time.sleep(delay)
-
-
 def prepare_maven_cache():
     home = Path(os.environ['GRADLE_USER_HOME'])
     modules = Path('caches/modules-2')
     cache = home / modules
     arch = 'x64'
-    bind_core(arch, dict(os.environ, ANDROID_NDK_HOME=os.environ['ANDROID_NDK_ROOT']))
     seed_resources()
     with tempfile.TemporaryDirectory(prefix='cor-gradle-online-', dir=home.parent) as temporary:
         online = dict(os.environ, GRADLE_USER_HOME=temporary)
@@ -500,13 +455,35 @@ def cargo_target_directory():
     return directory
 
 
+def verify_bundled_cxx_runtime(nm, library, runtime):
+    def symbols(path, selection):
+        output = subprocess.check_output(
+            [nm, '-D', selection, '--format=posix', path], text=True)
+        return [line.split() for line in output.splitlines() if line.strip()]
+
+    required = {name.split('@', 1)[0]
+                for name, kind, *_ in symbols(library, '--undefined-only')
+                if kind == 'U' and 'St6__ndk1' in name}
+    exported = {name.split('@', 1)[0]
+                for name, *_ in symbols(runtime, '--defined-only')}
+    missing = sorted(required - exported)
+    if missing:
+        raise ValueError(f'Bundled Android libc++ lacks {len(missing)} symbols required by the native app: '
+                         + ', '.join(missing[:8]))
+
+
 def build(arch, gradle_offline=False):
     from action_cache import compiler_cache_checkpoint, workspace_sources
     from ci_test_policy import enabled, extended_tests, mobile_ui_tests
-    abi, target, clang_target, _ = ABIS[arch]
+    abi, target, clang_target, runtime_target = ABIS[arch]
     ci = os.environ.get('GITHUB_ACTIONS') == 'true'
+    ndk = Path(os.environ['ANDROID_NDK_ROOT'])
+    ndk_properties = (ndk/'source.properties').read_text(encoding='utf-8')
+    expected_ndk = android_versions()['ndk']
+    if not re.search(r'^Pkg\.Revision\s*=\s*'+re.escape(expected_ndk)+r'\s*$', ndk_properties, re.MULTILINE):
+        raise ValueError(f'Android native build requires pinned NDK {expected_ndk}')
     cargo_output = cargo_target_directory()
-    build_env = dict(os.environ, CARGO_TARGET_DIR=str(cargo_output))
+    build_env = meow_cargo_environment(dict(os.environ, CARGO_TARGET_DIR=str(cargo_output)))
     if ci:
         workspace_sources(ROOT)
     profiles = (cargo_output/'release', cargo_output/target/'release')
@@ -524,9 +501,17 @@ def build(arch, gradle_offline=False):
                   if ui_tests else [])
     run(['cargo', 'test', *test_packages, '--release', '--locked', '--lib', *ui_targets,
          '--no-fail-fast', '--', '--test-threads=1'], cwd=ROOT, env=build_env)
-    ndk = Path(os.environ['ANDROID_NDK_ROOT'])
-    toolchain = ndk/'toolchains/llvm/prebuilt/linux-x86_64/bin'
+    llvm = ndk/'toolchains/llvm/prebuilt/linux-x86_64'
+    toolchain = llvm/'bin'
     clang = toolchain/(clang_target+'26-clang')
+    target_env = target.replace('-', '_')
+    cmake = cargo_output/target/'android-toolchain.cmake'
+    cmake.parent.mkdir(parents=True, exist_ok=True)
+    cmake.write_text(
+        f'set(ANDROID_ABI "{abi}")\nset(ANDROID_PLATFORM android-26)\n'
+        f'set(ANDROID_STL c++_shared)\ninclude("{ndk.as_posix()}/build/cmake/android.toolchain.cmake")\n',
+        encoding='utf-8')
+    clang_flags = f'--target={clang_target}26 --sysroot={llvm}/sysroot'
     env = dict(build_env)
     # Fetch Skia's pinned HarfBuzz commit from the official upstream. The
     # Googlesource mirror has returned 503; git-sync-deps still verifies the
@@ -545,14 +530,19 @@ def build(arch, gradle_offline=False):
         git_config += 1
     env['GIT_CONFIG_COUNT'] = str(git_config)
     env.update({
-        'CARGO_TARGET_'+target.upper().replace('-', '_')+'_LINKER':str(clang),
-        'CC_'+target.replace('-', '_'):str(clang),
-        'CXX_'+target.replace('-', '_'):str(clang)+'++',
-        'AR_'+target.replace('-', '_'):str(toolchain/'llvm-ar'),
+        'CARGO_TARGET_'+target_env.upper()+'_LINKER':str(clang),
+        'CC_'+target_env:str(clang),
+        'CXX_'+target_env:str(clang)+'++',
+        'AR_'+target_env:str(toolchain/'llvm-ar'),
+        'BINDGEN_EXTRA_CLANG_ARGS_'+target_env:clang_flags,
+        'CMAKE_TOOLCHAIN_FILE_'+target_env:str(cmake),
+        'BORING_BSSL_RUST_CPPLIB_'+target_env:'c++_shared',
+        'CMAKE_GENERATOR':'Ninja',
+        'ANDROID_NDK':str(ndk),
         'ANDROID_NDK_HOME':str(ndk),
         'ANDROID_PLATFORM':'android-'+android_versions()['platform'],
         'ANDROID_BUILD_TOOLS_VERSION':android_versions()['build_tools'],
-        'CXXSTDLIB':'c++_static',
+        'CXXSTDLIB':'c++_shared',
         'RUSTFLAGS':'-C link-arg=-Wl,-z,max-page-size=16384',
     })
     cargo_build(['cargo', 'clippy', '-p', 'clash-android', '--target', target, '--release', '--locked',
@@ -563,13 +553,19 @@ def build(arch, gradle_offline=False):
     compiler_cache_checkpoint(ROOT)
     destination = ANDROID/'app/native-libs'/abi
     destination.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(cargo_output/target/'release/libclash_mobile.so', destination)
-    # Android's supported backend is Skia, not the desktop software renderer.
-    core = ANDROID/'core'
-    run(['go', 'mod', 'tidy', '-diff'], cwd=core, env=env)
-    if arch == 'x64' and (extended_tests() or enabled('COR_CI_ANDROID_ROUTING_TESTS')):
-        run(['go', 'test', '-tags', 'cmfa,with_gvisor', '-count=1', '.'], cwd=core, env=env)
-    bind_core(arch, env)
+    library = cargo_output/target/'release/libclash_mobile.so'
+    cxx_runtime = llvm/'sysroot/usr/lib'/runtime_target/'libc++_shared.so'
+    verify_bundled_cxx_runtime(toolchain/'llvm-nm', library, cxx_runtime)
+    exports = subprocess.check_output(
+        [toolchain/'llvm-nm', '-D', '--defined-only', '--format=posix', library], text=True)
+    names = {line.split()[0] for line in exports.splitlines() if line.strip()}
+    for method in ('ready', 'nativeApply', 'nativeStartTun', 'nativeStopTun', 'nativeSetProtector', 'updateSystemDns',
+                   'nativeSetConnectionOwner', 'socketDiagnostics', 'applicationRoutingDiagnostics',
+                   'notificationStatus'):
+        if 'Java_org_clashofrust_android_MobileCore_'+method not in names:
+            raise ValueError('Missing Android core JNI export: '+method)
+    shutil.copy2(library, destination)
+    shutil.copy2(cxx_runtime, destination)
     seed_assets()
     try:
         run(gradle(*GRADLE_BUILD_TASKS, arch=arch, offline=gradle_offline), cwd=ROOT)
@@ -620,7 +616,7 @@ def verify_build(root, arch, expected_commit):
     from build_inputs import manifest as input_manifest
     if snapshot := input_manifest():
         frozen = manifest.get('build_inputs', {})
-        if any(frozen.get(key) != snapshot.get(key) for key in ('commit', 'baseline', 'constraints', 'files')):
+        if any(frozen.get(key) != snapshot.get(key) for key in ('commit', 'baseline', 'constraints', 'files', 'upstream')):
             raise ValueError('Android dependency snapshot differs from the verified CI')
     expected = {'payload/app.apk', 'tests/androidTest.apk'}
     if (manifest.get('schema'),manifest.get('commit'),manifest.get('version'),manifest.get('system'),

@@ -345,7 +345,7 @@ def glibc_requirements(output):
 
 
 def audit_elf(directory):
-    """Check every shipped/test ELF, including separately downloaded mihomo."""
+    """Check every shipped/test ELF, including the bundled Meow core."""
     records = {}
     for path in sorted(directory.rglob('*')):
         if not path.is_file() or path.is_symlink():

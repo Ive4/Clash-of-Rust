@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
 Name=Clash of Rust
-Comment=Native desktop client for mihomo
-Comment[zh_CN]=基于 mihomo 的原生桌面客户端
+Comment=Native desktop client for Meow-rs
+Comment[zh_CN]=基于 Meow-rs 的原生桌面客户端
 Exec=/usr/bin/clash-of-rust
 Icon=clash-of-rust
 StartupWMClass=clash-of-rust

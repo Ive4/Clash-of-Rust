@@ -3,7 +3,7 @@ name = "clash-of-rust"
 version.workspace = true
 edition.workspace = true
 default-run = "clash-of-rust"
-description = "A native Rust desktop client for mihomo"
+description = "A native Rust desktop client using Meow-rs"
 license.workspace = true
 
 [[bin]]

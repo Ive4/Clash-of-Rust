@@ -15,7 +15,7 @@ import tempfile
 import time
 import zipfile
 
-from build_support import (ROOT, bundle_directory, package_version, sha256,
+from build_support import (ROOT, bundle_directory, core_filename, core_resource_names, package_version, sha256,
                            stage_resources, validate_binary_arch, validate_resources, file_version,
                            write_json)
 
@@ -171,7 +171,7 @@ def export_build(system, arch, tests, output, binaries=None):
             if path.is_file():
                 relative = path.relative_to(root).as_posix()
                 executable = relative.startswith('tests/') or path.name in {
-                    'clash-of-rust'+extension, 'clash-desktop-ui'+extension, 'clash-tun-launcher'+extension, 'cor'+extension, 'mihomo'+extension}
+                    'clash-of-rust'+extension, 'clash-desktop-ui'+extension, 'clash-tun-launcher'+extension, 'cor'+extension, core_filename(system)}
                 records[relative] = {'sha256': sha256(path), 'size': path.stat().st_size,
                                      'executable': executable}
         manifest = {'schema': BUILD_SCHEMA, 'commit': commit(), 'version': package_version(),
@@ -222,7 +222,7 @@ def verify_build(root, system, arch, expected_commit):
         raise ValueError('Linux build verification requires the CI dependency snapshot')
     if snapshot:
         frozen = manifest.get('build_inputs', {})
-        if any(frozen.get(key) != snapshot.get(key) for key in ('commit', 'baseline', 'constraints', 'files')):
+        if any(frozen.get(key) != snapshot.get(key) for key in ('commit', 'baseline', 'constraints', 'files', 'upstream')):
             raise ValueError('Build dependency snapshot differs from the verified CI')
         if enforce_linux_baseline:
             baseline = manifest.get('linux_baseline', {})
@@ -233,7 +233,7 @@ def verify_build(root, system, arch, expected_commit):
     extension = '.exe' if system == 'windows' else ''
     required = {'payload/LICENSE', 'payload/clash-of-rust'+extension,
                 'payload/clash-desktop-ui'+extension, 'payload/clash-tun-launcher'+extension, 'payload/cor'+extension,
-                'payload/resources/mihomo'+extension,
+                *(f'payload/resources/{name}' for name in core_resource_names(system)),
                 'payload/resources/core.json', 'payload/resources/geodata.json',
                 *(f'payload/resources/{name}' for name in ('GeoIP.dat', 'GeoSite.dat', 'Country.mmdb', 'ASN.mmdb'))}
     if not required <= records.keys():
@@ -243,7 +243,7 @@ def verify_build(root, system, arch, expected_commit):
         audits = manifest.get('linux_elf', {})
         required_elf = {'payload/clash-of-rust', 'payload/clash-desktop-ui',
                         'payload/clash-tun-launcher', 'payload/cor',
-                        'payload/resources/mihomo', 'tests/core_integration'}
+                        'payload/resources/meow', 'tests/core_integration'}
         if not isinstance(audits, dict) or not required_elf <= audits.keys():
             raise ValueError('Linux ELF compatibility audit is incomplete')
         for relative, audit in audits.items():
@@ -273,8 +273,15 @@ def verify_build(root, system, arch, expected_commit):
     payload = root/'payload'
     for name in ('clash-of-rust', 'clash-desktop-ui', 'clash-tun-launcher', 'cor'):
         validate_binary_arch(payload/(name+extension), system, arch)
-    validate_binary_arch(payload/'resources'/('mihomo'+extension), system, arch)
+    validate_binary_arch(payload/'resources'/core_filename(system), system, arch)
     validate_resources(payload/'resources', system)
+    if snapshot:
+        from meow_build import meow_identity
+        pin = meow_identity(snapshot)
+        core = json.loads((payload/'resources/core.json').read_text(encoding='utf-8'))
+        if (any(core.get(key) != pin[key] for key in ('repository', 'revision', 'tree', 'version'))
+                or core.get('patch_sha256') != snapshot['constraints'].get('resources/meow-desktop.patch')):
+            raise ValueError('Built Meow core differs from the verified dependency snapshot')
     if system == 'windows' and file_version(payload/'clash-of-rust.exe') != manifest['version']:
         raise ValueError('Native PE version differs from build metadata')
     return manifest

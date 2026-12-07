@@ -12,10 +12,11 @@
 
 ## 结构
 
-- `native`：Slint NativeActivity 入口、JNI、异步任务和界面模型；正式入口为 `crates/client-ui/ui/mobile/android/window.slint`。
+- `native` 包含 Slint NativeActivity、JNI 和嵌入式 Meow-rs 内核，编译到 `libclash_mobile.so`。界面入口为 `crates/client-ui/ui/mobile/android/window.slint`。
 - `app`：Android 生命周期、权限、文件选择、通知、应用枚举与分流持久化及前台 `VpnService`。应用内业务页面统一使用 Slint，不新增 Java 自绘页面；Java 保留系统能力桥接。关闭界面不等于断开 VPN。
-- `core`：按 CI 依赖快照锁定的 mihomo Go 模块及 gomobile 桥接；使用上游 `cmfa,with_gvisor` 构建标签，路由与应用分流交给 `VpnService`，出站套接字经 `protect` 排除，避免进入自身 TUN。
 - `crates/mobile-ffi`：不依赖 Slint、JNI 或 Android SDK 的共享会话、配置、订阅、规则和控制器操作。原生能力由 `NativeHost` 注入，iOS 可以另接宿主。
+
+`VpnService` 持有系统 TUN 描述符并应用路由范围。Meow-rs 持有描述符副本，处理 TCP、UDP 和 DNS，并在创建出站连接前调用 `protect(fd)`。断开 VPN 会关闭副本和原描述符，应用的回环控制器与普通代理继续运行。
 
 Android 各 ABI 作业各自执行移动会话和请求门禁的 Clippy、宿主单元测试及目标架构检查。选中移动界面回归时，x64 通过 `mobile-ui-tests` 功能运行软件渲染测试，Linux 宿主需提供 Fontconfig 和 FreeType 开发库。x64 继续运行模拟器集成，ARM64/ARMv7 真机验证单独进行，见 [CI 覆盖](../../docs/workflows/ci.md#测试覆盖)。
 
@@ -53,7 +54,7 @@ Claude 保护先取得系统 VPN 授权，再应用保护配置；等待授权�
 
 VPN 常驻通知同步标注 Claude 保护，关闭窗口或隐藏网速后仍更新；状态含义与刷新边界见[保护说明](../../docs/claude-protection.md#启用关闭与恢复)。
 
-Android 不沿用桌面系统代理/提权服务，使用系统 VPN 授权与前台服务管理路由。订阅不能自行开启 TUN 或指定文件描述符；控制器固定在本机并使用随机密钥。关闭 IPv6 时不放行 VPN 外的 IPv6。VPN 必须保留内核 DNS 服务；关闭 DNS 覆盖会保留订阅上游与解析策略，缺少上游时才补共享默认值。
+Android 使用系统 VPN 授权与前台服务管理路由。订阅不能自行开启 TUN 或指定文件描述符，控制器固定在本机并使用随机密钥。关闭 IPv6 时不放行 VPN 外的 IPv6。VPN 保留内核 DNS 服务。关闭 DNS 覆盖会保留订阅上游与解析策略，缺少上游时补共享默认值。`system` 和 `system://` 跟随 Android 底层网络提供的 DNS 地址。
 
 Fake-IP 开关、来源与还原见[配置说明](../../docs/cli/maintenance.md#配置诊断与检测)；保护期间锁定为临时开启，关闭保护恢复用户偏好。
 
@@ -67,7 +68,7 @@ A÷检测支持网络、DNS、WebRTC 和自动浏览器采样，无需开启 Cla
 
 ## 本地构建
 
-`scripts/android.py` 的 NDK 路径按 Linux x64 主机配置。准备 Rust、Go（版本满足 `core/go.mod`）、Temurin JDK 25、兼容 AGP 9.5 的 Gradle，以及 Android SDK 37.2、Build Tools 37.0.0、NDK 30.0.16248370 和 cmdline-tools 23.0。具体版本以[工具基线](../../.github/build-versions.json)为准，应用以 API 36 为 target。设置 `ANDROID_HOME`、`ANDROID_NDK_ROOT`，将 Go 的 bin 目录加入 PATH，并为目标 ABI 安装 Rust target：
+`scripts/android.py` 的 NDK 路径按 Linux x64 主机配置。准备 Rust、CMake、Ninja、libclang、Temurin JDK 25、兼容 AGP 9.5 的 Gradle，以及 Android SDK 37.2、Build Tools 37.0.0、NDK 30.0.16248370 和 cmdline-tools 23.0。具体版本以[工具基线](../../.github/build-versions.json)为准，应用以 API 36 为 target。设置 `ANDROID_HOME`、`ANDROID_NDK_ROOT`，并为目标 ABI 安装 Rust target。
 
 ```sh
 rustup target add aarch64-linux-android
@@ -91,4 +92,4 @@ Slint 界面可用 `python3 scripts/preview-slint.py --mobile --platform android
 
 ## 连接超时排查
 
-`[TCP] dial <节点或 DIRECT> ... i/o timeout` 表示该次出站连接未在期限内建立；`DIRECT` 是路由结果，不能仅凭超时认定 VPN 回环或真实 IP 泄漏。应保留完整脱敏行，区分业务目标与错误末尾实际拨号的节点地址、端口及 IPv4/IPv6。代理节点和 DIRECT 都超时时，分别检查目标可达性、底层网络、节点端口、DNS 结果与 VPN 套接字绕过路径，不能只据一条日志关闭 IPv6 或改成直连。当前 Go 出站钩子同时覆盖代理和 DIRECT，VPN 宿主在建立接口前注册 `protect(fd)`；真实网络结论仍需设备日志或隔离环境验证。
+出站连接超时时，保留完整脱敏日志，并记录业务目标、实际拨号的节点地址、端口和 IP 版本。代理节点和 DIRECT 都超时时，分别检查目标可达性、底层网络、节点端口、DNS 结果和 VPN 套接字绕过路径。VPN 宿主在建立接口前向 Meow-rs 注册 `protect(fd)`，供代理和 DIRECT 出站调用。

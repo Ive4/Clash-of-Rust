@@ -9,7 +9,7 @@ use std::{
 use yaml_serde::{Mapping, Value};
 
 mod dns;
-pub use dns::{DEFAULT_DNS_NAMESERVERS, DEFAULT_FAKE_IP_EXCLUSIONS};
+pub use dns::{DEFAULT_DNS_NAMESERVERS, DEFAULT_FAKE_IP_EXCLUSIONS, DNS_UPSTREAM_FIELDS};
 pub mod documents;
 pub mod ingress;
 mod locale;
@@ -809,6 +809,13 @@ pub fn runtime_config_with_override(
         global_override.apply(&mut map)?;
     }
     ingress::subscription(&mut map);
+    if let Some(groups) = map.get_mut("proxy-groups").and_then(Value::as_sequence_mut) {
+        for group in groups.iter_mut().filter_map(Value::as_mapping_mut) {
+            if group.get("include-all").and_then(Value::as_bool) == Some(true) {
+                group.insert(Value::from("include-all-proxies"), Value::from(true));
+            }
+        }
+    }
     for key in ["port", "socks-port", "redir-port", "tproxy-port"] {
         map.insert(Value::from(key), Value::from(0));
     }
@@ -841,6 +848,9 @@ pub fn runtime_config_with_override(
     map.insert(Value::from("log-level"), Value::from("info"));
     // Process discovery is not used by this client's connection view.
     map.insert(Value::from("find-process-mode"), Value::from("off"));
+    let disabled_history = yaml_serde::from_str::<Value>("enable: false")?;
+    map.insert("logbook".into(), disabled_history.clone());
+    map.insert("traffic-ledger".into(), disabled_history);
     map.insert(Value::from("tcp-concurrent"), Value::from(true));
     map.insert(Value::from("unified-delay"), Value::from(true));
     map.insert(Value::from("keep-alive-interval"), Value::from(30));
@@ -858,9 +868,9 @@ pub fn runtime_config_with_override(
         _ => Mapping::new(),
     };
     tun.insert(Value::from("enable"), Value::from(false));
-    tun.insert(Value::from("stack"), Value::from("mips"));
+    tun.insert(Value::from("stack"), Value::from("lwip"));
     tun.insert(Value::from("auto-route"), Value::from(true));
-    tun.insert(Value::from("auto-detect-interface"), Value::from(true));
+    tun.remove("auto-detect-interface");
     let dns_hijack = tun
         .entry(Value::from("dns-hijack"))
         .or_insert(yaml_serde::to_value(["any:53"])?);
@@ -908,6 +918,8 @@ pub fn runtime_config_with_override(
         exclusions.extend(split_exclusions.iter().map(String::as_str));
         dns::fake_ip_exceptions(&mut map, &exclusions)?;
     }
+    dns::compile_meow_nameservers(&mut map, settings.claude_protection.as_deref())?;
+    dns::compile_meow_fake_ip_filters(&mut map)?;
     apply_udp(
         &mut map,
         settings.udp || settings.claude_protection.is_some(),
@@ -1573,8 +1585,8 @@ dns:
         assert_eq!(result["keep-alive-interval"].as_u64(), Some(30));
         assert_eq!(result["geodata-loader"].as_str(), Some("memconservative"));
         assert_eq!(result["log-level"].as_str(), Some("info"));
-        assert_eq!(result["tun"]["stack"].as_str(), Some("mips"));
-        assert_eq!(result["tun"]["auto-detect-interface"].as_bool(), Some(true));
+        assert_eq!(result["tun"]["stack"].as_str(), Some("lwip"));
+        assert!(result["tun"]["auto-detect-interface"].is_null());
         assert_eq!(result["tun"]["mtu"].as_u64(), Some(1400));
         assert_eq!(
             parse_profile(raw).unwrap()[Value::from("tcp-concurrent")].as_bool(),
@@ -1941,20 +1953,24 @@ dns:
             );
             let config: Value =
                 yaml_serde::from_str(&runtime_config(&raw, &loaded).unwrap()).unwrap();
-            let filters = config["dns"]["fake-ip-filter"].as_sequence().unwrap();
-            let expected_custom = if mode == "blacklist" {
-                "+.user.example"
-            } else {
-                "DOMAIN-SUFFIX,user.example,real-ip"
+            let bypasses = |config: &Value, pattern: &str| {
+                if mode == "blacklist" {
+                    config["dns"]["fake-ip-filter"]
+                        .as_sequence()
+                        .unwrap()
+                        .contains(&Value::from(pattern))
+                } else {
+                    config["dns"]["response-rules"]
+                        .as_sequence()
+                        .unwrap()
+                        .iter()
+                        .any(|rule| rule["match"] == pattern && rule["action"] == "forward")
+                }
             };
-            assert!(filters.contains(&Value::from(expected_custom)));
-            assert!(
-                !filters
-                    .iter()
-                    .any(|value| value.as_str().unwrap().contains("tailscale.com"))
-            );
+            assert!(bypasses(&config, "+.user.example"));
+            assert!(!bypasses(&config, "+.tailscale.com"));
             if mode != "whitelist" {
-                assert!(filters.contains(&Value::from(original_filter)));
+                assert!(bypasses(&config, "subscription.example"));
             } else {
                 assert!(
                     yaml_serde::to_string(&config["rule-providers"])
@@ -1971,17 +1987,7 @@ dns:
                 &runtime_config(&raw, &store.load_settings().unwrap()).unwrap(),
             )
             .unwrap();
-            let expected_default = if mode == "blacklist" {
-                "+.tailscale.com"
-            } else {
-                "DOMAIN-SUFFIX,tailscale.com,real-ip"
-            };
-            assert!(
-                restored["dns"]["fake-ip-filter"]
-                    .as_sequence()
-                    .unwrap()
-                    .contains(&Value::from(expected_default))
-            );
+            assert!(bypasses(&restored, "+.tailscale.com"));
             assert_eq!(std::fs::read_to_string(path).unwrap(), raw);
         }
     }

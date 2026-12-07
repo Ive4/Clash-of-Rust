@@ -287,8 +287,9 @@ def workspace_restore_identity(source, family, receipt_directory, compiler=None,
     }
     if family.startswith('android-'):
         android = baseline.get('upstream', {}).get('android', {})
-        inputs['tools'].update(go=tools.get('go'), ndk=android.get('ndk'),
+        inputs['tools'].update(ndk=android.get('ndk'),
                                platform=android.get('platform'), build_tools=android.get('build_tools'))
+        inputs['meow'] = baseline.get('upstream', {}).get('meow', {})
     elif system == 'linux':
         inputs['linux'] = baseline.get('upstream', {}).get('linux', {})
         dockerfile = source/'resources/linux/ubuntu20.Dockerfile'

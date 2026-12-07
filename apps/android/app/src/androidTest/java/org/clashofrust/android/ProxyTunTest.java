@@ -20,7 +20,6 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
-import org.clashofrust.nativecore.mobile.Mobile;
 import org.json.*;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -2497,35 +2496,35 @@ public class ProxyTunTest {
                 String named=restrictive.replace("CI-TUN-origin",nodeName)
                     + "\nproxy-groups:\n  - name: cor-application-unicode\n    type: select\n"
                     + "    hidden: true\n    proxies: ['"+nodeName+"']\n    empty-fallback: REJECT\n";
-                long missingBefore=new JSONObject(org.clashofrust.nativecore.mobile.Mobile.applicationRoutingDiagnostics())
+                long missingBefore=new JSONObject(MobileCore.applicationRoutingDiagnostics())
                     .getLong("missing_rejected");
                 CoreBridge.reload(context,applicationOutboundConfig(named,self,"cor-application-unicode",true));
                 tunCarriesSocket(controller,secret,"198.51.100.1",true,nodeName);
                 tunCarriesSocket(controller,secret,"application-policy.test",true,nodeName);
                 assertEquals("A valid emoji target was reported as missing",missingBefore,
-                    new JSONObject(org.clashofrust.nativecore.mobile.Mobile.applicationRoutingDiagnostics())
+                    new JSONObject(MobileCore.applicationRoutingDiagnostics())
                         .getLong("missing_rejected"));
             }
             CoreBridge.reload(context,applicationOutboundConfig(restrictive,self,"CI-TUN-origin",false));
             tunCarriesSocket(controller,secret,"198.51.100.1",true,"CI-TUN-origin");
             tunCarriesSocket(controller,secret,"application-policy.test",true,"CI-TUN-origin");
-            long rejectedBefore=new JSONObject(org.clashofrust.nativecore.mobile.Mobile.applicationRoutingDiagnostics())
+            long rejectedBefore=new JSONObject(MobileCore.applicationRoutingDiagnostics())
                 .getLong("udp_rejected");
-            long udpMissingBefore=new JSONObject(org.clashofrust.nativecore.mobile.Mobile.applicationRoutingDiagnostics())
+            long udpMissingBefore=new JSONObject(MobileCore.applicationRoutingDiagnostics())
                 .getLong("missing_rejected");
             try (DatagramSocket socket=new DatagramSocket()) {
                 socket.connect(InetAddress.getByName("198.51.100.1"),18081);
                 socket.send(new DatagramPacket(new byte[]{1},1));
                 await("Application UDP must not fall through to another outbound",
-                    ()->new JSONObject(org.clashofrust.nativecore.mobile.Mobile.applicationRoutingDiagnostics())
+                    ()->new JSONObject(MobileCore.applicationRoutingDiagnostics())
                         .getLong("udp_rejected")>rejectedBefore);
             }
             assertEquals("Unsupported UDP must not be reported as a missing target",udpMissingBefore,
-                new JSONObject(org.clashofrust.nativecore.mobile.Mobile.applicationRoutingDiagnostics())
+                new JSONObject(MobileCore.applicationRoutingDiagnostics())
                     .getLong("missing_rejected"));
             CoreBridge.reload(context,applicationOutboundConfig(restrictive,self,"DIRECT",false));
             assertEquals("cor-android-network-ok",read(new URL("http://10.0.2.2:18081/probe"),java.net.Proxy.NO_PROXY,null));
-            long missingRejectedBefore=new JSONObject(org.clashofrust.nativecore.mobile.Mobile.applicationRoutingDiagnostics())
+            long missingRejectedBefore=new JSONObject(MobileCore.applicationRoutingDiagnostics())
                 .getLong("missing_rejected");
             CoreBridge.reload(context,applicationOutboundConfig(original,self,"REJECT",false));
             boolean blocked=false;
@@ -2533,7 +2532,7 @@ public class ProxyTunTest {
             catch (IOException expected) {blocked=true;}
             assertTrue("An application reject rule must override the subscription",blocked);
             assertEquals("Explicit rejection must not be reported as an unavailable target",
-                missingRejectedBefore,new JSONObject(org.clashofrust.nativecore.mobile.Mobile.applicationRoutingDiagnostics())
+                missingRejectedBefore,new JSONObject(MobileCore.applicationRoutingDiagnostics())
                     .getLong("missing_rejected"));
             CoreBridge.reload(context,applicationOutboundConfig(original,self,"missing-node",false));
             assertEquals("cor-android-network-ok",read(new URL("http://10.0.2.2:18081/probe"),java.net.Proxy.NO_PROXY,null));
@@ -2543,12 +2542,12 @@ public class ProxyTunTest {
             catch (IOException expected) {blocked=true;}
             assertTrue("A missing target with blocking enabled must not use DIRECT",blocked);
             assertTrue("Missing-target rejection did not reach the incident notification counter",
-                new JSONObject(org.clashofrust.nativecore.mobile.Mobile.applicationRoutingDiagnostics())
+                new JSONObject(MobileCore.applicationRoutingDiagnostics())
                     .getLong("missing_rejected")>missingRejectedBefore);
             await("Missing-target rejection did not leave a recovery reminder", () ->
                 "application-target-missing".equals(IncidentNotifications.state(context).optString("code")));
             CoreBridge.reload(context,applicationOutboundConfig(restrictive,"com.android.shell","CI-TUN-origin",false));
-            long matchesBefore=new JSONObject(org.clashofrust.nativecore.mobile.Mobile.applicationRoutingDiagnostics())
+            long matchesBefore=new JSONObject(MobileCore.applicationRoutingDiagnostics())
                 .getLong("matches");
             String probeApk=InstrumentationRegistry.getInstrumentation().getContext().getApplicationInfo().sourceDir;
             JSONObject response=new JSONObject(shell("app_process -Djava.class.path="+probeApk
@@ -2561,13 +2560,13 @@ public class ProxyTunTest {
                 "cor-android-network-ok",response.optString("body"));
             assertEquals(200,response.getInt("status"));
             assertTrue("The independent UID must produce a fresh application rule match",
-                new JSONObject(org.clashofrust.nativecore.mobile.Mobile.applicationRoutingDiagnostics())
+                new JSONObject(MobileCore.applicationRoutingDiagnostics())
                     .getLong("matches")>matchesBefore);
             blocked=false;
             try {read(new URL("http://10.0.2.2:18081/probe"),java.net.Proxy.NO_PROXY,null);}
             catch (IOException expected) {blocked=true;}
             assertTrue("Another application's assignment must not affect this UID",blocked);
-            assertTrue(new JSONObject(org.clashofrust.nativecore.mobile.Mobile.applicationRoutingDiagnostics()).getLong("matches")>0);
+            assertTrue(new JSONObject(MobileCore.applicationRoutingDiagnostics()).getLong("matches")>0);
         } finally {
             CoreBridge.reload(context,original);
         }
@@ -3453,7 +3452,7 @@ public class ProxyTunTest {
                 (fd, ipv6) -> {
                     assertEquals("The deadline must be checked before starting the TUN",
                         commitDeadline - 1, checkedAt.get());
-                    Mobile.startTun(fd, ipv6);
+                    MobileCore.startTun(fd, ipv6);
                     elapsed.set(commitDeadline + 1);
                     assertTrue("The recovery record must still exist when the deadline passes",
                         Files.isRegularFile(record));

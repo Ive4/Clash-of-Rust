@@ -1,7 +1,7 @@
 pkgname=clash-of-rust
 pkgver=@VERSION@
 pkgrel=1
-pkgdesc='Native desktop client for mihomo'
+pkgdesc='Native desktop client for Meow-rs'
 arch=('x86_64')
 url='https://github.com/Fu021/Clash-of-Rust'
 license=('GPL-3.0-only')

@@ -1,4 +1,4 @@
-//! Bounded Claude connection events from mihomo's HTTP log subscription.
+//! Bounded Claude connection events from the core's HTTP log subscription.
 //! No request bodies, process names or unrelated raw logs are retained.
 use super::{Route, claude_host};
 use crate::{api::Api, runtime::logging::LogFrames};

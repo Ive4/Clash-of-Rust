@@ -1,6 +1,8 @@
 #[cfg(target_os = "android")]
 mod android;
 #[cfg(any(target_os = "android", test))]
+mod application_route_policy;
+#[cfg(any(target_os = "android", test))]
 mod application_routing_mode;
 #[cfg(any(target_os = "android", test))]
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
@@ -14,6 +16,8 @@ mod incident_delivery;
 mod language_ui_tests;
 #[cfg(any(target_os = "android", test))]
 mod list_presentation;
+#[cfg(target_os = "android")]
+mod mobile_core;
 #[cfg(any(target_os = "android", test))]
 #[cfg_attr(
     not(target_os = "android"),

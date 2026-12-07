@@ -56,10 +56,10 @@ def build_rpm(deb, version, output, arch):
             '%global __os_install_post %{nil}\n'
             'Name: clash-of-rust\n'
             f'Version: {native_version(version, "~")}\n'
-            'Release: 1\nSummary: Native desktop client for mihomo\nLicense: GPL-3.0-only\n'
+            'Release: 1\nSummary: Native desktop client for Meow-rs\nLicense: GPL-3.0-only\n'
             f'BuildArch: {rpm_arch}\nAutoReqProv: no\n'
             + ''.join(f'Requires: {dependency}\n' for dependency in RPM_REQUIREMENTS)
-            + '\n%description\nNative Rust client for mihomo.\n'
+            + '\n%description\nNative Rust client for Meow-rs.\n'
             '%install\nmkdir -p "%{buildroot}"\n'
             f"cp -a '{payload}/.' \"%{{buildroot}}/\"\n"
             '\n%files\n%defattr(-,root,root,-)\n'

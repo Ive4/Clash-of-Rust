@@ -203,9 +203,10 @@ pub(crate) fn core_path() -> Result<(PathBuf, String)> {
             .context("安装包路径无效")?
             .join("Resources/resources")
     };
-    let core = std::fs::canonicalize(resources.join("mihomo"))?;
+    let core = std::fs::canonicalize(resources.join("meow"))?;
     let manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(resources.join("core.json"))?)?;
+    ensure!(manifest["engine"] == "meow", "内核清单需要声明 Meow");
     ensure!(
         crate::assets::hash_file(&core)?.0
             == manifest["exe_sha256"]
@@ -265,6 +266,7 @@ fn run_core(mut stream: UnixStream, request: Request, uid: u32, core: &Path) -> 
         .arg(runtime.directory.path())
         .arg("-f")
         .arg(runtime.directory.path().join("config.yaml"))
+        .arg("--managed-desktop")
         .current_dir(runtime.directory.path())
         .env_clear()
         .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
@@ -359,7 +361,7 @@ fn serve(socket: &Path, uid: u32, token: &str, idle_limit: Duration) -> Result<(
     let frozen = tempfile::Builder::new()
         .prefix("clash-core-root-")
         .tempdir()?;
-    let core = frozen.path().join("mihomo");
+    let core = frozen.path().join("meow");
     std::fs::copy(&source, &core)?;
     ensure!(
         crate::assets::hash_file(&core)?.0 == expected,
@@ -563,7 +565,7 @@ pub fn launcher_main() -> Result<i32> {
             let parent = unsafe { libc::getppid() };
             use std::os::unix::process::CommandExt;
             let mut command = Command::new(&args[1]);
-            command.args(&args[2..]);
+            command.args(&args[2..]).arg("--no-external-plugins");
             unsafe {
                 command.pre_exec(|| {
                     libc::signal(libc::SIGTERM, libc::SIG_DFL);

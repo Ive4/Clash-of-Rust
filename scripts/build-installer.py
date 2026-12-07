@@ -8,7 +8,7 @@ import os
 import shutil
 import sys
 import subprocess
-from build_support import host_system, ROOT, deb_version, file_version, host_arch, nsis, numeric_version, package_version, run, sha256, stage_resources, staging_directory, validate_binary_arch
+from build_support import core_filename, host_system, ROOT, deb_version, file_version, host_arch, nsis, numeric_version, package_version, run, sha256, stage_resources, staging_directory, validate_binary_arch
 # GUI libraries loaded dynamically do not appear in ELF DT_NEEDED.
 GUI_DEPENDENCIES = (
     'libxkbcommon0', 'libxkbcommon-x11-0', 'libx11-6', 'libx11-xcb1',
@@ -51,7 +51,7 @@ def _build_deb(payload, version, arch, work):
     shutil.copytree(payload, application)
     # Normalize permissions even when source files reside on a Windows mount.
     for path in root.rglob('*'):
-        path.chmod(0o755 if path.is_dir() or path in (application/'clash-of-rust', application/'cor', application/'clash-desktop-ui', application/'clash-tun-launcher', application/'libexec/resolvectl', application/'resources/mihomo') else 0o644)
+        path.chmod(0o755 if path.is_dir() or path in (application/'clash-of-rust', application/'cor', application/'clash-desktop-ui', application/'clash-tun-launcher', application/'libexec/resolvectl', application/'resources'/core_filename('linux')) else 0o644)
     binary_directory = root/'usr/bin'
     binary_directory.mkdir(parents=True)
     (binary_directory/'clash-of-rust').symlink_to('/opt/clash-of-rust/clash-of-rust')
@@ -74,7 +74,7 @@ def _build_deb(payload, version, arch, work):
     # dpkg's symbol database computes minimum versions for this build's ELF ABI.
     source_control = work/'debian/control'
     source_control.parent.mkdir(exist_ok=True)
-    source_control.write_text(f'Source: clash-of-rust\n\nPackage: clash-of-rust\nArchitecture: {deb_arch}\nDescription: Native desktop client for mihomo\n', encoding='utf-8')
+    source_control.write_text(f'Source: clash-of-rust\n\nPackage: clash-of-rust\nArchitecture: {deb_arch}\nDescription: Native desktop client for Meow-rs\n', encoding='utf-8')
     control = root/'DEBIAN'
     control.mkdir()
     control.chmod(0o755)
@@ -93,8 +93,8 @@ def _build_deb(payload, version, arch, work):
         f'Installed-Size: {(installed_size+1023)//1024}\nDepends: {dependencies}\n'
         'Recommends: pkexec | policykit-1\n'
         'Homepage: https://github.com/Fu021/Clash-of-Rust\n'
-        'Description: Native Rust desktop client for mihomo\n'
-        ' Includes the mihomo core, offline Geo databases and native platform checks.\n', encoding='utf-8')
+        'Description: Native Rust desktop client for Meow-rs\n'
+        ' Includes the Meow core, offline Geo databases and native platform checks.\n', encoding='utf-8')
     checksums = []
     for path in sorted(root.rglob('*')):
         if path.is_file() and not path.is_symlink() and 'DEBIAN' not in path.relative_to(root).parts:
@@ -127,7 +127,7 @@ def main():
         require_deb_tools()
     resources, binary = build_inputs(args, version)
     validate_binary_arch(binary,args.system,args.arch)
-    validate_binary_arch(resources/('mihomo.exe' if args.system == 'windows' else 'mihomo'),args.system,args.arch)
+    validate_binary_arch(resources/core_filename(args.system),args.system,args.arch)
     if args.system == 'windows' and file_version(binary) != version:
         raise ValueError('Application PE version differs from package version')
     # Maintain the developer bundle for installer tests; installer inputs always

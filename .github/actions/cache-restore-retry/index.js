@@ -134,12 +134,9 @@ async function clean(scope) {
       child.on("close", (code) => code === 0 ? resolve() : reject(new Error("Compiler cache cleanup failed")));
     });
   } else {
-    const paths = {
-      maven: path.join(temporary, "cor-android-gradle", "caches", "modules-2"),
-      go: path.join(workspace, ".go-build"),
-    };
-    if (!paths[scope]) throw new Error("Unknown cache cleanup scope");
-    fs.rmSync(paths[scope], { recursive: true, force: true, maxRetries: 3 });
+    if (scope !== "maven") throw new Error("Unknown cache cleanup scope");
+    const modules = path.join(temporary, "cor-android-gradle", "caches", "modules-2");
+    fs.rmSync(modules, { recursive: true, force: true, maxRetries: 3 });
   }
 }
 

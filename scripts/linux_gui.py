@@ -461,7 +461,7 @@ def core_processes(proc=Path('/proc'), uid=None):
         try:
             fields = dict(line.split(':', 1) for line in path.read_text().splitlines() if ':' in line)
             identities = fields['Uid'].split()
-            if (fields['Name'].strip() == 'mihomo'
+            if (fields['Name'].strip() in ('meow', 'mihomo')
                     and len(identities) >= 2
                     and int(identities[0]) == uid
                     and int(identities[1]) == uid):
@@ -1120,7 +1120,9 @@ def verify_installed_package(package_format, version):
         audit = output(['dpkg', '--audit', 'clash-of-rust'], stderr=subprocess.STDOUT)
         if status != f'install ok installed\t{version}' or audit:
             raise RuntimeError(f'DEB is not fully installed at {version}: {status}; {audit}')
-    for name in ('clash-of-rust', 'cor', 'clash-desktop-ui', 'resources/mihomo'):
+    record = json.loads((APP/'resources/core.json').read_text(encoding='utf-8'))
+    core = 'resources/meow' if record.get('engine') == 'meow' else 'resources/mihomo'
+    for name in ('clash-of-rust', 'cor', 'clash-desktop-ui', core):
         if not (APP/name).is_file() or not os.access(APP/name, os.X_OK):
             raise RuntimeError(f'Installed native package is missing executable {name}')
 

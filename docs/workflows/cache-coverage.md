@@ -16,7 +16,7 @@ Android 恢复了旧编译对象且交叉 Clippy 报 Slint 或 `slint_macros` �
 
 | 工作流 | GitHub Actions Cache | 同次 CI 附件与公开下载 |
 | --- | --- | --- |
-| CI | Windows 和 macOS 各两种架构及 Android 三 ABI 的 Rust 对象、Android 分 ABI 的 Go 对象、Android 共享 Maven 构件及元数据 | 分发依赖快照、已校验的 Go 源码、本轮共享的 Maven 依赖、候选包及报告 |
+| CI | Windows 和 macOS 各两种架构及 Android 三 ABI 的 Rust 对象、Android 共享 Maven 构件及元数据 | 分发依赖快照、本轮共享的 Maven 依赖、候选包及报告 |
 | Memory Benchmark | 各 profile 的 Linux x64 Rust 对象 | 复用冻结输入，保存本次基准的分片和报告 |
 | Android Compatibility | 无 | 复用 CI APK，SDK、模拟器及系统镜像来自 Google 官方源 |
 | Linux 发行版兼容验证 | 使用 VM 的作业缓存宿主工具 DEB，按 runner 和工具组合隔离 | 复用同提交候选包，基础容器按摘要拉取；Ubuntu 20.04 专项来宾复用同架构的冻结 APT 索引 |
@@ -28,8 +28,8 @@ Android 恢复了旧编译对象且交叉 Clippy 报 Slint 或 `slint_macros` �
 
 ## 下载与产物
 
-- Gradle、NSIS、Mihomo、Geo、独立 Python 和 Linux 云镜像从公开上游下载，按固定摘要校验。Linux APT 软件包通过各发行版的签名索引核验。
-- CI 将锁文件、资源和输入身份作为短期附件分发。Android 三种 ABI 共享已验证的 Go 源码下载包与绑定工具，独立保存各 ABI 的 `GOCACHE`。
+- Gradle、NSIS、Wintun、Zig、Geo、独立 Python 和 Linux 云镜像从公开上游下载，按固定摘要校验。Linux APT 软件包通过各发行版的签名索引核验。
+- CI 将锁文件、资源和输入身份作为短期附件分发。Meow-rs 源码按提交和源码树固定。Android 三种 ABI 独立保存含 Meow 的 Rust 编译缓存，沿用同轮的 Maven 依赖。
 - Android 的 [Maven 缓存](ci.md#android-工具与原包)在 `main` 共用一代，范围限于 `caches/modules-2` 中的 Maven 构件和解析元数据。Gradle 锁文件、缓存维护标记、转换产物、签名材料、APK 和报告均排除在该缓存之外。
 - Linux 编译容器按架构和官方镜像 digest 在当次 runner 上构建。同轮的容器及 VM 写入层只存当次 runner。安装包、回执、日志和内存报告以附件保留，生命周期见各工作流。
 - VM 宿主从 Ubuntu 官方 HTTPS 源更新签名索引，缓存中的 DEB 按当前索引的大小与 SHA256 校验后才提供给 APT。

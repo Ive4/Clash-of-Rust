@@ -41,6 +41,58 @@ final class NetworkOverview implements AutoCloseable {
         values.add(scope < 0 ? text : text.substring(0, scope));
     }
 
+    @SuppressWarnings("deprecation")
+    static String systemDns(Context context) {
+        ConnectivityManager manager = context.getSystemService(ConnectivityManager.class);
+        if (manager == null) return "";
+        Network active = manager.getActiveNetwork();
+        List<Network> networks = new ArrayList<>(Arrays.asList(manager.getAllNetworks()));
+        networks.sort(Comparator.comparing(network -> !network.equals(active)));
+        for (Network network : networks) {
+            NetworkCapabilities capabilities = manager.getNetworkCapabilities(network);
+            if (capabilities == null || !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    || !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) {
+                continue;
+            }
+            LinkProperties properties = manager.getLinkProperties(network);
+            if (properties == null) continue;
+            Set<String> servers = new LinkedHashSet<>();
+            for (InetAddress address : properties.getDnsServers()) add(servers, address);
+            if (!servers.isEmpty()) return String.join(",", servers);
+        }
+        return "";
+    }
+
+    static void watchSystemDns(Context context) {
+        Context app = context.getApplicationContext();
+        ConnectivityManager manager = app.getSystemService(ConnectivityManager.class);
+        if (manager == null) return;
+        NetworkRequest request = new NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build();
+        try {
+            manager.registerNetworkCallback(request, new ConnectivityManager.NetworkCallback() {
+                private String lastServers;
+
+                private void refresh() {
+                    String servers = systemDns(app);
+                    if (!servers.equals(lastServers)) {
+                        lastServers = servers;
+                        MobileCore.updateSystemDns(servers);
+                    }
+                }
+
+                @Override public void onLinkPropertiesChanged(Network network, LinkProperties properties) {
+                    refresh();
+                }
+
+                @Override public void onLost(Network network) { refresh(); }
+            });
+        } catch (RuntimeException error) {
+            android.util.Log.w("ClashOfRust", "Observe system DNS changes", error);
+        }
+    }
+
     JSONObject read() throws Exception {
         Set<String> addresses = new LinkedHashSet<>(), dns = new LinkedHashSet<>();
         Network active = manager.getActiveNetwork();

@@ -1,5 +1,6 @@
 use crate::config::Settings;
 use anyhow::{Context, Result, bail, ensure};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use reqwest::{Client, Method, Url};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -20,7 +21,7 @@ struct ApiResponseError(reqwest::StatusCode);
 
 impl std::fmt::Display for ApiResponseError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "mihomo API 返回 {}", self.0)
+        write!(formatter, "Meow API 返回 {}", self.0)
     }
 }
 
@@ -72,7 +73,7 @@ async fn decode_json_with<T: Send + 'static>(
         .content_length()
         .is_some_and(|size| size > JSON_LIMIT as u64)
     {
-        bail!("mihomo API 响应超过 32 MiB 限制");
+        bail!("Meow API 响应超过 32 MiB 限制");
     }
     let (sender, receiver) = tokio::sync::mpsc::channel(2);
     let parser = tokio::task::spawn_blocking(move || {
@@ -450,14 +451,40 @@ pub struct Metadata {
     pub host: Box<str>,
     #[serde(rename = "sniffHost", default)]
     pub sniff_host: Text,
-    #[serde(rename = "destinationIP", default)]
+    #[serde(rename = "destinationIP", default, deserialize_with = "null_default")]
     pub destination_ip: Box<str>,
-    #[serde(rename = "destinationPort", default)]
+    #[serde(
+        rename = "destinationPort",
+        default,
+        deserialize_with = "destination_port"
+    )]
     pub destination_port: Text,
     #[serde(default)]
     pub network: Network,
     #[serde(default)]
     pub process: Text,
+}
+
+fn destination_port<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Text, D::Error> {
+    struct Port;
+    impl serde::de::Visitor<'_> for Port {
+        type Value = Text;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a port string or an unsigned 16-bit port number")
+        }
+
+        fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Text, E> {
+            Text::deserialize(serde::de::value::StrDeserializer::new(value))
+        }
+
+        fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<Text, E> {
+            let port = u16::try_from(value)
+                .map_err(|_| E::invalid_value(serde::de::Unexpected::Unsigned(value), &self))?;
+            self.visit_str(&port.to_string())
+        }
+    }
+    deserializer.deserialize_any(Port)
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ConnectionRates {
@@ -662,7 +689,7 @@ impl Api {
             .context("控制查询重试超时")
             .and_then(|result| result.map_err(anyhow::Error::from))
             .context(first)
-            .context("mihomo 控制查询失败，已用新连接重试一次")
+            .context("Meow 控制查询失败，已用新连接重试一次")
     }
     async fn checked(response: reqwest::Response) -> Result<reqwest::Response> {
         let status = response.status();
@@ -676,7 +703,7 @@ impl Api {
         let response = self
             .read_response(self.url(&[path])?)
             .await
-            .context("无法连接 mihomo 控制接口")?;
+            .context("无法连接 Meow 控制接口")?;
         decode_json(Self::checked(response).await?).await
     }
     /// Decode a bounded streaming response without buffering the entire document.
@@ -712,20 +739,35 @@ impl Api {
         .await?;
         Ok(())
     }
-    pub async fn reload(&self, payload: &str) -> Result<()> {
-        self.reload_config(payload, true).await
+
+    pub async fn patch_tun(&self, enabled: bool) -> Result<()> {
+        // The core may spend five minutes starting a native adapter. Config
+        // mutations run in its serialized lane even if the caller disconnects.
+        Self::checked(
+            self.request(Method::PATCH, self.url(&["configs"])?)
+                .timeout(Duration::from_secs(320))
+                .json(&json!({"tun": {"enable": enabled}}))
+                .send()
+                .await?,
+        )
+        .await?;
+        Ok(())
     }
-    async fn reload_config(&self, payload: &str, force: bool) -> Result<()> {
+
+    pub async fn reload(&self, payload: &str) -> Result<()> {
         #[derive(Serialize)]
-        struct Payload<'a> {
-            payload: &'a str,
+        struct Payload {
+            payload: String,
         }
+        // Forced Meow reloads can acknowledge a rejected generation and retain old routes.
         let mut url = self.url(&["configs"])?;
-        url.query_pairs_mut()
-            .append_pair("force", if force { "true" } else { "false" });
+        url.query_pairs_mut().append_pair("force", "false");
         Self::checked(
             self.request(Method::PUT, url)
-                .json(&Payload { payload })
+                .timeout(Duration::from_secs(320))
+                .json(&Payload {
+                    payload: STANDARD.encode(payload),
+                })
                 .send()
                 .await?,
         )
@@ -770,8 +812,12 @@ impl Api {
                 }
             }
         }
-        self.reload_config(&yaml_serde::to_string(&payload)?, false)
-            .await?;
+        self.reload(&yaml_serde::to_string(&payload)?).await?;
+        let actual: Value = self.get("configs").await?;
+        ensure!(
+            actual["tun"]["enable"].as_bool() == Some(tun),
+            "网络刷新后 TUN 状态与原状态不一致"
+        );
         for (group, node) in selectors {
             self.select(&group, &node).await?;
         }
@@ -1413,6 +1459,7 @@ mod tests {
                 r#"{"proxies":{"group":{"type":"Selector","now":"node-b"},"auto":{"type":"URLTest","now":"node-a"}}}"#,
             ),
             ("204 No Content", ""),
+            ("200 OK", r#"{"mode":"global","tun":{"enable":true}}"#),
             ("204 No Content", ""),
             ("204 No Content", ""),
             ("204 No Content", ""),
@@ -1432,8 +1479,8 @@ rules: ['MATCH,group']\n";
         assert!(requests[2].starts_with("PUT /configs?force=false "));
         let (_, body) = requests[2].split_once("\r\n\r\n").unwrap();
         let body: Value = serde_json::from_str(body).unwrap();
-        let next: yaml_serde::Value =
-            yaml_serde::from_str(body["payload"].as_str().unwrap()).unwrap();
+        let payload = STANDARD.decode(body["payload"].as_str().unwrap()).unwrap();
+        let next: yaml_serde::Value = yaml_serde::from_slice(&payload).unwrap();
         let original: yaml_serde::Value = yaml_serde::from_str(raw).unwrap();
         assert_eq!(next["mode"].as_str(), Some("global"));
         assert_eq!(next["tun"]["enable"].as_bool(), Some(true));
@@ -1444,10 +1491,11 @@ rules: ['MATCH,group']\n";
             next["proxy-groups"][0]["default-selected"].as_str(),
             Some("node-b")
         );
-        assert!(requests[3].starts_with("PUT /proxies/group "));
-        assert!(requests[3].ends_with(r#"{"name":"node-b"}"#));
-        assert!(requests[4].starts_with("POST /cache/dns/flush "));
-        assert!(requests[5].starts_with("DELETE /connections "));
+        assert!(requests[3].starts_with("GET /configs "));
+        assert!(requests[4].starts_with("PUT /proxies/group "));
+        assert!(requests[4].ends_with(r#"{"name":"node-b"}"#));
+        assert!(requests[5].starts_with("POST /cache/dns/flush "));
+        assert!(requests[6].starts_with("DELETE /connections "));
         assert!(!requests.iter().any(|request| request.contains("fakeip")));
     }
 

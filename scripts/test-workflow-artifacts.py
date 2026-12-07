@@ -408,6 +408,8 @@ class ArtifactTests(unittest.TestCase):
                     artifacts.test_binaries('\n'.join([*entries, entries[-1]]))
 
     def fixture(self, root):
+        from meow_build import meow_identity
+
         (root/'Cargo.lock').write_text('fixture dependencies')
         payload = root/'input/payload'
         resources = payload/'resources'
@@ -415,10 +417,16 @@ class ArtifactTests(unittest.TestCase):
         header = bytearray(64)
         header[:6] = b'\x7fELF\x02\x01'
         struct.pack_into('<H', header, 18, 62)
-        for path in (payload/'clash-of-rust', payload/'clash-desktop-ui', payload/'clash-tun-launcher', payload/'cor', resources/'mihomo'):
+        for path in (payload/'clash-of-rust', payload/'clash-desktop-ui', payload/'clash-tun-launcher', payload/'cor', resources/'meow'):
             path.write_bytes(header)
         (payload/'LICENSE').write_text('fixture license')
-        build.write_json(resources/'core.json', {'version': 'v1.20.1', 'exe_sha256': build.sha256(resources/'mihomo')})
+        (resources/'Meow-LICENSE.txt').write_text('fixture core license')
+        pin = meow_identity({})
+        build.write_json(resources/'core.json', {
+            **{key: pin[key] for key in ('repository', 'revision', 'tree', 'version')},
+            'system': 'linux', 'arch': 'x64', 'engine': 'meow', 'patch_sha256': 'b'*64,
+            'exe_sha256': build.sha256(resources/'meow'),
+        })
         geo = []
         for name in build.GEO_NAMES:
             path = resources/name
@@ -433,7 +441,7 @@ class ArtifactTests(unittest.TestCase):
             tests[name] = 'tests/'+name
         records = {path.relative_to(root/'input').as_posix():
                    {'sha256': build.sha256(path), 'size': path.stat().st_size,
-                    'executable': path.name in tests or path.name in ('clash-of-rust', 'clash-desktop-ui', 'clash-tun-launcher', 'cor', 'mihomo')}
+                    'executable': path.name in tests or path.name in ('clash-of-rust', 'clash-desktop-ui', 'clash-tun-launcher', 'cor', 'meow')}
                    for path in (root/'input').rglob('*') if path.is_file()}
         manifest = {'schema': artifacts.BUILD_SCHEMA, 'commit': self.commit, 'version': self.version, 'system': 'linux',
                     'arch': 'x64', 'profile': 'release', 'cargo_lock_sha256': build.sha256(root/'Cargo.lock'),
@@ -509,19 +517,21 @@ class ArtifactTests(unittest.TestCase):
             root = Path(directory)
             manifest = self.fixture(root)
             image = 'ubuntu@sha256:'+'a'*64
-            snapshot = {'commit': self.commit, 'baseline': {}, 'constraints': {}, 'files': {},
-                        'upstream': {'linux': {'image': image}}}
-            manifest['build_inputs'] = {key: snapshot[key] for key in ('commit', 'baseline', 'constraints', 'files')}
+            meow = build_inputs.approved()['upstream']['meow']
+            snapshot = {'commit': self.commit, 'baseline': {}, 'files': {},
+                        'constraints': {'resources/meow-desktop.patch': 'b'*64},
+                        'upstream': {'linux': {'image': image}, 'meow': meow}}
+            manifest['build_inputs'] = snapshot
             manifest['linux_baseline'] = {'distribution': '20.04', 'image': image}
             names = ('payload/clash-of-rust', 'payload/clash-desktop-ui', 'payload/clash-tun-launcher',
-                     'payload/cor', 'payload/resources/mihomo', 'tests/core_integration')
+                     'payload/cor', 'payload/resources/meow', 'tests/core_integration')
             manifest['linux_elf'] = {name: {'sha256': manifest['files'][name]['sha256'],
                                             'glibc': ['GLIBC_2.31']} for name in names}
             with patch.object(artifacts, 'ROOT', root), patch.object(artifacts, 'package_version', return_value=self.version), \
                     patch.object(build_inputs, 'manifest', return_value=snapshot):
                 build.write_json(root/'input/manifest.json', manifest)
                 artifacts.verify_build(root/'input', 'linux', 'x64', self.commit)
-                for case in ('image', 'missing', 'hash', 'glibc'):
+                for case in ('image', 'missing', 'hash', 'glibc', 'revision'):
                     altered = copy.deepcopy(manifest)
                     if case == 'image':
                         altered['linux_baseline']['image'] = 'ubuntu@sha256:'+'b'*64
@@ -529,8 +539,10 @@ class ArtifactTests(unittest.TestCase):
                         del altered['linux_elf'][names[0]]
                     elif case == 'hash':
                         altered['linux_elf'][names[0]]['sha256'] = '0'*64
-                    else:
+                    elif case == 'glibc':
                         altered['linux_elf'][names[0]]['glibc'] = ['GLIBC_2.32']
+                    else:
+                        altered['build_inputs']['upstream']['meow']['revision'] = '0'*40
                     build.write_json(root/'input/manifest.json', altered)
                     with self.subTest(case=case), self.assertRaises(ValueError):
                         artifacts.verify_build(root/'input', 'linux', 'x64', self.commit)

@@ -1765,6 +1765,7 @@ with fixture_signals():
                 executable = Path(temporary)/name
                 executable.parent.mkdir(exist_ok=True)
                 executable.touch(mode=0o755)
+            (Path(temporary)/'resources/core.json').write_text('{}')
             for status, audit, passed in (('install ok installed\t1.0', '', True),
                                           ('install ok unpacked\t1.0', '', False),
                                           ('install reinstreq installed\t1.0', '', False),

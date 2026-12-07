@@ -245,7 +245,7 @@ pub async fn configuration(
     let mut signals = vec![];
     for (title, pointer, expected) in [
         ("TUN 实际状态", "/tun/enable", Value::Bool(true)),
-        ("严格路由实际状态", "/tun/strict-route", Value::Bool(true)),
+        ("TUN 自动路由", "/tun/auto-route", Value::Bool(true)),
         ("运行模式", "/mode", Value::from(protection.run_mode())),
         ("IPv6 实际状态", "/ipv6", Value::Bool(true)),
     ] {
@@ -267,7 +267,9 @@ pub async fn configuration(
                 "接口未返回字段或连接失败。",
             )
         };
-        signal.risk = value.is_some_and(|v| *v != expected);
+        signal.risk = value.is_some_and(|v| {
+            *v != expected && !(pointer == "/tun/auto-route" && v.as_str() == Some("global"))
+        });
         signals.push(signal);
     }
     signals.push(Signal::new(Group::Dns,"公网 DNS 保护策略",format!("DoH 经 {}",protection.node),"保护运行时配置",Evidence::Inferred,"公网解析经保护节点，节点引导使用直连加密 DNS，局域网名称使用本地解析；浏览器独立 DoH 单独设置。"));

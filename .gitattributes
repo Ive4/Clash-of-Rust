@@ -8,6 +8,8 @@
 *.md text eol=lf
 *.py text eol=lf
 *.nsi text eol=lf
+*.patch text eol=lf
+resources/meow-desktop.patch whitespace=-blank-at-eol
 *.png binary
 *.ico binary
 *.rgba binary

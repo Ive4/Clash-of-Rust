@@ -328,7 +328,7 @@ async fn controller_latency(
         .as_u64()
         .and_then(|value| u32::try_from(value).ok())
         .filter(|value| *value > 0)
-        .context("mihomo did not report a valid node delay")?;
+        .context("Meow did not report a valid node delay")?;
     Ok(LatencySample {
         route: label.into(),
         round,

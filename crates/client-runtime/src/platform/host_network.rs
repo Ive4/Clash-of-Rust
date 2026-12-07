@@ -371,6 +371,12 @@ pub fn ipv6_tun_configured(config: &Value) -> Option<bool> {
     match &config["tun"]["inet6-address"] {
         Value::Null => Some(false),
         Value::Array(addresses) => Some(!addresses.is_empty()),
+        Value::String(address) if address.is_empty() => Some(false),
+        Value::String(address) => {
+            let (ip, prefix) = address.split_once('/')?;
+            ip.parse::<std::net::Ipv6Addr>().ok()?;
+            (prefix.parse::<u8>().ok()? <= 128).then_some(true)
+        }
         _ => None,
     }
 }
@@ -827,7 +833,7 @@ mod context_tests {
             "ipv4":{"state":"observed","kind":"tun","interface":"Meta"},
             "ipv6":{"state":"observed","kind":"tun","interface":"Meta"},
             "tun_holders":{"state":"partial","interfaces":{
-                "Meta":[{"pid":42,"uid":0,"process":"mihomo"}]
+                "Meta":[{"pid":42,"uid":0,"process":"meow"}]
             }}
         });
         assert!(notice(&with_proxy_context(routes.clone(), Some(ProxyMode::Tun))).is_none());
@@ -1119,12 +1125,16 @@ mod context_tests {
             "ipv6":true,
             "tun":{"enable":true,"inet6-address":["fdfe:dcba:9876::1/126"]}
         });
+        assert_eq!(ipv6_tun_configured(&config), Some(true));
+        config["tun"]["inet6-address"] = "fdfe:dcba:9876::1/126".into();
+        assert_eq!(ipv6_tun_configured(&config), Some(true));
         assert!(
             coverage_issue(&routes, &config, false)
                 .unwrap()
                 .contains("IPv6")
         );
         config["tun"]["inet6-address"] = "invalid".into();
+        assert_eq!(ipv6_tun_configured(&config), None);
         assert!(
             coverage_issue(&routes, &config, false)
                 .unwrap()

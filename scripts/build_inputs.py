@@ -19,8 +19,7 @@ import zipfile
 
 from build_support import ROOT, download, download_asset, host_arch, host_system, read_json, sha256, write_json
 
-FILES = ('Cargo.lock', 'apps/android/core/go.mod', 'apps/android/core/go.sum',
-         'apps/android/build.gradle.kts', 'apps/android/app/build.gradle.kts')
+FILES = ('Cargo.lock', 'apps/android/build.gradle.kts', 'apps/android/app/build.gradle.kts')
 SNAPSHOT = ROOT / 'target/dependency-snapshot'
 GEO = {'geoip.dat': 'GeoIP.dat', 'geosite.dat': 'GeoSite.dat',
        'country.mmdb': 'Country.mmdb', 'GeoLite2-ASN.mmdb': 'ASN.mmdb'}
@@ -49,12 +48,11 @@ def android_versions():
     return approved()['upstream']['android']
 
 
-def check_tools(tools=('go', 'java')):
+def check_tools(tools=('java',)):
     selected = tool_versions()
     if sys.version.split()[0] != selected['python']:
         raise ValueError('Active Python differs from the approved version')
     for name, command, expected in (
-        ('Go', ['go', 'env', 'GOVERSION'], 'go' + selected['go']),
         ('Java', ['java', '-XshowSettings:properties', '-version'], selected['java'].split('+')[0]),
         ('Gradle', ['gradle', '--version'], selected['gradle']),
     ):
@@ -95,7 +93,7 @@ def constraints():
     paths = subprocess.check_output(['git', 'ls-files', 'Cargo.toml', 'apps/**/Cargo.toml',
                                      'crates/**/Cargo.toml', 'vendor/**/Cargo.toml', '.cargo/*', 'apps/android/gradle.properties',
                                      'resources/linux/ubuntu20.Dockerfile', 'scripts/linux_ci.py',
-                                     'scripts/ubuntu_vm_environment.py',
+                                     'scripts/ubuntu_vm_environment.py', 'resources/meow-desktop.patch',
                                      '.github/build-versions.json'],
                                     cwd=ROOT, text=True).splitlines()
     return {path: hashlib.sha256(original(path)).hexdigest() for path in paths}
@@ -116,6 +114,8 @@ def verified_manifest():
         path = ROOT / relative
         if not path.is_file() or sha256(path) != checksum:
             raise ValueError('Build dependencies changed after resolution: ' + relative)
+    from meow_build import meow_identity
+    meow_identity(value)
     verify_geo_snapshot(value, Path(os.environ.get('BUILD_INPUTS_DIR', SNAPSHOT)))
     from ubuntu_vm_environment import frozen_environments, verify_frozen
     for frozen in frozen_environments(value).values():
@@ -248,18 +248,19 @@ def prepare_gradle(directory):
 
 
 def resource_release(name, cached, proxy='', version=None):
+    if name != 'geo':
+        raise ValueError('Only Geo resources are resolved from upstream releases')
     frozen = component(name)
     if frozen and (version is None or frozen['tag_name'] == version):
         return frozen
     frozen = approved()['upstream'].get(name)
     if frozen and (version is None or frozen['tag_name'] == version):
         return frozen
-    repo = 'MetaCubeX/' + ('mihomo' if name == 'mihomo' else 'meta-rules-dat')
     endpoint = 'tags/' + version if version else 'latest'
     try:
-        if name == 'geo' and (version is None or version == 'latest'):
+        if version is None or version == 'latest':
             return latest_geo_release(proxy)
-        return read_json('https://api.github.com/repos/' + repo + '/releases/' + endpoint, proxy)
+        return read_json('https://api.github.com/repos/MetaCubeX/meta-rules-dat/releases/' + endpoint, proxy)
     except (OSError, ValueError, http.client.HTTPException) as error:
         value = json.loads(cached.read_text()) if cached.is_file() else {}
         release = value.get('release')
@@ -267,11 +268,7 @@ def resource_release(name, cached, proxy='', version=None):
         # metadata was retained. Their URLs and digests suffice to reuse the
         # existing files; prepare-resources still checks every actual file.
         checksum = lambda text: isinstance(text, str) and re.fullmatch(r'[0-9a-fA-F]{64}', text)
-        if not release and name == 'mihomo' and value.get('source') and value.get('version') and checksum(value.get('archive_sha256')):
-            release = {'tag_name':value['version'], 'published_at':'cached', 'assets':[
-                {'name':urllib.parse.unquote(urllib.parse.urlsplit(value['source']).path.rsplit('/',1)[-1]),
-                 'browser_download_url':value['source'], 'digest':'sha256:'+value['archive_sha256'].lower()}]}
-        if not release and name == 'geo' and value.get('version') and value.get('files'):
+        if not release and value.get('version') and value.get('files'):
             tag, _, published = value['version'].partition(' | ')
             if {entry.get('name') for entry in value['files']} == set(GEO.values()) and all(
                     checksum(entry.get('sha256')) and entry.get('source') and isinstance(entry.get('size'), int)
@@ -286,10 +283,10 @@ def resource_release(name, cached, proxy='', version=None):
         raise RuntimeError(name + ' upstream is unavailable and no verified release metadata is cached') from error
 
 
-def go_version(value):
+def semantic_version(value):
     match = re.fullmatch(r'v(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?', value)
     if not match:
-        raise ValueError('Invalid Go module version')
+        raise ValueError('Invalid Semantic Version')
     pre = match[4]
     identifiers = tuple((0, int(p)) if p.isdigit() else (1, p) for p in pre.split('.')) if pre else ()
     return (*map(int, match.group(1, 2, 3)), pre is None, identifiers)
@@ -312,16 +309,19 @@ def resolve(directory):
         shutil.copy2(ROOT / relative, destination)
         files[relative] = sha256(destination)
     packages = tomllib.loads((ROOT / 'Cargo.lock').read_text())['package']
-    go_modules = [list(match) for match in re.findall(
-        r'(?m)^(?:require\s+)?\s*([a-zA-Z0-9.-]+\.[a-z]+/\S+)\s+(v\S+)',
-        (ROOT / 'apps/android/core/go.mod').read_text())]
+    from meow_build import meow_identity
+    meow = meow_identity({'upstream': upstream})
+    expected = f"git+{meow['repository']}?rev={meow['revision']}#{meow['revision']}"
+    core_sources = {p.get('source') for p in packages
+                    if p['name'].startswith('meow-') or p['name'] == 'flclash-core'}
+    if core_sources != {expected}:
+        raise ValueError('Android core lockfile differs from the approved Meow source')
     upstream['geo'], resources = resolve_latest_geo(directory)
     value = {'schema': 1, 'commit': current_commit(), 'baseline': baseline, 'constraints': constraints(), 'files': files,
              'resolved_at': datetime.datetime.now(datetime.timezone.utc).isoformat(),
              'upstream': upstream, 'resources': resources, 'warnings': [],
              'rust_packages': [{key: package[key] for key in ('name', 'version', 'source', 'checksum') if key in package}
                                for package in packages],
-             'go_modules': go_modules,
              'policy': 'Repository lockfiles and approved build versions; latest Geo is verified once and reused for this run.'}
     if 'linux' in upstream:
         from linux_compatibility_targets import TARGETS
@@ -344,26 +344,19 @@ def refresh(directory):
     if os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('GITHUB_EVENT_NAME') != 'workflow_dispatch':
         raise ValueError('Dependency refresh requires an explicitly dispatched CI run')
     subprocess.run(['cargo', 'update'], cwd=ROOT, check=True, timeout=600)
-    module = ROOT / 'apps/android/core'
-    subprocess.run(['go', 'mod', 'edit', '-go=' + tool_versions()['go']], cwd=module, check=True, timeout=30)
-    subprocess.run(['go', 'get', '-u', './...'], cwd=module, check=True, timeout=600)
-    subprocess.run(['go', 'mod', 'tidy'], cwd=module, check=True, timeout=300)
     directory.mkdir(parents=True, exist_ok=True)
-    files = {}
-    for relative in ('Cargo.lock', 'apps/android/core/go.mod', 'apps/android/core/go.sum'):
-        destination = directory / relative
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(ROOT / relative, destination)
-        files[relative] = sha256(destination)
+    destination = directory/'Cargo.lock'
+    shutil.copy2(ROOT/'Cargo.lock', destination)
     write_json(directory / 'updates.json', {
-        'schema': 1, 'commit': current_commit(), 'constraints': constraints(), 'files': files,
+        'schema': 1, 'commit': current_commit(), 'constraints': constraints(),
+        'files': {'Cargo.lock': sha256(destination)},
     })
     print('Updated lockfiles exported for review and a subsequent committed CI run.')
 
 
 def resource_key(upstream):
     selected = {name: {key: value for key, value in upstream.get(name, {}).items() if key != 'resolution'}
-                for name in ('mihomo', 'geo')}
+                for name in ('meow', 'geo')}
     return hashlib.sha256(json.dumps(selected, sort_keys=True).encode()).hexdigest()
 
 
@@ -385,6 +378,8 @@ def apply(directory, require_commit=True):
         raise ValueError('Dependency snapshot source commit mismatch')
     if value.get('constraints') != constraints():
         raise ValueError('Dependency snapshot source constraints mismatch')
+    from meow_build import meow_identity
+    meow_identity(value)
     for relative, checksum in value['files'].items():
         if hashlib.sha256(original(relative)).hexdigest() != value['baseline'].get(relative):
             raise ValueError('Source constraints changed: ' + relative)
@@ -408,7 +403,7 @@ def report(value):
     rows = ['## Build dependency snapshot', '', '| Component | Selected version | Resolution |', '| --- | --- | --- |']
     for name, entry in value['upstream'].items():
         rows.append('| ' + name + ' | ' + entry.get('version', entry.get('tag_name', '—')) + ' | ' + entry['resolution'] + ' |')
-    rows += ['', 'Source dependencies: Cargo.lock, Go module/sums and Android Gradle declarations are attached with SHA-256 hashes.',
+    rows += ['', 'Source dependencies: Cargo.lock and Android Gradle declarations are attached with SHA-256 hashes.',
              'Packaging reuses this tested snapshot without resolving application dependencies again.', '']
     rows += ['- ' + warning for warning in value['warnings']]
     if output := os.environ.get('GITHUB_STEP_SUMMARY'):
@@ -431,7 +426,7 @@ def toolchain_report(system):
     tools = {'python': sys.version.split()[0]}
     commands = {'rustc': ['-vV'], 'cargo': ['--version']}
     if system == 'android':
-        commands.update({'go': ['version'], 'java': ['-version'], 'gradle': ['--version']})
+        commands.update({'java': ['-version'], 'gradle': ['--version']})
     for name, args in commands.items():
         if executable := shutil.which(name):
             result = subprocess.run([executable, *args], capture_output=True, text=True, timeout=60)
@@ -444,54 +439,11 @@ def toolchain_report(system):
     return tools
 
 
-def prepare_go_sources(operation):
-    command = ['go', '-C', str(ROOT / 'apps/android/core'), 'mod', *operation]
-    for attempt in range(2):
-        try:
-            subprocess.run(command, check=True, timeout=300)
-            return
-        except subprocess.TimeoutExpired:
-            if attempt:
-                raise
-            print('Go source preparation timed out; retrying with the downloaded modules.', flush=True)
-
-
-def shared_go(directory, restore=False):
-    """Restore shared downloads once, then fan them out through this run's artifact."""
-    import action_cache
-    directory.mkdir(parents=True, exist_ok=True)
-    archive = directory / 'go-source.tar.gz'
-    receipt = directory / 'receipt.json'
-    # Keep canonical downloads rather than both the ZIP and an expanded copy.
-    # Go reconstructs/validates module sources locally from these cached ZIPs.
-    paths = [Path.home() / 'go/pkg/mod/cache/download', Path.home() / 'go/bin/gomobile', Path.home() / 'go/bin/gobind']
-    hashes = {path: sha256(ROOT / path) for path in FILES if path.endswith(('go.mod', 'go.sum'))}
-    if restore:
-        value = json.loads(receipt.read_text())
-        if (value.get('schema') != 1 or value.get('commit') != current_commit()
-                or value.get('go_files') != hashes or archive.is_symlink()
-                or archive.stat().st_size != value.get('size') or sha256(archive) != value.get('sha256')):
-            raise ValueError('Shared Android dependencies differ from this CI snapshot')
-        action_cache.unpack(archive, paths)
-        print('Restored verified Android source downloads from this CI run.')
-        return
-    from android import ensure_binding_tool
-    prepare_go_sources(['tidy', '-diff'])
-    prepare_go_sources(['download'])
-    ensure_binding_tool('gomobile')
-    ensure_binding_tool('gobind')
-    subprocess.run(['go', '-C', str(ROOT / 'apps/android/core'), 'mod', 'verify'], check=True)
-    action_cache.pack(paths, archive)
-    write_json(receipt, {'schema': 1, 'commit': current_commit(), 'go_files': hashes,
-                         'size': archive.stat().st_size, 'sha256': sha256(archive)})
-    print(f'Shared Android source archive: {archive.stat().st_size / 1024**2:.1f} MiB')
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('operation', choices=('resolve', 'refresh', 'apply', 'packaging', 'share-go', 'restore-go', 'audit', 'versions', 'check-tools', 'prepare-gradle'))
+    parser.add_argument('operation', choices=('resolve', 'refresh', 'apply', 'packaging', 'audit', 'versions', 'check-tools', 'prepare-gradle'))
     parser.add_argument('--directory', type=Path, default=Path(os.environ.get('BUILD_INPUTS_DIR', SNAPSHOT)))
-    parser.add_argument('--tools', nargs='+', choices=('go', 'java', 'gradle'), default=('go', 'java'))
+    parser.add_argument('--tools', nargs='+', choices=('java', 'gradle'), default=('java',))
     args = parser.parse_args()
     if args.operation == 'audit':
         from dependency_audit import audit
@@ -502,8 +454,6 @@ def main():
         check_tools(args.tools)
     elif args.operation == 'prepare-gradle':
         prepare_gradle(args.directory)
-    elif args.operation in ('share-go', 'restore-go'):
-        shared_go(args.directory, args.operation == 'restore-go')
     else:
         {'resolve': resolve, 'refresh': refresh, 'apply': apply, 'packaging': packaging}[args.operation](args.directory)
 

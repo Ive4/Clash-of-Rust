@@ -1,9 +1,10 @@
 Clash of Rust includes the following third-party software and data:
 
-mihomo (MetaCubeX): https://github.com/MetaCubeX/mihomo
-Version: v1.19.33. Distributed under GPL-3.0.
-The complete GPLv3 license text is installed as LICENSE.
-Corresponding source: https://github.com/MetaCubeX/mihomo/tree/v1.19.33
+Meow-rs source: https://github.com/Ive4/meow-rs/tree/fe61ebebcf7fb03d631ec5f537cd676c62495229
+Meow-rs version: 0.30.0
+Meow-rs is distributed under the MIT license. The desktop package includes
+resources/Meow-LICENSE.txt and identifies the applied desktop source patch
+in resources/core.json.
 
 GeoIP.dat, GeoSite.dat, Country.mmdb, ASN.mmdb:
 https://github.com/MetaCubeX/meta-rules-dat

@@ -32,10 +32,10 @@ def check(binary, bundle, test_case='basic_system_proxy_and_tun'):
     if system == 'macos' and bundle.suffix == '.app':
         resources = bundle/'Contents/Resources/resources'
         helper = bundle/'Contents/MacOS/clash-tun-launcher'
-    env = dict(os.environ, CLASH_PROXY_SMOKE='1', MIHOMO_TEST_RESOURCES=str(resources.resolve()))
+    env = dict(os.environ, CLASH_PROXY_SMOKE='1', MEOW_TEST_RESOURCES=str(resources.resolve()))
     cli = (bundle/'Contents/MacOS/cor' if system == 'macos' and bundle.suffix == '.app'
            else bundle/('cor.exe' if system == 'windows' else 'cor'))
-    env['MIHOMO_TEST_CLI'] = str(cli.resolve(strict=True))
+    env['MEOW_TEST_CLI'] = str(cli.resolve(strict=True))
     command = [binary, test_case, '--exact', '--ignored', '--nocapture']
     if system == 'linux':
         from ci_test_policy import linux_user_tests, proxy_benchmark

@@ -129,7 +129,9 @@ impl Engine {
     }
 
     async fn refresh_network(&mut self) -> Result<()> {
-        let payload = read_runtime_config(&self.store.runtime().join("config.yaml"))?;
+        let path = self.store.runtime().join("config.yaml");
+        let payload = read_runtime_config(&path)?;
+        let (payload, changed) = self.refresh_network_config(payload)?;
         self.api.refresh_network(&payload).await?;
         self.healthy().await?;
         #[cfg(target_os = "linux")]
@@ -140,9 +142,51 @@ impl Engine {
                     .await?;
             }
         }
+        if changed {
+            atomic_write(&path, payload.as_bytes())?;
+        }
         self.last_totals = None;
         self.node_root.lock().expect("header route lock").take();
         Ok(())
+    }
+
+    fn refresh_network_config(&self, payload: String) -> Result<(String, bool)> {
+        if self.settings.claude_protection.is_some() {
+            return Ok((payload, false));
+        }
+        let id = self
+            .settings
+            .active_profile
+            .as_deref()
+            .context("请选择订阅")?;
+        let raw = read_profile(&self.store.profile_path(id)?)?;
+        let candidate: yaml_serde::Value =
+            yaml_serde::from_str(&self.profile_payload(&raw, &self.settings, id)?)?;
+        let mut current: yaml_serde::Value = yaml_serde::from_str(&payload)?;
+        let mut changed = false;
+        let dns = crate::config::DNS_UPSTREAM_FIELDS
+            .iter()
+            .copied()
+            .chain(["fake-ip-range6"])
+            .map(|key| ("dns", key));
+        for (section, key) in [("tun", "inet6-address")].into_iter().chain(dns) {
+            if current[section][key] == candidate[section][key] {
+                continue;
+            }
+            if candidate[section][key].is_null() {
+                if let Some(map) = current[section].as_mapping_mut() {
+                    map.remove(key);
+                }
+            } else {
+                current[section][key] = candidate[section][key].clone();
+            }
+            changed = true;
+        }
+        if changed {
+            Ok((yaml_serde::to_string(&current)?, true))
+        } else {
+            Ok((payload, false))
+        }
     }
 }
 

@@ -9,7 +9,7 @@
 | 软件更新检查 | [运行时发现](../crates/client-runtime/src/update/discovery.rs)查询 GitHub API；正式版还可核对网页重定向 | [共享核心](../crates/client-core/src/update.rs)查询 GitHub API，不读取桌面代理设置 |
 | 安装包下载 | [桌面下载器](../crates/client-runtime/src/update/mod.rs)，SHA256/长度校验后交平台安装器 | 共享核心下载器，校验后交系统安装页面 |
 | Geo 更新 | [运行时入口](../crates/client-runtime/src/engine/assets.rs)读取桌面备用代理，调用共享核心 | 调用同一 [Geo 下载器](../crates/client-core/src/geodata/mod.rs) |
-| 节点测速 | 本机 [控制 API](../crates/client-core/src/controller/mod.rs)让 mihomo 经指定节点探测 | 同一控制 API；内核出站另经 [Android socket 保护器](../apps/android/core/mobile.go) |
+| 节点测速 | 本机 [控制 API](../crates/client-core/src/controller/mod.rs)让 Meow 经指定节点探测 | 同一控制 API，内核出站经 [Android 套接字保护器](../apps/android/native/src/mobile_core.rs) |
 
 软件与 Geo 下载都使用[相同 HTTP/TLS 构建器及显式路线](../crates/client-core/src/subscription/routes.rs)、随包公共根证书、256 KiB 缓冲写盘和共享低速看门狗。未发现 Windows 专属限速；桌面安装包连接超时为 10 秒，Android 软件更新为 5 秒，Geo 各端为 10 秒。更新检查的请求预算和回退发现方式也不同，但 Windows/macOS/Linux 的安装包传输参数一致，不能用 Android 的超时差别解释桌面速度差异。
 
@@ -33,7 +33,7 @@ Android VPN 由系统建立接口和应用范围，内核新 socket 通过 `prot
 
 安装包、Geo 与订阅下载遇到持续低速、超时、连接重置或响应体中断时，每条路线最多重建一次连接，再沿上述顺序回退；Geo 重连使用新连接池，新连接交给自动策略组重新选择实际节点，不把下载绑定到最初选择的节点。安装包与 Geo 等待响应头最多 30 秒，订阅保留更短的单次请求期限。重试从头下载，丢弃本次部分文件；完整请求拒绝 HTTP 206 部分响应，安装包和 Geo 重新校验长度与 SHA256。摘要错误、磁盘权限或无效元数据不在同一路线重试。所有路线均失败时结束并保留错误，取消仍可立即终止；这些边界不能证明公网自动节点切换必然恢复。
 
-APT 等外部程序的流量由 mihomo 转发，不经过上述下载器。连接页可以关闭选中的单条连接；若外部程序支持重试，它会自行决定是否重新建立连接。普通 TCP 流量可能是上传或长时间空闲的会话，不能仅凭低速判断其是否卡住，也不能保证断开后应用会自动重试。
+APT 等外部程序经 Meow 代理转发。连接页可以关闭选中的单条连接。支持重试的外部程序会决定是否重新建立连接。普通 TCP 连接可能正在上传或处于空闲状态，观察时需要结合实际吞吐和应用日志。
 
 TLS 握手提前关闭的 `UnexpectedEof` 也属于上述有界重连。[当前 hyper-rustls 连接器](https://github.com/rustls/hyper-rustls/blob/v/0.27.10/src/connector.rs)会再包一层 `io::ErrorKind::Other`，因此分类同时检查具体 I/O 错误内部的包装，不能只遍历通用错误来源或按错误文字匹配。证书校验、权限及数据完整性错误不会因此变为同路线重试；这修复恢复路径遗漏，不解释首次 TLS 断开的原因。
 
@@ -43,7 +43,7 @@ TLS 握手提前关闭的 `UnexpectedEof` 也属于上述有界重连。[当前 
 
 ## 跨用户路由检查
 
-TUN 不按启动账户自动隔离。同一网络命名空间中，是否接管某 UID 取决于路由、UID/mark/接口等条件；[mihomo UID 限制](https://wiki.metacubex.one/config/inbound/tun/#include-uid)可改变范围。另一用户的 TUN 开着，既不能证明本用户已被接管，也不能证明本用户一定绕过。
+同一网络命名空间中，TUN 覆盖取决于路由、UID、mark 与接口条件。核对其他用户的 TUN 时，以当前用户与当前目的地址的路由结果为准。[Meow TUN 设置](https://github.com/Ive4/meow-rs/blob/fe61ebebcf7fb03d631ec5f537cd676c62495229/docs/tun.md)
 
 [主机观察器](../crates/client-runtime/src/platform/host_network.rs)同时保留普通 IPv4/IPv6 查询和当前有效 UID 的 TCP/443 查询，后者用于普通覆盖检查。导出诊断另补 root 或 `SUDO_UID` 的对照及策略规则，不以另一用户身份发送请求。查询只读取路由，不修改 DNS、Tailscale、防火墙或任何用户的 TUN。
 

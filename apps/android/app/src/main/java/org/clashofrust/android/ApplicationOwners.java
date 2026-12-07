@@ -6,11 +6,9 @@ import android.net.ConnectivityManager;
 import android.os.Build;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
-import org.clashofrust.nativecore.mobile.ConnectionOwner;
-import org.clashofrust.nativecore.mobile.Mobile;
 import org.json.JSONObject;
 
-final class ApplicationOwners implements ConnectionOwner {
+final class ApplicationOwners implements MobileCore.ConnectionOwner {
     private final Context context;
 
     private ApplicationOwners(Context context) {
@@ -27,7 +25,7 @@ final class ApplicationOwners implements ConnectionOwner {
     }
 
     static void install(Context context) {
-        Mobile.setConnectionOwner(supported() ? new ApplicationOwners(context) : null);
+        MobileCore.setConnectionOwner(supported() ? new ApplicationOwners(context) : null);
     }
 
     @Override public int packageUID(String packageName) {

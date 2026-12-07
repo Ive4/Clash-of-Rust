@@ -2036,7 +2036,7 @@ class BuildTests(unittest.TestCase):
             original, packed = root/'original.apk', root/'packed.apk'
             entries = {
                 'assets/GeoIP.dat': b'geo database fixture '*10000,
-                'lib/arm64-v8a/libgojni.so': b'core library fixture '*10000,
+                'lib/arm64-v8a/libc++_shared.so': b'core library fixture '*10000,
                 'resources.arsc': b'resource table',
                 'classes.dex': b'dex bytecode',
             }
@@ -2112,11 +2112,13 @@ class BuildTests(unittest.TestCase):
             download.assert_not_called()
 
     def test_windows_reference_installer_resolves_inputs_before_nsis_changes_directory(self):
-        with tempfile.TemporaryDirectory(prefix='installer paths ') as temporary:
+        with tempfile.TemporaryDirectory(prefix='installer paths ', dir=build.ROOT) as temporary:
             directory = Path(temporary).resolve()
             payload = directory/'payload files'
             payload.mkdir()
             (payload/'LICENSE').write_text('fixture license')
+            (payload/'resources').mkdir()
+            (payload/'resources/meow.exe').write_bytes(b'candidate core')
             output = directory/'reference installer'
 
             def compile_installer(command):
@@ -2130,6 +2132,7 @@ class BuildTests(unittest.TestCase):
                 self.assertEqual((source.parent/supplied_payload/'LICENSE').read_text(),
                                  'fixture license')
                 self.assertTrue(supplied_payload.is_absolute())
+                self.assertEqual((supplied_payload/'resources/mihomo.exe').read_bytes(), b'candidate core')
                 self.assertTrue(supplied_output.is_absolute())
                 self.assertEqual(supplied_output, output/'reference-setup.exe')
                 self.assertTrue(source.is_file())
@@ -2186,7 +2189,8 @@ class BuildTests(unittest.TestCase):
             (directory/'target').mkdir()
             for name in (
                 'clash-of-rust.exe', 'clash-desktop-ui.exe', 'cor.exe',
-                'clash-tun-launcher.exe', 'resources/mihomo.exe', 'resources/GeoIP.dat',
+                'clash-tun-launcher.exe', 'resources/meow.exe', 'resources/core.json',
+                'resources/wintun.dll', 'resources/GeoIP.dat',
                 'resources/GeoSite.dat', 'resources/default.yaml',
                 'resources/ip-check/LICENSE', 'resources/ip-check/SOURCE.md', 'uninstall.exe',
             ):
@@ -2241,7 +2245,7 @@ class BuildTests(unittest.TestCase):
             self.assertTrue(report['completed'])
             self.assertEqual(len(candidate_barriers), len(windows_update_tests.CASES))
             for case in report['cases']:
-                self.assertTrue(case['attempts'][1]['original_files_unchanged'])
+                self.assertTrue(case['attempts'][-1]['original_files_unchanged'])
                 self.assertTrue(all(attempt['retry_succeeded'] for attempt in case['attempts']))
 
     def test_windows_mixed_port_is_exclusive_before_binding_both_protocols(self):
@@ -2334,13 +2338,13 @@ class BuildTests(unittest.TestCase):
 
     def test_windows_independent_proxy_rejects_missing_or_foreign_listener(self):
         process = SimpleNamespace(pid=123, poll=lambda: None)
-        for tcp, udp in (({456}, {123}), ({123}, set()), ({123}, {456}), ({123}, {123, 456})):
+        for tcp, udp in (({456}, {123}), (set(), set()), ({123}, {456}), ({123}, {123, 456})):
             with self.subTest(tcp=tcp, udp=udp), \
                     patch.object(windows_update_tests, 'windows_loopback_port_owners',
                                  return_value={'TCP': tcp, 'UDP': udp}) as owners, \
                     patch.object(windows_update_tests, 'HTTPConnection') as connect:
                 with self.assertRaisesRegex(windows_update_tests.IndependentCoreNotReady,
-                                            'PID 123 does not own both listeners') as raised:
+                                            'PID 123 lacks an exclusive listener') as raised:
                     windows_update_tests.probe_independent_core(process, 42122, None)
                 self.assertIn(f'TCP owner PIDs={sorted(tcp)}', str(raised.exception))
                 self.assertIn(f'UDP owner PIDs={sorted(udp)}', str(raised.exception))
@@ -2364,7 +2368,7 @@ class BuildTests(unittest.TestCase):
                 connection = MagicMock()
                 connection.getresponse.return_value = response
                 with patch.object(windows_update_tests, 'windows_loopback_port_owners',
-                                  return_value={'TCP': {123}, 'UDP': {123}}), \
+                                  return_value={'TCP': {123}, 'UDP': set()}), \
                         patch.object(windows_update_tests, 'HTTPConnection',
                                   return_value=connection):
                     if passed:
@@ -2391,7 +2395,7 @@ class BuildTests(unittest.TestCase):
             directory = Path(temporary)
             resources = directory/'payload/resources'
             resources.mkdir(parents=True)
-            for name in ('mihomo.exe', 'GeoIP.dat', 'GeoSite.dat', 'Country.mmdb', 'ASN.mmdb'):
+            for name in ('meow.exe', 'GeoIP.dat', 'GeoSite.dat', 'Country.mmdb', 'ASN.mmdb'):
                 (resources/name).write_bytes(b'fixture')
             server = MagicMock(server_port=54048)
             context = MagicMock()
@@ -2473,7 +2477,7 @@ class BuildTests(unittest.TestCase):
                 directory = Path(temporary)
                 resources = directory/'payload/resources'
                 resources.mkdir(parents=True)
-                for name in ('mihomo.exe', 'GeoIP.dat', 'GeoSite.dat', 'Country.mmdb', 'ASN.mmdb'):
+                for name in ('meow.exe', 'GeoIP.dat', 'GeoSite.dat', 'Country.mmdb', 'ASN.mmdb'):
                     (resources/name).write_bytes(b'fixture')
                 events = []
                 server = MagicMock(server_port=42121)
@@ -2639,14 +2643,14 @@ class BuildTests(unittest.TestCase):
                 installed = directory/'自定义安装目录 with spaces'
                 external = directory/'separate-core'
                 external.mkdir()
-                executable = external/'mihomo.exe'
+                executable = external/'meow.exe'
                 config = external/'config.yaml'
                 executable.write_bytes(b'independent core')
                 config.write_text('rules: [MATCH,DIRECT]')
                 package = directory/'setup.exe'
                 for name in (
                     'clash-of-rust.exe', 'clash-desktop-ui.exe', 'cor.exe',
-                    'clash-tun-launcher.exe', 'resources/mihomo.exe',
+                    'clash-tun-launcher.exe', 'resources/meow.exe', 'resources/wintun.dll',
                     'resources/GeoIP.dat', 'resources/GeoSite.dat',
                 ):
                     target = payload/name
@@ -4825,13 +4829,15 @@ Private_Clean: 2 kB
             payload = root/'payload'
             (payload/'resources').mkdir(parents=True)
             (payload/'resources/core.json').write_text('{}')
-            for name in ('clash-of-rust','clash-desktop-ui','clash-tun-launcher','cor','LICENSE','resources/mihomo'):
+            for name in ('clash-of-rust','clash-desktop-ui','clash-tun-launcher','cor','LICENSE','resources/meow'):
                 (payload/name).write_bytes(name.encode())
             commands=[]
             def tool(command, **kwargs):
                 commands.append([str(v) for v in command])
                 if command[0] == '/usr/bin/iconutil':
                     Path(command[-1]).write_bytes(b'icon')
+                if command[0] == '/usr/bin/codesign' and Path(command[-1]).name == 'meow':
+                    Path(command[-1]).write_bytes(b'signed core')
             with patch.object(mac,'validate_binary_arch'),patch.object(mac,'run',side_effect=tool),patch.dict(os.environ,{'MACOS_SIGNING_IDENTITY':'-'}):
                 app = mac.build_app(payload,root/mac.APP_NAME,'0.6.3-dev.1','arm64')
             helper=app/mac.UI_APP
@@ -4842,6 +4848,10 @@ Private_Clean: 2 kB
             self.assertNotEqual(info['CFBundleIdentifier'],owner['CFBundleIdentifier'])
             self.assertEqual((helper/'Contents/MacOS'/info['CFBundleExecutable']).read_bytes(),b'clash-desktop-ui')
             self.assertFalse((app/'Contents/MacOS/clash-desktop-ui').exists())
+            resources = app/'Contents/Resources/resources'
+            self.assertEqual((resources/'mihomo').readlink(), Path('meow'))
+            self.assertEqual(build.sha256(resources/'mihomo'),
+                             json.loads((resources/'core.json').read_text())['exe_sha256'])
             signed=[command[-1] for command in commands if command[:2]==['/usr/bin/codesign','--force']]
             self.assertLess(signed.index(str(helper/'Contents/MacOS/clash-desktop-ui')),signed.index(str(helper)))
             self.assertLess(signed.index(str(helper)),signed.index(str(app)))
@@ -5535,60 +5545,6 @@ Private_Clean: 2 kB
 
 
 
-    def test_shared_android_sources_require_the_current_lockfiles_and_archive_digest(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root=Path(temporary);home=root/'home';out=root/'shared'
-            (home/'go/pkg/mod/cache/download/example/@v').mkdir(parents=True)
-            module=home/'go/pkg/mod/cache/download/example/@v/v1.0.0.zip';module.write_bytes(b'verified source zip')
-            (home/'go/bin').mkdir(parents=True)
-            for tool in ('gomobile','gobind'): (home/'go/bin'/tool).write_bytes(b'verified tool')
-            (root/'apps/android/core').mkdir(parents=True)
-            mod=root/'apps/android/core/go.mod';mod.write_bytes(b'module test')
-            (root/'apps/android/core/go.sum').write_bytes(b'checksums')
-            with patch.object(build_inputs,'ROOT',root),patch.object(build_inputs.Path,'home',return_value=home), \
-                    patch.object(build_inputs,'current_commit',return_value='a'*40), \
-                    patch.object(android_build,'ensure_binding_tool'),patch.object(build_inputs.subprocess,'run'), \
-                    patch.dict(os.environ, {'GITHUB_ACTIONS': 'true'}):
-                build_inputs.shared_go(out)
-                module.unlink()
-                build_inputs.shared_go(out,restore=True)
-                self.assertEqual(module.read_bytes(),b'verified source zip')
-                mod.write_bytes(b'changed dependency')
-                with self.assertRaises(ValueError): build_inputs.shared_go(out,restore=True)
-                mod.write_bytes(b'module test')
-                archive=out/'go-source.tar.gz';archive.write_bytes(archive.read_bytes()+b'tampered')
-                with self.assertRaises(ValueError): build_inputs.shared_go(out,restore=True)
-
-    def test_shared_android_sources_reject_untidy_lockfiles_before_packing_or_building_tools(self):
-        with tempfile.TemporaryDirectory() as temporary, \
-                patch.object(build_inputs.subprocess, 'run', side_effect=subprocess.CalledProcessError(1, 'go')) as execute, \
-                patch.object(android_build, 'ensure_binding_tool') as binding, \
-                patch.object(local_cache, 'pack') as pack:
-            directory = Path(temporary)
-            with self.assertRaises(subprocess.CalledProcessError):
-                build_inputs.shared_go(directory)
-            self.assertEqual(execute.call_args.args[0][-3:], ['mod', 'tidy', '-diff'])
-            binding.assert_not_called()
-            pack.assert_not_called()
-            self.assertFalse((directory/'receipt.json').exists())
-
-    def test_shared_android_sources_retry_only_timeouts_and_keep_a_limit(self):
-        command = ['go', '-C', str(build_inputs.ROOT/'apps/android/core'), 'mod', 'tidy', '-diff']
-        timeout = subprocess.TimeoutExpired(command, 300)
-        with patch.object(build_inputs.subprocess, 'run', side_effect=[timeout, None]) as execute:
-            build_inputs.prepare_go_sources(['tidy', '-diff'])
-            self.assertEqual(execute.call_count, 2)
-            self.assertEqual(execute.call_args_list[0], execute.call_args_list[1])
-        with patch.object(build_inputs.subprocess, 'run', side_effect=timeout) as execute:
-            with self.assertRaises(subprocess.TimeoutExpired):
-                build_inputs.prepare_go_sources(['tidy', '-diff'])
-            self.assertEqual(execute.call_count, 2)
-        error = subprocess.CalledProcessError(1, command)
-        with patch.object(build_inputs.subprocess, 'run', side_effect=error) as execute:
-            with self.assertRaises(subprocess.CalledProcessError):
-                build_inputs.prepare_go_sources(['tidy', '-diff'])
-            execute.assert_called_once()
-
     def test_interrupted_extraction_keeps_existing_files_and_compiler_cleanup_preserves_reports(self):
         with tempfile.TemporaryDirectory() as temporary:
             root=Path(temporary);source=root/'source';source.mkdir()
@@ -5638,25 +5594,22 @@ Private_Clean: 2 kB
 
     def test_approved_tool_check_rejects_search_path_drift_before_compiling(self):
         selected = build_inputs.tool_versions()
-        for python_version, go_version, java_version, expected in (
-            (selected['python'], 'go' + selected['go'], selected['java'].split('+')[0], None),
-            ('3.14.0', 'go' + selected['go'], selected['java'].split('+')[0], 'Python'),
-            (selected['python'], 'go1.26.10', selected['java'].split('+')[0], 'Go'),
-            (selected['python'], 'go' + selected['go'], '17.0.21', 'Java'),
+        for python_version, java_version, expected in (
+            (selected['python'], selected['java'].split('+')[0], None),
+            ('3.14.0', selected['java'].split('+')[0], 'Python'),
+            (selected['python'], '17.0.21', 'Java'),
         ):
-            with self.subTest(python=python_version, go=go_version, java=java_version), \
+            with self.subTest(python=python_version, java=java_version), \
                     patch.object(build_inputs.sys, 'version', python_version), \
-                    patch.object(build_inputs.subprocess, 'run', side_effect=[
-                        subprocess.CompletedProcess([], 0, go_version + '\n', ''),
-                        subprocess.CompletedProcess([], 0, '', '    java.version = ' + java_version + '\n'),
-                    ]):
+                    patch.object(build_inputs.subprocess, 'run', return_value=subprocess.CompletedProcess(
+                        [], 0, '', '    java.version = ' + java_version + '\n')):
                 if expected:
                     with self.assertRaisesRegex(ValueError, 'Active ' + expected):
                         build_inputs.check_tools()
                 else:
                     build_inputs.check_tools()
 
-    def test_android_package_checks_python_and_java_without_requiring_unused_go(self):
+    def test_android_package_checks_python_and_java(self):
         selected = build_inputs.tool_versions()
         for java_version, accepted in ((selected['java'].split('+')[0], True), ('17.0.21', False)):
             with self.subTest(java=java_version), \
@@ -5804,7 +5757,7 @@ Private_Clean: 2 kB
                 build_inputs.refresh(output)
             self.assertFalse(output.exists())
 
-    def test_dependency_refresh_sets_approved_go_version_before_resolving_modules(self):
+    def test_dependency_refresh_updates_the_rust_lockfile(self):
         with tempfile.TemporaryDirectory() as temporary, \
                 patch.dict(os.environ, {'GITHUB_ACTIONS': 'true', 'GITHUB_EVENT_NAME': 'workflow_dispatch'}), \
                 patch.object(build_inputs.subprocess, 'run') as execute, \
@@ -5812,15 +5765,17 @@ Private_Clean: 2 kB
                 patch.object(build_inputs, 'current_commit', return_value='current'):
             build_inputs.refresh(Path(temporary))
         self.assertEqual([call.args[0] for call in execute.call_args_list], [
-            ['cargo', 'update'], ['go', 'mod', 'edit', '-go=' + build_inputs.tool_versions()['go']],
-            ['go', 'get', '-u', './...'], ['go', 'mod', 'tidy'],
+            ['cargo', 'update'],
         ])
 
     def test_resolve_uses_repository_dependencies_and_approved_tools_without_updating(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             files = {name: b'approved source' for name in build_inputs.FILES}
-            files['Cargo.lock'] = b'[[package]]\nname="example"\nversion="1.0.0"\n'
+            meow = build_inputs.approved()['upstream']['meow']
+            source = f"git+{meow['repository']}?rev={meow['revision']}#{meow['revision']}"
+            files['Cargo.lock'] = ('[[package]]\nname="flclash-core"\nversion="0.1.0"\n'
+                                   f'source="{source}"\n').encode()
             for name, content in files.items():
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -5832,7 +5787,7 @@ Private_Clean: 2 kB
                     patch.object(build_inputs, 'original', side_effect=files.__getitem__), \
                     patch.object(build_inputs, 'constraints', return_value={}), \
                     patch.object(build_inputs, 'current_commit', return_value='current'), \
-                    patch.object(build_inputs, 'approved', return_value={'upstream': {'gradle': {'version': '9.8.2'}}}), \
+                    patch.object(build_inputs, 'approved', return_value={'upstream': {'gradle': {'version': '9.8.2'}, 'meow': meow}}), \
                     patch.object(build_inputs, 'read_json', side_effect=AssertionError('unexpected network update')), \
                     patch.object(build_inputs.subprocess, 'run', side_effect=AssertionError('unexpected resolver')), \
                     patch.object(build_inputs, 'resolve_latest_geo',
@@ -5910,7 +5865,7 @@ Private_Clean: 2 kB
             root = Path(temporary)
             payload = b'frozen official database'
             checksum = hashlib.sha256(payload).hexdigest()
-            upstream = {'geo': {'assets': [
+            upstream = {'meow': build_inputs.approved()['upstream']['meow'], 'geo': {'assets': [
                 {'name': name, 'size': len(payload), 'digest': 'sha256:' + checksum,
                  'browser_download_url': 'https://github.com/example/geo/' + name}
                 for name in build_inputs.GEO]}}
@@ -5956,7 +5911,7 @@ Private_Clean: 2 kB
             snapshot = root / 'snapshot'
             payload = b'verified geo'
             checksum = hashlib.sha256(payload).hexdigest()
-            upstream = {'geo': {'assets': [
+            upstream = {'meow': build_inputs.approved()['upstream']['meow'], 'geo': {'assets': [
                 {'name': name, 'size': len(payload), 'digest': 'sha256:' + checksum}
                 for name in build_inputs.GEO]}}
             resources = {}
@@ -5980,6 +5935,7 @@ Private_Clean: 2 kB
             damaged = snapshot / 'resources/GeoIP.dat'
             damaged.write_bytes(b'x' * len(payload))
             with patch.object(build_inputs, 'ROOT', root), \
+                    patch.object(build_inputs, 'approved', return_value={'upstream': {'meow': upstream['meow']}}), \
                     patch.object(build_inputs, 'current_commit', return_value='current'), \
                     patch.object(build_inputs, 'constraints', return_value={}), \
                     patch.object(build_inputs, 'original', side_effect=sources.__getitem__):
@@ -7135,8 +7091,10 @@ runpy.run_path(str(script), run_name='__main__')
             struct.pack_into('<Q', image, 112, 16384)
             apk = root/'app.apk'
             with zipfile.ZipFile(apk, 'w') as archive:
-                for name in ('libclash_mobile.so', 'libgojni.so'):
+                for name in ('libclash_mobile.so', 'libc++_shared.so'):
                     archive.writestr('lib/x86_64/'+name, image)
+                for name in ('Meow-LICENSE.txt', 'FlClash-LICENSE.txt'):
+                    archive.writestr('assets/licenses/meow/'+name, 'fixture license')
             metadata = ("package: name='org.clashofrust.android' versionCode='123' versionName='1.2.3'\n"
                         "sdkVersion:'26'\ntargetSdkVersion:'36'\n")
             with patch.object(android_build, 'ROOT', root), \
@@ -8263,15 +8221,12 @@ runpy.run_path(str(script), run_name='__main__')
                 (cache / 'gc.properties').touch()
 
             with patch.dict(os.environ, {'GRADLE_USER_HOME': str(home), 'ANDROID_NDK_ROOT': '/ndk'}), \
-                    patch.object(android_build, 'bind_core') as bind, \
                     patch.object(android_build, 'seed_resources') as seed, \
                     patch.object(android_build, 'streamed_command', side_effect=run_online) as download, \
                     patch.object(android_build, 'run', side_effect=verify_offline) as gradle_run, \
                     patch.object(android_build.random, 'uniform', return_value=23) as jitter, \
                     patch.object(android_build.time, 'sleep') as delay:
                 android_build.prepare_maven_cache()
-            self.assertEqual(bind.call_args.args[0], 'x64')
-            self.assertEqual(bind.call_args.args[1]['ANDROID_NDK_HOME'], '/ndk')
             seed.assert_called_once_with()
             self.assertEqual(download.call_count, 2)
             self.assertEqual(download.call_args_list[0], download.call_args_list[1])
@@ -8433,67 +8388,28 @@ runpy.run_path(str(script), run_name='__main__')
                 build_inputs.packaging(directory)
             self.assertEqual(path.read_bytes(), before)
 
-    def test_go_audit_checks_exact_modules_and_does_not_execute_updates(self):
-        import dependency_audit
-
-        queries=[]
-        def fetch(url, raw=False):
-            queries.append(url)
-            if '/offline/' in url:
-                raise urllib.error.URLError('offline')
-            if raw:
-                return b'module example.org/Module\n'
-            return {'Version': 'v1.3.0' if '!module' in url else 'v0.0.0-20260112195520-a5071408f32f'}
-        entries = [('go', 'go4.org/netipx', 'v0.0.0-20260823151212-3075585bcbeb', dependency_audit.go_candidate),
-                   ('go', 'example.org/Module', 'v1.2.0', dependency_audit.go_candidate),
-                   ('go', 'example.org/offline', 'v2.0.0', dependency_audit.go_candidate)]
-        with tempfile.TemporaryDirectory() as temporary, \
-                patch.object(dependency_audit, 'inventory', return_value=entries), \
-                patch.object(dependency_audit, 'metadata', side_effect=fetch), \
-                patch.object(build_inputs.subprocess, 'run', side_effect=AssertionError('unexpected update')):
-            dependency_audit.audit(Path(temporary))
-            records = json.loads((Path(temporary) / 'dependency-audit.json').read_text())['results']
-        self.assertEqual([entry['status'] for entry in records], ['current', 'review', 'unavailable'])
-        self.assertIn('https://proxy.golang.org/go4.org/netipx/@latest', queries)
-        self.assertFalse(any(url.endswith('/go4.org/@latest') for url in queries))
-        self.assertGreater(build_inputs.go_version('v1.0.0'),build_inputs.go_version('v1.0.0-rc.1'))
-        self.assertGreater(build_inputs.go_version('v1.0.0-rc.10'),build_inputs.go_version('v1.0.0-rc.2'))
-
-    def test_release_metadata_network_fallback_respects_explicit_version(self):
+    def test_geo_network_fallback_uses_verified_release_metadata(self):
         with tempfile.TemporaryDirectory() as temporary:
-            path = Path(temporary)/'core.json'
-            cached = {'tag_name':'v1.2.3','assets':[]}
-            path.write_text(json.dumps({'release':cached}))
-            with patch.object(build_inputs, 'component', return_value=None), \
-                 patch.object(build_inputs, 'approved', return_value={'upstream': {}}), \
-                 patch.object(build_inputs, 'read_json', side_effect=urllib.error.URLError('network unavailable')):
-                self.assertEqual(build_inputs.resource_release('mihomo', path), cached)
-                with self.assertRaisesRegex(RuntimeError, 'no verified'):
-                    build_inputs.resource_release('mihomo', path, version='v9.0.0')
-
-    def test_network_fallback_can_migrate_legacy_resource_receipts(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            path = Path(temporary)/'core.json'
-            value = {'version':'v1.2.3','source':'https://github.com/MetaCubeX/mihomo/releases/download/v1.2.3/mihomo-linux-arm64-v1.2.3.gz',
-                     'archive_sha256':'a'*64,'exe_sha256':'b'*64}
-            path.write_text(json.dumps(value))
+            path = Path(temporary)/'geodata.json'
+            records = [{'name': local, 'sha256': 'c'*64, 'size': 1, 'source': 'https://example.test/'+remote}
+                       for remote, local in build_inputs.GEO.items()]
+            path.write_text(json.dumps({'version': 'latest | 2026-10-16', 'files': records}))
             with patch.object(build_inputs, 'component', return_value=None), \
                  patch.object(build_inputs, 'approved', return_value={'upstream': {}}), \
                  patch.object(build_inputs, 'read_json', side_effect=urllib.error.URLError('offline')):
-                release = build_inputs.resource_release('mihomo', path)
-                self.assertEqual(release['tag_name'], 'v1.2.3')
-                self.assertEqual(release['assets'][0]['digest'], 'sha256:'+'a'*64)
-                value['archive_sha256'] = 'invalid'; path.write_text(json.dumps(value))
-                with self.assertRaisesRegex(RuntimeError, 'no verified'):
-                    build_inputs.resource_release('mihomo', path)
-                records = [{'name':local,'sha256':'c'*64,'size':1,'source':'https://example.test/'+remote}
-                           for remote, local in build_inputs.GEO.items()]
-                path.write_text(json.dumps({'version':'latest | 2026-10-16','files':records}))
                 release = build_inputs.resource_release('geo', path)
                 self.assertEqual({asset['name'] for asset in release['assets']}, set(build_inputs.GEO))
-                path.write_text(json.dumps({'version':'latest','files':records[:1]}))
+                path.write_text(json.dumps({'version': 'latest', 'files': records[:1]}))
                 with self.assertRaisesRegex(RuntimeError, 'no verified'):
                     build_inputs.resource_release('geo', path)
+
+    def test_meow_snapshot_rejects_a_different_committed_source(self):
+        from meow_build import meow_identity
+
+        pin = meow_identity({})
+        self.assertEqual(meow_identity({'upstream': {'meow': {**pin, 'resolution': 'approved'}}}), pin)
+        with self.assertRaisesRegex(ValueError, 'differs from the verified dependency snapshot'):
+            meow_identity({'upstream': {'meow': {**pin, 'revision': '0'*40}}})
 
     def test_nsis_version_query_failure_uses_only_verified_cached_compiler(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -8551,10 +8467,12 @@ runpy.run_path(str(script), run_name='__main__')
             apply.assert_called_once_with(directory)
 
     def test_export_rejects_missing_stale_or_modified_dependency_snapshots(self):
+        approved_meow = build_inputs.approved()['upstream']['meow']
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             snapshot = Path(os.environ['BUILD_INPUTS_DIR'])/'inputs.json'
             with patch.object(build_inputs, 'ROOT', root), \
+                 patch.object(build_inputs, 'approved', return_value={'upstream': {'meow': approved_meow}}), \
                  patch.object(build_inputs, 'current_commit', return_value='current'):
                 with self.assertRaisesRegex(ValueError, 'requires the current'):
                     build_inputs.verified_manifest()
@@ -8564,7 +8482,8 @@ runpy.run_path(str(script), run_name='__main__')
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_text('resolved '+name)
                     files[name] = build.sha256(path)
-                value = {'schema':1, 'commit':'old', 'files':files}
+                value = {'schema': 1, 'commit': 'old', 'files': files,
+                         'upstream': {'meow': approved_meow}}
                 snapshot.write_text(json.dumps(value))
                 with self.assertRaisesRegex(ValueError, 'requires the current'):
                     build_inputs.verified_manifest()
@@ -8598,37 +8517,6 @@ runpy.run_path(str(script), run_name='__main__')
             with self.assertRaises(subprocess.CalledProcessError): android_build.cargo_build(command)
             spawn.assert_called_once()
             delay.assert_not_called()
-
-    def test_android_binding_retries_checksum_transport_failures_with_the_same_cache(self):
-        reset = ('gomobile: go mod tidy failed: exit status 1\n'
-                 'go: example.com/module: verifying go.mod: reading '
-                 'https://sum.golang.org/tile/8/0/081: stream error: stream ID 2277; '
-                 'INTERNAL_ERROR; received from peer\n')
-        env = {'GODEBUG': 'tlsmlkem=0,http2client=1', 'GOCACHE': 'abi-cache', 'GOSUMDB': 'sum.golang.org'}
-        with tempfile.TemporaryDirectory() as temporary, \
-             patch.object(android_build, 'ANDROID', Path(temporary)), \
-             patch.object(android_build, 'ensure_binding_tool'), \
-             patch.object(android_build.time, 'sleep') as delay, \
-             patch.object(android_build.random, 'uniform', return_value=17), \
-             patch.object(android_build, 'streamed_command', side_effect=[(1, reset), (0, '')]) as bind:
-            android_build.bind_core('x64', env)
-            first, second = bind.call_args_list
-            self.assertEqual(first.args, second.args)
-            self.assertEqual(first.kwargs['env'], env)
-            self.assertEqual(second.kwargs['env'], dict(env, GODEBUG='tlsmlkem=0,http2client=0'))
-            delay.assert_called_once_with(17)
-        for failure, attempts in ((reset, 6), ('verifying module: checksum mismatch', 1),
-                                  ('core.go:12: undefined: Binding', 1)):
-            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as temporary, \
-                 patch.object(android_build, 'ANDROID', Path(temporary)), \
-                 patch.object(android_build, 'ensure_binding_tool'), \
-                 patch.object(android_build.time, 'sleep') as delay, \
-                 patch.object(android_build, 'streamed_command', return_value=(1, failure)) as bind:
-                with self.assertRaises(subprocess.CalledProcessError) as raised:
-                    android_build.bind_core('x64', env)
-                self.assertEqual(raised.exception.output, failure)
-                self.assertEqual(bind.call_count, attempts)
-                self.assertEqual(delay.call_count, attempts - 1)
 
     def test_android_cross_clippy_rebuilds_its_host_and_abi_profiles_once(self):
         target = 'x86_64-linux-android'
@@ -8850,10 +8738,10 @@ runpy.run_path(str(script), run_name='__main__')
         tools_other_arch = entry(5, 'android-go-build-v1-'+'arm64-'+'b'*64, 'refs/heads/main')
         self.assertEqual(storage.eviction_plan(
             [previous, latest, tools_previous, tools_latest, tools_other_arch], 100),
-            [tools_latest, latest])
+            [tools_other_arch, tools_latest, tools_previous, latest])
         different_version = dict(tools_latest, version='different')
         self.assertEqual(storage.eviction_plan([tools_previous, different_version], 100),
-                         [different_version])
+                         [different_version, tools_previous])
         for key in ('unknown-tool', 'branch-delta-v1-native-linux-short',
                     'branch-delta-v1-unrecognized-family-'+'a'*64+'-'+'1'*40):
             with self.subTest(key=key):
@@ -8882,7 +8770,7 @@ runpy.run_path(str(script), run_name='__main__')
         previous = entry(1, prefix+'arm64-'+'a'*64)
         latest = entry(2, prefix+'arm64-'+'b'*64)
         other = entry(3, prefix+'x64-'+'c'*64)
-        self.assertFalse(storage.retired(latest['key']))
+        self.assertTrue(storage.retired(latest['key']))
         self.assertEqual(storage.eviction_plan([previous, latest, other], 100), [other, latest, previous])
         previous = entry(1, 'native-release-v2-windows-11-arm-check-Windows_NT-arm64-aaaaaaaa-bbbbbbbb')
         latest = entry(2, 'native-release-v2-windows-11-arm-vendor-'+'a'*64
@@ -8927,24 +8815,6 @@ runpy.run_path(str(script), run_name='__main__')
             return {'actions_caches': list(range(100)) if path.endswith('&page=1') else [100]}
         self.assertEqual(len(storage.caches(client)), 101)
         self.assertEqual(calls, ['/actions/caches?per_page=100&page=1', '/actions/caches?per_page=100&page=2'])
-
-    def test_android_binding_cache_requires_the_pinned_tool_metadata(self):
-        import re
-        version = re.search(r'golang.org/x/mobile\s+(v\S+)', (android_build.ANDROID/'core/go.mod').read_text())[1]
-        expected = '/tools/gomobile: go1.26.0\npath\tgolang.org/x/mobile/cmd/gomobile\nmod\tgolang.org/x/mobile\t' + version + '\thash\n'
-        with patch.object(android_build.shutil, 'which', return_value='/tools/gomobile'), \
-             patch.object(android_build.subprocess, 'check_output', return_value='go1.26.0\n'), \
-             patch.object(android_build.subprocess, 'run') as inspect, patch.object(android_build, 'run') as install:
-            inspect.return_value = subprocess.CompletedProcess([], 0, expected, '')
-            android_build.ensure_binding_tool('gomobile')
-            install.assert_not_called()
-            inspect.return_value = subprocess.CompletedProcess([], 0, expected.replace(version, 'v0.0.0-outdated'), '')
-            android_build.ensure_binding_tool('gomobile')
-            install.assert_called_once_with(['go', 'install', 'golang.org/x/mobile/cmd/gomobile@' + version])
-            install.reset_mock()
-            inspect.return_value = subprocess.CompletedProcess([], 0, expected.replace('go1.26.0', 'go1.25.0'), '')
-            android_build.ensure_binding_tool('gomobile')
-            install.assert_called_once_with(['go', 'install', 'golang.org/x/mobile/cmd/gomobile@' + version])
 
     def test_android_identity_accepts_old_and_current_aapt2_but_rejects_wrong_hosts(self):
         identity="package: name='org.clashofrust.android' versionCode='1000281' versionName='0.5.12-dev.1'\n"
@@ -9363,7 +9233,7 @@ runpy.run_path(str(script), run_name='__main__')
             payload = root/'build/payload'
             (payload/'resources').mkdir(parents=True)
             names = ['clash-of-rust.exe', 'clash-desktop-ui.exe', 'cor.exe',
-                     'clash-tun-launcher.exe', 'resources/mihomo.exe', 'resources/wintun.dll']
+                     'clash-tun-launcher.exe', 'resources/meow.exe', 'resources/wintun.dll']
             for name in [*names, 'resources/manifest.json']:
                 (payload/name).write_bytes(b'fixture')
             package, smoke = root/'setup.exe', root/'build/tests/core_integration.exe'
@@ -9508,8 +9378,22 @@ runpy.run_path(str(script), run_name='__main__')
 
     def resources(self,source):
         source.mkdir()
-        (source/'mihomo.exe').write_bytes(b'core')
-        build.write_json(source/'core.json',{'version':'v1.20.1','exe_sha256':build.sha256(source/'mihomo.exe')})
+        from meow_build import meow_identity
+
+        (source/'meow.exe').write_bytes(b'core')
+        (source/'Meow-LICENSE.txt').write_text('Meow license')
+        (source/'Wintun-LICENSE.txt').write_text('Wintun license')
+        dll = bytearray(70)
+        dll[:2] = b'MZ'
+        struct.pack_into('<I', dll, 60, 64)
+        dll[64:68] = b'PE\0\0'
+        struct.pack_into('<H', dll, 68, 0x8664)
+        (source/'wintun.dll').write_bytes(dll)
+        build.write_json(source/'core.json', {
+            **meow_identity({}), 'engine': 'meow', 'system': 'windows', 'arch': 'x64',
+            'patch_sha256': 'a'*64, 'exe_sha256': build.sha256(source/'meow.exe'),
+            'wintun_sha256': build.sha256(source/'wintun.dll'),
+        })
         records = []
         for name in build.GEO_NAMES:
             path = source/name
@@ -9529,25 +9413,29 @@ runpy.run_path(str(script), run_name='__main__')
             build.stage_resources(source,stage,'windows')
             self.assertEqual({p.name for p in (stage/'resources/ip-check').iterdir()},{'LICENSE','SOURCE.md'})
             notice = (stage/'resources/THIRD-PARTY-NOTICES.txt').read_text()
-            self.assertIn('Version: v1.20.1. Distributed under GPL-3.0.', notice)
-            self.assertIn('https://github.com/MetaCubeX/mihomo/tree/v1.20.1', notice)
+            pin = build_inputs.approved()['upstream']['meow']
+            self.assertIn('Meow-rs version: '+pin['version'], notice)
+            self.assertIn('/meow-rs/tree/'+pin['revision'], notice)
+            (source/'wintun.dll').write_bytes(b'tampered')
+            with self.assertRaisesRegex(ValueError, 'Wintun driver checksum mismatch'):
+                build.validate_resources(source, 'windows')
+            (source/'wintun.dll').write_bytes((stage/'resources/wintun.dll').read_bytes())
             (source/'GeoIP.dat').write_bytes(b'corruption')
             with self.assertRaises(ValueError):
                 build.validate_resources(source,'windows')
 
-    def test_android_notice_uses_resolved_go_version_and_pseudo_revision(self):
+    def test_android_notice_uses_the_pinned_meow_and_flclash_source(self):
+        from meow_build import meow_identity
+
+        pin = meow_identity({})
         with tempfile.TemporaryDirectory() as folder:
-            module = Path(folder)/'go.mod'
             notice = Path(folder)/'notice.txt'
-            module.write_text('module example.test\nrequire (\n github.com/metacubex/mihomo v1.2.4-0.20261029120000-123456789abc\n)\n')
-            build.write_mihomo_notice(notice, build.mihomo_go_version(module))
-            self.assertIn('Version: v1.2.4-0.20261029120000-123456789abc.', notice.read_text())
-            self.assertIn('/mihomo/tree/123456789abc', notice.read_text())
-            module.write_text('require github.com/metacubex/mihomo v1.2.3\nreplace github.com/metacubex/mihomo => ../local\n')
-            with self.assertRaisesRegex(ValueError, 'explicit source notice'):
-                build.mihomo_go_version(module)
-            with self.assertRaisesRegex(ValueError, 'Invalid mihomo version'):
-                build.write_mihomo_notice(notice, '../invalid')
+            build.write_core_notice(notice, pin, 'android')
+            content = notice.read_text(encoding='utf-8')
+            self.assertIn('/meow-rs/tree/'+pin['revision'], content)
+            self.assertIn('licenses/meow/FlClash-LICENSE.txt', content)
+            with self.assertRaisesRegex(ValueError, 'Invalid Meow source'):
+                build.write_core_notice(notice, {**pin, 'revision': '../invalid'}, 'android')
 
     def test_manifest_rejects_unexpected_paths(self):
         with tempfile.TemporaryDirectory() as folder:

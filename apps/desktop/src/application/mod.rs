@@ -2420,7 +2420,7 @@ impl App {
                     }
                 }
                 // The console can start a stopped core or change preferences.
-                // A stopped owner returns metadata without querying mihomo.
+                // A stopped owner returns metadata without querying the core.
                 let overview = self.overview_tick();
                 if self.engine.is_some() && !self.busy {
                     let scope = if !self.visible {

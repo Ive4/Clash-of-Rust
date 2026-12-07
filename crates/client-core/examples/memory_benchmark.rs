@@ -517,7 +517,10 @@ mod process_memory {
                     "clash-desktop-ui" | "clash-desktop-u" | "clash-desktop-ui.exe"
                 ) {
                     "renderer"
-                } else if matches!(name.to_ascii_lowercase().as_str(), "mihomo" | "mihomo.exe") {
+                } else if matches!(
+                    name.to_ascii_lowercase().as_str(),
+                    "meow" | "meow.exe" | "mihomo" | "mihomo.exe"
+                ) {
                     "core"
                 } else {
                     "other"
@@ -788,7 +791,7 @@ mod process_memory {
             stat.print(label, samples);
         }
         if !core_seen {
-            println!("未观察到 mihomo 子进程；本次合计不含运行中的内核。");
+            println!("未观察到内核子进程；本次合计不含运行中的内核。");
         }
         println!(
             "RSS 含共享页面，直接相加可能重复计算；Linux PSS 按共享比例分摊，USS 为私有驻留页。"
@@ -865,7 +868,7 @@ mod process_memory {
         #[test]
         fn real_child_memory_is_included_and_core_restart_replaces_its_pid() {
             let directory = tempfile::tempdir().unwrap();
-            let core = directory.path().join("mihomo");
+            let core = directory.path().join("meow");
             std::fs::copy("/bin/sleep", &core).unwrap();
             let mut system = System::new().expect("Initialize the process memory fixture");
             let root = std::process::id();

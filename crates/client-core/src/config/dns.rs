@@ -9,6 +9,8 @@ pub const DEFAULT_DNS_NAMESERVERS: [&str; 2] = [
     "https://dns.alidns.com/dns-query",
 ];
 
+const DEFAULT_DNS_BOOTSTRAP: [&str; 4] = ["114.114.114.114", "223.5.5.5", "8.8.8.8", "1.0.0.1"];
+
 // mihomo otherwise stops waiting 100 ms after the A response, which can miss
 // the only usable address of an IPv6-only node when AAAA is slower.
 pub(super) const DEFAULT_IPV6_TIMEOUT_MS: u32 = 1_000;
@@ -96,6 +98,10 @@ pub(super) fn apply(map: &mut Mapping, settings: &Settings) -> Result<bool> {
             Value::from(if fake_ip { "fake-ip" } else { "redir-host" }),
         );
     }
+    if settings.claude_protection.is_none() {
+        dns.entry(Value::from("default-nameserver"))
+            .or_insert(yaml_serde::to_value(DEFAULT_DNS_BOOTSTRAP)?);
+    }
     if !fake_ip {
         // DNS override off still preserves subscription nameservers, policies
         // and filters, but must not leave a subscription Fake-IP mode active.
@@ -106,6 +112,210 @@ pub(super) fn apply(map: &mut Mapping, settings: &Settings) -> Result<bool> {
         .or_insert(Value::from(DEFAULT_IPV6_TIMEOUT_MS));
     map.insert(Value::from("dns"), Value::Mapping(dns));
     Ok(managed)
+}
+
+pub(super) fn compile_meow_nameservers(
+    map: &mut Mapping,
+    protection: Option<&crate::protection::Protection>,
+) -> Result<()> {
+    let protected = protection.is_some();
+    let interfaces = if let Some(protection) = protection.filter(|_| !cfg!(target_os = "android")) {
+        add_interface_dns_adapters(map, protection)?
+    } else {
+        Default::default()
+    };
+    let mut adapters = ["DIRECT", "GLOBAL", "REJECT", "PASS"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<std::collections::BTreeSet<_>>();
+    for key in ["proxies", "proxy-groups"] {
+        if let Some(entries) = map.get(key).and_then(Value::as_sequence) {
+            adapters.extend(
+                entries
+                    .iter()
+                    .filter_map(|entry| entry["name"].as_str())
+                    .map(str::to_owned),
+            );
+        }
+    }
+    let dns = map["dns"].as_mapping_mut().context("DNS 配置缺失")?;
+    for (key, entry) in dns.iter_mut() {
+        let Some(key) = key.as_str() else { continue };
+        if !DNS_UPSTREAM_FIELDS.contains(&key) {
+            continue;
+        }
+        let default = key == "default-nameserver";
+        let bootstrap = default
+            || protected
+                && matches!(
+                    key,
+                    "proxy-server-nameserver" | "proxy-server-nameserver-policy"
+                );
+        convert_dns_upstream(entry, &adapters, &interfaces, default, bootstrap);
+    }
+    if protected {
+        dns.insert("nameserver-policy-exclusive".into(), true.into());
+    }
+    Ok(())
+}
+
+fn add_interface_dns_adapters(
+    map: &mut Mapping,
+    protection: &crate::protection::Protection,
+) -> Result<std::collections::BTreeMap<String, String>> {
+    let interfaces: std::collections::BTreeSet<_> = protection
+        .split_dns
+        .iter()
+        .filter_map(|resolver| resolver.interface.as_deref())
+        .chain(protection.tailscale_dns_interface.as_deref())
+        .collect();
+    if interfaces.is_empty() {
+        return Ok(Default::default());
+    }
+    let prefix = format!("{}-DNS-", protection.route);
+    let aliases: std::collections::BTreeMap<_, _> = interfaces
+        .into_iter()
+        .enumerate()
+        .map(|(index, interface)| (interface.to_owned(), format!("{prefix}{index}")))
+        .collect();
+    for key in ["proxies", "proxy-groups"] {
+        anyhow::ensure!(
+            !map.get(key)
+                .and_then(Value::as_sequence)
+                .is_some_and(|entries| {
+                    entries.iter().any(|entry| {
+                        entry["name"]
+                            .as_str()
+                            .is_some_and(|name| name.starts_with(&prefix))
+                    })
+                }),
+            "订阅包含同名的保护 DNS 接口"
+        );
+    }
+    let proxies = map
+        .entry(Value::from("proxies"))
+        .or_insert_with(|| Value::Sequence(Vec::new()))
+        .as_sequence_mut()
+        .context("订阅代理格式无效")?;
+    for (interface, name) in &aliases {
+        proxies.push(yaml_serde::to_value(serde_json::json!({
+            "name": name,
+            "type": "direct",
+            "interface-name": interface,
+        }))?);
+    }
+    let exclude = format!("^{}", regex::escape(&prefix));
+    if let Some(groups) = map.get_mut("proxy-groups").and_then(Value::as_sequence_mut) {
+        for group in groups {
+            if group["include-all-proxies"].as_bool() != Some(true) {
+                continue;
+            }
+            let filter = group["exclude-filter"]
+                .as_str()
+                .filter(|filter| !filter.is_empty())
+                .map_or_else(
+                    || exclude.clone(),
+                    |filter| format!("(?:{filter})|{exclude}"),
+                );
+            group["exclude-filter"] = filter.into();
+        }
+    }
+    Ok(aliases)
+}
+
+pub const DNS_UPSTREAM_FIELDS: &[&str] = &[
+    "nameserver",
+    "fallback",
+    "default-nameserver",
+    "proxy-server-nameserver",
+    "proxy-server-nameserver-policy",
+    "direct-nameserver",
+    "nameserver-policy",
+];
+
+fn convert_dns_upstream(
+    value: &mut Value,
+    adapters: &std::collections::BTreeSet<String>,
+    interfaces: &std::collections::BTreeMap<String, String>,
+    default: bool,
+    bootstrap: bool,
+) {
+    match value {
+        Value::Sequence(items) => {
+            for item in items {
+                convert_dns_upstream(item, adapters, interfaces, default, bootstrap);
+            }
+        }
+        Value::Mapping(items) => {
+            for item in items.values_mut() {
+                convert_dns_upstream(item, adapters, interfaces, default, bootstrap);
+            }
+        }
+        Value::String(text) => {
+            let Some((address, suffix)) = text.split_once('#') else {
+                return;
+            };
+            let (route, options) = suffix.split_once('&').unwrap_or((suffix, ""));
+            let route = route.trim();
+            if let Some(alias) = interfaces.get(route) {
+                // The independent bootstrap list takes literal addresses.
+                // Every private domain policy keeps its bound direct adapter.
+                *text = if default {
+                    address.to_owned()
+                } else {
+                    format!("{address}#{alias}")
+                };
+                return;
+            }
+            if bootstrap && route == "DIRECT" {
+                let direct = if let Some((base, parameters)) = address.rsplit_once('?')
+                    && parameters
+                        .split('&')
+                        .any(|parameter| parameter.starts_with("proxy="))
+                {
+                    parameters
+                        .split('&')
+                        .find(|parameter| parameter.starts_with("h3="))
+                        .map_or_else(|| base.to_owned(), |h3| format!("{base}?{h3}"))
+                } else {
+                    address.to_owned()
+                };
+                *text = direct;
+                return;
+            }
+            let encrypted = ["https://", "tls://", "quic://"]
+                .iter()
+                .any(|scheme| address.starts_with(scheme));
+            if !adapters.contains(route) {
+                return;
+            }
+            if !encrypted {
+                if !options.is_empty() {
+                    *text = format!("{address}#{route}");
+                }
+                return;
+            }
+            let mut encoded = String::new();
+            for byte in route.bytes() {
+                use std::fmt::Write;
+                if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
+                    encoded.push(char::from(byte));
+                } else {
+                    write!(encoded, "%{byte:02X}").expect("writing to String");
+                }
+            }
+            let mut converted = format!("{address}?proxy={encoded}");
+            if let Some(h3) = options
+                .split('&')
+                .find(|option| matches!(*option, "h3=true" | "h3=false"))
+            {
+                converted.push('&');
+                converted.push_str(h3);
+            }
+            *text = converted;
+        }
+        _ => {}
+    }
 }
 
 pub(super) fn fake_ip_exceptions(map: &mut Mapping, exclusions: &[&str]) -> Result<()> {
@@ -197,7 +407,7 @@ pub(super) fn fake_ip_exceptions(map: &mut Mapping, exclusions: &[&str]) -> Resu
     }
     dns.insert(Value::from("fake-ip-filter"), Value::Sequence(filters));
     if let Some(patterns) = providers {
-        let name = whitelist_provider(map, patterns)?;
+        let name = inline_dns_provider(map, "COR-FakeIP-Whitelist", "domain", patterns)?;
         let filters = map["dns"]["fake-ip-filter"]
             .as_sequence_mut()
             .expect("DNS filters were just constructed");
@@ -209,7 +419,12 @@ pub(super) fn fake_ip_exceptions(map: &mut Mapping, exclusions: &[&str]) -> Resu
     Ok(())
 }
 
-fn whitelist_provider(map: &mut Mapping, patterns: Vec<Value>) -> Result<String> {
+fn inline_dns_provider(
+    map: &mut Mapping,
+    base: &str,
+    behavior: &str,
+    patterns: Vec<Value>,
+) -> Result<String> {
     let providers = map
         .entry(Value::from("rule-providers"))
         .or_insert(Value::Mapping(Mapping::new()));
@@ -219,18 +434,128 @@ fn whitelist_provider(map: &mut Mapping, patterns: Vec<Value>) -> Result<String>
     let providers = providers
         .as_mapping_mut()
         .context("rule-providers 必须是配置对象")?;
-    let mut name = "COR-FakeIP-Whitelist".to_owned();
+    let mut name = base.to_owned();
     let mut suffix = 0;
     while providers.contains_key(Value::from(name.clone())) {
         suffix += 1;
-        name = format!("COR-FakeIP-Whitelist-{suffix}");
+        name = format!("{base}-{suffix}");
     }
     let mut provider = Mapping::new();
     provider.insert(Value::from("type"), Value::from("inline"));
-    provider.insert(Value::from("behavior"), Value::from("domain"));
+    provider.insert(Value::from("behavior"), Value::from(behavior));
     provider.insert(Value::from("payload"), Value::Sequence(patterns));
     providers.insert(Value::from(name.clone()), Value::Mapping(provider));
     Ok(name)
+}
+
+/// Preserve Clash Meta filter ordering on Meow's response-rule interface.
+pub(super) fn compile_meow_fake_ip_filters(map: &mut Mapping) -> Result<()> {
+    let dns = map["dns"].as_mapping().context("DNS 配置缺失")?;
+    if dns.get("enhanced-mode").and_then(Value::as_str) != Some("fake-ip") {
+        return Ok(());
+    }
+    let mode = match dns.get("fake-ip-filter-mode") {
+        None | Some(Value::Null) => "blacklist",
+        Some(value) => value.as_str().context("fake-ip-filter-mode 必须是字符串")?,
+    }
+    .to_owned();
+    let filters = match dns.get("fake-ip-filter") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Sequence(filters)) => filters.clone(),
+        Some(_) => bail!("fake-ip-filter 必须是列表"),
+    };
+    let mut response_rules = match dns.get("response-rules") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Sequence(rules)) => rules.clone(),
+        Some(_) => bail!("dns.response-rules 必须是列表"),
+    };
+    let patterns = filters
+        .iter()
+        .map(|filter| filter.as_str().context("fake-ip-filter 条目必须是字符串"))
+        .collect::<Result<Vec<_>>>()?;
+    let refs = |value: &str| {
+        value.split_once(':').is_some_and(|(kind, _)| {
+            kind.eq_ignore_ascii_case("geosite") || kind.eq_ignore_ascii_case("rule-set")
+        })
+    };
+    let default = match mode.as_str() {
+        "rule" => {
+            for rule in patterns {
+                let (condition, action) = rule.rsplit_once(',').context("Fake-IP 规则缺少动作")?;
+                let action = match action.trim() {
+                    "real-ip" => "forward",
+                    "fake-ip" => "fake-ip",
+                    _ => bail!("Fake-IP 规则动作必须是 real-ip 或 fake-ip"),
+                };
+                let (kind, value) = condition.split_once(',').unwrap_or((condition, ""));
+                let matcher = match (kind.trim().to_ascii_uppercase().as_str(), value.trim()) {
+                    ("MATCH", "") => "*".to_owned(),
+                    ("DOMAIN", value) if !value.is_empty() => value.to_owned(),
+                    ("DOMAIN-SUFFIX", value) if !value.is_empty() => format!("+.{value}"),
+                    ("GEOSITE", value) if !value.is_empty() => format!("geosite:{value}"),
+                    ("RULE-SET", value) if !value.is_empty() => format!("rule-set:{value}"),
+                    ("DOMAIN-REGEX" | "DOMAIN-KEYWORD" | "DOMAIN-WILDCARD", value)
+                        if !value.is_empty() =>
+                    {
+                        let provider = inline_dns_provider(
+                            map,
+                            "COR-FakeIP-Rule",
+                            "classical",
+                            vec![Value::from(condition)],
+                        )?;
+                        format!("rule-set:{provider}")
+                    }
+                    _ => bail!("当前内核无法表达此 Fake-IP 规则条件"),
+                };
+                response_rules.push(meow_response_rule(&matcher, action)?);
+            }
+            "fake-ip"
+        }
+        "blacklist" if !patterns.iter().any(|pattern| refs(pattern)) => return Ok(()),
+        "blacklist" | "whitelist" => {
+            let (action, default) = if mode == "whitelist" {
+                ("fake-ip", "forward")
+            } else {
+                ("forward", "fake-ip")
+            };
+            let mut domains = Vec::new();
+            for pattern in patterns {
+                if refs(pattern) {
+                    response_rules.push(meow_response_rule(pattern, action)?);
+                } else {
+                    domains.push(Value::from(pattern));
+                }
+            }
+            if !domains.is_empty() {
+                let provider = inline_dns_provider(map, "COR-FakeIP-Domains", "domain", domains)?;
+                response_rules.push(meow_response_rule(&format!("rule-set:{provider}"), action)?);
+            }
+            default
+        }
+        _ => bail!("不支持的 fake-ip-filter-mode"),
+    };
+    response_rules.push(meow_response_rule("*", default)?);
+    let dns = map["dns"].as_mapping_mut().context("DNS 配置缺失")?;
+    // Meow forward follows the ordinary resolver pipeline. Skip implicit synthetic answers so
+    // only explicit fake-ip rules can allocate an address.
+    dns.insert(Value::from("fake-ip-filter-mode"), Value::from("blacklist"));
+    dns.insert(
+        Value::from("fake-ip-filter"),
+        yaml_serde::to_value(["+.*"])?,
+    );
+    dns.insert(
+        Value::from("response-rules"),
+        Value::Sequence(response_rules),
+    );
+    Ok(())
+}
+
+fn meow_response_rule(matcher: &str, action: &str) -> Result<Value> {
+    Ok(yaml_serde::to_value(serde_json::json!({
+        "match": matcher,
+        "types": ["A", "AAAA"],
+        "action": action,
+    }))?)
 }
 
 fn exception_rules(exclusions: &[&str]) -> Vec<Value> {
@@ -279,6 +604,27 @@ mod tests {
             .iter()
             .map(|value| value.as_str().unwrap())
             .collect()
+    }
+
+    #[test]
+    fn meow_dns_preserves_legacy_named_proxy_and_independent_bootstrap() {
+        let mut map = config(
+            "  nameserver: ['https://1.1.1.1/dns-query#Main +%&h3=true', 'tls://8.8.8.8#dns.google']\n  default-nameserver: ['https://8.8.8.8/dns-query?proxy=Other#DIRECT']\n",
+        );
+        map.insert(
+            "proxy-groups".into(),
+            yaml_serde::from_str::<Value>("[{name: 'Main +%', type: select}]").unwrap(),
+        );
+        compile_meow_nameservers(&mut map, None).unwrap();
+        assert_eq!(
+            map["dns"]["nameserver"][0],
+            "https://1.1.1.1/dns-query?proxy=Main%20%2B%25&h3=true"
+        );
+        assert_eq!(map["dns"]["nameserver"][1], "tls://8.8.8.8#dns.google");
+        assert_eq!(
+            map["dns"]["default-nameserver"][0],
+            "https://8.8.8.8/dns-query"
+        );
     }
 
     #[test]
@@ -429,5 +775,26 @@ mod tests {
             let mut map = config(&format!("  enhanced-mode: fake-ip\n{tail}"));
             assert!(fake_ip_exceptions(&mut map, &[]).is_err(), "{tail}");
         }
+    }
+
+    #[test]
+    fn meow_response_rules_preserve_legacy_order_and_skip_implicit_fake_ip() {
+        let mut map = config(
+            "  enhanced-mode: fake-ip\n  fake-ip-filter-mode: rule\n  fake-ip-filter: ['DOMAIN-SUFFIX,example.test,real-ip', 'DOMAIN-REGEX,^stun\\.,real-ip', 'MATCH,fake-ip']\n",
+        );
+        compile_meow_fake_ip_filters(&mut map).unwrap();
+        let dns = &map["dns"];
+        assert_eq!(dns["fake-ip-filter-mode"], "blacklist");
+        assert_eq!(dns["fake-ip-filter"][0], "+.*");
+        let rules = dns["response-rules"].as_sequence().unwrap();
+        assert_eq!(rules[0]["match"], "+.example.test");
+        assert_eq!(rules[0]["action"], "forward");
+        assert_eq!(rules[1]["match"], "rule-set:COR-FakeIP-Rule");
+        assert_eq!(
+            map["rule-providers"]["COR-FakeIP-Rule"]["behavior"],
+            "classical"
+        );
+        assert_eq!(rules[2]["match"], "*");
+        assert_eq!(rules[2]["action"], "fake-ip");
     }
 }

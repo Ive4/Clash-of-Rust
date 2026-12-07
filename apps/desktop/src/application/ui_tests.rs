@@ -5318,7 +5318,7 @@ fn english_desktop_dialogs_show_edit_validation_and_protection_effects() {
     assert_eq!(data.get_modal_title(), "Enable Claude protection?");
     let description = data.get_modal_description().to_string();
     for expected in [
-        "strict routing",
+        "automatic routing",
         "encrypted DNS",
         "DIRECT",
         "other apps",
@@ -5620,7 +5620,7 @@ fn automatic_update_checks_follow_the_host_tick_and_refresh_order() {
     let directory = tempfile::tempdir().unwrap();
     let resources = directory.path().join("resources");
     std::fs::create_dir(&resources).unwrap();
-    std::fs::write(resources.join("mihomo"), b"fixture").unwrap();
+    std::fs::write(resources.join("meow"), b"fixture").unwrap();
     std::fs::write(
         resources.join("default.yaml"),
         b"proxies: []\nrules: [MATCH,DIRECT]\n",

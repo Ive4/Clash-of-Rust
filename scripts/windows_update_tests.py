@@ -27,7 +27,8 @@ CASES = (
     ('locked-owner', 'clash-of-rust.exe', 'locked', 61, 32),
     ('locked-renderer', 'clash-desktop-ui.exe', 'locked', 62, 32),
     ('locked-cli', 'cor.exe', 'locked', 6, 32),
-    ('locked-core', 'resources/mihomo.exe', 'locked', 6, 32),
+    ('locked-core', 'resources/meow.exe', 'locked', 6, 32),
+    ('locked-wintun', 'resources/wintun.dll', 'locked', None, 32),
     ('locked-geo', 'resources/GeoIP.dat', 'locked', 6, 32),
     ('locked-uninstaller', 'uninstall.exe', 'locked', 64, 32),
     ('readonly-geo', 'resources/GeoIP.dat', 'readonly', 0, 5),
@@ -60,6 +61,9 @@ def reference_source():
 def reference_installer(payload, directory):
     payload = payload.resolve()
     directory = directory.resolve()
+    reference_payload = directory/'payload'
+    shutil.copytree(payload, reference_payload)
+    shutil.copyfile(payload/'resources/meow.exe', reference_payload/'resources/mihomo.exe')
     source = directory/'installer/reference.nsi'
     source.parent.mkdir(parents=True)
     source.write_bytes(reference_source())
@@ -72,7 +76,7 @@ def reference_installer(payload, directory):
     version = file_version(payload/'clash-of-rust.exe')
     run([nsis(), '/V2', '/INPUTCHARSET', 'UTF8', '/XSetCompress off',
          f'/DAPP_VERSION={version}', f'/DAPP_NUMERIC_VERSION={numeric_version(version)}',
-         f'/DAPP_ARCH={host_arch()}', f'/DPAYLOAD={payload}', f'/DOUTPUT={package}', source])
+         f'/DAPP_ARCH={host_arch()}', f'/DPAYLOAD={reference_payload}', f'/DOUTPUT={package}', source])
     return package
 
 
@@ -169,7 +173,7 @@ def reserve_mixed_port():
                 tcp.bind(('127.0.0.1', port))
             except OSError as failure:
                 if attempt == len(candidates)-1:
-                    raise OSError('No available TCP/UDP port for independent Mihomo') from failure
+                    raise OSError('No available TCP/UDP port for independent Meow') from failure
                 continue
             yield port
             return
@@ -221,11 +225,12 @@ def windows_loopback_port_owners(port):
 def probe_independent_core(process, proxy_port, server):
     from proxy_benchmark import BLOCK
     if process.poll() is not None:
-        raise RuntimeError('Independent Mihomo exited during the update test')
+        raise RuntimeError('Independent Meow exited during the update test')
     owners = windows_loopback_port_owners(proxy_port)
-    if owners['TCP'] != {process.pid} or owners['UDP'] != {process.pid}:
+    # Meow binds a separate UDP relay only when a SOCKS client associates.
+    if owners['TCP'] != {process.pid} or owners['UDP'] - {process.pid}:
         raise IndependentCoreNotReady(
-            f'Independent Mihomo PID {process.pid} does not own both listeners at 127.0.0.1:{proxy_port} '
+            f'Independent Meow PID {process.pid} lacks an exclusive listener at 127.0.0.1:{proxy_port} '
             f'(TCP owner PIDs={sorted(owners["TCP"])}, UDP owner PIDs={sorted(owners["UDP"])})')
     connection = HTTPConnection('127.0.0.1', proxy_port, timeout=2)
     try:
@@ -239,7 +244,7 @@ def probe_independent_core(process, proxy_port, server):
         identity = marker == server.fixture_id
         if response.status != 200 or body != BLOCK or not identity:
             failure = (
-                'Independent Mihomo did not forward the fixture payload: '
+                'Independent Meow did not forward the fixture payload: '
                 f'HTTP {response.status}, bytes={len(body)}, sha256={digest}, '
                 f'identity={identity}, proxy_port={proxy_port}, '
                 f'origin_port={server.server_port}, origin_path={server.last_path!r}')
@@ -284,10 +289,10 @@ def independent_core(payload, directory, readiness=None):
             self.send_header('X-Cor-Update-Fixture', self.server.fixture_id)
             super().end_headers()
 
-    external = directory/'独立 Mihomo with spaces'
+    external = directory/'独立 Meow with spaces'
     external.mkdir()
-    executable = external/'mihomo.exe'
-    shutil.copyfile(payload/'resources/mihomo.exe', executable)
+    executable = external/'meow.exe'
+    shutil.copyfile(payload/'resources/meow.exe', executable)
     for name in ('GeoIP.dat', 'GeoSite.dat', 'Country.mmdb', 'ASN.mmdb'):
         shutil.copyfile(payload/'resources'/name, external/name)
     with ExitStack() as cleanup:
@@ -295,7 +300,7 @@ def independent_core(payload, directory, readiness=None):
             server = cleanup.enter_context(
                 IndependentHTTPServer(('127.0.0.1', 0), FixturePayload))
         if server.server_port == proxy_port:
-            raise AssertionError('Independent Mihomo and origin fixture must use distinct ports')
+            raise AssertionError('Independent Meow and origin fixture must use distinct ports')
         server.fixture_id = uuid.uuid4().hex
         server.last_path = None
         config = external/'config.yaml'
@@ -337,7 +342,7 @@ def verify_independent_core(package, installed, payload, directory, execute, rec
         with independent_core(payload, directory, readiness=record.setdefault('readiness', {})) \
                 as (process, executable, config, probe):
             if executable.resolve().is_relative_to(installed.resolve()):
-                raise AssertionError('Independent Mihomo must live outside the installation')
+                raise AssertionError('Independent Meow must live outside the installation')
             original = {path: sha256(path) for path in (executable, config)}
             record.update({
                 'pid': process.pid, 'executable': str(executable),
@@ -348,16 +353,16 @@ def verify_independent_core(package, installed, payload, directory, execute, rec
             execute(package, ['/S', '/UPDATE', f'/D={installed}'], 0)
             record['proxy_after'] = probe()
             if record['proxy_before'] != record['proxy_after'] or process.poll() is not None:
-                raise AssertionError('Update disrupted the independent Mihomo process or traffic')
+                raise AssertionError('Update disrupted the independent Meow process or traffic')
             for relative in (
                 'clash-of-rust.exe', 'clash-desktop-ui.exe', 'cor.exe',
-                'clash-tun-launcher.exe', 'resources/mihomo.exe', 'resources/GeoIP.dat',
+                'clash-tun-launcher.exe', 'resources/meow.exe', 'resources/wintun.dll', 'resources/GeoIP.dat',
                 'resources/GeoSite.dat',
             ):
                 if sha256(installed/relative) != sha256(payload/relative):
                     raise AssertionError('Independent-core update did not install the verified payload')
             if any(sha256(path) != digest for path, digest in original.items()):
-                raise AssertionError('Update modified the independent Mihomo installation')
+                raise AssertionError('Update modified the independent Meow installation')
             if failure_record(package) is not None or list(installed.glob('*.update-backup.exe')):
                 raise AssertionError('Independent-core update left failure evidence or backup files')
             record.update({'external_files_unchanged': True, 'payload_verified': True,
@@ -390,7 +395,8 @@ def verify_write_failures(package, installed, payload, execute):
     original = (payload/renderer.name).read_bytes()
     expected = {name: sha256(payload/name) for name in (
         'clash-of-rust.exe', 'clash-desktop-ui.exe', 'cor.exe', 'clash-tun-launcher.exe',
-        'resources/mihomo.exe', 'resources/GeoIP.dat', 'resources/GeoSite.dat')}
+        'resources/meow.exe', 'resources/core.json', 'resources/wintun.dll',
+        'resources/GeoIP.dat', 'resources/GeoSite.dat')}
     write_json(report_path, report)
     try:
         with tempfile.TemporaryDirectory(prefix='legacy-installer-') as temporary:
@@ -403,10 +409,16 @@ def verify_write_failures(package, installed, payload, execute):
                 for label, installer, expected_code in (
                     ('reference', reference, legacy_code), ('candidate', package, 68)
                 ):
+                    if expected_code is None:
+                        continue
+                    barrier = installed/relative
+                    if label == 'reference' and name == 'locked-core':
+                        barrier = barrier.with_name('mihomo.exe')
+                        shutil.copyfile(payload/relative, barrier)
                     renderer.write_bytes(original+b'installer-rollback-probe')
                     (installer.parent/'installer-failure.json').unlink(missing_ok=True)
                     before = installed_hashes(installed)
-                    with write_barrier(installed/relative, kind, directory):
+                    with write_barrier(barrier, kind, directory):
                         execute(installer, ['/S', '/UPDATE', f'/D={installed}'], expected_code)
                         failure = failure_record(installer)
                         attempt = {'installer': label, 'exit_code': expected_code,

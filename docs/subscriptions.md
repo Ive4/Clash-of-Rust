@@ -6,17 +6,21 @@
 
 每条可用路线使用同一 User-Agent 请求，单条路线最多等待 30 秒；响应不兼容、HTTP 错误或网络故障可尝试其他可用代理及[内核直连入口](agent-failures/downloads.md#tun-下的更新直连)，不重复发送相同的客户端标识。直连回退不要求切换节点、规则模式或订阅；最后的系统网络仍可能受其他 VPN/TUN 影响。仅含复制同一 SS 配置的“不支持本机场协议”提示节点时拒绝更新；提示旁仍有真实节点或非空 provider 时保留配置，避免误拒可用订阅。
 
-订阅 URL 和显式格式参数保持原样；若链接固定了旧客户端格式，应在机场取得 Mihomo/Clash Meta YAML 链接。最终仍只接受有效的 mihomo YAML，协商全部失败不会覆盖已有订阅或运行状态。
+订阅 URL 和显式格式参数保持原样。请求供应商提供 Meow 支持的 Clash Meta 风格 YAML。配置校验或重载失败会保留已有订阅和运行状态。
 
 遇到节点链接、Base64、sing-box/Xray 等其他内核配置，或 `proxies` / `proxy-providers` 结构错误时，桌面与 Android 顶部通知会明确提示“订阅格式不兼容，请选择 Mihomo/Clash Meta YAML 订阅”；`cor` 返回相同原因及失败退出码。不转换订阅，也不显示响应原文、节点凭据或订阅令牌。其他路线获取有效 YAML 时不报错，HTTP 拒绝和网络故障不冒充格式问题。定时更新的格式错误同样通知并记日志，桌面按事件去重，刷新不重复弹出；订阅已改变或关闭定时更新时，丢弃迟到的格式通知。
 
 实现参考 Clash Verge Rev 的[默认 UA 与自定义入口](https://github.com/clash-verge-rev/clash-verge-rev/blob/4337bd85758d54d7b9044b2da3c9ac1176eae1f3/src-tauri/src/utils/network.rs#L244)。服务端实际匹配规则及用户订阅仍需现场验证，不能仅凭截图认定故意封禁。
 
-运行配置保留节点、规则、provider 和 DNS 上游语义；控制器、代理入口与 TUN 启用由应用管理。订阅提供的 `listeners`、`tunnels`、外部控制器变体、面板、DoH 服务和 `iptables` 均被清除，`ntp.write-to-system` 强制关闭，DNS 覆盖关闭时也不保留订阅的 `dns.listen`。原始订阅不被改写。特权内核复用[共享入口校验](../crates/client-core/src/config/ingress.rs)，仅接受带密钥的本机控制器、本机 DNS 及受限 TCP 下载入口；这不是对所有未知 Mihomo 字段的允许列表。
+应用管理控制器、代理入口和 TUN，保留原始订阅供查看或再次配置。运行配置会移除订阅中的入站监听器、内核订阅刷新、外部控制器变体、面板、DoH 服务和 `iptables`，并关闭 `ntp.write-to-system`。DNS 监听地址由宿主决定。特权内核的[入口校验](../crates/client-core/src/config/ingress.rs)限定本机控制器、本机 DNS 及受限下载入口。
+
+迁移旧 Fake-IP 规则时，运行配置用 Meow 的有序 DNS 响应规则保留匹配顺序和真实 IP 例外。超出转换范围的规则条件会在配置生成时报告错误。已保存的策略组选择可随首次启动导入。
 
 DNS 覆盖开启时，订阅的 `dns.enable: true` 会保留其主解析器、节点与直连解析器和各自策略。订阅缺少 DNS 块或未启用 DNS 时，客户端补入默认主上游。客户端不注入独立的直连解析器，未单独配置时由内核使用主解析器。Fake-IP、排除项和 IPv6 仍按客户端设置生成。补齐条件参考 [FlClash v0.9.5 的配置合成](https://github.com/concord-net/FlClash/blob/v0.9.5/lib/common/task.dart#L344-L358)。
 
-生成运行 YAML 时，`tun.dns-hijack` 中没有端口的具体 IP 地址会补上 DNS 端口 `53`，例如 `8.8.8.8` 生成 `8.8.8.8:53`，`2001:db8::1` 生成 `[2001:db8::1]:53`。已有端口、带协议前缀的条目、通配地址和空列表照原样保留。订阅原文和 `dns.nameserver` 不受这项补全影响。
+Meow 的 TUN 使用 `any:53` 等通配项同时接管 TCP 和 UDP 53，空列表关闭接管。仅指定单个目标 IP 或仅指定 TCP 的旧条目保留在订阅中，内核会记录兼容性提示。macOS 普通 TUN 拦截经虚拟网卡的 DNS，Claude 保护另有可恢复的系统 DNS 租约。
+
+旧配置中附在加密 DNS 后的已知节点或策略组会转成 Meow 的 `?proxy=` 参数。桌面从物理默认路由读取系统解析器，Android 从 VPN 底层网络读取；缺少可用地址时，显式的 `system` 上游会返回拒绝。源订阅保持原文。
 
 ## 订阅操作
 

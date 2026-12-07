@@ -13,7 +13,7 @@ use std::{
 mod terminal_agent;
 mod trusted;
 use std::os::unix::fs::MetadataExt;
-use trusted::{CORE, LAUNCHER, NETWORK_CAPABILITIES, installed_resources, open_at};
+use trusted::{CORE, CORE_NAME, LAUNCHER, NETWORK_CAPABILITIES, installed_resources, open_at};
 const EXECUTABLE: &str = "/opt/clash-of-rust/clash-of-rust";
 const HELPER_ARGUMENT: &str = "--authorize-tun";
 
@@ -27,7 +27,7 @@ fn status_number(status: &str, key: &str, radix: u32) -> Result<u64> {
 
 pub fn core_has_tun_permissions(pid: u32) -> Result<bool> {
     let status = std::fs::read_to_string(format!("/proc/{pid}/status"))
-        .context("无法读取 mihomo 进程权限")?;
+        .context("无法读取 Meow 内核进程权限")?;
     // A core explicitly started by root retains its effective capabilities and
     // can call the system resolver directly. It does not use the ordinary-user
     // launcher's ambient capabilities or its setuid DNS bridge.
@@ -109,9 +109,10 @@ fn grant_installed_core() -> Result<()> {
         "请使用 DEB 安装的授权助手"
     );
     let resources = installed_resources()?;
-    let mut core = open_at(&resources, c"mihomo", false)?;
+    let mut core = open_at(&resources, CORE_NAME, false)?;
     let manifest: serde_json::Value =
         serde_json::from_reader(open_at(&resources, c"core.json", false)?)?;
+    ensure!(manifest["engine"] == "meow", "内核清单需要声明 Meow");
     let expected = manifest["exe_sha256"]
         .as_str()
         .context("内核校验记录缺失")?;
@@ -133,7 +134,7 @@ fn grant_installed_core() -> Result<()> {
         .custom_flags(libc::O_NOFOLLOW)
         .open(LAUNCHER)?;
     trusted::trusted_metadata(&launcher.metadata()?, false)?;
-    // File capabilities on mihomo would clear ambient capabilities at exec.
+    // File capabilities on the core would clear ambient capabilities at exec.
     // Migrate the old grant to the fixed launcher before starting a new core.
     if unsafe { libc::fremovexattr(core.as_raw_fd(), c"security.capability".as_ptr()) } != 0 {
         let error = std::io::Error::last_os_error();
@@ -166,7 +167,7 @@ fn grant_installed_core() -> Result<()> {
 
 pub fn core_launcher(core: &Path) -> &Path {
     // The capability launcher intentionally rejects root. A root CLI already
-    // has its caller's privileges and must execute mihomo directly.
+    // has its caller's privileges and must execute Meow directly.
     if core == Path::new(CORE) && unsafe { libc::geteuid() } != 0 {
         Path::new(LAUNCHER)
     } else {
@@ -319,14 +320,14 @@ mod tests {
             (u64::MAX, true),
         ] {
             let value = status_number(
-                &format!("Name:\tmihomo\nCapEff:\t{bits:016x}\n"),
+                &format!("Name:\tmeow\nCapEff:\t{bits:016x}\n"),
                 "CapEff:",
                 16,
             )
             .unwrap();
             assert_eq!(value & NETWORK_CAPABILITIES == NETWORK_CAPABILITIES, ready);
         }
-        assert!(status_number("Name: mihomo", "CapEff:", 16).is_err());
+        assert!(status_number("Name: meow", "CapEff:", 16).is_err());
         assert_eq!(
             capability_attribute(),
             [1, 0, 0, 2, 0, 48, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]

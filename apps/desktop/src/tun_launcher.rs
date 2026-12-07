@@ -12,7 +12,9 @@ mod dns;
 fn launch() -> anyhow::Result<()> {
     use anyhow::{Context, ensure};
     use std::{os::unix::process::CommandExt, path::Path, process::Command};
-    use trusted::{CORE, LAUNCHER, NETWORK_CAPABILITIES, installed_resources, open_at};
+    use trusted::{
+        CORE, CORE_NAME, DNS_HELPER, LAUNCHER, NETWORK_CAPABILITIES, installed_resources, open_at,
+    };
 
     ensure!(
         // SAFETY: geteuid takes no pointers and only reads this process's credentials.
@@ -23,8 +25,15 @@ fn launch() -> anyhow::Result<()> {
         std::env::current_exe()? == Path::new(LAUNCHER),
         "请使用 DEB 安装的内核启动器"
     );
+    let arguments: Vec<_> = std::env::args_os().skip(1).collect();
+    ensure!(
+        matches!(arguments.as_slice(), [home_option, home, config_option, config]
+            if home_option == "-d" && config_option == "-f"
+                && Path::new(home).join("config.yaml") == Path::new(config)),
+        "内核启动器只接受当前运行目录的配置"
+    );
     let resources = installed_resources()?;
-    let core = open_at(&resources, c"mihomo", false)?;
+    let core = open_at(&resources, CORE_NAME, false)?;
     let status = std::fs::read_to_string("/proc/self/status")?;
     let permitted = status
         .lines()
@@ -111,16 +120,17 @@ fn launch() -> anyhow::Result<()> {
         }
     }
     // Keep user-supplied executables and loader settings out of the privileged
-    // core's subprocess chain. Only execute the fixed, root-owned mihomo.
+    // core's subprocess chain. Only execute the fixed, root-owned Meow.
     let error = Command::new(CORE)
-        .args(std::env::args_os().skip(1))
+        .args(arguments)
+        .args(["--managed-desktop", "--tun-resolvectl", DNS_HELPER])
         .env_clear()
         .env(
             "PATH",
             "/opt/clash-of-rust/libexec:/usr/sbin:/usr/bin:/sbin:/bin",
         )
         .exec();
-    Err(error).context("无法启动已安装的 mihomo 内核")
+    Err(error).context("无法启动已安装的 Meow 内核")
 }
 
 #[cfg(target_os = "linux")]

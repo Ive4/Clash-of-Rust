@@ -6,6 +6,8 @@ pub use clash_client_core::geodata::{
 };
 use std::path::{Path, PathBuf};
 
+pub(crate) const CORE_EXECUTABLE: &str = if cfg!(windows) { "meow.exe" } else { "meow" };
+
 pub async fn download_geo(
     destination: &Path,
     port: Option<crate::network::DownloadPorts>,
@@ -70,11 +72,7 @@ pub fn discover() -> Result<PathBuf> {
 }
 
 pub fn core_path(resources: &Path) -> Result<PathBuf> {
-    let path = resources.join(if cfg!(windows) {
-        "mihomo.exe"
-    } else {
-        "mihomo"
-    });
+    let path = resources.join(CORE_EXECUTABLE);
     let path = std::fs::canonicalize(path).context("安装包内核缺失，请重新安装")?;
     if !path.is_file() {
         bail!("安装包内核不是有效文件");

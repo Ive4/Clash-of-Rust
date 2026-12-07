@@ -3,8 +3,8 @@
 <policyconfig>
   <vendor>Clash of Rust</vendor>
   <action id="org.clashofrust.tun.authorize">
-    <description>Authorize the installed mihomo core for TUN networking</description>
-    <description xml:lang="zh_CN">为已安装的 mihomo 内核授予 TUN 网络权限</description>
+    <description>Authorize the installed Meow core for TUN networking</description>
+    <description xml:lang="zh_CN">为已安装的 Meow 内核授予 TUN 网络权限</description>
     <message>Authentication is required to enable TUN networking in Clash of Rust</message>
     <message xml:lang="zh_CN">开启 Clash of Rust 的 TUN 网络模式需要管理员授权</message>
     <icon_name>clash-of-rust</icon_name>

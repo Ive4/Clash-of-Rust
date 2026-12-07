@@ -126,9 +126,9 @@ def save_report(path):
         text += (
             '\n### Local node latency control\n\n'
             'The local endpoint delays each HEAD response by 25 ms. '
-            'Controller measurements use the real mihomo delay API for DIRECT and a '
+            'Controller measurements use the real Meow delay API for DIRECT and a '
             'synthetic SOCKS node that forwards through the same mixed listener. '
-            'Mihomo unified delay reports the repeated HEAD rather than the initial '
+            'Unified delay reports the repeated HEAD rather than the initial '
             'handshake when the second response succeeds; client timings include a new '
             'connection. These are not public node or DNS measurements.\n\n'
             'The measured server sleep is reported separately; scheduler delays are '

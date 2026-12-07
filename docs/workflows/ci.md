@@ -8,9 +8,9 @@
 
 变化路径与专项选择由 [CI 范围选择器](../../scripts/ci_test_policy.py)管理，结果写入 job summary，范围不明时保守执行扩展测试。新增入口同时核对正式程序和[测试调用者](test-contracts.md)。只编译、Lint 或执行夹具单测不能作为该入口的原生、终端或安装验收。
 
-先生成一次 `dependency-snapshot`，复制仓库的 Rust/Go 锁文件与 Android 声明，结合 `.github/build-versions.json` 中已确认的工具与内核身份；不执行 `cargo update`、`go get` 或 Maven 自动升级，也不应用旧缓存中曾自动解析出的新版源码依赖。Android Go 源码准备的整理与下载各有五分钟时限，超时后保留已下载模块并重试一次；锁文件不一致和其他命令失败直接报错。四份 Geo 原包每轮从官方 `latest` 解析附件身份、大小和 SHA256，下载并校验后随该轮快照分发。上游替换期间 Release 或附件返回 404 时，最多等待 1、2、4、8 秒逐次重试，每次重新解析 `latest`。各平台应用时再次校验，Publish Release 复用同一轮快照；缺失、损坏或摘要不符仍失败。不同 CI 轮次可使用不同 Geo 数据，同一次构建及发布不混用。
+每轮生成一份 `dependency-snapshot`，固定 Cargo 锁文件、Android 声明和 `.github/build-versions.json` 中的工具与内核身份。桌面从固定的 Meow-rs 提交构建，核对源码树并记录桌面补丁和产物 SHA256。Android 的 Cargo 来源锁定同一提交。常规 CI 使用锁文件中的版本。四份 Geo 原包每轮从官方 `latest` 解析附件身份、大小和 SHA256，下载并校验后随该轮快照分发。上游替换期间 Release 或附件返回 404 时，最多等待 1、2、4、8 秒逐次重试，每次重新解析 `latest`。各平台应用时再次校验，Publish Release 复用同一轮快照；缺失、损坏或摘要不符仍失败。不同 CI 轮次可使用不同 Geo 数据，同一次构建及发布不混用。
 
-依赖维护可手动运行现有 CI，设置 `refresh_dependencies=true`：只在 Actions 解析 Cargo/Go 更新并导出带来源提交和 SHA256 的 `dependency-updates`，不运行平台矩阵，也不作为打包依据。将已审阅的锁文件提交后，须取得新提交的普通 push CI，并按[实际改动范围](../development.md#按改动选择验证)选择兼容、内存或发行核验。
+依赖维护可手动运行现有 CI，设置 `refresh_dependencies=true`：只在 Actions 解析 Cargo 锁文件更新并导出带来源提交和 SHA256 的 `dependency-updates`，不运行平台矩阵，也不作为打包依据。将已审阅的锁文件提交后，须取得新提交的普通 push CI，并按[实际改动范围](../development.md#按改动选择验证)选择兼容、内存或发行核验。
 
 常规运行时集成聚焦系统代理/TUN。按变化启用的专项及完整源码回归见下方[测试覆盖](#测试覆盖)；需要全套既有回归时用 `extended_tests=true`。键盘、键盘高度、Back 编辑和多版本截图继续使用显式手动入口。
 
@@ -36,23 +36,21 @@ macOS x64 上一轮构建全部测试程序耗时 20 分 32 秒，本轮只准�
 
 ### 桌面代理回环测速
 
-手动 CI 的 `proxy_benchmark=true`，或下载传输、平台系统代理和测速夹具相关改动，会在六种桌面 runner 的安装后代理检查中追加测速；普通 UI 改动不会单独启用。复用同一个真实 mihomo 进程和已经启用的系统代理，依次比较直接回环、从系统设置读回的 HTTP 代理、mixed 入口的 SOCKS5。代理地址显式传给共享客户端路线，避免系统对 localhost 的绕过规则把代理样本变成直连，并校验实际连接的端口。
+手动 CI 的 `proxy_benchmark=true`，或下载传输、平台系统代理和测速夹具相关改动，会在六种桌面 runner 的安装后代理检查中追加测速；普通 UI 改动不会单独启用。复用同一个 Meow 进程和已经启用的系统代理，依次比较直接回环、从系统设置读回的 HTTP 代理、mixed 入口的 SOCKS5。代理地址显式传给共享客户端路线，避免系统对 localhost 的绕过规则把代理样本变成直连，并校验实际连接的端口。
 
 每条路线分别访问本机 HTTP 和 HTTPS；HTTPS 经过 HTTP 代理时建立 CONNECT 隧道，TLS 只信任本次临时生成的测试证书，校验未关闭。每个样本 16 MiB，三轮轮换路线顺序；分别只接收并计算 SHA256，以及使用与安装包相同的 256 KiB 缓冲写临时文件并 flush/sync。另对三条 HTTPS 路线分别重复十轮，每轮复用同一客户端，先取 29 份 64 KiB 文件，最后取 16 MiB 文件；逐份核对长度和 SHA256，记录最后大文件速度，检查连接池及连续下载而非只测新连接。报告保留 36 份普通样本、25 份测速及 30 份连续下载序列，缺项不能算完成。总预算 180 秒，速度不设跨平台硬阈值，连接失败、缺报告及数据不完整仍失败。Mac 同时执行子会话就绪、提前退出、错误回执和卡住后的清理回归。
 
-另用设定等待 25 ms 的本机 HEAD 端点比较五轮：直接请求、系统 HTTP 代理、SOCKS、mihomo 控制接口的 DIRECT，以及通过本机 mixed 入口转发的合成 SOCKS 节点。客户端样本额外保留端点实测等待时间，区分服务端等待与代理开销；不能假定 `sleep(25 ms)` 在所有 runner 上恰好用时 25 ms。控制接口分别记录请求总耗时和内核返回的测速值；默认 `unified-delay` 在第二次请求成功时采用复用连接的耗时，而其他路线记录新建连接后的响应耗时，两者不能直接等同。这些测量与用户订阅节点的延迟是不同的测试。
+另用设定等待 25 ms 的本机 HEAD 端点比较五轮：直接请求、系统 HTTP 代理、SOCKS、Meow 控制接口的 DIRECT，以及通过本机 mixed 入口转发的合成 SOCKS 节点。客户端样本额外保留端点实测等待时间，区分服务端等待与代理开销；不能假定 `sleep(25 ms)` 在所有 runner 上恰好用时 25 ms。控制接口分别记录请求总耗时和内核返回的测速值；默认 `unified-delay` 在第二次请求成功时采用复用连接的耗时，而其他路线记录新建连接后的响应耗时，两者不能直接等同。这些测量与用户订阅节点的延迟是不同的测试。
 
 结果在 job summary 和 `proxy-benchmark-{system}-{arch}` 附件中，含 JSON 和 Markdown；失败时保留已经完成的样本。Linux 夹具在现有隔离网络命名空间内启动，不向 VM 兼容 job 重复追加。这些样本限于 IPv4、HTTP/1.1，不经过公网 DNS、远端节点或 GitHub CDN，也不覆盖 HTTP/2、QUIC 和 IPv6，不能证明相同订阅节点在用户 Windows/macOS 上的公网表现；先看各 runner 内的代理/直接回环比值，再结合故障设备的出站链和同目标下载对照。runner CPU、虚拟化、磁盘及安全软件差异不能只用绝对 MiB/s 归因于操作系统。
 
 ### Android 工具与原包
 
-Android 使用固定 Python、JDK 和 Go；`build_inputs.py prepare-gradle` 按冻结快照中的版本及已提交的官方 SHA256 下载并校验官方 Gradle ZIP，解压后加入 PATH。编译前执行 `build_inputs.py check-tools --tools go java gradle` 核对实际版本。环境变量里记录的版本或早先 setup 成功不能代替当前 PATH 上的工具检查；版本漂移先失败，不放宽 `go mod tidy -diff` 或自动下载另一套编译器。Android 编译脚本将同一冻结 NDK 版本传给 Gradle，避免原生库编译和 APK 符号剥离各自选择工具链；`RUNNER_DEBUG=1` 时保留 Gradle 详细诊断及弃用栈。
+Android 使用固定的 Rust、Python、JDK 和 NDK。构建脚本按快照中的 SHA256 校验 Gradle ZIP 并加入 PATH，编译前核对工具版本。三种 ABI 使用同一版 NDK 构建，装包前核对 JNI 导出和随包 libc++ 的符号，再检查原生库架构及 64 位 ELF 的 16 KiB 对齐。`RUNNER_DEBUG=1` 时保留 Gradle 详细诊断及弃用栈。
 
 Linux x64 的固定 Android Emulator 37.2.13 使用 [Google 官方归档](https://developer.android.com/studio/emulator_archive)及其 SHA256，在当次 runner 的临时目录安装并核对模拟器版本。SDK CLI 仍按固定修订安装平台工具和系统镜像，启动前核对镜像内的实际修订。
 
-共享 Go 下载在矩阵启动前执行 `go mod tidy -diff`，先拒绝未规范化的锁文件，避免三种 Android ABI 完成 Rust 编译后才发现同一问题。
-
-`Prepare Android Maven dependencies` 按固定 runner、工具基线、Gradle 配置和依赖声明恢复精确缓存。未命中时，单个 runner 使用实际 Go AAR 和应用资源在线执行 `assembleRelease`、`assembleReleaseAndroidTest` 和 `lintRelease`。HTTP 429 随机退避后最多重试四次，复用已下载的模块。在线成功后只复制 `caches/modules-2` 的构件与解析元数据，再从独立 Gradle home 清理并离线重跑这三个任务。此作业只产出 Maven 依赖，安装候选仍由三种 ABI 各自完整构建和验收。
+`Prepare Android Maven dependencies` 按固定 runner、工具基线、Gradle 配置和依赖声明恢复精确缓存。未命中时，单个 runner 使用应用资源在线执行 `assembleRelease`、`assembleReleaseAndroidTest` 和 `lintRelease`。HTTP 429 随机退避后最多重试四次，复用已下载的模块。在线成功后只复制 `caches/modules-2` 的构件与解析元数据，再从独立 Gradle home 清理并离线重跑这三个任务。此作业只产出 Maven 依赖，安装候选仍由三种 ABI 各自完整构建和验收。
 
 准备作业通过同轮 `android-maven-dependencies` 附件向三个 ABI 提供相同的依赖，三者都用 `--offline` 执行正式 Gradle 任务。仅 `main` 保存跨运行缓存，每次失效后重新在线准备。Gradle 转换及构建产物在各自 runner 生成。调整预热任务覆盖范围时更新缓存键的方案版本。
 
@@ -62,17 +60,13 @@ Linux x64 的固定 Android Emulator 37.2.13 使用 [Google 官方归档](https:
 
 Ubuntu 20.04 构建容器使用官方 HTTPS APT 源，首次安装证书包前临时使用 runner 的系统 CA；安装后删除引导证书与专用配置，继续使用容器自己的证书包。下载连接/读取限时 30 秒、最多重试两次，保留 APT 签名及 TLS 校验和既有容器构建总预算。下载超过重试预算时报错。
 
-每轮 loop 执行只读依赖审计，CI 在最后的缓存 job 中输出 `dependency-audit` 附件及 summary，避免候选查询阻塞平台矩阵启动。报告覆盖 Cargo 锁定包、Go 模块、Android Maven 声明、Actions、已确认工具及 Linux/资源元数据，标出撤回、弃用和上游归档信号；查询失败与未检查项单列。按[loop 更新约定](../loop-workflow.md#每轮怎么做)修改声明、锁文件、工具基线及 Actions SHA 并验证。第三方 Actions 固定官方不可变提交，版本标签保存在工具基线中供审计，不随上游标签移动自动更新。
+每轮 loop 执行只读依赖审计，CI 在最后的缓存 job 中输出 `dependency-audit` 附件及 summary，避免候选查询阻塞平台矩阵启动。报告覆盖 Cargo 锁定包、Meow 提交、Android Maven 声明、Actions、已确认工具及 Linux/资源元数据，标出撤回、弃用和上游归档信号；查询失败与未检查项单列。按[loop 更新约定](../loop-workflow.md#每轮怎么做)修改声明、锁文件、工具基线及 Actions SHA 并验证。第三方 Actions 固定官方不可变提交，版本标签保存在工具基线中供审计，不随上游标签移动自动更新。
 
 常规 CI 的 Linux 编译容器与 Rust 对象每轮重新构建。`main` 的 macOS 和 Windows x64 保存 workspace 并尝试兼容恢复；Windows ARM64 保存依赖缓存，避免每次业务源码变化都重压大归档。恢复的源码时间戳由内容校验，变化的 crate 及使用共享输入的构建脚本会失效重编，SVG 也参与源码身份。平台保留规则与容量见[缓存分工](cache-coverage.md#编译对象只用-github)。
 
-Go 审计只查询声明的模块路径，不执行更新。Android 公共任务一次准备已校验的模块下载包和绑定工具，经本轮附件分发给三个 ABI；各 ABI 的 `GOCACHE` 只存 GitHub。
-
-`gomobile bind` 遇到 Go 校验服务的暂时连接故障时，使用同一模块及编译缓存随机退避重试。遇到 HTTP/2 流错误后，本次绑定的后续尝试改用 HTTP/1.1。模块校验、HTTPS 和依赖锁文件照常生效，校验不符和编译错误直接失败。
-
 ### Ubuntu 20.04 编译与验证环境
 
-Linux CI 每次从固定 digest 的官方 Ubuntu 镜像准备两种架构的编译容器。宿主先下载并校验内核与 Geo 文件，挂载后由容器复核。Focal x64 容器和使用镜像清单的 Ubuntu x64 runner 在官方索引刷新失败时用 OSU Ubuntu 镜像重试，同样校验 Ubuntu 签名，沿用原套件及安装检查。
+Linux CI 每次从固定 digest 的官方 Ubuntu 镜像准备两种架构的编译容器。宿主先用固定的 Zig 和 cargo-zigbuild 构建静态 musl 版 Meow，并准备 Geo 文件。容器复核产物身份、架构和 SHA256，并审计所有随包 ELF。Focal x64 容器和使用镜像清单的 Ubuntu x64 runner 在官方索引刷新失败时用 OSU Ubuntu 镜像重试，同样校验 Ubuntu 签名，沿用原套件及安装检查。
 
 DEB 安装验收前，编译容器与 Linux 兼容 runner 共用签名 APT 索引刷新。刷新失败后分别等待 5 秒和 15 秒再试，每次刷新单独限时，三次仍失败则终止验收。
 
@@ -82,7 +76,7 @@ Ubuntu 专项使用的官方云镜像、独立 Python 和冻结 APT 输入由 CI
 
 修改前后的入口、状态、坐标及进程生命周期审查见[测试契约](test-contracts.md)。推送前核对受影响的全部测试调用者，不以预览或上一提交通过结果代替当前验收。
 
-- 六种桌面平台使用 Release profile 完成格式检查、桌面相关包的 Clippy 和发行构建，常规只额外编译 `core_integration` 供代理/TUN 检查；扩展模式构建并运行全部桌面源码测试。桌面范围排除移动宿主及移动测试，Android 三个 ABI job 自行执行移动相关 Clippy、Android 宿主单元测试及实际 Slint/Java/Go 构建；移动 UI 被选中时仅 Android x64 执行移动软件窗口测试，扩展模式追加共享移动运行时的源码测试。移动测试包含共享 iOS 原型组件，iOS 原生宿主未构建。
+- 六种桌面平台使用 Release profile 完成格式检查、桌面相关包的 Clippy 和发行构建，常规只额外编译 `core_integration` 供代理/TUN 检查；扩展模式构建并运行全部桌面源码测试。桌面范围排除移动宿主及移动测试，Android 三个 ABI job 自行执行移动相关 Clippy、Android 宿主单元测试及实际 Slint、Java 和 Meow 构建；移动 UI 被选中时仅 Android x64 执行移动软件窗口测试，扩展模式追加共享移动运行时的源码测试。移动测试包含共享 iOS 原型组件，iOS 原生宿主未构建。
 - Linux x64/ARM64 在同一轮冻结的 Ubuntu 20.04 镜像中构建。独立 Python 与镜像按上游校验值固定，逐个检查发行 ELF 与集成测试程序的依赖和 `GLIBC` 符号上限 2.31。产物记录镜像、系统依赖与文件摘要，基线安装检查 `pkexec` 和终端代理。基础兼容容器使用 runner 内核，见[Ubuntu 兼容验收](ubuntu-compatibility.md)。
 - 单元测试仍保留配置、网络、认证脱敏、状态恢复、列表和界面交互等回归，完整集合在扩展模式执行。界面及保护相关路径选择前述 Linux x64 专项，同时核对共享模型、窗口桥接及控制 API／概览探测源码测试；控制分发另验证保护期间外观保存不启动内核、测速不隐式启动、混合网络提交整笔拒绝，不增加完整桌面测试矩阵。Rust panic 保留调用栈，Linux 基线构建容器也传递 `RUST_BACKTRACE=1`；扩展测试使用 `--no-fail-fast`，失败不能进入候选包生成。Slint Viewer 预览不能代替生成 Rust 后的布局回归。
 - 代理页专项覆盖首次快照缺组后的自动定位、手动操作优先、直连、全部组/八组分页、组内独立分页、保护期间切换和大量组的虚拟滚动。窗口状态模块验证宫格/列表独立保存、旧格式默认值、无原生位置恢复及并发落盘。精确筛选的桌面测试在离线驱动中核对目标存在，防止只编译新增回归而未执行或改名后零项运行。

@@ -8,18 +8,19 @@
 | --- | --- | --- |
 | `build_support.py` | 共享模块 | 平台识别、版本、资源、下载、架构和暂存目录等标准库辅助。 |
 | `proxy_benchmark.py` | 测试夹具模块 | 为桌面代理集成测试提供本机 HTTP/可信 TLS 数据源和延迟端点，保存吞吐与合成节点测速报告；由代理/TUN 包装器按 CI 选取启动，不修改用户网络。 |
-| `build_inputs.py` | CLI / 模块 | 解析并应用同一轮 Rust、Go、Android、Linux 基线和资源依赖快照，校验及分发四份 Geo 原包，按官方摘要安装 Gradle 并核对 PATH 版本。 |
+| `build_inputs.py` | CLI / 模块 | 解析并应用同一轮 Rust、Meow-rs、Android、Linux 基线和资源依赖快照，校验及分发四份 Geo 原包，按官方摘要安装 Gradle 并核对 PATH 版本。 |
 | `android_apk.py` | 共享模块 | 最高 DEFLATE 级别压缩 APK 内核库与 Geo 资源，校验解压内容、对齐和原签名身份后原子替换；由 Android 构建入口在测试前调用。 |
 | `dependency_audit.py` | 模块 | 只读探查升级、撤回和替换信号；由 `build_inputs.py audit` 调用，实际变更遵循维护者的 loop 更新授权并验证。 |
 | `workflow_artifacts.py` | CLI / 模块 | 导出、就地暂存、下载和校验不可变 CI 产物；就地暂存绑定实际上传 id/digest，避免同 runner 再下载；同 CI 的 Linux 包就绪后启动兼容验证。 |
-| `action_cache.py` | 共享模块 | GitHub 编译缓存兼容身份、工作区源码回执、不完整恢复清理和同次 CI 共享的 Go 源码归档。 |
+| `action_cache.py` | 共享模块 | GitHub 编译缓存兼容身份、工作区源码回执和不完整恢复清理。 |
 | `test-cache-restore.cjs` | 离线测试 | 验证 CI 缓存恢复的未命中、临时故障、清理和重试上限。 |
 | `workflow_storage.py` | CLI | main 每个目标只留最新缓存，清除其他 ref 缓存；`--dry-run` 预览删除计划。 |
-| `prepare-resources.py` | CLI | 校验并准备 mihomo、Geo 和桌面共享资源。 |
+| `prepare-resources.py` | CLI | 编译固定版本的 Meow 内核，准备 Geo 和桌面共享资源。 |
+| `meow_build.py` | 共享模块 | 核对 Meow 源码提交及源码树，编译桌面内核，准备 Windows 签名 Wintun 驱动。 |
 | `prepare-assets.py` | 维护 CLI | 生成图标、CLDR 国家名称，或核验 Windows 嵌入图标；普通构建不运行，不生成国旗图片。 |
 | `android.py` | CLI / 模块 | Android 编译、模拟器、产物导出与 APK 打包。[CI](../docs/workflows/ci.md#android-工具与原包)复用同一 Gradle 任务预热依赖及离线构建。`application-preview --arch x64 --api LEVEL --build DIRECTORY --compatibility` 复用 CI APK 验证基础代理/TUN，可加 `--screenshots`、`--verify-diagnostics`，见[兼容验证](../docs/workflows/android-compatibility.md)。不带 `--compatibility` 的本地入口仍只截图或诊断。 |
 | `build-installer.py` | CLI | 只组装已验证产物为 Windows、Linux 或 macOS 安装包。 |
-| `windows_update_tests.py` | 隔离安装测试模块 | 由 Windows 候选包验证按需调用；使用固定提交、固定摘要的旧安装器脚本和同一份 CI payload，对照文件占用、只读与 ACL 拒绝写入的旧/新退出码；另以独占端口和带身份标记的 HTTP 来源验证安装目录外独立 Mihomo 的流量、更新替换及外部进程/文件保留。端口优先由 UDP 分配，并在冲突时有界地尝试其他端口，同时确认 TCP 与 UDP 均可独占；每次探测核对两种端口均由独立 Mihomo 进程持有。首次启动等待有界的转发就绪并保留错误，正式更新前后拒绝错误响应，不重试掩盖失败。 |
+| `windows_update_tests.py` | 隔离安装测试模块 | Windows 候选包检查文件占用、只读和 ACL 拒绝写入的退出码。用独占端口和带身份标记的 HTTP 来源验证安装目录外的 Meow 进程在更新前后持续转发。每次探测核对 TCP 监听归属，UDP 中继端口按 SOCKS 会话分配。 |
 | `macos_package.py` | 模块 | macOS App / DMG 组装；被打包器和 macOS 验证延迟导入。 |
 | `publish-release.py` | CLI / 模块 | 核验成功 CI 候选包及安装收据，公开模式使用发行签名 Android 包，按版本生成下载与下载量徽章，并执行[更新响应体积门禁](../docs/workflows/release.md#更新响应体积门禁)。 |
 | `run-ci.py` | CLI | 单个原生平台的编译、Clippy 和代理/TUN 集成程序导出；完整源码测试按 CI 策略选择，Windows 更新相关变更另执行服务与进程边界回归，macOS 代理相关变更包含 CF 转换及偏好数据回归。 |

@@ -88,6 +88,12 @@ Var KeepAutostart
 Var UpdateMode
 Var UpdateBackup
 Var UpdateUiBackup
+Var UpdateCoreBackup
+Var UpdateDriverBackup
+Var UpdateManifestBackup
+Var UpdateLauncherBackup
+Var UpdateUninstallerBackup
+Var UpdateNetworkInstalled
 Var WaitDirectory
 Var WaitPid
 Var DeleteUserData
@@ -112,7 +118,10 @@ Var CliPathSelected
   !insertmacro ${ACTION} "${PAYLOAD}/clash-tun-launcher.exe" "." "clash-tun-launcher.exe"
   !insertmacro ${ACTION} "${PAYLOAD}/LICENSE" "." "LICENSE"
   !insertmacro ${ACTION} "${INSTALLER_ICON}" "resources" "clash-of-rust-${APP_VERSION}.ico"
-  !insertmacro ${ACTION} "${PAYLOAD}/resources/mihomo.exe" "resources" "mihomo.exe"
+  !insertmacro ${ACTION} "${PAYLOAD}/resources/meow.exe" "resources" "meow.exe"
+  !insertmacro ${ACTION} "${PAYLOAD}/resources/wintun.dll" "resources" "wintun.dll"
+  !insertmacro ${ACTION} "${PAYLOAD}/resources/Meow-LICENSE.txt" "resources" "Meow-LICENSE.txt"
+  !insertmacro ${ACTION} "${PAYLOAD}/resources/Wintun-LICENSE.txt" "resources" "Wintun-LICENSE.txt"
   !insertmacro ${ACTION} "${PAYLOAD}/resources/GeoIP.dat" "resources" "GeoIP.dat"
   !insertmacro ${ACTION} "${PAYLOAD}/resources/GeoSite.dat" "resources" "GeoSite.dat"
   !insertmacro ${ACTION} "${PAYLOAD}/resources/Country.mmdb" "resources" "Country.mmdb"
@@ -159,6 +168,31 @@ Var CliPathSelected
   ${If} ${Errors}
     Call FailInstallWrite
   ${EndIf}
+!macroend
+
+!macro BackupUpdateFile NAME STATE
+  ${If} ${FileExists} "$INSTDIR\${NAME}"
+    ClearErrors
+    Rename "$INSTDIR\${NAME}" "$INSTDIR\${NAME}.update-backup"
+    ${If} ${Errors}
+      Call RestoreUpdate
+      SetErrorLevel 6
+      Abort
+    ${EndIf}
+    StrCpy ${STATE} 1
+  ${Else}
+    StrCpy ${STATE} 2
+  ${EndIf}
+!macroend
+
+!macro RestoreUpdateFile NAME STATE
+  ${If} ${STATE} == 1
+    Delete "$INSTDIR\${NAME}"
+    Rename "$INSTDIR\${NAME}.update-backup" "$INSTDIR\${NAME}"
+  ${ElseIf} ${STATE} == 2
+    Delete "$INSTDIR\${NAME}"
+  ${EndIf}
+  StrCpy ${STATE} 0
 !macroend
 
 Function SaveInstallFailure
@@ -528,6 +562,11 @@ Section "Clash of Rust" MainSection
       ${EndIf}
       StrCpy $UpdateUiBackup 1
     ui_backup_ready:
+    !insertmacro BackupUpdateFile "clash-tun-launcher.exe" $UpdateLauncherBackup
+    !insertmacro BackupUpdateFile "resources\core.json" $UpdateManifestBackup
+    !insertmacro BackupUpdateFile "resources\meow.exe" $UpdateCoreBackup
+    !insertmacro BackupUpdateFile "resources\wintun.dll" $UpdateDriverBackup
+    !insertmacro BackupUpdateFile "uninstall.exe" $UpdateUninstallerBackup
   ${EndIf}
   SetErrorLevel 6
   StrCpy $InstallStage "extract"
@@ -557,6 +596,9 @@ Section "Clash of Rust" MainSection
     SetErrorLevel 65
     Abort
   ${EndIf}
+  ${If} $UpdateMode == 1
+    StrCpy $UpdateNetworkInstalled 1
+  ${EndIf}
     ${If} $KeepAutostart == 1
       ; Native helper registers a least-privilege user logon task. It preserves
       ; a Run fallback if scheduling is disabled or unavailable.
@@ -585,9 +627,16 @@ Section "Clash of Rust" MainSection
     ${If} $UpdateUiBackup == 1
       Delete "$INSTDIR\clash-desktop-ui.update-backup.exe"
     ${EndIf}
+    Delete "$INSTDIR\clash-tun-launcher.exe.update-backup"
+    Delete "$INSTDIR\resources\core.json.update-backup"
+    Delete "$INSTDIR\resources\meow.exe.update-backup"
+    Delete "$INSTDIR\resources\wintun.dll.update-backup"
+    Delete "$INSTDIR\uninstall.exe.update-backup"
     StrCpy $UpdateBackup 0
     StrCpy $UpdateUiBackup 0
   ${EndIf}
+  ; Keep the previous core available until the new service and app are installed.
+  Delete "$INSTDIR\resources\mihomo.exe"
   IfSilent apply_silent_cli_path cli_path_ready
   apply_silent_cli_path:
     Call ApplyCliPathOption
@@ -597,6 +646,11 @@ SectionEnd
 
 Function RestoreUpdate
   ${If} $UpdateBackup == 1
+    !insertmacro RestoreUpdateFile "uninstall.exe" $UpdateUninstallerBackup
+    !insertmacro RestoreUpdateFile "resources\wintun.dll" $UpdateDriverBackup
+    !insertmacro RestoreUpdateFile "resources\meow.exe" $UpdateCoreBackup
+    !insertmacro RestoreUpdateFile "resources\core.json" $UpdateManifestBackup
+    !insertmacro RestoreUpdateFile "clash-tun-launcher.exe" $UpdateLauncherBackup
     ${If} $UpdateUiBackup != 0
       Delete "$INSTDIR\clash-desktop-ui.exe"
       ${If} $UpdateUiBackup == 1
@@ -607,6 +661,11 @@ Function RestoreUpdate
     Delete "$INSTDIR\clash-of-rust.exe"
     Rename "$INSTDIR\clash-of-rust.update-backup.exe" "$INSTDIR\clash-of-rust.exe"
     StrCpy $UpdateBackup 0
+    ${If} $UpdateNetworkInstalled == 1
+    ${AndIf} ${FileExists} "$INSTDIR\clash-tun-launcher.exe"
+      ExecWait '"$INSTDIR\clash-tun-launcher.exe" --windows-service-install' $0
+      StrCpy $UpdateNetworkInstalled 0
+    ${EndIf}
   ${EndIf}
 FunctionEnd
 
@@ -759,6 +818,12 @@ Section "Uninstall"
   IfErrors uninstall_locked
   Delete "$INSTDIR\resources\mihomo.exe"
   IfErrors uninstall_locked
+  Delete "$INSTDIR\resources\meow.exe"
+  IfErrors uninstall_locked
+  Delete "$INSTDIR\resources\wintun.dll"
+  IfErrors uninstall_locked
+  Delete "$INSTDIR\resources\Meow-LICENSE.txt"
+  Delete "$INSTDIR\resources\Wintun-LICENSE.txt"
   Delete "$INSTDIR\resources\GeoIP.dat"
   Delete "$INSTDIR\resources\GeoSite.dat"
   Delete "$INSTDIR\resources\Country.mmdb"

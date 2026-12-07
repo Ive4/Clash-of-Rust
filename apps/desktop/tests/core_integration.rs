@@ -1,4 +1,4 @@
-//! Explicit opt-in tests against an official mihomo binary.
+//! Explicit opt-in tests against the bundled Meow core.
 //! OS proxy/TUN smoke tests require scripts/test-proxy-modes.py on disposable CI.
 use clash_of_rust::{
     config::{Settings, Store},
@@ -16,7 +16,7 @@ mod protected_dns;
 mod proxy_benchmark;
 
 fn test_resources() -> std::path::PathBuf {
-    std::env::var_os("MIHOMO_TEST_RESOURCES")
+    std::env::var_os("MEOW_TEST_RESOURCES")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| {
             let directory = if cfg!(windows) {
@@ -48,7 +48,7 @@ fn test_resources() -> std::path::PathBuf {
 
 fn free_port() -> u16 {
     use std::sync::atomic::{AtomicU32, Ordering};
-    // mihomo's mixed/DNS listeners need the same port for TCP and UDP. Windows
+    // Mixed and DNS listeners need the same port for TCP and UDP. Windows
     // can allocate an ephemeral UDP port from a range excluded for TCP (and
     // vice versa), so repeating either allocator can exhaust a short retry
     // budget without reaching a usable port. Probe the unprivileged range
@@ -76,7 +76,7 @@ fn free_port() -> u16 {
 }
 
 #[tokio::test]
-#[ignore = "Requires official Mihomo resources and a disposable loopback network"]
+#[ignore = "Requires bundled Meow resources and a disposable loopback network"]
 async fn http_rule_provider_survives_subscription_refresh() {
     use clash_of_rust::{
         config::{
@@ -406,13 +406,14 @@ async fn basic_system_proxy_and_tun() {
             "Windows TUN must work in an ordinary GUI token"
         );
         let directory = platform::windows_service::installed_directory().unwrap();
-        assert!(
-            std::fs::OpenOptions::new()
-                .write(true)
-                .open(directory.join("clash-tun-launcher.exe"))
-                .is_err(),
-            "ordinary users must not be able to replace the privileged helper"
-        );
+        for artifact in ["clash-tun-launcher.exe", "meow.exe", "wintun.dll"] {
+            let path = directory.join(artifact);
+            assert!(path.is_file(), "privileged artifact {artifact} is missing");
+            assert!(
+                std::fs::OpenOptions::new().write(true).open(path).is_err(),
+                "ordinary users must not be able to replace {artifact}"
+            );
+        }
         assert!(
             !std::process::Command::new(directory.join("clash-tun-launcher.exe"))
                 .arg("--windows-service-install")
@@ -434,16 +435,16 @@ async fn basic_system_proxy_and_tun() {
             controller_port,
             mixed_port,
             dns_override: false,
-            ipv6: false,
+            ipv6: true,
             ..Default::default()
         })
         .unwrap();
     let mut engine = Engine::with_resources(store.clone(), test_resources()).unwrap();
     let profile = temporary.path().join("smoke.yaml");
-    let device = if cfg!(target_os = "macos") {
-        "utun233"
+    let tun_device = if cfg!(target_os = "macos") {
+        ""
     } else {
-        "ClashRustTest"
+        "  device: ClashRustTest\n"
     };
     let dns = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let dns_address = dns.local_addr().unwrap();
@@ -500,7 +501,7 @@ async fn basic_system_proxy_and_tun() {
         "proxies: []".into()
     };
     let untrusted_port = free_port();
-    std::fs::write(&profile, format!("{proxies}\nrules: ['IP-CIDR,203.0.113.0/24,REJECT,no-resolve', 'MATCH,DIRECT']\nlog-level: debug\ntunnels: ['tcp/udp,0.0.0.0:{untrusted_port},127.0.0.1:9,DIRECT']\ndns: {{enable: true, enhanced-mode: redir-host, nameserver: ['{dns_address}'], listen: '0.0.0.0:{untrusted_port}'}}\ntun:\n  device: {device}\n  stack: system\n{tun_routes}  dns-hijack: []\n")).unwrap();
+    std::fs::write(&profile, format!("{proxies}\nrules: ['IP-CIDR,203.0.113.0/24,REJECT,no-resolve', 'MATCH,DIRECT']\nlog-level: debug\ntunnels: ['tcp/udp,0.0.0.0:{untrusted_port},127.0.0.1:9,DIRECT']\ndns: {{enable: true, enhanced-mode: redir-host, nameserver: ['{dns_address}'], listen: '0.0.0.0:{untrusted_port}'}}\ntun:\n{tun_device}  stack: system\n{tun_routes}  dns-hijack: []\n")).unwrap();
     engine
         .import("Proxy smoke".into(), profile.display().to_string(), None)
         .await
@@ -536,7 +537,11 @@ async fn basic_system_proxy_and_tun() {
     assert!(addresses.contains(&"203.0.113.7".parse().unwrap()));
     assert!(addresses.contains(&"2001:db8::7".parse().unwrap()));
     dns_server.await.unwrap();
-    println!("PASS: real mihomo DNS API returns IPv4 and IPv6 for connection details");
+    println!("PASS: Meow DNS API returns IPv4 and IPv6 for connection details");
+    // The DNS probe needs both families. The TUN probe below has only IPv4 routes.
+    let mut settings = engine.settings.clone();
+    settings.ipv6 = false;
+    engine.save_settings(settings).await.unwrap();
     engine.select_proxy_mode(ProxyMode::System).await.unwrap();
     assert_system_proxy_ports(&store, mixed_port);
     proxy_benchmark::check(&engine.api, mixed_port)
@@ -616,6 +621,21 @@ async fn basic_system_proxy_and_tun() {
     assert!(std::net::UdpSocket::bind(("0.0.0.0", untrusted_port)).is_ok());
     let state = engine.poll(Scope::Home).await.unwrap();
     assert!(state.running && state.tun && !state.system_proxy);
+    let response = engine
+        .api
+        .request(reqwest::Method::PUT, engine.api.url(&["configs"]).unwrap())
+        .json(&serde_json::json!({"path": &profile}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
+    assert!(
+        response
+            .text()
+            .await
+            .unwrap()
+            .contains("managed desktop requires a config payload")
+    );
     engine.poll(Scope::Logs).await.unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
     let direct = reqwest::Client::builder()
@@ -679,7 +699,7 @@ async fn basic_system_proxy_and_tun() {
         assert_eq!(
             initial_logs
                 .iter()
-                .filter(|line| line.contains("mihomo 已启动"))
+                .filter(|line| line.contains("Meow 已启动"))
                 .count(),
             1,
             "saved TUN startup must not start and stop an ordinary-user core"
@@ -839,7 +859,7 @@ async fn basic_system_proxy_and_tun() {
             .unwrap();
     assert!(facade.is_remote() && facade.running());
     let cli =
-        std::env::var_os("MIHOMO_TEST_CLI").expect("native wrapper must provide the bundled CLI");
+        std::env::var_os("MEOW_TEST_CLI").expect("native wrapper must provide the bundled CLI");
     async fn console(
         executable: &std::ffi::OsStr,
         store: &Store,

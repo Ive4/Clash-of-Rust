@@ -20,6 +20,8 @@ pub mod geodata;
 pub mod ip_check;
 #[path = "detection/ip/report.rs"]
 pub mod ip_report;
+#[path = "storage/legacy_selections.rs"]
+pub mod legacy_selections;
 pub mod messages {
     use crate::config::Language;
     include!(concat!(env!("OUT_DIR"), "/messages.rs"));

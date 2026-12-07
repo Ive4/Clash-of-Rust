@@ -35,7 +35,11 @@ pub(super) fn read_failure(directory: &Path) -> Option<Failure> {
         Some(("resources", name)) => {
             matches!(
                 name,
-                "mihomo.exe"
+                "meow.exe"
+                    | "mihomo.exe"
+                    | "wintun.dll"
+                    | "Meow-LICENSE.txt"
+                    | "Wintun-LICENSE.txt"
                     | "GeoIP.dat"
                     | "GeoSite.dat"
                     | "Country.mmdb"

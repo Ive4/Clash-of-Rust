@@ -28,7 +28,7 @@ pub fn display(message: &str, language: crate::config::Language) -> Cow<'_, str>
             "Restored system proxy settings from the previous run"
         }
         "已自动分配可用的内核控制端口" => "Assigned an available core control port",
-        "mihomo 已启动，控制接口可用" => "mihomo started; control interface is available",
+        "Meow 已启动，控制接口可用" => "Meow started; control interface is available",
         "内核已停止" => "Core stopped",
         "规则已校验并保存；原始订阅文件保留" => {
             "Rules validated and saved; original subscription retained"
@@ -45,8 +45,8 @@ pub fn display(message: &str, language: crate::config::Language) -> Cow<'_, str>
         "Windows 网络服务已接管内核，桌面界面保持普通用户运行" => {
             "Windows network service took over the core; the desktop remains a regular user process"
         }
-        "已授权并重启 mihomo，桌面界面保持普通用户运行" => {
-            "mihomo authorized and restarted; the desktop remains a regular user process"
+        "已授权并重启 Meow，桌面界面保持普通用户运行" => {
+            "Meow authorized and restarted; the desktop remains a regular user process"
         }
         "TUN 未配置 IPv6 地址（tun_ipv6_not_configured）；IPv6 接管尚未建立" => {
             "TUN has no IPv6 address (tun_ipv6_not_configured); IPv6 routing is not active"

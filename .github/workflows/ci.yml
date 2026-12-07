@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       refresh_dependencies:
-        description: Resolve updated Cargo/Go lockfiles for a subsequent reviewed commit
+        description: Resolve the updated Cargo lockfile for a subsequent reviewed commit
         type: boolean
         default: false
       extended_tests:
@@ -93,7 +93,6 @@ jobs:
     permissions:
       contents: read
     outputs:
-      go: ${{ steps.go.outputs.go-version }}
       java: ${{ steps.versions.outputs.java }}
       resources: ${{ steps.resolve.outputs.resources }}
       nsis: ${{ steps.resolve.outputs.nsis }}
@@ -131,11 +130,6 @@ jobs:
         run: |
           python3 scripts/test-build-tools.py --buffer
           python3 scripts/test-workflow-artifacts.py --buffer
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
-        id: go
-        with:
-          go-version: ${{ env.COR_GO }}
-          cache: false
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
         if: inputs.refresh_dependencies
         with:
@@ -158,17 +152,6 @@ jobs:
           PYTHONDONTWRITEBYTECODE: '1'
           COR_UBUNTU_VM_INPUTS: 'true'
         run: python3 scripts/build_inputs.py resolve
-      - name: Prepare shared Android source downloads
-        if: ${{ !inputs.refresh_dependencies }}
-        run: python3 scripts/build_inputs.py share-go --directory target/shared-go
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: ${{ !inputs.refresh_dependencies }}
-        with:
-          name: android-shared-dependencies
-          path: target/shared-go
-          compression-level: 0
-          retention-days: 3
-          if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ !inputs.refresh_dependencies }}
         with:
@@ -235,25 +218,14 @@ jobs:
       - name: Apply the resolved source dependency snapshot
         if: steps.maven_cache.outputs.cache-hit != 'true'
         run: python3 scripts/build_inputs.py apply
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        if: steps.maven_cache.outputs.cache-hit != 'true'
-        with:
-          name: android-shared-dependencies
-          path: target/shared-go
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
-        if: steps.maven_cache.outputs.cache-hit != 'true'
-        with:
-          go-version: ${{ needs.inputs.outputs.go }}
-          cache: false
       - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78
         if: steps.maven_cache.outputs.cache-hit != 'true'
         with:
           distribution: temurin
           java-version: ${{ needs.inputs.outputs.java }}
-      - name: Prepare verified Go downloads and Gradle
+      - name: Prepare Gradle from a verified distribution
         if: steps.maven_cache.outputs.cache-hit != 'true'
         run: |
-          python3 scripts/build_inputs.py restore-go --directory target/shared-go
           python3 scripts/build_inputs.py prepare-gradle --directory "$RUNNER_TEMP/cor-gradle"
       - name: Prepare Android SDK and NDK for the dependency build
         if: steps.maven_cache.outputs.cache-hit != 'true'
@@ -263,7 +235,7 @@ jobs:
           sys.path.insert(0, 'scripts')
           from android import prepare_sdk
           from build_inputs import check_tools
-          check_tools(('go', 'java', 'gradle'))
+          check_tools(('java', 'gradle'))
           prepare_sdk()
       - name: Resolve Maven dependencies online and verify them offline
         if: steps.maven_cache.outputs.cache-hit != 'true'
@@ -311,7 +283,6 @@ jobs:
     env:
       PYTHONDONTWRITEBYTECODE: '1'
       ANDROID_CI_TEST: '1'
-      GOCACHE: ${{ github.workspace }}/.go-build
       WORKSPACE_SOURCE_CACHE: ${{ github.workspace }}/.workspace-sources/source.json
       COR_CI_EXTENDED_TESTS: ${{ needs.inputs.outputs.extended_tests }}
       COR_CI_ANDROID_ROUTING_TESTS: ${{ needs.inputs.outputs.android_routing_tests }}
@@ -395,22 +366,6 @@ jobs:
             ${{ steps.rust_identity.outputs.prefix }}-
             ${{ steps.rust_identity.outputs.legacy_prefix }}-
           cleanup: compiler
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: android-shared-dependencies
-          path: target/shared-go
-      - name: Restore verified shared source downloads
-        run: python3 scripts/build_inputs.py restore-go --directory target/shared-go
-      - name: Restore Android Go compilation with retries
-        if: ${{ !inputs.cold_cache }}
-        id: go_cache
-        uses: ./.github/actions/cache-restore-retry
-        timeout-minutes: 25
-        with:
-          path: ${{ env.GOCACHE }}
-          key: android-go-build-v1-${{ matrix.arch }}-${{ hashFiles('.github/build-versions.json', 'apps/android/core/go.mod', 'apps/android/core/go.sum', 'apps/android/core/**/*.go') }}
-          restore-keys: android-go-build-v1-${{ matrix.arch }}-
-          cleanup: go
       - name: Prepare Gradle from a verified distribution
         run: python3 scripts/build_inputs.py prepare-gradle --directory '${{ runner.temp }}/cor-gradle'
       - name: Set the isolated Gradle home
@@ -424,13 +379,8 @@ jobs:
         with:
           distribution: temurin
           java-version: ${{ env.COR_JAVA }}
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
-        id: go
-        with:
-          go-version: ${{ needs.inputs.outputs.go }}
-          cache: false
       - name: Verify approved Android build tools before compiling
-        run: python3 scripts/build_inputs.py check-tools --tools go java gradle
+        run: python3 scripts/build_inputs.py check-tools --tools java gradle
       - name: Load stable development signature when configured
         shell: python
         env:
@@ -458,11 +408,10 @@ jobs:
           sys.path.insert(0, 'scripts')
           from android import prepare_sdk
           prepare_sdk()
-      - name: Install dependencies for mobile software-renderer tests
-        if: matrix.arch == 'x64' && needs.inputs.outputs.mobile_ui_tests == 'true'
+      - name: Install native compiler dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libfontconfig-dev libfreetype-dev
+          sudo apt-get install -y --no-install-recommends clang libclang-dev cmake ninja-build libfontconfig-dev libfreetype-dev
       - name: Compile Android application and embedded core
         env:
           GH_TOKEN: ${{ github.token }}
@@ -475,14 +424,6 @@ jobs:
           sys.path.insert(0, 'scripts')
           from action_cache import allow_completed_compiler_cache
           allow_completed_compiler_cache('.')
-      - name: Save Android Go compilation
-        if: github.ref == 'refs/heads/main' && !inputs.cold_cache && steps.go_cache.outputs.cache-hit != 'true' && steps.go_cache.outcome == 'success'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        continue-on-error: true
-        timeout-minutes: 3
-        with:
-          path: ${{ env.GOCACHE }}
-          key: ${{ steps.go_cache.outputs.cache-primary-key }}
       - name: Start Android test device
         if: matrix.arch == 'x64'
         run: |
@@ -527,10 +468,7 @@ jobs:
         if: always()
         with:
           name: android-report-${{ matrix.arch }}
-          path: |
-            target/android-report
-            apps/android/core/go.mod
-            apps/android/core/go.sum
+          path: target/android-report
           if-no-files-found: warn
           retention-days: 3
   check:
@@ -689,6 +627,27 @@ jobs:
         shell: bash
         timeout-minutes: 35
         run: python3 scripts/linux_ci.py prepare-image
+      - name: Install native Meow compiler dependencies
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang libclang-dev cmake ninja-build
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+        if: runner.os == 'Windows'
+        with:
+          arch: ${{ matrix.arch }}
+      - uses: ilammy/setup-nasm@72793074d3c8cdda771dba85f6deafe00623038b
+        if: runner.os == 'Windows' && matrix.arch == 'x64'
+        with:
+          version: '3.01'
+      - name: Locate libclang for the Windows build
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $llvm = Join-Path $env:ProgramFiles 'LLVM/bin'
+          if (!(Test-Path -LiteralPath "$llvm/libclang.dll")) { throw 'Missing libclang.dll' }
+          "LIBCLANG_PATH=$llvm" >> $env:GITHUB_ENV
       - name: Prepare frozen native resources on the host
         env:
           GH_TOKEN: ${{ github.token }}

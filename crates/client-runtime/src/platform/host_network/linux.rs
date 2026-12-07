@@ -258,7 +258,7 @@ mod tests {
             format!("Uid:\t{uid}\t{uid}\t{uid}\t{uid}\n"),
         )
         .unwrap();
-        std::fs::write(directory.join("comm"), "mihomo\n").unwrap();
+        std::fs::write(directory.join("comm"), "meow\n").unwrap();
         let fields = std::iter::repeat_n("0", 18).collect::<Vec<_>>().join(" ");
         std::fs::write(
             directory.join("stat"),

@@ -419,7 +419,7 @@ def root_cli_smoke():
             invalid.write_text('proxies: [{name: InvalidRootNode, type: COR_INVALID_PROXY_TYPE}]\n'
                                'rules: ["MATCH,DIRECT"]\n')
             error = invoke('profile', 'import', invalid, '--name', 'invalid', success=False)
-            assert 'mihomo 配置校验失败' in error and 'COR_INVALID_PROXY_TYPE'.lower() in error.lower(), error
+            assert 'Meow 配置校验失败' in error and 'COR_INVALID_PROXY_TYPE'.lower() in error.lower(), error
             assert secret not in error, 'Validation errors exposed the controller secret'
 
             # Use only the isolated upstream; this test never needs public DNS.
@@ -862,14 +862,14 @@ def main():
                 run([binary, args.test_case, '--exact',
                      '--ignored', '--test-threads=1', '--nocapture'],
                     env=dict(os.environ, CLASH_TUN_TEST_NAMESPACE='1', CLASH_PROXY_SMOKE='1',
-                             MIHOMO_TEST_RESOURCES='/opt/clash-of-rust/resources', MIHOMO_TEST_CLI='/opt/clash-of-rust/cor',
+                             MEOW_TEST_RESOURCES='/opt/clash-of-rust/resources', MEOW_TEST_CLI='/opt/clash-of-rust/cor',
                              GSETTINGS_BACKEND='memory', SSL_CERT_FILE=str(ca_bundle),
                              CLASH_TUN_TEST_ARM_TCG='1' if arm_tcg else '0',
                              SSL_CERT_DIR='/etc/ssl/certs', **benchmark_environment),
                     preexec_fn=ordinary_user, timeout=tun_timeout)
         return
 
-    core = '/opt/clash-of-rust/resources/mihomo'
+    core = '/opt/clash-of-rust/resources/meow'
     launcher = '/opt/clash-of-rust/clash-tun-launcher'
     dns_helper = '/opt/clash-of-rust/libexec/resolvectl'
     def attribute(path):

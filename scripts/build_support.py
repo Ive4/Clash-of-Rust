@@ -251,30 +251,33 @@ def download_asset(asset, destination, proxy=''):
     download(asset['browser_download_url'], destination, proxy, digest[7:].lower())
 
 
-def mihomo_go_version(path):
-    text = Path(path).read_text(encoding='utf-8')
-    if re.search(r'(?m)^\s*(?:replace\s+)?github\.com/metacubex/mihomo(?:\s+v\S+)?\s+=>', text):
-        raise ValueError('Replaced mihomo module needs an explicit source notice')
-    versions = re.findall(r'(?m)^\s*(?:require\s+)?github\.com/metacubex/mihomo\s+(v\S+)', text)
-    if len(versions) != 1:
-        raise ValueError('Expected exactly one mihomo Go module version')
-    return versions[0]
+def core_filename(system):
+    return 'meow.exe' if system == 'windows' else 'meow'
 
 
-def write_mihomo_notice(destination, version):
-    if not isinstance(version, str) or not re.fullmatch(
-            r'v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?', version):
-        raise ValueError('Invalid mihomo version in build inputs')
-    pseudo = re.search(r'[.-]\d{14}-([0-9a-f]{12,40})(?:\+incompatible)?$', version)
-    revision = pseudo.group(1) if pseudo else version.removesuffix('+incompatible')
+def core_resource_names(system):
+    names = (core_filename(system), 'Meow-LICENSE.txt')
+    return (*names, 'wintun.dll', 'Wintun-LICENSE.txt') if system == 'windows' else names
+
+
+def write_core_notice(destination, core, system):
+    repository, revision, version = (core[key] for key in ('repository', 'revision', 'version'))
+    if (not re.fullmatch(r'https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\.git', repository)
+            or not re.fullmatch(r'[0-9a-f]{40}', revision)
+            or not re.fullmatch(r'\d+\.\d+\.\d+', version)):
+        raise ValueError('Invalid Meow source identity in build inputs')
     text = (ROOT/'resources/THIRD-PARTY-NOTICES.txt').read_text(encoding='utf-8')
-    text, versions = re.subn(r'(?m)^Version: v\S+\. Distributed under GPL-3\.0\.$',
-                             f'Version: {version}. Distributed under GPL-3.0.', text)
-    text, sources = re.subn(r'(?m)^Corresponding source: https://github\.com/MetaCubeX/mihomo/tree/\S+$',
-                            'Corresponding source: https://github.com/MetaCubeX/mihomo/tree/'
-                            + urllib.parse.quote(revision, safe=''), text)
-    if versions != 1 or sources != 1:
-        raise ValueError('Expected one mihomo version and corresponding source notice')
+    source = repository.removesuffix('.git')+'/tree/'+revision
+    text, sources = re.subn(r'(?m)^Meow-rs source: .+$', 'Meow-rs source: '+source, text)
+    text, versions = re.subn(r'(?m)^Meow-rs version: .+$', 'Meow-rs version: '+version, text)
+    if sources != 1 or versions != 1:
+        raise ValueError('Expected one Meow version and source notice')
+    if system == 'windows':
+        text += '\nWintun by WireGuard: https://www.wintun.net/\nThe signed driver license is installed as resources/Wintun-LICENSE.txt.\n'
+    elif system == 'android':
+        text += ('\nThe Android core includes the FlClash integration from the same Meow revision.\n'
+                 'It is distributed under GPL-3.0-only. License: licenses/meow/FlClash-LICENSE.txt.\n'
+                 'Meow-rs MIT license: licenses/meow/Meow-LICENSE.txt.\n')
     Path(destination).write_text(text, encoding='utf-8')
 
 
@@ -284,7 +287,7 @@ def copy_static(bundle):
     for name in RESOURCE_NAMES:
         shutil.copy2(ROOT/'resources'/name, resources/name)
     core = json.loads((resources/'core.json').read_text(encoding='utf-8'))
-    write_mihomo_notice(resources/'THIRD-PARTY-NOTICES.txt', core.get('version'))
+    write_core_notice(resources/'THIRD-PARTY-NOTICES.txt', core, core['system'])
     shutil.copy2(ROOT/'LICENSE', bundle/'LICENSE')
     licenses = {'SourceHanSans-LICENSE.txt':'fonts/LICENSE.txt', 'NotoEmoji-LICENSE.txt':'fonts/LICENSE-NotoEmoji.txt', 'Unicode-LICENSE.txt':'countries/LICENSE-Unicode.txt'}
     for name, source in licenses.items():
@@ -295,11 +298,34 @@ def copy_static(bundle):
         shutil.copy2(ROOT/'resources/ip-check'/name, ip/name)
 
 
-def validate_resources(resources, system):
-    core = resources/('mihomo.exe' if system == 'windows' else 'mihomo')
+def validate_core_resources(resources, system, *, legacy=False):
     record = json.loads((resources/'core.json').read_text(encoding='utf-8'))
+    if legacy and 'engine' not in record:
+        core = resources/('mihomo.exe' if system == 'windows' else 'mihomo')
+        if sha256(core) != record['exe_sha256']:
+            raise ValueError('Core checksum mismatch')
+        return
+    if (record.get('engine') != 'meow' or record.get('system') != system
+            or record.get('arch') not in ('x64', 'arm64')
+            or not re.fullmatch(r'[0-9a-f]{40}', record.get('revision', ''))
+            or not re.fullmatch(r'[0-9a-f]{64}', record.get('patch_sha256', ''))):
+        raise ValueError('Invalid Meow artifact identity')
+    for name in core_resource_names(system):
+        path = resources/name
+        if path.is_symlink() or not path.is_file():
+            raise ValueError('Missing or invalid Meow resource: '+name)
+    core = resources/core_filename(system)
     if sha256(core) != record['exe_sha256']:
         raise ValueError('Core checksum mismatch')
+    if system == 'windows':
+        driver = resources/'wintun.dll'
+        if sha256(driver) != record.get('wintun_sha256'):
+            raise ValueError('Wintun driver checksum mismatch')
+        validate_binary_arch(driver, system, record['arch'])
+
+
+def validate_resources(resources, system, *, legacy=False):
+    validate_core_resources(resources, system, legacy=legacy)
     records = json.loads((resources/'geodata.json').read_text(encoding='utf-8'))['files']
     if len(records) != len(GEO_NAMES) or {r['name'] for r in records} != set(GEO_NAMES):
         raise ValueError('Geo manifest does not cover the four required databases')
@@ -313,7 +339,7 @@ def stage_resources(source, stage, system):
     validate_resources(source, system)
     destination = stage/'resources'
     destination.mkdir(parents=True)
-    for name in (*GEO_NAMES, 'geodata.json', 'core.json', 'mihomo.exe' if system == 'windows' else 'mihomo'):
+    for name in (*GEO_NAMES, 'geodata.json', 'core.json', *core_resource_names(system)):
         shutil.copy2(source/name, destination/name)
     copy_static(stage)
 

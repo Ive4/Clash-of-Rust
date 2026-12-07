@@ -16,7 +16,6 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.Executors;
 import java.util.function.LongSupplier;
-import org.clashofrust.nativecore.mobile.Mobile;
 import org.json.JSONObject;
 
 /** The foreground service owns the TUN; closing the window leaves it connected. */
@@ -168,7 +167,7 @@ public final class TunnelService extends VpnService {
                 throw new IOException(AppLanguage.current(context).getString(R.string.protection_unconfirmed));
             }
             if (active != null && active.descriptor != null && !active.forwardingHeld) {
-                Mobile.stopTun();
+                MobileCore.stopTun();
                 active.forwardingHeld = true;
             }
         }
@@ -360,7 +359,7 @@ public final class TunnelService extends VpnService {
     static JSONObject finishRecovery(Context context, String request, boolean live, Boolean desired,
         long observedGeneration, String config, boolean ipv6, boolean protectedVpn, long deadline) throws Exception {
         return finishRecovery(context, request, live, desired, observedGeneration, config, ipv6, protectedVpn,
-            deadline, SystemClock::elapsedRealtime, Mobile::startTun);
+            deadline, SystemClock::elapsedRealtime, MobileCore::startTun);
     }
     static JSONObject finishRecovery(Context context, String request, boolean live, Boolean desired,
         long observedGeneration, String config, boolean ipv6, boolean protectedVpn, long deadline,
@@ -409,7 +408,7 @@ public final class TunnelService extends VpnService {
                 } catch (IOException error) {
                     if (live) {
                         active.forwardingHeld = false;
-                        try { Mobile.stopTun(); active.forwardingHeld = true; }
+                        try { MobileCore.stopTun(); active.forwardingHeld = true; }
                         catch (Exception stop) { error.addSuppressed(stop); }
                     }
                     throw new IOException(AppLanguage.current(context).getString(
@@ -605,16 +604,16 @@ public final class TunnelService extends VpnService {
                     }
                     if (previous == null) {
                         if (stopping || !startAllowed(this, request)) return;
-                        Mobile.setProtector(fd -> protect(fd));
+                        MobileCore.setProtector(fd -> protect(fd));
                         recoveryProtectorInstalled = true;
                     }
                     if (!claimRecoveryEstablish(request)) return;
                     recoveryEstablishClaimed = true;
                 } else {
                     if (stopping || !current(this, request)) return;
-                    if (previous == null) Mobile.setProtector(fd -> protect(fd));
+                    if (previous == null) MobileCore.setProtector(fd -> protect(fd));
                     if (previous != null && !forwardingHeld) {
-                        Mobile.stopTun();
+                        MobileCore.stopTun();
                         previousReaderStopped = true;
                     }
                     ProtectionRuntime.pause(this);
@@ -634,7 +633,7 @@ public final class TunnelService extends VpnService {
                 // establish() returns before ConnectivityService/netd finishes
                 // moving the existing VPN Network to the new interface. Do
                 // not start its packet reader against that transitional device.
-                // gVisor stops its reader after a device read failure; publishing
+                // A device read failure stops the packet reader; publishing
                 // routes afterwards does not restart that reader.
                 String readyInterface=routes.await(() -> stopping || !current(this, request));
                 interfaceName=readyInterface;
@@ -649,10 +648,10 @@ public final class TunnelService extends VpnService {
                     if (VpnService.prepare(this) != null) {
                         throw new IOException(AppLanguage.current(this).getString(R.string.vpn_permission_expired));
                     }
-                    Mobile.startTun(descriptor.getFd(), ipv6);
+                    MobileCore.startTun(descriptor.getFd(), ipv6);
                     forwardingHeld = false;
                     if (!savePlan(this, true)) {
-                        Mobile.stopTun();
+                        MobileCore.stopTun();
                         forwardingHeld = true;
                         throw new IOException(AppLanguage.current(this).getString(R.string.vpn_plan_save_failed));
                     }
@@ -706,7 +705,7 @@ public final class TunnelService extends VpnService {
                     ProtectionRuntime.sync(this);
                     if (previousReaderStopped && !forwardingHeld) {
                         if (protectedVpn) awaitGuard(request);
-                        Mobile.startTun(previous.getFd(), interfaceIpv6);
+                        MobileCore.startTun(previous.getFd(), interfaceIpv6);
                     }
                 }
                 catch (Exception guard) {
@@ -732,7 +731,7 @@ public final class TunnelService extends VpnService {
             disconnect(request, false, false);
         } finally {
             try {
-                if (recoveryProtectorInstalled && !recoveryEstablishClaimed) Mobile.setProtector(null);
+                if (recoveryProtectorInstalled && !recoveryEstablishClaimed) MobileCore.setProtector(null);
             } finally {
                 finishRequest(request);
             }
@@ -762,7 +761,7 @@ public final class TunnelService extends VpnService {
     }
     private boolean cleanup(boolean recovering) {
         boolean cleaned = true;
-        try { Mobile.stopTun(); } catch (Exception error) {
+        try { MobileCore.stopTun(); } catch (Exception error) {
             cleaned = false;
             android.util.Log.e("ClashOfRust", "Stop TUN", error);
             if (recovering) return false;
@@ -776,7 +775,7 @@ public final class TunnelService extends VpnService {
         connected = false;
         networkStatus = new JSONObject();
         VpnTileService.refresh(this);
-        Mobile.setProtector(null);
+        MobileCore.setProtector(null);
         try { ProtectionRuntime.sync(this); }
         catch (Exception error) {
             cleaned = false;
@@ -878,7 +877,7 @@ public final class TunnelService extends VpnService {
     private void updateStatus() {
         if (instance != this || !connected || stopping) return;
         try {
-            String raw = Mobile.notificationStatus();
+            String raw = MobileCore.notificationStatus();
             if (!raw.isEmpty()) networkStatus = new JSONObject(raw);
             long rejected = networkStatus.optLong("application_missing_rejected");
             if (rejected > lastApplicationMissingRejected) {

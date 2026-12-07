@@ -108,4 +108,23 @@ mod tests {
             assert!(preview.connections.connections.is_empty());
         }
     }
+
+    #[test]
+    fn reads_numeric_ports_and_unresolved_addresses_in_connection_views() {
+        let wire = r#"{"connections":[
+            {"id":"new","metadata":{"host":"sample.test","destinationPort":443,"destinationIP":null}},
+            {"id":"existing","metadata":{"destinationPort":"8443","destinationIP":"192.0.2.1"}}
+        ]}"#;
+        let preview: ConnectionPreview = serde_json::from_str(wire).unwrap();
+        let full: Connections = serde_json::from_str(wire).unwrap();
+        for connections in [&preview.connections, &full] {
+            let first = &connections.connections[0].metadata;
+            let second = &connections.connections[1].metadata;
+            assert_eq!(first.destination_port.as_str(), "443");
+            assert!(first.destination_ip.is_empty());
+            assert_eq!(second.destination_port.as_str(), "8443");
+            assert_eq!(second.destination_ip.as_ref(), "192.0.2.1");
+        }
+        assert_eq!(preview.count, 2);
+    }
 }

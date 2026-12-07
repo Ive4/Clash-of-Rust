@@ -46,17 +46,37 @@ fn needs_direct_listener(settings: &Settings) -> bool {
     !protection_pauses_network(settings)
 }
 
+fn configure_tun_ipv6(config: &mut yaml_serde::Value, ipv6: bool, protected: bool) {
+    if !ipv6 {
+        if let Some(tun) = config["tun"].as_mapping_mut() {
+            tun.remove("inet6-address");
+        }
+        if let Some(dns) = config["dns"].as_mapping_mut() {
+            dns.remove("fake-ip-range6");
+        }
+        return;
+    }
+
+    let address = &mut config["tun"]["inet6-address"];
+    if address.is_null()
+        || protected
+            && (address.as_str() == Some("") || address.as_sequence().is_some_and(Vec::is_empty))
+    {
+        *address = "fdfe:dcba:9876::1/126".into();
+    }
+}
+
 fn startup_config_ready(config: &Value, mixed_port: u16) -> bool {
     config["mixed-port"].as_u64() == Some(u64::from(mixed_port))
         && config["tun"]["enable"].as_bool() == Some(false)
-        && config["tun"]["auto-route"].as_bool() == Some(true)
-        && config["tun"]["auto-detect-interface"].as_bool() == Some(true)
+        && (config["tun"]["auto-route"].as_bool() == Some(true)
+            || config["tun"]["auto-route"].as_str() == Some("global"))
 }
 
 #[cfg(target_os = "macos")]
 fn mac_port_probe(port: u16) -> std::io::Result<tokio::net::TcpListener> {
     // Match Go's listener behavior. A graceful core shutdown can leave API
-    // connections in TIME_WAIT; these do not prevent mihomo from rebinding.
+    // connections in TIME_WAIT; these do not prevent Meow from rebinding.
     // Listen as well as bind so an active listener still fails the probe.
     let listener = platform::macos::tun::probe_port(port)?;
     listener.set_nonblocking(true)?;
@@ -266,6 +286,9 @@ impl Engine {
             .is_ok_and(|settings| settings.claude_protection.is_none());
         let geo_manifest = assets::seed(&resources, &store.runtime(), allow_geo_upgrade)?;
         let logs = Arc::new(Mutex::new(VecDeque::new()));
+        if clash_client_core::legacy_selections::migrate(&store.runtime()).is_err() {
+            append(&logs, "[客户端] 无法导入旧内核的策略组选择");
+        }
         #[cfg(target_os = "macos")]
         let keep_proxy = settings.as_ref().is_ok_and(|settings| {
             settings.proxy_mode == ProxyMode::System
@@ -433,6 +456,18 @@ impl Engine {
         };
         #[cfg(not(target_os = "macos"))]
         let mut command = Command::new(executable);
+        if command.as_std().get_program() == core.as_os_str() {
+            command.arg("--no-external-plugins");
+            #[cfg(target_os = "linux")]
+            // SAFETY: geteuid reads the current process credentials without pointers.
+            if unsafe { libc::geteuid() } == 0 {
+                command.arg("--managed-desktop");
+                let resolvectl = std::path::Path::new("/usr/bin/resolvectl");
+                if resolvectl.is_file() {
+                    command.arg("--tun-resolvectl").arg(resolvectl);
+                }
+            }
+        }
         command.kill_on_drop(!cfg!(target_os = "macos"));
         #[cfg(windows)]
         command.creation_flags(0x08000000);
@@ -442,6 +477,7 @@ impl Engine {
         // Configuration checks do not create TUN interfaces. Keep them away
         // from privilege launchers on every platform, including root CLI use.
         let mut command = Command::new(self.core()?);
+        command.arg("--no-external-plugins");
         command.kill_on_drop(true);
         #[cfg(windows)]
         command.creation_flags(0x08000000);
@@ -467,7 +503,7 @@ impl Engine {
         let mut candidate = tempfile::Builder::new()
             .prefix(".candidate-")
             .suffix(".yaml")
-            .tempfile()?;
+            .tempfile_in(directory)?;
         candidate.write_all(payload.as_bytes())?;
         let mut child = self
             .validation_command()?
@@ -502,7 +538,7 @@ impl Engine {
                 append(&self.logs, format!("[配置校验] {line}"));
             }
             let detail = validation_error_detail(&error);
-            bail!("mihomo 配置校验失败（{status}）：\n{detail}");
+            bail!("Meow 配置校验失败（{status}）：\n{detail}");
         }
         Ok(())
     }
@@ -686,7 +722,6 @@ impl Engine {
                 }
                 bail!("内核启动后退出：{status}，请查看日志");
             }
-            // mihomo starts its controller before applying rules and listeners.
             // A responsive /version alone does not mean the profile is ready.
             let mut probe = "version";
             let ready = async {
@@ -714,8 +749,8 @@ impl Engine {
                 .and_then(|result| result);
             trace.probe(probe, result.as_ref().err());
             if let Ok(version) = result {
-                self.version = version;
-                append(&self.logs, "[客户端] mihomo 已启动，控制接口可用");
+                self.version = format!("Meow {version}");
+                append(&self.logs, "[客户端] Meow 已启动，控制接口可用");
                 return Ok(());
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
@@ -922,17 +957,24 @@ impl Engine {
             builtin,
             overrides,
         )?;
+        let mut config: yaml_serde::Value = yaml_serde::from_str(&payload)?;
+        crate::network::apply_system_dns(&mut config);
+        let ipv6 = config["ipv6"].as_bool() == Some(true);
+        #[cfg(target_os = "linux")]
+        let ipv6 = ipv6
+            && !platform::host_network::ipv6::Observation::read()
+                .is_ok_and(|observation| observation.state == "unavailable");
+        configure_tun_ipv6(&mut config, ipv6, settings.claude_protection.is_some());
         #[cfg(any(windows, target_os = "macos"))]
-        {
-            let mut config: yaml_serde::Mapping = yaml_serde::from_str(&payload)?;
-            crate::config::ingress::provider_paths(&mut config, &store.runtime())?;
-            Ok(yaml_serde::to_string(&config)?)
-        }
+        crate::config::ingress::provider_paths(
+            config
+                .as_mapping_mut()
+                .context("运行配置必须是 YAML 对象")?,
+            &store.runtime(),
+        )?;
         #[cfg(not(any(windows, target_os = "macos")))]
-        {
-            let _ = store;
-            Ok(payload)
-        }
+        let _ = store;
+        Ok(yaml_serde::to_string(&config)?)
     }
 
     pub async fn subscription_source(
@@ -2584,7 +2626,7 @@ impl Engine {
         }
         append(
             &self.logs,
-            "[客户端] 已授权并重启 mihomo，桌面界面保持普通用户运行",
+            "[客户端] 已授权并重启 Meow，桌面界面保持普通用户运行",
         );
         Ok(())
     }
@@ -2667,13 +2709,26 @@ impl Engine {
                 .and_then(Child::id)
                 .context("请先启动内核")?;
             if !platform::core_has_tun_permissions(pid)? {
-                bail!("mihomo 缺少 TUN 网络权限，请点击 TUN 模式完成授权");
+                bail!("Meow 缺少 TUN 网络权限，请点击 TUN 模式完成授权");
             }
         }
-        self.api
-            .patch(json!({"tun":{"enable":enabled}}))
-            .await
-            .context("TUN 切换失败；请确认内核拥有创建虚拟网卡及修改路由的权限")?;
+        let before: Value = self.api.get("configs").await?;
+        let previous = before["tun"]["enable"]
+            .as_bool()
+            .context("未取得实际 TUN 状态")?;
+        if previous != enabled
+            && let Err(error) = self.api.patch_tun(enabled).await
+        {
+            // Wait in the same mutation lane even if a read still shows the
+            // previous state. A timed-out request may still be applying routes.
+            let restore = self.api.patch_tun(previous).await;
+            return match restore {
+                Ok(()) => Err(error.context("TUN 切换失败，内核已处理原状态恢复")),
+                Err(restore) => {
+                    Err(error.context(format!("TUN 切换失败，恢复原状态也失败：{restore:#}")))
+                }
+            };
+        }
         let config: Value = self.api.get("configs").await?;
         if config["tun"]["enable"].as_bool() != Some(enabled) {
             bail!("TUN 状态未生效，请查看内核日志和权限");
@@ -3079,7 +3134,7 @@ mod startup_tests {
 
     fn startup_resources(resources: &std::path::Path, version: &str, data: &[u8]) {
         std::fs::create_dir_all(resources).unwrap();
-        std::fs::write(resources.join("mihomo"), b"fixture").unwrap();
+        std::fs::write(resources.join(assets::CORE_EXECUTABLE), b"fixture").unwrap();
         std::fs::write(
             resources.join("default.yaml"),
             include_bytes!("../../../../resources/default.yaml"),
@@ -3242,17 +3297,39 @@ mod memory_tests {
     fn startup_waits_for_the_disabled_tun_configuration_after_listeners_bind() {
         let mut config = json!({"mixed-port": 7897});
         assert!(!startup_config_ready(&config, 7897));
-        config["tun"] = json!({
-            "enable": false, "auto-route": false, "auto-detect-interface": false
-        });
+        config["tun"] = json!({"enable": false, "auto-route": false});
         assert!(!startup_config_ready(&config, 7897));
         config["tun"]["auto-route"] = true.into();
-        assert!(!startup_config_ready(&config, 7897));
-        config["tun"]["auto-detect-interface"] = true.into();
+        assert!(startup_config_ready(&config, 7897));
+        config["tun"]["auto-route"] = "global".into();
         assert!(startup_config_ready(&config, 7897));
         assert!(!startup_config_ready(&config, 7898));
         config["tun"]["enable"] = true.into();
         assert!(!startup_config_ready(&config, 7897));
+    }
+
+    #[test]
+    fn tun_ipv6_uses_the_legacy_default_and_preserves_explicit_addresses() {
+        let mut config: yaml_serde::Value =
+            yaml_serde::from_str("tun: {inet6-address: []}\ndns: {fake-ip-range6: 'fc00::/18'}")
+                .unwrap();
+        configure_tun_ipv6(&mut config, true, false);
+        assert!(
+            config["tun"]["inet6-address"]
+                .as_sequence()
+                .unwrap()
+                .is_empty()
+        );
+        configure_tun_ipv6(&mut config, true, true);
+        assert_eq!(config["tun"]["inet6-address"], "fdfe:dcba:9876::1/126");
+        config["tun"]["inet6-address"] = "fd00::1/126".into();
+        configure_tun_ipv6(&mut config, true, true);
+        assert_eq!(config["tun"]["inet6-address"], "fd00::1/126");
+        configure_tun_ipv6(&mut config, false, false);
+        assert!(config["tun"]["inet6-address"].is_null());
+        assert!(config["dns"]["fake-ip-range6"].is_null());
+        configure_tun_ipv6(&mut config, true, false);
+        assert_eq!(config["tun"]["inet6-address"], "fdfe:dcba:9876::1/126");
     }
 
     #[test]

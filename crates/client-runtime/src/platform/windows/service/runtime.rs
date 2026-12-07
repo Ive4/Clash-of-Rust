@@ -9,7 +9,6 @@ use std::{
     fs::File,
     io::Read,
     os::windows::fs::{MetadataExt, OpenOptionsExt},
-    os::windows::io::FromRawHandle,
     path::{Path, PathBuf},
 };
 use windows_sys::Win32::{
@@ -17,7 +16,9 @@ use windows_sys::Win32::{
     Security::{
         ImpersonateLoggedOnUser, RevertToSelf, TOKEN_DUPLICATE, TOKEN_IMPERSONATE, TOKEN_QUERY,
     },
-    Storage::FileSystem::{CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING},
+    Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+    },
     System::{
         JobObjects::{
             AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -235,22 +236,53 @@ fn restore_cache(original: &Path, files: Vec<(PathBuf, File, u64)>) -> Result<()
     Ok(())
 }
 
-pub fn verify_core(root: &Path) -> Result<File> {
-    let manifest: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(root.join("core.json"))?)?;
-    let path = root.join("mihomo.exe");
+pub(super) const CORE_EXE: &str = "meow.exe";
+pub(super) const WINTUN_DLL: &str = "wintun.dll";
+pub(super) const CORE_MANIFEST: &str = "core.json";
+
+#[derive(serde::Deserialize, PartialEq, Eq)]
+struct CoreManifest {
+    engine: String,
+    exe_sha256: String,
+    wintun_sha256: String,
+}
+
+fn core_manifest(root: &Path) -> Result<CoreManifest> {
+    let manifest: CoreManifest = serde_json::from_slice(&std::fs::read(root.join(CORE_MANIFEST))?)?;
+    ensure!(manifest.engine == "meow", "内核清单需要声明 Meow");
+    Ok(manifest)
+}
+
+pub(super) fn matches_bundle(installed: &Path, resources: &Path) -> bool {
+    core_manifest(installed).is_ok_and(|current| {
+        core_manifest(resources).is_ok_and(|bundled| current == bundled)
+            && verify_core(installed).is_ok()
+    })
+}
+
+fn verify_resource(root: &Path, name: &str, expected: &str) -> Result<File> {
+    let path = root.join(name);
     let locked = File::options()
         .read(true)
         .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(&path)?;
+    let metadata = locked.metadata()?;
     ensure!(
-        crate::file_hash::hash_file(&path)?.0
-            == manifest["exe_sha256"]
-                .as_str()
-                .context("内核校验信息缺失")?,
-        "Windows 服务内核校验失败，请修复安装"
+        metadata.is_file()
+            && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+            && crate::file_hash::hash_file(&path)?.0 == expected,
+        "Windows 服务资源 {name} 校验失败，请修复安装"
     );
     Ok(locked)
+}
+
+pub(super) fn verify_core(root: &Path) -> Result<[File; 2]> {
+    let manifest = core_manifest(root)?;
+    Ok([
+        verify_resource(root, CORE_EXE, &manifest.exe_sha256)?,
+        verify_resource(root, WINTUN_DLL, &manifest.wintun_sha256)?,
+    ])
 }
 
 pub struct Core {
@@ -258,12 +290,13 @@ pub struct Core {
     job: Handle,
     pub stdout: Option<File>,
     pub stderr: Option<File>,
-    _image_lock: File,
+    lease_input: Option<Handle>,
+    _resource_locks: [File; 2],
 }
 impl Core {
     pub fn start(snapshot: &Snapshot) -> Result<Self> {
         let root = security::installed_directory()?;
-        let image_lock = verify_core(&root)?;
+        let resource_locks = verify_core(&root)?;
         let job = Handle::new(unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) })?;
         let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
         limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
@@ -284,39 +317,29 @@ impl Core {
             lpSecurityDescriptor: std::ptr::null_mut(),
             bInheritHandle: 1,
         };
-        fn output(
+        fn child_pipe(
             attributes: &windows_sys::Win32::Security::SECURITY_ATTRIBUTES,
-        ) -> Result<(File, Handle)> {
+            child_reads: bool,
+        ) -> Result<(Handle, Handle)> {
             let (mut read, mut write) = (std::ptr::null_mut(), std::ptr::null_mut());
+            // SAFETY: The attributes and two writable handle slots live through the call.
             ensure!(
                 unsafe { CreatePipe(&mut read, &mut write, attributes, 4096) } != 0,
-                "无法创建内核日志通道"
+                "无法创建内核通道"
             );
             let read = Handle::new(read)?;
             let write = Handle::new(write)?;
+            let parent = if child_reads { &write } else { &read };
+            // SAFETY: Parent owns this pipe end through the call; only the child end is inheritable.
             ensure!(
-                unsafe { SetHandleInformation(read.raw(), HANDLE_FLAG_INHERIT, 0) } != 0,
-                "无法隔离日志通道"
+                unsafe { SetHandleInformation(parent.raw(), HANDLE_FLAG_INHERIT, 0) } != 0,
+                "无法隔离内核通道"
             );
-            use std::os::windows::io::IntoRawHandle;
-            Ok((
-                unsafe { File::from_raw_handle(read.0.into_raw_handle()) },
-                write,
-            ))
+            Ok((read, write))
         }
-        let (stdout, stdout_write) = output(&attributes)?;
-        let (stderr, stderr_write) = output(&attributes)?;
-        let input = Handle::new(unsafe {
-            CreateFileW(
-                wide("NUL").as_ptr(),
-                0x80000000,
-                FILE_SHARE_READ | FILE_SHARE_WRITE,
-                &attributes,
-                OPEN_EXISTING,
-                0,
-                std::ptr::null_mut(),
-            )
-        })?;
+        let (stdout, stdout_write) = child_pipe(&attributes, false)?;
+        let (stderr, stderr_write) = child_pipe(&attributes, false)?;
+        let (input, lease_input) = child_pipe(&attributes, true)?;
         let mut startup: STARTUPINFOW = unsafe { std::mem::zeroed() };
         startup.cb = std::mem::size_of_val(&startup) as u32;
         startup.dwFlags = STARTF_USESTDHANDLES;
@@ -324,9 +347,10 @@ impl Core {
         startup.hStdOutput = stdout_write.raw();
         startup.hStdError = stderr_write.raw();
         let directory = snapshot.directory.path();
+        let image = root.join(CORE_EXE);
         let mut command = wide(format!(
-            "\"{}\" -d \"{}\" -f \"{}\"",
-            root.join("mihomo.exe").display(),
+            "\"{}\" -d \"{}\" -f \"{}\" --managed-desktop",
+            image.display(),
             directory.display(),
             directory.join("config.yaml").display()
         ));
@@ -351,7 +375,7 @@ impl Core {
         ensure!(
             unsafe {
                 CreateProcessW(
-                    wide(root.join("mihomo.exe")).as_ptr(),
+                    wide(image).as_ptr(),
                     command.as_mut_ptr(),
                     std::ptr::null(),
                     std::ptr::null(),
@@ -379,9 +403,10 @@ impl Core {
         Ok(Self {
             process,
             job,
-            stdout: Some(stdout),
-            stderr: Some(stderr),
-            _image_lock: image_lock,
+            stdout: Some(File::from(stdout.0)),
+            stderr: Some(File::from(stderr.0)),
+            lease_input: Some(lease_input),
+            _resource_locks: resource_locks,
         })
     }
     pub fn exit(&self) -> Option<i32> {
@@ -394,7 +419,15 @@ impl Core {
         }
         Some(code as i32)
     }
-    pub fn stop(&self) {
+    pub fn stop(&mut self) {
+        if self.lease_input.take().is_none() {
+            return;
+        }
+        // SAFETY: The process handle stays owned while waiting for Meow to restore its TUN state.
+        if unsafe { WaitForSingleObject(self.process.raw(), 10_000) } == 0 {
+            return;
+        }
+        // SAFETY: The job and process handles remain live until this guard drops.
         unsafe {
             TerminateJobObject(self.job.raw(), 0);
             WaitForSingleObject(self.process.raw(), 5000);
@@ -415,6 +448,37 @@ mod tests {
         let path = directory.join(relative);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, contents).unwrap();
+    }
+
+    #[test]
+    fn service_accepts_only_the_verified_meow_and_wintun_pair() {
+        let temporary = tempfile::tempdir().unwrap();
+        let directory = temporary.path();
+        fixture(directory, "meow.exe", b"test core");
+        fixture(directory, "wintun.dll", b"test driver");
+        let digest = |name| {
+            crate::file_hash::hash_file(&directory.join(name))
+                .unwrap()
+                .0
+        };
+        let manifest = serde_json::json!({
+            "engine": "meow",
+            "exe_sha256": digest("meow.exe"),
+            "wintun_sha256": digest("wintun.dll"),
+        });
+        fixture(
+            directory,
+            "core.json",
+            &serde_json::to_vec(&manifest).unwrap(),
+        );
+
+        let locks = verify_core(directory).unwrap();
+        assert!(std::fs::write(directory.join("wintun.dll"), b"locked").is_err());
+        drop(locks);
+        fixture(directory, "wintun.dll", b"bad driver");
+        assert!(verify_core(directory).is_err());
+        std::fs::remove_file(directory.join("wintun.dll")).unwrap();
+        assert!(verify_core(directory).is_err());
     }
 
     #[test]

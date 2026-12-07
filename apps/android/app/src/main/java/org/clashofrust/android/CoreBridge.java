@@ -7,7 +7,6 @@ import java.nio.file.LinkOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.charset.StandardCharsets;
 import org.json.JSONObject;
-import org.clashofrust.nativecore.mobile.Mobile;
 
 /** Process-scoped core. Activity recreation must not restart the VPN or core. */
 public final class CoreBridge {
@@ -78,7 +77,9 @@ public final class CoreBridge {
         File home = new File(context.getFilesDir(), "client/runtime");
         if (!home.isDirectory() && !home.mkdirs()) throw new IOException(AppLanguage.current(context).getString(R.string.core_directory_failed));
         if (!started) seedGeo(context, home);
-        if (started) Mobile.reload(raw); else { Mobile.start(home.toString(), raw); started = true; }
+        MobileCore.apply(home.getAbsolutePath(), raw, NetworkOverview.systemDns(context));
+        if (!started) NetworkOverview.watchSystemDns(context);
+        started = true;
         generation++;
         lastConfig = raw;
         ipv6Enabled = ipv6;
@@ -90,10 +91,12 @@ public final class CoreBridge {
     }
     public static synchronized void reload(Context context, String raw, boolean ipv6) throws Exception {
         if (!started) throw new IOException(AppLanguage.current(context).getString(R.string.core_not_started));
-        Mobile.reload(raw); generation++; lastConfig = raw;
+        File home = new File(context.getFilesDir(), "client/runtime");
+        MobileCore.apply(home.getAbsolutePath(), raw, NetworkOverview.systemDns(context));
+        generation++; lastConfig = raw;
         ipv6Enabled = ipv6;
     }
-    public static synchronized boolean ready() { return started; }
+    public static synchronized boolean ready() { return MobileCore.ready(); }
     static boolean restorable(Context context) {
         File runtime = new File(context.getFilesDir(), "client/runtime/config.yaml");
         File settings = new File(context.getFilesDir(), "client/settings.json");
@@ -101,7 +104,7 @@ public final class CoreBridge {
             && settings.length() <= 10 * 1024 * 1024;
     }
     public static synchronized void restore(Context context) throws Exception {
-        if (started) return;
+        if (ready()) return;
         ProtectionRuntime.recover(context);
         JSONObject runtime = checkedRuntime(context);
         start(context, runtime.getString("config"), runtime.getBoolean("ipv6"));
@@ -142,12 +145,12 @@ public final class CoreBridge {
     static synchronized long generation() { return generation; }
     public static synchronized boolean ipv6() { return ipv6Enabled; }
     static synchronized boolean matchesRuntime(String raw, boolean ipv6) {
-        return started && ipv6Enabled == ipv6 && lastConfig.equals(raw);
+        return ready() && ipv6Enabled == ipv6 && lastConfig.equals(raw);
     }
     public static JSONObject state(Context context) throws Exception {
         JSONObject state = new JSONObject().put("running", ready());
         TunnelService.writeState(context, state);
         return state.put("protection", ProtectionRuntime.state())
-            .put("application_routing", new JSONObject(Mobile.applicationRoutingDiagnostics()));
+            .put("application_routing", new JSONObject(MobileCore.applicationRoutingDiagnostics()));
     }
 }

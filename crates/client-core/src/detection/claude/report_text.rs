@@ -56,7 +56,7 @@ pub(super) fn title(value: &str, language: Language) -> String {
         "系统递归 DNS" => "System recursive DNS",
         "公网 DNS 保护策略" => "Public DNS protection",
         "TUN 实际状态" => "TUN status",
-        "严格路由实际状态" => "Strict routing status",
+        "TUN 自动路由" => "Automatic TUN routing",
         "运行模式" => "Routing mode",
         "IPv6 实际状态" => "IPv6 status",
         _ => {

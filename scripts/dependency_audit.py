@@ -14,7 +14,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 
 from build_support import ROOT, opener, write_json
-from build_inputs import android_versions, approved, component, go_version
+from build_inputs import android_versions, approved, component, semantic_version
 
 
 def metadata(url, raw=False):
@@ -44,22 +44,9 @@ def cargo_candidate(name, current):
     url = 'https://index.crates.io/' + prefix + '/' + name.lower()
     entries = [json.loads(line) for line in metadata(url, raw=True).splitlines()]
     candidates = [entry['vers'] for entry in entries if not entry.get('yanked') and stable(entry['vers'])]
-    latest = max(candidates, key=lambda version: go_version('v' + version))
+    latest = max(candidates, key=lambda version: semantic_version('v' + version))
     withdrawn = any(entry['vers'] == current and entry.get('yanked') for entry in entries)
     return latest, 'current version withdrawn; assess replacement' if withdrawn else '', url
-
-
-def go_candidate(name, current):
-    escaped = ''.join('!' + character.lower() if character.isupper() else character for character in name)
-    url = 'https://proxy.golang.org/' + escaped + '/@latest'
-    latest = metadata(url)['Version']
-    declaration = metadata('https://proxy.golang.org/' + escaped + '/@v/' + latest + '.mod', raw=True).decode()
-    reasons = []
-    if re.search(r'(?m)^//\s*Deprecated:', declaration):
-        reasons.append('upstream module deprecated; assess replacement')
-    if re.search(r'(?m)^retract\b', declaration):
-        reasons.append('upstream declares retractions; check whether the current version is affected')
-    return latest, '; '.join(reasons), url
 
 
 def inventory():
@@ -71,9 +58,6 @@ def inventory():
             entries.append(('cargo', package['name'], package['version'], cargo_candidate))
         elif package.get('source', '').startswith('git+'):
             entries.append(('manual', package['name'], package['source'], None))
-    for name, version in re.findall(r'(?m)^(?:require\s+)?\s*([a-zA-Z0-9.-]+\.[a-z]+/\S+)\s+(v\S+)',
-                                    (ROOT / 'apps/android/core/go.mod').read_text()):
-        entries.append(('go', name, version, go_candidate))
     for path in (ROOT / '.github').rglob('*.yml'):
         for name, version in re.findall(r'(?m)^\s*-?\s*uses:\s*([A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+)@([^\s#]+)', path.read_text()):
             entries.append(('action', '/'.join(name.split('/')[:2]), version, action_candidate))
@@ -94,9 +78,9 @@ def inventory():
     entries.append(('sdk', 'system-image', image_api + '-r' + android['system_image_revision'], android_candidate))
     legacy_api = android['legacy_system_image'].split(';')[1].removeprefix('android-')
     entries.append(('sdk', 'system-image-legacy', legacy_api + '-r' + android['legacy_system_image_revision'], android_candidate))
-    for name in ('mihomo', 'geo', 'nsis', 'linux'):
+    for name in ('meow', 'geo', 'nsis', 'linux'):
         value = (component('geo') or {}) if name == 'geo' else selected['upstream'][name]
-        current = value.get('published_at', 'latest') if name == 'geo' else value.get('image', value.get('version', value.get('tag_name')))
+        current = value.get('published_at', 'latest') if name == 'geo' else value.get('revision', value.get('image', value.get('version')))
         entries.append(('resource', name, current, resource_candidate))
     return list({(kind, name, current): (kind, name, current, query)
                  for kind, name, current, query in entries}.values())
@@ -166,7 +150,8 @@ def action_candidate(name, current):
         notes.append('floating action reference; assess immutable commit pin')
     tags = metadata(url + '/tags?per_page=30')
     versions = [entry['name'] for entry in tags if stable(entry['name'])]
-    latest = max(versions, key=lambda version: go_version(version if version.startswith('v') else 'v' + version)) if versions else current
+    latest = max(versions, key=lambda tag: tuple(map(int, tag.removeprefix('v').split('+', 1)[0].split('.'))),
+                 default=current)
     if versions:
         entry = next(entry for entry in tags if entry['name'] == latest)
         if entry.get('commit', {}).get('sha') == current:
@@ -190,9 +175,6 @@ def tool_candidate(name, current):
         url = 'https://static.rust-lang.org/dist/channel-rust-stable.toml'
         value = tomllib.loads(metadata(url, raw=True).decode())
         return value['pkg']['rust']['version'].split()[0], '', url
-    if name == 'go':
-        url = 'https://go.dev/dl/?mode=json'
-        return metadata(url)[0]['version'].removeprefix('go'), '', url
     if name.startswith('python'):
         url = 'https://raw.githubusercontent.com/actions/python-versions/main/versions-manifest.json'
         system = 'win32' if name.startswith('python_windows') else 'darwin' if name == 'python_macos' else 'linux'
@@ -200,7 +182,7 @@ def tool_candidate(name, current):
         versions = [entry['version'] for entry in metadata(url)
                     if entry.get('stable')
                     and architectures.issubset({item['arch'] for item in entry['files'] if item['platform'] == system})]
-        return max(versions, key=lambda version: go_version('v' + version)), '', url
+        return max(versions, key=lambda version: semantic_version('v' + version)), '', url
     if name == 'java':
         release = max(metadata('https://api.adoptium.net/v3/info/available_releases')['available_lts_releases'])
         url = f'https://api.adoptium.net/v3/assets/latest/{release}/hotspot?architecture=x64&image_type=jdk&os=linux'
@@ -213,12 +195,14 @@ def tool_candidate(name, current):
 
 
 def resource_candidate(name, current):
-    if name in ('mihomo', 'geo'):
-        repo = 'MetaCubeX/' + ('mihomo' if name == 'mihomo' else 'meta-rules-dat')
-        url = 'https://api.github.com/repos/' + repo + '/releases/latest'
+    if name == 'meow':
+        repo = approved()['upstream']['meow']['repository'].removeprefix('https://github.com/').removesuffix('.git')
+        url = f'https://api.github.com/repos/{repo}/commits/main'
+        return metadata(url)['sha'], '', url
+    if name == 'geo':
+        url = 'https://api.github.com/repos/MetaCubeX/meta-rules-dat/releases/latest'
         value = metadata(url)
-        return ('latest' if name == 'geo' and current == 'latest'
-                else value['published_at'] if name == 'geo' else value['tag_name']), '', url
+        return ('latest' if current == 'latest' else value['published_at']), '', url
     if name == 'nsis':
         url = 'https://api.github.com/repos/microsoft/winget-pkgs/contents/manifests/n/NSIS/NSIS'
         versions = [entry['name'] for entry in metadata(url) if re.fullmatch(r'\d+\.\d+(?:\.\d+)?', entry['name'])]
@@ -242,8 +226,8 @@ def audit(directory):
         try:
             candidate, reason, source = query(name, current)
             newer = candidate != current
-            if kind in ('cargo', 'go'):
-                newer = go_version(candidate if candidate.startswith('v') else 'v' + candidate) > go_version(
+            if kind == 'cargo':
+                newer = semantic_version(candidate if candidate.startswith('v') else 'v' + candidate) > semantic_version(
                     current if current.startswith('v') else 'v' + current)
             status = 'not_checked' if current == 'runner-managed' else 'review' if newer or reason else 'current'
             return {**record, 'status': status,

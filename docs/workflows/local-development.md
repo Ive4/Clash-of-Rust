@@ -14,7 +14,9 @@
 
 ## 本地打包
 
-桌面打包须在与目标系统、架构一致的机器上进行。除 README 中的原生编译依赖外，Linux 打包需 `dpkg-dev`，macOS 需系统 `hdiutil`、`codesign`，Windows 的 NSIS 由脚本下载并校验。Android 所需的 Go 和 SDK 另见[Android 构建说明](../../apps/android/README.md#本地构建)。
+桌面打包须在与目标系统、架构一致的机器上进行。除 README 中的原生编译依赖外，Linux 打包需 `dpkg-dev`，macOS 需系统 `hdiutil`、`codesign`，Windows 的 NSIS 由脚本下载并校验。Android 所需的 NDK 和 SDK 另见[Android 构建说明](../../apps/android/README.md#本地构建)。
+
+`prepare-resources.py` 从工具基线固定的 Meow-rs 源码构建内核。本机可设置 `MEOW_SOURCE_DIR` 指向 Meow-rs Git 仓库。脚本从该仓库取同一固定提交，将桌面补丁应用到独立目录。Linux 需要 CMake 3.22+、Clang、libclang 和 Ninja，脚本校验及安装规定的 Zig，并从 Cargo 锁文件构建 cargo-zigbuild。Windows 使用原生 MSVC 工具、CMake 和 libclang，x64 另需 NASM。macOS 使用 Xcode 工具链和 CMake。桌面内核编译对象写入 `target/meow-desktop/`。
 
 桌面与移动端构建、测试均须遵守[平台编译边界](../development.md#平台编译边界)。涉及代理或 TUN 的测试在可丢弃的隔离环境中执行。
 

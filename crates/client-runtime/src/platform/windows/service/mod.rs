@@ -1,4 +1,4 @@
-//! A demand-start Windows service owns only a fixed, verified mihomo core.
+//! A demand-start Windows service owns only the fixed, verified Meow core and driver.
 //! The GUI and its bridge retain the user's ordinary token across every launch.
 use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -50,12 +50,16 @@ pub fn installed_directory() -> Result<PathBuf> {
 /// Prepare the existing machine service without elevating the GUI. The
 /// exceptional install/repair path elevates only the fixed helper executable.
 pub fn ensure_available(source: &Path, interactive: bool) -> Result<()> {
-    let installed = installed_directory()?.join("clash-tun-launcher.exe");
+    let root = installed_directory()?;
+    let installed = root.join("clash-tun-launcher.exe");
     let current = scm::exists()
         && installed.is_file()
         && crate::file_hash::hash_file(source).is_ok_and(|source| {
             crate::file_hash::hash_file(&installed).is_ok_and(|installed| source == installed)
-        });
+        })
+        && source
+            .parent()
+            .is_some_and(|bundle| runtime::matches_bundle(&root, &bundle.join("resources")));
     if !current {
         ensure!(
             interactive,
@@ -198,8 +202,8 @@ fn lease(pipe: &mut pipe::Pipe) -> Result<()> {
         }
         Ok(())
     })();
-    core.stop();
     drop(receiver);
+    core.stop();
     let _ = output.join();
     let _ = errors.join();
     // Restore provider caches as the original user, even after bridge loss.

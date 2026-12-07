@@ -347,7 +347,7 @@ public final class MainActivity extends NativeActivity {
                         ? new JSONObject().put("state", "not_initialized")
                         : networkOverview.diagnostics())
                     .put("socket_protection", new JSONObject(
-                        org.clashofrust.nativecore.mobile.Mobile.socketDiagnostics()))
+                        MobileCore.socketDiagnostics()))
                     .put("vpn", new JSONObject().put("connected", TunnelService.connected())
                         .put("pending", TunnelService.pending()).put("generation", TunnelService.generation())
                         .put("error", TunnelService.error())).toString();

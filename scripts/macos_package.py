@@ -77,16 +77,18 @@ def build_app(payload, destination, version, arch):
     run(['/usr/bin/iconutil', '-c', 'icns', iconset, '-o', resources/'AppIcon.icns'])
     shutil.rmtree(iconset)
     identity = os.environ.get('MACOS_SIGNING_IDENTITY', '-')
-    for binary in (resources/'resources/mihomo', helper_binary, helper, binaries/'clash-tun-launcher', binaries/'cor', binaries/'clash-of-rust'):
+    core_binary = resources/'resources/meow'
+    for binary in (core_binary, helper_binary, helper, binaries/'clash-tun-launcher', binaries/'cor', binaries/'clash-of-rust'):
         command = ['/usr/bin/codesign', '--force', '--sign', identity]
         if identity != '-': command += ['--options', 'runtime', '--timestamp']
         run([*command, binary])
-    # Signing changes the Go Mach-O executable. Refresh the installed-byte hash
-    # while keeping its verified official archive hash/source in the manifest.
+    # The old updater opens this path before replacing its own app bundle.
+    core_binary.with_name('mihomo').symlink_to(core_binary.name)
+    # Signing changes the Mach-O bytes tracked by the installed manifest.
     core_manifest = resources/'resources/core.json'
     import json
     core = json.loads(core_manifest.read_text())
-    core['exe_sha256'] = sha256(resources/'resources/mihomo')
+    core['exe_sha256'] = sha256(core_binary)
     write_json(core_manifest, core)
     command = ['/usr/bin/codesign', '--force', '--sign', identity]
     if identity != '-': command += ['--options', 'runtime', '--timestamp']

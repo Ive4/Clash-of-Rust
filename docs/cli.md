@@ -59,7 +59,7 @@ GUI 已运行时，CLI 通过带随机密钥的本机接口操作同一内核。
 | `--jsonl` | 逐行 JSON，适合实时状态、日志、连接和检测进度 |
 | `--timeout N` | 单次后台请求或浏览器等待的超时秒数，默认 300，最大 3600 |
 | `--data-dir PATH` | 独立数据目录；也可使用 `CLASH_OF_RUST_DATA_DIR` |
-| `--resources PATH` | 显式指定含 mihomo、默认配置及 Geo 清单的资源目录 |
+| `--resources PATH` | 显式指定含 Meow、默认配置及 Geo 清单的资源目录 |
 | `--user USER` | Linux root 以指定用户身份操作其订阅与后台，见[用户隔离](cli/linux-users.md) |
 | `--yes` / `-y` | 明确确认删除、保护、安装等操作；不代替操作系统授权 |
 | `--show-secrets` | 允许输出完整订阅/配置凭据；默认隐藏结构化输出的密钥字段和订阅链接凭据 |

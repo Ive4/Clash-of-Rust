@@ -23,7 +23,7 @@
   <a href="https://cor.fu021.uk/en/download"><img src="resources/icons/download-button-en.svg" width="136" height="44" alt="Download the installer for your platform and architecture"></a>
 </p>
 
-Clash of Rust is a native proxy client built with **Rust + Slint + mihomo**. The desktop GUI, TUI, and `cor` command line share a backend. Android has a dedicated client.
+Clash of Rust is a native proxy client built with **Rust, Slint, and Meow-rs**. The desktop GUI, TUI, and `cor` command line share a backend. Android uses the same Meow source through its system VPN.
 
 The table lists supported installs and tested environments for **stable release 0.7.5**.
 
@@ -43,7 +43,7 @@ The table lists supported installs and tested environments for **stable release 
 | 📱 Per-app routing | Include or exclude Android apps. Android 10+ can assign an app to a direct connection, policy group, or node. |
 | 🌐 Network diagnostics | Check exit IPs and connectivity to GitHub, AI services, and streaming platforms. Filter, rerun, and export reports. |
 | 🛡️ Claude protection | Check region, DNS, WebRTC, and project configuration. Protection locks node and network changes, enables TUN and encrypted DNS, and blocks anomalous connections. Disabling it restores settings. |
-| 📦 Bundled resources and updates | Includes mihomo and Geo data. Update checks default to stable releases and can include prereleases. Downloads show progress and can be canceled. The client verifies installer SHA256, and Android prompts for installation approval. |
+| 📦 Bundled resources and updates | Builds from this source tree include Meow-rs and Geo data. Update checks default to stable releases and can include prereleases. Downloads show progress and can be canceled. The client verifies installer SHA256, and Android prompts for installation approval. |
 | ⚙️ Everyday use | Switch nodes and view speeds in the tray. Supports autostart, a single instance, and window position recall. Closing the window ends the UI process. DNS overrides let you manage Fake-IP and exclusions. |
 | 📝 Profile source and overrides | View original or runtime profile YAML. A global override shares rule providers and prepend or append rules across profiles, editable on desktop, Android, TUI, and CLI. |
 
@@ -147,4 +147,4 @@ Find detailed usage and development material in the [documentation index](docs/R
 
 ## License
 
-Original code uses [GPL-3.0-only](LICENSE). IP checks reused or derived from RegionRestrictionCheck retain [AGPL-3.0-only](resources/ip-check/SOURCE.md). The combined distribution follows section 13 of GPLv3 and AGPLv3, including offering complete corresponding source to remote network users where applicable. mihomo and Slint are used under GPL-3.0. See the [third-party notices](resources/THIRD-PARTY-NOTICES.txt) for other sources.
+Original code uses [GPL-3.0-only](LICENSE). IP checks reused or derived from RegionRestrictionCheck retain [AGPL-3.0-only](resources/ip-check/SOURCE.md). The combined distribution follows section 13 of GPLv3 and AGPLv3, including offering complete corresponding source to remote network users where applicable. Meow-rs uses the MIT license. The FlClash bridge used on Android and Slint use GPL-3.0. See the [third-party notices](resources/THIRD-PARTY-NOTICES.txt) for source details.

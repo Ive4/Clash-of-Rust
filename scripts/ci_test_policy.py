@@ -60,7 +60,7 @@ def select(paths, extended=False):
     android = any(
         path.startswith(('apps/android/app/src/main/java/org/clashofrust/android/ApplicationRouting',
                          'apps/android/app/src/main/java/org/clashofrust/android/ApplicationOwners.java',
-                         'apps/android/core/',
+                         'apps/android/native/src/android_meow',
                          'apps/android/native/src/application_policies',
                          'apps/android/app/src/main/java/org/clashofrust/android/ApplicationCatalog.java',
                          'apps/android/native/src/application_routing',
@@ -74,7 +74,8 @@ def select(paths, extended=False):
                              'crates/client-core/src/application_rules.rs',
                              'crates/client-core/src/application_rules/',
                              'crates/client-ui/ui/mobile/android/application-policies.slint'))
-        or path in ('scripts/android.py', 'scripts/ci_test_policy.py')
+        or path in ('scripts/android.py', 'scripts/build_inputs.py', 'scripts/meow_build.py',
+                    '.github/build-versions.json', 'scripts/ci_test_policy.py')
         for path in paths
     )
     linux = any(
@@ -186,7 +187,7 @@ def select(paths, extended=False):
                          'installer/', 'translations/windows/', 'crates/client-runtime/src/platform/windows/'))
         or path in ('apps/cli/build.rs', 'apps/cli/tests/console.rs', 'scripts/test-cli-update.py', 'scripts/ci_test_policy.py',
                     'scripts/windows_ci.py', 'scripts/windows_update_tests.py',
-                    'scripts/build-installer.py')
+                    'scripts/build-installer.py', 'scripts/meow_build.py', 'resources/meow-desktop.patch')
         for path in paths
     )
     return {'extended_tests': extended, 'android_routing_tests': extended or android,

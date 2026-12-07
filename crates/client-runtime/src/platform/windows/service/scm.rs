@@ -161,6 +161,7 @@ impl Drop for Replacement {
 }
 
 pub fn install() -> Result<()> {
+    use runtime::{CORE_EXE, CORE_MANIFEST, WINTUN_DLL};
     ensure!(
         security::administrator()?,
         "安装 Windows 网络助手需要管理员授权"
@@ -183,11 +184,11 @@ pub fn install() -> Result<()> {
         .prefix("install-")
         .tempdir_in(&root)?;
     security::protect(staged.path(), false)?;
-    for (from, name) in [
-        (source.clone(), "clash-tun-launcher.exe"),
-        (bundle.join("resources/mihomo.exe"), "mihomo.exe"),
-        (bundle.join("resources/core.json"), "core.json"),
-    ] {
+    let resources = bundle.join("resources");
+    let artifacts = [CORE_EXE, WINTUN_DLL, CORE_MANIFEST];
+    for (from, name) in std::iter::once((source.clone(), "clash-tun-launcher.exe"))
+        .chain(artifacts.map(|name| (resources.join(name), name)))
+    {
         ensure!(from.is_file(), "网络助手安装资源缺失：{}", from.display());
         let to = staged.path().join(name);
         std::fs::copy(from, &to)?;
@@ -206,7 +207,7 @@ pub fn install() -> Result<()> {
         files: Vec::new(),
         committed: false,
     };
-    for name in ["clash-tun-launcher.exe", "mihomo.exe", "core.json"] {
+    for name in std::iter::once("clash-tun-launcher.exe").chain(artifacts) {
         let to = root.join(name);
         let existed = to.exists();
         let deadline = Instant::now() + Duration::from_secs(10);

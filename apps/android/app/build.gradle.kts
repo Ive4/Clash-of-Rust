@@ -61,7 +61,6 @@ android {
     lint { abortOnError = true }
 }
 dependencies {
-    implementation(files("libs/mihomo.aar"))
     androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
 }
