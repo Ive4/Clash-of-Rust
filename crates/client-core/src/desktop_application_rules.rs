@@ -228,9 +228,13 @@ pub fn runtime(
                         continue;
                     }
                     "REJECT"
-                } else if !target.name.contains(',') && target.name.trim() == target.name {
+                } else if target.name != "GLOBAL"
+                    && !target.name.contains(',')
+                    && target.name.trim() == target.name
+                {
                     target.name.as_str()
                 } else {
+                    // Resolve a declared GLOBAL before Meow can synthesize its replacement.
                     match aliases.entry(target.name.as_str()) {
                         std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
                         std::collections::btree_map::Entry::Vacant(entry) => {

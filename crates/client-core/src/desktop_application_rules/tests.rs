@@ -203,6 +203,47 @@ fn merged_outbound_names_cannot_rebind_or_shadow_desktop_targets() {
 }
 
 #[test]
+fn declared_global_routes_through_its_build_time_dependency() {
+    for group_type in ["select", "unsupported-fixture"] {
+        let source = SOURCE
+            .replace(" Group, As Saved ", "GLOBAL")
+            .replace("type: select", &format!("type: {group_type}"));
+        let target = targets(&source)
+            .unwrap()
+            .into_iter()
+            .find(|target| target.kind == TargetKind::Group)
+            .unwrap();
+        for reject_missing in [true, false] {
+            let saved = settings(Rule {
+                target: target.clone(),
+                reject_missing,
+                ..binding(TargetKind::Group)
+            });
+            let compiled = compile(&source, &saved, true);
+            let (condition, outbound) = route(&compiled).rsplit_once(',').unwrap();
+            assert_ne!(outbound, "GLOBAL", "Meow can synthesize a different GLOBAL");
+            assert_eq!(compiled["proxy-groups"][0]["name"].as_str(), Some("GLOBAL"));
+            assert_eq!(
+                compiled["proxy-groups"][0]["type"].as_str(),
+                Some(group_type)
+            );
+            let selector = &compiled["proxy-groups"][1];
+            assert_eq!(selector["name"].as_str(), Some(outbound));
+            assert_eq!(
+                selector["proxies"],
+                yaml_serde::to_value(["GLOBAL"]).unwrap()
+            );
+            let routes = compiled[RULES].as_sequence().unwrap();
+            if reject_missing {
+                assert_eq!(routes[1].as_str().unwrap(), format!("{condition},REJECT"));
+            } else {
+                assert_eq!(routes.len(), 1);
+            }
+        }
+    }
+}
+
+#[test]
 fn leniently_dropped_group_respects_missing_policy_for_direct_names_and_selectors() {
     for name in ["Ordinary", " Group, As Saved "] {
         let source = SOURCE
