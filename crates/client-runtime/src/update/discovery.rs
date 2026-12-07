@@ -5,8 +5,6 @@ use crate::network::routes;
 use crate::network::{Route, available_routes, request_error};
 use clash_client_core::update::metadata::{self, API, Endpoints, REQUEST_TIMEOUT};
 
-const LATEST_URL: &str = "https://github.com/Fu021/Clash-of-Rust/releases/latest";
-
 pub(super) async fn check(
     port: Option<crate::network::DownloadPorts>,
     include_prereleases: bool,
@@ -15,11 +13,12 @@ pub(super) async fn check(
     // desktop settings service must not prevent the other routes from working.
     let routes = available_routes(port, "https");
     let source = UpdateSource::installed();
+    let latest = format!("{RELEASES_URL}/latest");
     clash_client_core::update::retry_check(|| {
         check_once_channel(
             &routes,
             API,
-            LATEST_URL,
+            &latest,
             crate::VERSION,
             include_prereleases,
             source,
@@ -587,7 +586,7 @@ mod tests {
     fn latest_accepts_only_our_stable_release_tag_redirects() {
         for location in [
             format!("{RELEASES_URL}/tag/v0.4.9"),
-            "/Fu021/Clash-of-Rust/releases/tag/v0.4.9".into(),
+            "/Ive4/Clash-of-Rust/releases/tag/v0.4.9".into(),
         ] {
             let available = latest_release(&location, "0.4.7").unwrap().unwrap();
             assert_eq!(available.version, "0.4.9");
@@ -609,6 +608,7 @@ mod tests {
         );
         for location in [
             "https://evil.invalid/releases/tag/v99.0.0",
+            "https://github.com/Fu021/Clash-of-Rust/releases/tag/v99.0.0",
             "https://github.com/other/project/releases/tag/v99.0.0",
         ] {
             assert!(latest_release(location, "0.4.7").is_err());

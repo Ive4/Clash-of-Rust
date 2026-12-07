@@ -695,7 +695,7 @@ fn run(app: slint::android::AndroidApp) -> Result<()> {
                 _ => return,
             };
             let request = if op == "open-url" {
-                json!({"op":op,"url":"https://github.com/Fu021/Clash-of-Rust/releases"})
+                json!({"op":op,"url":core::update::metadata::RELEASES})
             } else {
                 json!({"op":op,"value":value.as_str() == "true"})
             };
@@ -3838,7 +3838,7 @@ async fn handle(state: &mut State, request: Request) -> Result<()> {
             let url = match intent {
                 MobileIntent::OpenGuide => core::support::gui_guide_url(language),
                 MobileIntent::OpenWebsite => core::support::website_url(language),
-                _ => "https://github.com/Fu021/Clash-of-Rust/releases",
+                _ => core::update::metadata::RELEASES,
             };
             session
                 .native
