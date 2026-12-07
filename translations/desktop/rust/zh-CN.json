@@ -57,6 +57,7 @@
   "action_subscription_updated": "订阅已更新",
   "action_subscription_view_saved": "订阅显示方式已保存",
   "action_system_proxy_enabled": "系统代理已开启",
+  "action_pac_enabled": "PAC 模式已开启",
   "action_text_size_saved": "字号已自动保存",
   "action_tray_display_saved": "托盘显示已保存",
   "action_tun_enabled": "TUN 模式已开启",

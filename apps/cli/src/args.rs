@@ -5,6 +5,8 @@ use clash_client_core::config::{Language, LanguagePreference, Store};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
+const PROXY_MODES: &[&str] = &["system", "tun", "pac", "off"];
+
 pub struct Spec {
     pub path: &'static str,
     description: fn(Language) -> &'static str,
@@ -209,7 +211,7 @@ pub static COMMANDS: &[Spec] = &[
     command!(
         "proxy",
         help_describe_proxy,
-        "proxy [system|tun|off] [--all-users]",
+        "proxy [system|tun|pac|off] [--all-users]",
         0,
         1,
         "all-users"
@@ -923,7 +925,7 @@ fn validate(args: &Args) -> Result<()> {
         }
         "proxy" => {
             if let Some(value) = args.positional.first() {
-                enum_value(value, &["system", "tun", "off"])?;
+                enum_value(value, PROXY_MODES)?;
             }
             ensure!(
                 !args.flag("all-users") || args.positional.is_empty(),
@@ -1454,7 +1456,7 @@ fn position_candidates(path: &str, positional: &[String]) -> Vec<String> {
     let index = positional.len();
     let values: &[&str] = match (path, index) {
         ("mode", 0) => &["rule", "global", "direct"],
-        ("proxy", 0) => &["system", "tun", "off"],
+        ("proxy", 0) => PROXY_MODES,
         ("claude protect" | "autostart", 0) => &["on", "off"],
         ("rule enable", 1) => &["on", "off"],
         ("rule shortcut", 0) => &["ads", "private-domain", "private-ip", "cn-domain", "cn-ip"],

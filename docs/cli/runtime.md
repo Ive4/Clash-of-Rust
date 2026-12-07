@@ -14,7 +14,7 @@
 | `status [--watch --interval 1]` | 当前版本、订阅、参考线路、模式、连接数及总速率 |
 | `version` | CLI 版本、操作系统和 CPU 架构 |
 | `mode [rule\|global\|direct]` | 查询或切换内核运行模式 |
-| `proxy [system\|tun\|off]` | 查询或切换代理方式 |
+| `proxy [system\|tun\|pac\|off]` | 查询或切换代理方式 |
 | `env [--shell bash\|zsh\|fish\|powershell\|cmd] [--unset]` | 输出代理环境变量语句，不修改父终端 |
 
 `proxy` 与 `status` 的代理方式来自后台实时快照，与桌面窗口一致；保存的启动偏好不代表当前系统代理/TUN 已经生效。默认状态合并内核、控制方、版本和代理/运行模式，以一行显示双向速率与连接数。单纯查询不启动后台或改写代理偏好；后台状态读取最多等待 5 秒，失败时明确显示状态读取失败。

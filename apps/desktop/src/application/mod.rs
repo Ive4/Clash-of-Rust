@@ -2331,6 +2331,9 @@ impl App {
                     tray::Command::ProxyOff => {
                         return self.dispatch(Action::ProxyMode(ProxyMode::Off));
                     }
+                    tray::Command::Pac => {
+                        return self.dispatch(Action::ProxyMode(ProxyMode::Pac));
+                    }
                     tray::Command::RefreshNodes => return self.dispatch(Action::RefreshTray),
                     tray::Command::Select(group, node) => {
                         return self.dispatch(Action::Select(group, node));

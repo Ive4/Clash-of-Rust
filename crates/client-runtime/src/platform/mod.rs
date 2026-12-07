@@ -1,5 +1,6 @@
 //! OS-specific integration stays behind this module. Linux GUI/core code is identical.
 use crate::config::atomic_write;
+use crate::proxy::ProxyMode;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -20,6 +21,13 @@ mod macos_proxy_preferences;
 struct Journal {
     original: ProxyState,
     owned: ProxyState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pac_url: Option<String>,
+}
+
+enum ProxyConfig<'a> {
+    Manual(u16),
+    Pac(&'a str),
 }
 
 #[cfg(target_os = "linux")]
@@ -76,6 +84,12 @@ mod native {
         bail!("当前平台尚未实现系统代理")
     }
     pub fn desired(_: u16) -> ProxyState {
+        ProxyState::new()
+    }
+    pub fn read_pac() -> Result<ProxyState> {
+        read()
+    }
+    pub fn desired_pac(_: &str) -> ProxyState {
         ProxyState::new()
     }
     pub fn write(_: &ProxyState) -> Result<()> {
@@ -303,20 +317,52 @@ pub(crate) fn ensure_system_proxy_supported() -> Result<()> {
     Ok(())
 }
 
+fn read_proxy(pac: bool) -> Result<ProxyState> {
+    #[cfg(not(target_os = "macos"))]
+    if pac {
+        return native::read_pac();
+    }
+    #[cfg(target_os = "macos")]
+    let _ = pac;
+    native::read()
+}
+
 pub fn enable(journal_path: &Path, port: u16) -> Result<()> {
-    if port == 0 {
+    enable_config(journal_path, ProxyConfig::Manual(port))
+}
+
+pub(crate) fn enable_pac(journal_path: &Path, url: &str) -> Result<()> {
+    enable_config(journal_path, ProxyConfig::Pac(url))
+}
+
+fn enable_config(journal_path: &Path, config: ProxyConfig<'_>) -> Result<()> {
+    if matches!(config, ProxyConfig::Manual(0)) {
         bail!("代理端口无效");
     }
     if journal_path.exists() {
         bail!("存在未恢复的系统代理，请先关闭系统代理或重新启动客户端");
     }
     ensure_system_proxy_supported()?;
-    let original = native::read()?;
+    let pac_url = match config {
+        ProxyConfig::Pac(url) => Some(url.to_owned()),
+        ProxyConfig::Manual(_) => None,
+    };
+    let original = read_proxy(pac_url.is_some())?;
     #[cfg(target_os = "macos")]
-    let owned = native::desired(&original, port)?;
+    let owned = match config {
+        ProxyConfig::Manual(port) => native::desired(&original, port)?,
+        ProxyConfig::Pac(url) => native::desired_pac(&original, url)?,
+    };
     #[cfg(not(target_os = "macos"))]
-    let owned = native::desired(port);
-    let journal = Journal { original, owned };
+    let owned = match config {
+        ProxyConfig::Manual(port) => native::desired(port),
+        ProxyConfig::Pac(url) => native::desired_pac(url),
+    };
+    let journal = Journal {
+        original,
+        owned,
+        pac_url,
+    };
     // Persist restoration information before changing any OS setting.
     atomic_write(journal_path, &serde_json::to_vec_pretty(&journal)?)?;
     if let Err(error) = native::write(&journal.owned) {
@@ -325,7 +371,7 @@ pub fn enable(journal_path: &Path, port: u16) -> Result<()> {
         }
         return Err(error.context("系统代理启用失败，已尝试恢复原设置"));
     }
-    if !owns(&native::read()?, &journal.owned)? {
+    if !owns(&read_proxy(journal.pac_url.is_some())?, &journal.owned)? {
         bail!("系统代理设置未生效，恢复记录已保留");
     }
     Ok(())
@@ -411,7 +457,7 @@ pub fn restore(journal_path: &Path) -> Result<bool> {
     let restored = native::restore_write(&journal.original, &journal.owned)?;
     #[cfg(not(target_os = "macos"))]
     let restored = {
-        let patch = restoration(&native::read()?, &journal)?;
+        let patch = restoration(&read_proxy(journal.pac_url.is_some())?, &journal)?;
         if !patch.is_empty() {
             native::write(&patch)?;
         }
@@ -422,11 +468,23 @@ pub fn restore(journal_path: &Path) -> Result<bool> {
 }
 
 pub fn is_owned(journal_path: &Path) -> Result<bool> {
+    Ok(owned_proxy_mode(journal_path)?.uses_system_proxy())
+}
+
+pub(crate) fn owned_proxy_mode(journal_path: &Path) -> Result<ProxyMode> {
     if !journal_path.exists() {
-        return Ok(false);
+        return Ok(ProxyMode::Off);
     }
     let journal: Journal = serde_json::from_slice(&std::fs::read(journal_path)?)?;
-    owns(&native::read()?, &journal.owned)
+    Ok(
+        if !owns(&read_proxy(journal.pac_url.is_some())?, &journal.owned)? {
+            ProxyMode::Off
+        } else if journal.pac_url.is_some() {
+            ProxyMode::Pac
+        } else {
+            ProxyMode::System
+        },
+    )
 }
 
 #[cfg(target_os = "macos")]
@@ -452,10 +510,9 @@ pub fn is_owned_at_port(journal_path: &Path, port: u16) -> Result<bool> {
         return Ok(false);
     }
     let journal: Journal = serde_json::from_slice(&std::fs::read(journal_path)?)?;
-    Ok(
-        owns(&journal.owned, &native::desired(&journal.original, port)?)?
-            && owns(&native::read()?, &journal.owned)?,
-    )
+    Ok(journal.pac_url.is_none()
+        && owns(&journal.owned, &native::desired(&journal.original, port)?)?
+        && owns(&native::read()?, &journal.owned)?)
 }
 
 #[cfg(test)]
@@ -519,6 +576,7 @@ mod tests {
             let journal = Journal {
                 original: original.clone(),
                 owned: owned.clone(),
+                pac_url: None,
             };
             assert!(owns(&owned, &owned).unwrap());
             assert_eq!(restoration(&owned, &journal).unwrap(), original);

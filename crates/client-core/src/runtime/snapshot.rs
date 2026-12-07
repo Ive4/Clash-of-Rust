@@ -25,6 +25,8 @@ pub struct Snapshot {
     pub active_group: Option<String>,
     pub tun: bool,
     pub system_proxy: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pac: bool,
     pub proxies: Proxies,
     pub connections: Connections,
     #[serde(skip)]
@@ -46,6 +48,8 @@ impl Snapshot {
     pub fn proxy_mode(&self) -> ProxyMode {
         if self.tun {
             ProxyMode::Tun
+        } else if self.pac {
+            ProxyMode::Pac
         } else if self.system_proxy {
             ProxyMode::System
         } else {
@@ -84,15 +88,18 @@ mod tests {
     use super::*;
     #[test]
     fn proxy_mode_uses_observed_flags_and_survives_page_cleanup() {
-        for (tun, system, expected) in [
-            (false, false, ProxyMode::Off),
-            (false, true, ProxyMode::System),
-            (true, false, ProxyMode::Tun),
-            (true, true, ProxyMode::Tun),
+        for (tun, system, pac, expected) in [
+            (false, false, false, ProxyMode::Off),
+            (false, true, false, ProxyMode::System),
+            (false, false, true, ProxyMode::Pac),
+            (true, false, false, ProxyMode::Tun),
+            (true, true, false, ProxyMode::Tun),
+            (true, false, true, ProxyMode::Tun),
         ] {
             let mut snapshot = Snapshot {
                 tun,
                 system_proxy: system,
+                pac,
                 ..Default::default()
             };
             snapshot.retain_scope(Scope::Other);

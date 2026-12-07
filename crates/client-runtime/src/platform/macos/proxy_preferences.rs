@@ -16,6 +16,15 @@ const MANAGED: [&str; 11] = [
     "ProxyAutoConfigEnable",
     "ProxyAutoDiscoveryEnable",
 ];
+const PAC_URL: &str = "ProxyAutoConfigURLString";
+const PAC_MANAGED: [&str; 6] = [
+    "HTTPEnable",
+    "HTTPSEnable",
+    "SOCKSEnable",
+    "ProxyAutoConfigEnable",
+    "ProxyAutoDiscoveryEnable",
+    PAC_URL,
+];
 
 fn properties(value: &Option<ProxyValue>) -> Result<Map<String, Value>> {
     match value {
@@ -50,6 +59,37 @@ pub(crate) fn desired(original: &ProxyState, port: u16) -> Result<ProxyState> {
         .collect()
 }
 
+pub(crate) fn desired_pac(original: &ProxyState, url: &str) -> Result<ProxyState> {
+    original
+        .iter()
+        .map(|(id, value)| {
+            let mut value = properties(value)?;
+            for key in [
+                "HTTPEnable",
+                "HTTPSEnable",
+                "SOCKSEnable",
+                "ProxyAutoDiscoveryEnable",
+            ] {
+                value.insert(key.into(), 0.into());
+            }
+            value.insert("ProxyAutoConfigEnable".into(), 1.into());
+            value.insert(PAC_URL.into(), url.into());
+            Ok((
+                id.clone(),
+                Some(ProxyValue::Text(Value::Object(value).to_string())),
+            ))
+        })
+        .collect()
+}
+
+fn managed_fields(owned: &Map<String, Value>) -> &[&'static str] {
+    if owned.get("ProxyAutoConfigEnable").and_then(Value::as_u64) == Some(1) {
+        &PAC_MANAGED
+    } else {
+        &MANAGED
+    }
+}
+
 fn same_field(key: &str, current: Option<&Value>, owned: Option<&Value>) -> bool {
     if key.ends_with("Enable") {
         let flag = |value: Option<&Value>| match value {
@@ -65,7 +105,7 @@ fn same_field(key: &str, current: Option<&Value>, owned: Option<&Value>) -> bool
 }
 
 fn matches_service(current: &Map<String, Value>, owned: &Map<String, Value>) -> bool {
-    MANAGED
+    managed_fields(owned)
         .iter()
         .all(|key| owned.contains_key(*key) && same_field(key, current.get(*key), owned.get(*key)))
 }
@@ -97,11 +137,12 @@ pub(crate) fn restoration(
             continue;
         };
         let mut value = properties(actual)?;
-        if !matches_service(&value, &properties(expected)?) {
+        let expected = properties(expected)?;
+        if !matches_service(&value, &expected) {
             continue;
         }
         let previous_properties = properties(previous)?;
-        for key in MANAGED {
+        for &key in managed_fields(&expected) {
             match previous_properties.get(key) {
                 Some(previous) => {
                     value.insert(key.into(), previous.clone());
@@ -214,6 +255,30 @@ mod tests {
         );
         assert!(restored.get("HTTPProxy").is_none());
         assert!(restored.get("SOCKSEnable").is_none());
+    }
+
+    #[test]
+    fn pac_owns_its_url_and_restores_the_original_without_touching_inactive_manual_fields() {
+        let original = state(json!({
+            "HTTPEnable": 1, "HTTPPort": 3128, "ProxyAutoConfigEnable": 1,
+            "ProxyAutoConfigURLString": "https://previous.example/proxy.pac",
+        }));
+        let owned = desired_pac(&original, "http://127.0.0.1:4321/proxy.pac").unwrap();
+        let mut current = value(&owned, "wifi");
+        assert_eq!(current["HTTPEnable"], 0);
+        current["HTTPPort"] = 8080.into();
+        let patch = restoration(&state(current.clone()), &original, &owned).unwrap();
+        let restored = value(&patch, "wifi");
+        assert_eq!(restored["HTTPPort"], 8080);
+        assert_eq!(restored["HTTPEnable"], 1);
+        assert_eq!(restored[PAC_URL], "https://previous.example/proxy.pac");
+        current[PAC_URL] = "https://later.example/proxy.pac".into();
+        assert!(!matches_managed(&state(current.clone()), &owned).unwrap());
+        assert!(
+            restoration(&state(current), &original, &owned)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

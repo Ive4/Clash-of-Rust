@@ -542,7 +542,47 @@ async fn basic_system_proxy_and_tun() {
     let mut settings = engine.settings.clone();
     settings.ipv6 = false;
     engine.save_settings(settings).await.unwrap();
+    engine.select_proxy_mode(ProxyMode::Pac).await.unwrap();
+    engine.stop().await.unwrap();
+    assert!(!store.root.join("system-proxy.json").exists());
+    assert_eq!(store.load_settings().unwrap().proxy_mode, ProxyMode::Pac);
+    engine.start_with_proxy_mode().await.unwrap();
+    let snapshot = engine.poll(Scope::Home).await.unwrap();
+    assert!(snapshot.running && !snapshot.tun && !snapshot.system_proxy);
+    assert_eq!(snapshot.proxy_mode(), ProxyMode::Pac);
+    let journal: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(store.root.join("system-proxy.json")).unwrap())
+            .unwrap();
+    let pac_url = journal["pac_url"].as_str().unwrap();
+    assert!(pac_url.starts_with("http://127.0.0.1:"));
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(3))
+        .build()
+        .unwrap()
+        .get(pac_url)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(
+        response.headers()["content-type"],
+        "application/x-ns-proxy-autoconfig"
+    );
+    assert!(
+        response
+            .text()
+            .await
+            .unwrap()
+            .contains(&format!("PROXY 127.0.0.1:{mixed_port}"))
+    );
     engine.select_proxy_mode(ProxyMode::System).await.unwrap();
+    assert_eq!(
+        engine.poll(Scope::Home).await.unwrap().proxy_mode(),
+        ProxyMode::System
+    );
+    println!("PASS: PAC script and native mode survive a core restart and switch to manual proxy");
     assert_system_proxy_ports(&store, mixed_port);
     proxy_benchmark::check(&engine.api, mixed_port)
         .await

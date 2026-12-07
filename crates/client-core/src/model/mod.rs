@@ -5,6 +5,13 @@ pub enum ProxyMode {
     Off,
     System,
     Tun,
+    Pac,
+}
+
+impl ProxyMode {
+    pub fn uses_system_proxy(self) -> bool {
+        matches!(self, Self::System | Self::Pac)
+    }
 }
 
 pub fn contains_query(value: &str, lower_query: &str) -> bool {

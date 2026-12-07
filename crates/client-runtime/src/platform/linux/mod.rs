@@ -86,6 +86,11 @@ pub(super) fn ensure_system_proxy_supported() -> Result<()> {
     Ok(())
 }
 
+const PAC_KEYS: [&str; 2] = [
+    "org.gnome.system.proxy|mode",
+    "org.gnome.system.proxy|autoconfig-url",
+];
+
 fn keys() -> [&'static str; 9] {
     [
         "org.gnome.system.proxy|mode",
@@ -104,8 +109,19 @@ pub fn read() -> Result<ProxyState> {
     if super::kde::active() {
         return super::kde::read();
     }
+    read_gnome(keys())
+}
+
+pub fn read_pac() -> Result<ProxyState> {
+    if super::kde::active() {
+        return super::kde::read_pac();
+    }
+    read_gnome(PAC_KEYS)
+}
+
+fn read_gnome(keys: impl IntoIterator<Item = &'static str>) -> Result<ProxyState> {
     let mut state = ProxyState::new();
-    for entry in keys() {
+    for entry in keys {
         let (schema, key) = entry.split_once('|').unwrap();
         if super::gio::setting(&["writable", schema, key])? != "true" {
             bail!("GNOME 系统代理设置不可写");
@@ -138,6 +154,17 @@ pub fn desired(port: u16) -> ProxyState {
     keys()
         .into_iter()
         .zip(values)
+        .map(|(key, value)| (key.into(), Some(ProxyValue::Text(value))))
+        .collect()
+}
+
+pub fn desired_pac(url: &str) -> ProxyState {
+    if super::kde::active() {
+        return super::kde::desired_pac(url);
+    }
+    PAC_KEYS
+        .into_iter()
+        .zip(["'auto'".into(), format!("'{url}'")])
         .map(|(key, value)| (key.into(), Some(ProxyValue::Text(value))))
         .collect()
 }

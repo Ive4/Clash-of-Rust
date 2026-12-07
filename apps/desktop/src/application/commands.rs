@@ -543,6 +543,7 @@ pub(super) async fn execute(
                 Ok(match mode {
                     ProxyMode::System => messages::action_system_proxy_enabled(language),
                     ProxyMode::Tun => messages::action_tun_enabled(language),
+                    ProxyMode::Pac => messages::action_pac_enabled(language),
                     ProxyMode::Off => messages::action_proxy_mode_disabled(language),
                 }
                 .into())

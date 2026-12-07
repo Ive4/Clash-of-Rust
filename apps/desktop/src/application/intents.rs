@@ -207,6 +207,7 @@ impl App {
             Intent::ProxyMode => Message::Action(Action::ProxyMode(match a {
                 "0" => ProxyMode::System,
                 "1" => ProxyMode::Tun,
+                "3" => ProxyMode::Pac,
                 _ => ProxyMode::Off,
             })),
             Intent::NodeSort => Message::NodeSort(

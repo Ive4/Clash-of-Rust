@@ -311,6 +311,9 @@ msgstr "Disable system proxy"
 msgid "关闭 TUN"
 msgstr "Disable TUN"
 
+msgid "关闭 PAC 模式"
+msgstr "Disable PAC mode"
+
 msgid "重启内核"
 msgstr "Restart core"
 
@@ -322,9 +325,6 @@ msgstr "Core stopped"
 
 msgid "仅端口代理"
 msgstr "Port-only proxy"
-
-msgid "仅端口"
-msgstr "Port only"
 
 msgid "已连接"
 msgstr "Connected"
@@ -612,6 +612,9 @@ msgstr "System proxy · Route by current rules"
 msgid "通过本地混合端口代理"
 msgstr "Proxy through the local mixed port"
 
+msgid "PAC 模式  ·  按当前规则路由"
+msgstr "PAC mode · Route by current rules"
+
 msgid "重试启动"
 msgstr "Retry"
 
@@ -623,6 +626,9 @@ msgstr "Direct"
 
 msgid "系统代理"
 msgstr "System proxy"
+
+msgid "PAC 模式"
+msgstr "PAC mode"
 
 msgid "关闭"
 msgstr "Close"
