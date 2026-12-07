@@ -14,6 +14,8 @@
 
 应用管理控制器、代理入口和 TUN，保留原始订阅供查看或再次配置。运行配置会移除订阅中的入站监听器、内核订阅刷新、外部控制器变体、面板、DoH 服务和 `iptables`，并关闭 `ntp.write-to-system`。DNS 监听地址由宿主决定。特权内核的[入口校验](../crates/client-core/src/config/ingress.rs)限定本机控制器、本机 DNS 及受限下载入口。
 
+Meow f3 的运行配置默认沿用旧订阅的规则校验方式。未设置 `strict` 时，内核会跳过无法匹配的旧规则并记录原因。显式设置 `strict: true` 时，同类规则仍会触发配置错误。应用保留订阅原文。
+
 迁移旧 Fake-IP 规则时，运行配置用 Meow 的有序 DNS 响应规则保留匹配顺序和真实 IP 例外。超出转换范围的规则条件会在配置生成时报告错误。已保存的策略组选择可随首次启动导入。
 
 DNS 覆盖开启时，订阅的 `dns.enable: true` 会保留其主解析器、节点与直连解析器和各自策略。订阅缺少 DNS 块或未启用 DNS 时，客户端补入默认主上游。客户端不注入独立的直连解析器，未单独配置时由内核使用主解析器。Fake-IP、排除项和 IPv6 仍按客户端设置生成。补齐条件参考 [FlClash v0.9.5 的配置合成](https://github.com/concord-net/FlClash/blob/v0.9.5/lib/common/task.dart#L344-L358)。

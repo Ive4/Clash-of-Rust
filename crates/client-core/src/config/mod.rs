@@ -808,6 +808,11 @@ pub fn runtime_config_with_override(
     if !builtin && let Some(global_override) = global_override {
         global_override.apply(&mut map)?;
     }
+    // Preserve the rule admission default used before Meow 0.30.0-f3.
+    let strict = map.entry(Value::from("strict")).or_insert(Value::Null);
+    if strict.is_null() {
+        *strict = Value::Bool(false);
+    }
     ingress::subscription(&mut map);
     if let Some(groups) = map.get_mut("proxy-groups").and_then(Value::as_sequence_mut) {
         for group in groups.iter_mut().filter_map(Value::as_mapping_mut) {
@@ -1481,6 +1486,27 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"original");
         drop(reader);
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn legacy_profile_uses_lenient_rule_admission_unless_strict_is_set() {
+        let profile =
+            "proxies: []\nrules: ['DOMAIN-SUFFIX,resolver*.example.test,DIRECT', 'MATCH,DIRECT']\n";
+        for (field, expected) in [
+            ("", false),
+            ("strict: null\n", false),
+            ("strict: false\n", false),
+            ("strict: true\n", true),
+        ] {
+            let raw = format!("{field}{profile}");
+            let generated = runtime_config(&raw, &Settings::default()).unwrap();
+            let config: Value = yaml_serde::from_str(&generated).unwrap();
+            assert_eq!(config["strict"].as_bool(), Some(expected), "{field:?}");
+            assert_eq!(
+                config["rules"][0].as_str(),
+                Some("DOMAIN-SUFFIX,resolver*.example.test,DIRECT")
+            );
+        }
     }
 
     #[test]
