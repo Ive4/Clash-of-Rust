@@ -5677,18 +5677,20 @@ Private_Clean: 2 kB
 
     def test_desktop_toolchain_report_never_invokes_ambient_android_tools(self):
         for system in ('windows', 'macos', 'linux'):
+            expected = ('rustc', 'cargo', 'clang') if system == 'windows' else ('rustc', 'cargo')
+
             def execute(command, **kwargs):
-                self.assertIn(command[0], ('rustc', 'cargo'))
+                self.assertIn(command[0], expected)
                 return subprocess.CompletedProcess(command, 0, command[0] + ' version', '')
 
             with self.subTest(system=system), \
                     patch.object(build_inputs.shutil, 'which', side_effect=lambda name: name) as locate, \
                     patch.object(build_inputs.subprocess, 'run', side_effect=execute) as run_tool, \
-                    patch.dict(os.environ, {'ANDROID_NDK_ROOT': '/unused-android-toolchain'}):
+                    patch.dict(os.environ, {'ANDROID_NDK_ROOT': '/unused-android-toolchain', 'LIBCLANG_PATH': ''}):
                 report = build_inputs.toolchain_report(system)
-            self.assertEqual([call.args[0] for call in locate.call_args_list], ['rustc', 'cargo'])
-            self.assertEqual(run_tool.call_count, 2)
-            self.assertEqual(set(report), {'python', 'rustc', 'cargo'})
+                self.assertEqual([call.args[0] for call in locate.call_args_list], list(expected))
+                self.assertEqual(run_tool.call_count, len(expected))
+                self.assertEqual(set(report), {'python', *expected})
 
     def test_android_toolchain_report_records_required_tools_and_ndk(self):
         with tempfile.TemporaryDirectory() as directory:
