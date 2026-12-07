@@ -384,6 +384,15 @@ def root_cli_smoke():
 
         try:
             invoke('config', 'check')
+            # Start with the isolated resolver so Meow never bootstraps a public DoH hostname.
+            profile = directory/'root.yaml'
+            profile.write_text('proxies: []\nrules: ["MATCH,DIRECT"]\n'
+                               'dns: {enable: true, enhanced-mode: fake-ip, '
+                               'nameserver: ["https://192.0.2.254/dns-query#DIRECT"]}\n'
+                               'tun: {device: CorRootTest, dns-hijack: []}\n')
+            invoke('config', 'set', 'dns_override', 'false')
+            invoke('profile', 'import', profile, '--name', 'root-network')
+            invoke('profile', 'use', 'root-network')
             assert invoke('start')['running']
             settings = json.loads((directory/'data/settings.json').read_text())
             mixed, controller = settings['mixed_port'], settings['controller_port']
@@ -422,15 +431,6 @@ def root_cli_smoke():
             assert 'Meow 配置校验失败' in error and 'COR_INVALID_PROXY_TYPE'.lower() in error.lower(), error
             assert secret not in error, 'Validation errors exposed the controller secret'
 
-            # Use only the isolated upstream; this test never needs public DNS.
-            profile = directory/'root.yaml'
-            profile.write_text('proxies: []\nrules: ["MATCH,DIRECT"]\n'
-                               'dns: {enable: true, enhanced-mode: fake-ip, '
-                               'nameserver: ["https://192.0.2.254/dns-query#DIRECT"]}\n'
-                               'tun: {device: CorRootTest, dns-hijack: []}\n')
-            invoke('config', 'set', 'dns_override', 'false')
-            invoke('profile', 'import', profile, '--name', 'root-network')
-            invoke('profile', 'use', 'root-network')
             invoke('proxy', 'tun')
             assert api('configs')['tun']['enable']
             assert invoke('status')['host_routes']['holder_scope'] == 'current_user'
