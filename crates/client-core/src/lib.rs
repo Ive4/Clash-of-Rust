@@ -10,6 +10,7 @@ pub mod config;
 pub mod connection;
 #[path = "model/countries.rs"]
 pub mod countries;
+pub mod desktop_application_rules;
 mod dns;
 pub mod download;
 pub mod error_message;

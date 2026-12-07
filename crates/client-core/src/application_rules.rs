@@ -89,33 +89,36 @@ pub fn validate(rules: &[Rule]) -> Result<()> {
                 );
             }
         }
-        ensure!(
-            rule.target.name.len() <= 512
-                && rule.target.provider.len() <= 512
-                && !rule.target.name.chars().any(char::is_control)
-                && !rule.target.provider.chars().any(char::is_control),
-            "应用规则目标无效"
-        );
-        ensure!(
-            !matches!(rule.target.kind, TargetKind::Group | TargetKind::Node)
-                || !rule.target.name.is_empty(),
-            "请选择策略组或节点"
-        );
-        ensure!(
-            rule.target.fingerprint.is_empty()
-                || (rule.target.fingerprint.len() == 64
-                    && rule
-                        .target
-                        .fingerprint
-                        .bytes()
-                        .all(|byte| byte.is_ascii_hexdigit())),
-            "节点身份无效"
-        );
+        validate_target(&rule.target)?;
     }
     Ok(())
 }
 
-fn fingerprint(value: &Value) -> Result<String> {
+pub(crate) fn validate_target(target: &Target) -> Result<()> {
+    ensure!(
+        target.name.len() <= 512
+            && target.provider.len() <= 512
+            && !target.name.chars().any(char::is_control)
+            && !target.provider.chars().any(char::is_control),
+        "应用规则目标无效"
+    );
+    ensure!(
+        !matches!(target.kind, TargetKind::Group | TargetKind::Node) || !target.name.is_empty(),
+        "请选择策略组或节点"
+    );
+    ensure!(
+        target.fingerprint.is_empty()
+            || (target.fingerprint.len() == 64
+                && target
+                    .fingerprint
+                    .bytes()
+                    .all(|byte| byte.is_ascii_hexdigit())),
+        "节点身份无效"
+    );
+    Ok(())
+}
+
+pub(crate) fn fingerprint(value: &Value) -> Result<String> {
     let mut value = serde_json::to_value(value)?;
     if let Some(map) = value.as_object_mut() {
         map.remove("name");
