@@ -32,6 +32,12 @@ impl Spec {
 
     pub fn required_options(&self) -> &'static [(&'static str, &'static str)] {
         match self.path {
+            "rule-set import" => &[
+                ("name", "NAME"),
+                ("format", "FORMAT"),
+                ("behavior", "BEHAVIOR"),
+            ],
+            "rule-set bind" => &[("profile", "PROFILE")],
             "profile import" => &[("name", "NAME")],
             "logs export" | "update download" => &[("output", "FILE")],
             _ => &[],
@@ -271,6 +277,54 @@ pub static COMMANDS: &[Spec] = &[
         0,
         2,
         "profile"
+    ),
+    command!(
+        "rule-set list",
+        help_describe_rule_set_list,
+        "rule-set list",
+        0,
+        0,
+        ""
+    ),
+    command!(
+        "rule-set import",
+        help_describe_rule_set_import,
+        "rule-set import SOURCE --name NAME --format yaml|text|mrs --behavior domain|ipcidr|classical",
+        1,
+        1,
+        "name format behavior"
+    ),
+    command!(
+        "rule-set refresh",
+        help_describe_rule_set_refresh,
+        "rule-set refresh ID [FILE]",
+        1,
+        2,
+        ""
+    ),
+    command!(
+        "rule-set preview",
+        help_describe_rule_set_preview,
+        "rule-set preview ID",
+        1,
+        1,
+        ""
+    ),
+    command!(
+        "rule-set bind",
+        help_describe_rule_set_bind,
+        "rule-set bind ID --profile PROFILE (--target TARGET | --unbind)",
+        1,
+        1,
+        "profile target unbind"
+    ),
+    command!(
+        "rule-set remove",
+        help_describe_rule_set_remove,
+        "rule-set remove ID [--yes]",
+        1,
+        1,
+        ""
     ),
     command!(
         "connection list",
@@ -693,7 +747,7 @@ pub static COMMANDS: &[Spec] = &[
 
 const GLOBAL: &str =
     "help version json jsonl timeout data-dir resources user yes show-secrets quiet no-color lang";
-pub(crate) const VALUES: &str = "timeout data-dir resources user lang filter name source output sort limit offset group profile position interval level shell url host category count interval-ms seconds max-bytes max-hops type method view revision state";
+pub(crate) const VALUES: &str = "timeout data-dir resources user lang filter name source output sort limit offset group profile position interval level shell url host category count interval-ms seconds max-bytes max-hops type method view revision state format behavior target";
 
 #[derive(Debug)]
 pub struct Usage(pub String);
@@ -881,6 +935,7 @@ fn validate(args: &Args) -> Result<()> {
                 enum_value(value, &["on", "off"])?;
             }
         }
+        path if path.starts_with("rule-set ") => crate::commands::rules::validate_rule_set(args)?,
         "rule enable" => enum_value(&args.positional[1], &["on", "off"])?,
         "rule shortcut" => {
             if let Some(name) = args.positional.first() {
@@ -1135,7 +1190,7 @@ pub fn localized_help(prefix: &str, language: Language) -> String {
         if !spec.options.is_empty() {
             out += messages::help_command_options_heading(language);
             for key in spec.options.split_whitespace() {
-                out += &option_help(key, language);
+                out += &option_help(key, prefix, language);
             }
             out += "\n";
         }
@@ -1184,12 +1239,12 @@ pub fn localized_help(prefix: &str, language: Language) -> String {
     })
     .split_whitespace()
     {
-        out += &option_help(key, language);
+        out += &option_help(key, prefix, language);
     }
     out += messages::help_footer(language);
     out
 }
-fn option_help(key: &str, language: Language) -> String {
+fn option_help(key: &str, command: &str, language: Language) -> String {
     if key == "lang" {
         return format!(
             "  --{key:<20} {}{} [{}]\n",
@@ -1235,11 +1290,17 @@ fn option_help(key: &str, language: Language) -> String {
         "view" => messages::help_option_source_view(language),
         "revision" => messages::help_option_source_revision(language),
         "state" => messages::help_option_override_state(language),
+        "name" if command == "rule-set import" => messages::help_option_rule_set_name(language),
         "name" => messages::help_option_name(language),
         "source" => messages::help_option_source(language),
         "all" => messages::help_option_all(language),
         "group" => messages::help_option_group(language),
+        "profile" if command == "rule-set bind" => messages::help_option_rule_set_profile(language),
         "profile" => messages::help_option_profile(language),
+        "format" => messages::help_option_rule_set_format(language),
+        "behavior" => messages::help_option_rule_set_behavior(language),
+        "target" => messages::help_option_rule_set_target(language),
+        "unbind" => messages::help_option_rule_set_unbind(language),
         "position" => messages::help_option_position(language),
         "disabled" => messages::help_option_disabled(language),
         "level" => messages::help_option_level(language),
@@ -1436,6 +1497,8 @@ fn attached_option(word: &str) -> Option<(&str, &str)> {
 
 pub(crate) fn option_values(path: &str, option: &str) -> &'static [&'static str] {
     match option {
+        "format" if path == "rule-set import" => &["yaml", "text", "mrs"],
+        "behavior" if path == "rule-set import" => &["domain", "ipcidr", "classical"],
         "view" if path == "profile source" => &["original", "runtime"],
         "state" if path == "config override apply" => &["on", "off"],
         "lang" => LanguagePreference::TAGS,
@@ -1697,4 +1760,41 @@ mod tests {
             assert!(completion(shell).unwrap().contains("__complete"));
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn rule_set_commands_require_target_and_profile() {
+    let check = |input: &str| parse(input.split_whitespace().map(str::to_owned));
+    let id = "57966172-f4b2-4c44-820f-5e54011c9946";
+    assert!(check(&format!("rule-set bind {id} --target DIRECT")).is_err());
+    assert!(check(&format!("rule-set bind {id} --profile inactive")).is_err());
+    assert!(
+        check(&format!(
+            "rule-set bind {id} --profile inactive --target invalid,target"
+        ))
+        .is_err()
+    );
+    assert!(
+        check(&format!(
+            "rule-set bind {id} --profile inactive --target DIRECT"
+        ))
+        .is_ok()
+    );
+    assert!(check(&format!("rule-set bind {id} --profile inactive --unbind")).is_ok());
+    assert!(check("rule-set import file --name test --format text --behavior domain").is_ok());
+    assert!(
+        check(
+            "rule-set import https://example.test/rules --name test --format mrs --behavior ipcidr"
+        )
+        .is_ok()
+    );
+    assert!(check("rule-set import file --name test --format unknown --behavior domain").is_err());
+    assert!(check("rule-set import file --name test --format mrs --behavior classical").is_err());
+    assert!(
+        check(
+            "rule-set import http://example.test/file --name test --format text --behavior domain"
+        )
+        .is_err()
+    );
 }

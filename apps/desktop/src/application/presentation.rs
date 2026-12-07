@@ -16,7 +16,7 @@ pub(super) fn model<T: Clone + PartialEq>(old: ModelRc<T>, values: Vec<T>) -> Mo
     }
 }
 
-fn strings(
+pub(super) fn strings(
     old: ModelRc<SharedString>,
     values: impl IntoIterator<Item = impl AsRef<str>>,
 ) -> ModelRc<SharedString> {
@@ -755,6 +755,7 @@ impl App {
         }
         if self.page == Page::Rules {
             self.present_rules(data, models, &query);
+            self.present_rule_library(data, models);
         } else {
             reconcile(&models.rules, Vec::new());
         }

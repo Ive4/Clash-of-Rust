@@ -71,3 +71,18 @@ cor rule move c:完整UUID 1
 `node list` 只读：内核运行时显示实时目录，停止时读取已保存的当前订阅，不创建数据目录、后台或内核。离线 JSON 标记 `offline=true`、`source=saved_profile`，不提供当前选择或测速；仅展开配置中的节点、显式组成员和内联提供者，不读取远程提供者或执行动态筛选。后台存活但不可达、保存内容无效时保留具体错误，不冒充空列表。
 
 交互 `node select` 要求已有运行中的内核；完整传入 `GROUP NODE` 时兼容原有脚本，可按已保存偏好启动内核。省略组名时先选组，再选成员；输入文字筛选、编号确认，`/` 清除筛选，`q` 或输入结束取消，取消不切换节点。列表最多显示 50 项，可继续筛选；名称中的 emoji、空格和标点保持原样。JSON、文件输出和无终端调用必须明确传入 `GROUP NODE`；提示写到 stderr，结果保持原结构。实际提交仍由后台校验成员和保护状态，避免等待输入期间状态变化绕过保护。
+
+## 规则集库
+
+| 命令 | 作用 |
+| --- | --- |
+| `rule-set list` | 列出规则集 UUID、格式、来源类型、引用订阅和更新状态 |
+| `rule-set import SOURCE --name NAME --format FORMAT --behavior BEHAVIOR` | 从 HTTPS 地址或本地文件导入快照 |
+| `rule-set refresh ID [FILE]` | 重新下载 HTTPS 来源，或指定新的本地文件替换本地快照 |
+| `rule-set preview ID` | 查看快照大小、文本片段或可用的 MRS 规则数 |
+| `rule-set bind ID --profile PROFILE (--target TARGET \| --unbind)` | 为指定订阅绑定策略或解除绑定，包括未激活的订阅 |
+| `rule-set remove ID --yes` | 移除无引用的规则集 |
+
+`FORMAT` 为 `yaml`、`text` 或 `mrs`，`BEHAVIOR` 为 `domain`、`ipcidr` 或 `classical`。MRS 只支持前两种行为。使用 `rule-set list --json` 获取完整 ID 和引用订阅 ID。绑定接受订阅的 ID 或名称，目标策略必须存在于该订阅。绑定更新保留该规则集原有的顺序。删除前需解除所有订阅的绑定。
+
+导入和刷新先校验再选择新快照。刷新失败可在列表查看上次成功的时间与最近错误。后台返回 `pending_activation: true` 时，变更已保存，重启内核后生效。缓存及规则插入位置见[规则集库与运行配置](../subscriptions.md#规则集库)。

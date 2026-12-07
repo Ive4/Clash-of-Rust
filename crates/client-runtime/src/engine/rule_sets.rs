@@ -419,7 +419,7 @@ impl Engine {
         )
     }
 
-    pub(crate) async fn acquire_rule_set(
+    pub async fn acquire_rule_set(
         shared: &Arc<tokio::sync::Mutex<Self>>,
         operation: ControlCommand,
         mut disconnected: Option<tokio::sync::watch::Receiver<bool>>,

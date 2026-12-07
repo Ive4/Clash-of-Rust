@@ -390,6 +390,7 @@ mod tests {
             },
             profiles: None,
             rule_document: None,
+            rule_library: None,
             rules_applied: false,
             snapshot: None,
             notice: Ok(String::new()),

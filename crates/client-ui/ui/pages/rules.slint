@@ -86,6 +86,133 @@ component RulesRow inherits Rectangle {
         }
     }
 }
+component RuleSetLibrary inherits ContentPanel {
+    property <bool> ready: !UiData.working && !UiData.exiting;
+    property <bool> editable: root.ready && UiData.rule-set-ready && !UiData.protected && !UiData.protection-pending;
+    HorizontalLayout { cross-axis-alignment: center; spacing: Theme.content-gap;
+        Heading { text: @tr("规则集库"); horizontal-stretch: 1; }
+        if UiData.rule-set-pending: Badge { text: @tr("待重启生效"); tone: 2; }
+        ActionButton {
+            text: UiData.rule-set-open ? @tr("收起规则集库") : @tr("打开规则集库");
+            geometry-key: "rule-set-library";
+            enabled: root.ready;
+            clicked => { UiActions.dispatch(Intent.rule-set-toggle, "", ""); }
+        }
+    }
+    if UiData.rule-set-open: VerticalLayout {
+        spacing: Theme.content-gap;
+        if UiData.rule-set-error != "": Paragraph { text: UiData.rule-set-error; color: Theme.warning; }
+        HorizontalLayout { spacing: Theme.content-gap; cross-axis-alignment: center;
+            Select {
+                geometry-key: "rule-set-choice";
+                enabled: root.ready;
+                options: UiData.rule-set-options;
+                value: UiData.rule-set-choice == "" ? @tr("选择规则集") : UiData.rule-set-choice;
+                selected(index, value) => { UiActions.dispatch(Intent.rule-set-select, UiData.rule-sets[index].id, ""); }
+            }
+            ActionButton { text: @tr("刷新列表"); enabled: root.ready; clicked => { UiActions.dispatch(Intent.rule-set-list, "", ""); } }
+        }
+        if UiData.rule-set-ready && UiData.rule-sets.length == 0: Caption { text: @tr("尚未导入规则集"); }
+        if UiData.rule-set-selected: VerticalLayout {
+            spacing: Theme.content-gap;
+            Caption { text: UiData.rule-set-metadata; }
+            if UiData.rule-set-selected-pending: Caption { text: @tr("此规则集的更改已保存，重启内核后生效"); color: Theme.warning; }
+            if UiData.rule-set-last-success != "": Caption { text: @tr("上次成功更新 {}", UiData.rule-set-last-success); }
+            if UiData.rule-set-last-error != "": Paragraph { text: UiData.rule-set-last-error; color: Theme.warning; }
+            Paragraph { text: UiData.rule-set-references == "" ? @tr("没有订阅引用此规则集") : @tr("引用此规则集的订阅"); }
+            if UiData.rule-set-references != "": Paragraph { text: UiData.rule-set-references; }
+            if UiData.rule-set-selected-local: Field {
+                enabled: root.editable;
+                placeholder: @tr("替换快照的本地文件完整路径");
+                focus-id: "rule-set-replacement";
+                text <=> UiData.rule-set-replacement;
+                edited(value) => { UiActions.dispatch(Intent.rule-set-replacement, value, ""); }
+            }
+            HorizontalLayout { spacing: Theme.content-gap;
+                ActionButton {
+                    text: UiData.rule-set-selected-local ? @tr("替换快照") : @tr("刷新快照");
+                    enabled: root.editable;
+                    clicked => { UiActions.dispatch(Intent.rule-set-refresh, "", ""); }
+                }
+                ActionButton {
+                    text: @tr("预览快照");
+                    enabled: root.ready;
+                    clicked => { UiActions.dispatch(Intent.rule-set-preview, "", ""); }
+                }
+                ActionButton {
+                    text: @tr("移除");
+                    enabled: root.editable && UiData.rule-set-can-remove;
+                    clicked => { UiActions.dispatch(Intent.rule-set-remove, "", ""); }
+                }
+            }
+            if UiData.rule-set-preview-bytes != "": Caption { text: @tr("快照大小 {} 字节", UiData.rule-set-preview-bytes); }
+            if UiData.rule-set-preview-count != "": Caption { text: @tr("运行规则数 {}", UiData.rule-set-preview-count); }
+            if UiData.rule-set-preview-text != "": Paragraph { text: UiData.rule-set-preview-text; }
+            if !UiData.rule-set-profile: Caption { text: @tr("请选择要绑定的订阅"); }
+            if UiData.rule-set-profile: VerticalLayout {
+                spacing: Theme.content-gap;
+                Paragraph { text: @tr("绑定到 {}", UiData.rule-profile); }
+                if UiData.rule-set-current-target != "": Paragraph { text: @tr("已绑定策略 {}", UiData.rule-set-current-target); }
+                HorizontalLayout { spacing: Theme.content-gap;
+                    Select {
+                        geometry-key: "rule-set-target";
+                        enabled: root.editable;
+                        options: UiData.rule-policies;
+                        value: UiData.rule-set-target == "" ? @tr("选择目标策略") : UiData.rule-set-target;
+                        selected(index, value) => { UiActions.dispatch(Intent.rule-set-target, value, ""); }
+                    }
+                    ActionButton { text: @tr("绑定规则集"); enabled: root.editable && UiData.rule-set-target != ""; clicked => { UiActions.dispatch(Intent.rule-set-bind, "", ""); } }
+                    ActionButton { text: @tr("解除绑定"); enabled: root.editable && UiData.rule-set-current-target != ""; clicked => { UiActions.dispatch(Intent.rule-set-unbind, "", ""); } }
+                }
+            }
+        }
+        Heading { text: @tr("导入规则集"); }
+        HorizontalLayout { spacing: Theme.content-gap;
+            Field {
+                enabled: root.editable;
+                placeholder: @tr("规则集名称");
+                focus-id: "rule-set-name";
+                text <=> UiData.rule-set-name;
+                edited(value) => { UiActions.dispatch(Intent.rule-set-name, value, ""); }
+            }
+            Select {
+                geometry-key: "rule-set-source-type";
+                enabled: root.editable;
+                options: ["HTTPS", @tr("本地文件")];
+                value: UiData.rule-set-local ? self.options[1] : self.options[0];
+                selected(index, value) => { UiActions.dispatch(Intent.rule-set-local, index == 1 ? "true" : "false", ""); }
+            }
+        }
+        Field {
+            enabled: root.editable;
+            placeholder: UiData.rule-set-local ? @tr("本地文件完整路径") : @tr("规则集 HTTPS 地址");
+            focus-id: "rule-set-source";
+            text <=> UiData.rule-set-source;
+            edited(value) => { UiActions.dispatch(Intent.rule-set-source, value, ""); }
+        }
+        HorizontalLayout { spacing: Theme.content-gap;
+            Select {
+                geometry-key: "rule-set-format";
+                enabled: root.editable;
+                options: ["yaml", "text", "mrs"];
+                value: UiData.rule-set-format;
+                selected(index, value) => { UiActions.dispatch(Intent.rule-set-format, value, ""); }
+            }
+            Select {
+                geometry-key: "rule-set-behavior";
+                enabled: root.editable;
+                options: ["domain", "ipcidr", "classical"];
+                value: UiData.rule-set-behavior;
+                selected(index, value) => { UiActions.dispatch(Intent.rule-set-behavior, value, ""); }
+            }
+            ActionButton {
+                primary: true; text: @tr("导入"); enabled: root.editable;
+                clicked => { UiActions.dispatch(Intent.rule-set-import, "", ""); }
+            }
+        }
+    }
+}
+
 export component RulesPage inherits PageSurface {
     motion-enabled: Motion.layout-active;
     property <string> drag-id;
@@ -119,6 +246,7 @@ export component RulesPage inherits PageSurface {
                         Select { geometry-key: "rule-source"; enabled: !UiData.working; width: 120px; horizontal-stretch: 0; options: [@tr("全部来源"), @tr("自定义"), @tr("快捷规则"), @tr("订阅")]; value: self.options[UiData.rule-source == "自定义" ? 1 : UiData.rule-source == "快捷规则" ? 2 : UiData.rule-source == "订阅" ? 3 : 0]; selected(index, value) => { UiActions.dispatch(Intent.rule-filter, "" + index, ""); } }
                         ActionButton { text: @tr("+ 新建规则"); primary: true; enabled: !UiData.protected && !UiData.protection-pending && UiData.rule-types.length > 0 && !UiData.working; clicked => { UiActions.dispatch(Intent.rule-add, "", ""); } }
                     }
+                    RuleSetLibrary { }
                     rules := ContentPanel {
                         postal-envelope: true;
                         for rule[index] in UiData.rules: RulesRow {

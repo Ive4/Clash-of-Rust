@@ -1428,3 +1428,82 @@ fn network_only_restart_does_not_spawn_a_missing_backend() {
     assert!(!data.join("control.json").exists());
     assert!(!data.join("daemon.log").exists());
 }
+#[tokio::test]
+async fn rule_set_cli_uses_catalog_generation_and_reports_pending_activation() {
+    use serde_json::{Value, json};
+
+    let root = tempfile::tempdir().unwrap();
+    let id = "57966172-f4b2-4c44-820f-5e54011c9946";
+    let sibling = "d1e3ac34-64ff-420f-b549-cdfec733856f";
+    let server = mock_control_backend(root.path(), move |operation| {
+        match operation["command"].as_str() {
+            Some("meta") => json!({"result": {
+                "profiles": [{"id": "inactive", "name": "Inactive profile", "source": "/fixture.yaml",
+                    "updated": 0, "usage": null, "builtin": false}],
+                "settings": {}, "running": false,
+                "geo": {"version": "test", "updated": 0, "files": []},
+                "version": "test", "owner": "daemon", "executable": "",
+            }}),
+            Some("rule-set-list") => json!({"result": {
+                "generation": 42,
+                "sets": [{"id": id, "label": "Fixture", "source": "LocalSnapshot",
+                    "format": "Text", "behavior": "Domain", "revision": vec![1; 32]},
+                    {"id": sibling, "label": "Sibling", "source": "LocalSnapshot",
+                        "format": "Text", "behavior": "Domain", "revision": vec![1; 32]}],
+                "bindings": {"inactive": [{"set_id": sibling, "target": "Proxy"},
+                    {"set_id": id, "target": "Proxy"}]},
+                "status": {(id): {"id": id, "last_success_unix": 1800000000,
+                    "last_error": "Refresh failed", "pending_activation": true}},
+            }}),
+            Some("rule-set-bindings") => {
+                assert_eq!(operation["profile_id"], "inactive");
+                assert_eq!(operation["expected"], 42);
+                assert_eq!(operation["bindings"], json!([
+                    {"set_id": sibling, "target": "Proxy"},
+                    {"set_id": id, "target": "DIRECT"}
+                ]));
+                json!({"result": {"pending_activation": true}})
+            }
+            Some(command) => panic!("unexpected backend command {command}"),
+            None => panic!("missing backend command"),
+        }
+    }).await;
+    for arguments in [
+        vec!["rule-set", "list"],
+        vec![
+            "rule-set",
+            "bind",
+            id,
+            "--profile",
+            "Inactive profile",
+            "--target",
+            "DIRECT",
+        ],
+    ] {
+        let listing = arguments[1] == "list";
+        let mut command = cor();
+        command
+            .args(["--json", "--timeout=2", "--data-dir"])
+            .arg(root.path())
+            .args(arguments);
+        let output = tokio::process::Command::from(command)
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let data = &envelope["data"];
+        if listing {
+            assert_eq!(data[0]["references"], json!(["inactive"]));
+            assert_eq!(data[0]["last_error"], "Refresh failed");
+            assert_eq!(data[0]["pending_activation"], json!(true));
+        } else {
+            assert_eq!(data["pending_activation"], json!(true));
+        }
+    }
+    server.abort();
+}

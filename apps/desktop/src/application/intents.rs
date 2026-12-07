@@ -24,6 +24,10 @@ fn allowed_during_protection(intent: Intent, value: &str) -> bool {
             | Intent::WindowHeight
             | Intent::ResetWindow
             | Intent::RuleSelect
+            | Intent::RuleSetToggle
+            | Intent::RuleSetList
+            | Intent::RuleSetSelect
+            | Intent::RuleSetPreview
             | Intent::RuleFilter
             | Intent::RuleProfile
             | Intent::RuleConfirmProfile
@@ -140,6 +144,24 @@ impl App {
                     self.import_open = true;
                 }
                 Message::PickFile(boolean(a))
+            }
+            Intent::RuleSetToggle
+            | Intent::RuleSetList
+            | Intent::RuleSetSelect
+            | Intent::RuleSetName
+            | Intent::RuleSetSource
+            | Intent::RuleSetLocal
+            | Intent::RuleSetReplacement
+            | Intent::RuleSetFormat
+            | Intent::RuleSetBehavior
+            | Intent::RuleSetImport
+            | Intent::RuleSetRefresh
+            | Intent::RuleSetPreview
+            | Intent::RuleSetTarget
+            | Intent::RuleSetBind
+            | Intent::RuleSetUnbind
+            | Intent::RuleSetRemove => {
+                return self.rule_library_intent(intent, a);
             }
             Intent::RuleToggle => match a.parse::<usize>() {
                 Ok(index) if index < 5 => Message::Rules(R::Toggle(index, boolean(b))),

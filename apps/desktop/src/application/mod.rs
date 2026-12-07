@@ -20,6 +20,7 @@ mod network_watch;
 mod notice;
 mod overview;
 mod presentation;
+mod rule_library;
 mod rules;
 mod startup;
 mod support;
@@ -494,6 +495,7 @@ struct App {
     settings: Settings,
     presentation_language: Language,
     rule_state: rules_view::State,
+    rule_library: rule_library::State,
     claude: claude_view::State,
     profiles: Vec<Profile>,
     snapshot: Snapshot,
@@ -739,6 +741,7 @@ impl App {
             theme_pack_revision: 0,
             system_dark: settings.dark,
             rule_state: rules_view::State::default(),
+            rule_library: rule_library::State::default(),
             claude: claude_view::State::default(),
             node_sort: settings.node_sort,
             interval_input: settings.delay_interval_minutes.to_string(),
@@ -1028,6 +1031,7 @@ impl App {
             },
             active_profile: self.settings.active_profile.clone(),
             protected: self.settings.claude_protection.is_some(),
+            load_rule_library: !self.rule_library.loaded,
             editing_rules: self.rule_state.dirty() || self.rule_state.has_editor(),
         };
         Task::perform(
@@ -1584,6 +1588,9 @@ impl App {
                 self.fake_ip_editor = false;
                 self.fake_ip_input.clear();
                 self.fake_ip_error.clear();
+                if page == Page::Rules && self.page != Page::Rules {
+                    self.rule_library.loaded = false;
+                }
                 self.page = page;
                 self.focus_active_group = page == Page::Proxies;
                 self.log_detail = None;
@@ -2435,6 +2442,16 @@ impl App {
             Message::Finished(reply) => {
                 self.claude.protection_pending = None;
                 let reply = *reply;
+                let library_critical = reply.rule_library.and_then(|library| {
+                    let critical = library
+                        .effect
+                        .as_ref()
+                        .filter(|_| library.critical)
+                        .and_then(|effect| effect.as_ref().err())
+                        .cloned();
+                    self.rule_library.accept(library);
+                    critical
+                });
                 if reply.protection_changed {
                     self.network_watch.invalidate();
                 }
@@ -2496,6 +2513,14 @@ impl App {
                 if let Some(doc) = reply.rule_document
                     && self.page == Page::Rules
                 {
+                    if self
+                        .rule_state
+                        .document
+                        .as_ref()
+                        .is_none_or(|old| old.profile_id != doc.profile_id)
+                    {
+                        self.rule_library.target.clear();
+                    }
                     if reply.rules_applied
                         || (!self.rule_state.dirty() && !self.rule_state.has_editor())
                     {
@@ -2716,7 +2741,9 @@ impl App {
                     tray.update(&self.snapshot, self.presentation_language);
                     tray.speed(&self.snapshot, self.settings.tray_speed);
                 }
-                if core_failed {
+                if let Some(error) = library_critical {
+                    self.show_critical(error);
+                } else if core_failed {
                     self.show_critical(self.core_failure.clone().unwrap_or_default());
                 }
                 match reply.notice {
@@ -3835,6 +3862,7 @@ mod async_state_tests {
             settings: app.settings.clone(),
             profiles: None,
             rule_document: None,
+            rule_library: None,
             rules_applied: false,
             snapshot: Some(Snapshot {
                 running: true,
@@ -3867,6 +3895,7 @@ mod async_state_tests {
             settings: app.settings.clone(),
             profiles: None,
             rule_document: None,
+            rule_library: None,
             rules_applied: false,
             snapshot: None,
             notice: Err("无法修改开机启动登录任务：拒绝访问 (0x80070005)".into()),
@@ -3891,6 +3920,7 @@ mod async_state_tests {
             settings: app.settings.clone(),
             profiles: None,
             rule_document: None,
+            rule_library: None,
             rules_applied: false,
             snapshot: None,
             notice: Err("无法启动内核程序：拒绝访问".into()),

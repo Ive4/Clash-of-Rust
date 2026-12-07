@@ -1212,3 +1212,87 @@ msgstr "South Korea"
 
 msgid "香港"
 msgstr "Hong Kong"
+
+msgid "规则集库"
+msgstr "Rule set library"
+
+msgid "待重启生效"
+msgstr "Restart required"
+
+msgid "收起规则集库"
+msgstr "Collapse library"
+
+msgid "打开规则集库"
+msgstr "Open library"
+
+msgid "选择规则集"
+msgstr "Choose a rule set"
+
+msgid "刷新列表"
+msgstr "Reload list"
+
+msgid "尚未导入规则集"
+msgstr "No rule sets imported"
+
+msgid "此规则集的更改已保存，重启内核后生效"
+msgstr "Changes saved. Restart the core to apply them."
+
+msgid "上次成功更新 {}"
+msgstr "Last successful refresh {}"
+
+msgid "没有订阅引用此规则集"
+msgstr "No profiles reference this rule set"
+
+msgid "引用此规则集的订阅"
+msgstr "Referencing profiles"
+
+msgid "替换快照的本地文件完整路径"
+msgstr "Full path to the replacement file"
+
+msgid "替换快照"
+msgstr "Replace snapshot"
+
+msgid "刷新快照"
+msgstr "Refresh snapshot"
+
+msgid "预览快照"
+msgstr "Preview snapshot"
+
+msgid "快照大小 {} 字节"
+msgstr "Snapshot size {} bytes"
+
+msgid "运行规则数 {}"
+msgstr "Active rule count {}"
+
+msgid "请选择要绑定的订阅"
+msgstr "Choose the profile to bind"
+
+msgid "绑定到 {}"
+msgstr "Bind to {}"
+
+msgid "已绑定策略 {}"
+msgstr "Bound policy {}"
+
+msgid "选择目标策略"
+msgstr "Choose target policy"
+
+msgid "绑定规则集"
+msgstr "Bind rule set"
+
+msgid "解除绑定"
+msgstr "Unbind"
+
+msgid "导入规则集"
+msgstr "Import a rule set"
+
+msgid "规则集名称"
+msgstr "Rule set name"
+
+msgid "本地文件"
+msgstr "Local file"
+
+msgid "本地文件完整路径"
+msgstr "Full path to the local file"
+
+msgid "规则集 HTTPS 地址"
+msgstr "Rule set HTTPS URL"

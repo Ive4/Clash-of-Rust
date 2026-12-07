@@ -2,7 +2,7 @@ mod documents;
 pub(crate) mod inspection;
 mod maintenance;
 mod profiles;
-mod rules;
+pub(crate) mod rules;
 use crate::{args::Args, backend, output};
 use anyhow::{Context, Result, bail, ensure};
 use clash_client_runtime::{
@@ -148,6 +148,7 @@ pub async fn execute(args: &Args) -> Result<()> {
             output::emit(args, json!({"proxy":proxy,"host_routes":routes}))
         }
         path if path.starts_with("profile ") => profiles::execute(args).await,
+        path if path.starts_with("rule-set ") => rules::execute_rule_set(args).await,
         path if path.starts_with("rule ") => rules::execute(args).await,
         path if path.starts_with("node ")
             || path.starts_with("connection ")

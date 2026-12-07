@@ -23,6 +23,20 @@ pub(super) fn write(out: &mut dyn Write, args: &Args, value: &Value) -> Result<(
     let first = args.positional.first().map(String::as_str).unwrap_or("");
     let language = args.language();
     match args.path.as_str() {
+        "rule-set preview" => {
+            for key in ["id", "format", "behavior", "bytes", "rule_count"] {
+                if !value[key].is_null() {
+                    field_in(out, label_in(key, language), &text_in(value, key, language), language)?;
+                }
+            }
+            if let Some(excerpt) = value["excerpt"].as_str() {
+                writeln!(out)?;
+                for line in excerpt.lines() {
+                    writeln!(out, "{}", clean(line))?;
+                }
+            }
+            Ok(())
+        }
         "node list" => lists::nodes(out, args, value),
         "node test" => lists::delays(out, args, value),
         "node select" => {
