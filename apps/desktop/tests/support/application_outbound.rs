@@ -187,15 +187,18 @@ async fn run_client(
     port.parse().unwrap()
 }
 
-async fn check_tcp_and_udp(bound: &Path, same_name: &Path, proxy_port: u16) {
+async fn check_tcp_and_udp(bound: &Path, same_name: &Path, proxy_port: u16, legacy_lookup: bool) {
     for ip in [IpAddr::from(V4), IpAddr::from(V6)] {
         for transport in ["tcp", "udp"] {
             run_client(bound, transport, ip, proxy_port, 0, "application").await;
-            // Linux caches the socket table for 100 ms. Give independently
-            // launched clients a fresh lookup before the intentional reuse case.
-            tokio::time::sleep(Duration::from_millis(125)).await;
+            // Only the ordinary Strict control uses the legacy socket table cache.
+            if legacy_lookup {
+                tokio::time::sleep(Duration::from_millis(125)).await;
+            }
             run_client(same_name, transport, ip, proxy_port, 0, "fallback").await;
-            tokio::time::sleep(Duration::from_millis(125)).await;
+            if legacy_lookup {
+                tokio::time::sleep(Duration::from_millis(125)).await;
+            }
         }
     }
 }
@@ -331,7 +334,7 @@ pub async fn check() {
         .await
         .unwrap();
     println!("Ordinary rules with find-process-mode strict");
-    check_tcp_and_udp(&bound, &same_name, proxy_port).await;
+    check_tcp_and_udp(&bound, &same_name, proxy_port, true).await;
     for inbound in ["http", "socks5h"] {
         run_client(&bound, inbound, V4, proxy_port, 0, "fallback").await;
     }
@@ -349,16 +352,16 @@ pub async fn check() {
         .await
         .unwrap();
     println!("Managed application rules with ordinary process lookup off");
-    check_tcp_and_udp(&bound, &same_name, proxy_port).await;
+    check_tcp_and_udp(&bound, &same_name, proxy_port, false).await;
     for inbound in ["http", "socks5h"] {
         run_client(&bound, inbound, V4, proxy_port, 0, "fallback").await;
     }
     for image in [&nested, &helper] {
         run_client(image, "tcp", V4, proxy_port, 0, "fallback").await;
-        tokio::time::sleep(Duration::from_millis(125)).await;
     }
     let port = run_client(&bound, "udp", V4, proxy_port, 0, "application").await;
-    run_client(&same_name, "udp", V4, proxy_port, port, "fallback").await;
+    let reused_port = run_client(&same_name, "udp", V4, proxy_port, port, "fallback").await;
+    assert_eq!(reused_port, port);
 
     managed["local-application-rules"] =
         Value::Sequence(vec![rule, Value::from(path_rule(&helper))]);
@@ -367,7 +370,6 @@ pub async fn check() {
         .reload(&yaml_serde::to_string(&managed).unwrap())
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(125)).await;
     run_client(&helper, "tcp", V4, proxy_port, 0, "application").await;
 
     engine
