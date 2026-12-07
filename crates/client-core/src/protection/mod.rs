@@ -4,6 +4,7 @@ use crate::config::Settings;
 use crate::model::ProxyMode;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use yaml_serde::{Mapping, Value};
 
 pub const READ_ONLY_NOTICE: &str = "请先关闭 Claude 保护；保护期间锁定网络修改和更新";
@@ -452,6 +453,56 @@ fn exact_group_pattern(name: &str) -> String {
     format!("^{}$", regex::escape(name).replace('`', r"\x60"))
 }
 
+fn lock_automatic_group(group: &mut Mapping, selected: &str, static_proxies: &BTreeSet<String>) {
+    let include_all = group.get("include-all").and_then(Value::as_bool) == Some(true);
+    let include_all_proxies =
+        include_all || group.get("include-all-proxies").and_then(Value::as_bool) == Some(true);
+    let include_all_providers =
+        include_all || group.get("include-all-providers").and_then(Value::as_bool) == Some(true);
+    let explicit_member = group
+        .get("proxies")
+        .and_then(Value::as_sequence)
+        .is_some_and(|members| {
+            members
+                .iter()
+                .any(|member| member.as_str() == Some(selected))
+        });
+    let static_member =
+        explicit_member || (include_all_proxies && static_proxies.contains(selected));
+    let has_providers = include_all_providers
+        || group
+            .get("use")
+            .and_then(Value::as_sequence)
+            .is_some_and(|providers| !providers.is_empty());
+
+    // Meow applies group filters to provider slots. Write a locked static member explicitly.
+    for key in [
+        "include-all",
+        "include-all-proxies",
+        "exclude-filter",
+        "exclude-type",
+    ] {
+        group.remove(key);
+    }
+    if static_member || !has_providers {
+        let member = if static_member { selected } else { "REJECT" };
+        group.insert("proxies".into(), Value::Sequence(vec![member.into()]));
+        for key in ["include-all-providers", "use", "filter"] {
+            group.remove(key);
+        }
+    } else {
+        group.remove("proxies");
+        if include_all_providers {
+            group.insert("include-all-providers".into(), true.into());
+        }
+        group.insert("filter".into(), exact_group_pattern(selected).into());
+    }
+    group.insert("type".into(), "select".into());
+    group.insert("empty-fallback".into(), "REJECT".into());
+    group.insert("interval".into(), 0.into());
+    group.insert("lazy".into(), true.into());
+}
+
 pub fn owned_host(host: &str) -> bool {
     let host = host.trim_end_matches('.');
     OWNED_DOMAINS
@@ -505,6 +556,13 @@ pub fn apply(map: &mut Mapping, settings: &Settings) -> Result<()> {
     } else {
         serde_json::json!({"name":protection.route,"type":"select","hidden":true,"empty-fallback":"REJECT","proxies":[protection.node]})
     };
+    let static_proxies = map
+        .get("proxies")
+        .and_then(Value::as_sequence)
+        .into_iter()
+        .flatten()
+        .filter_map(|proxy| proxy.get("name").and_then(Value::as_str).map(str::to_owned))
+        .collect();
     let key = Value::from("proxy-groups");
     let groups = map
         .entry(key)
@@ -528,22 +586,7 @@ pub fn apply(map: &mut Mapping, settings: &Settings) -> Result<()> {
         let group = group
             .as_mapping_mut()
             .ok_or_else(|| anyhow::anyhow!("自动组配置无效"))?;
-        group.insert("type".into(), "select".into());
-        group.insert("filter".into(), exact_group_pattern(selected).into());
-        // Raw members skip mihomo's positive provider filter. This exclusion
-        // also locks them, while preserving the original provider ownership.
-        group.insert(
-            "exclude-filter".into(),
-            format!(
-                "^(?!{})",
-                exact_group_pattern(selected).trim_start_matches('^')
-            )
-            .into(),
-        );
-        group.remove(Value::from("exclude-type"));
-        group.insert("empty-fallback".into(), "REJECT".into());
-        group.insert("interval".into(), 0.into());
-        group.insert("lazy".into(), true.into());
+        lock_automatic_group(group, selected, &static_proxies);
     }
     ensure!(
         !groups
@@ -1104,7 +1147,7 @@ mod tests {
     #[test]
     fn automatic_groups_stay_pinned_after_restart_and_restore_on_disable() {
         let id = uuid::Uuid::new_v4().to_string();
-        let raw = "proxies: [{name: 'node.[1]`x', type: socks5, server: 127.0.0.1, port: 1080}, {name: Other, type: socks5, server: 127.0.0.1, port: 1081}]\nproxy-providers: {Feed: {type: file, path: providers/feed.yaml}}\nproxy-groups: [{name: Auto, type: url-test, url: 'https://health.example/check', proxies: ['node.[1]`x', Other], use: [Feed], tolerance: 80, interval: 300}]\nrules: ['MATCH,Auto']\n";
+        let raw = "proxies: [{name: 'node.[1]`x', type: socks5, server: 127.0.0.1, port: 1080}, {name: Other, type: socks5, server: 127.0.0.1, port: 1081}]\nproxy-providers: {Feed: {type: file, path: providers/feed.yaml}}\nproxy-groups: [{name: Auto, type: url-test, url: 'https://health.example/check', proxies: ['node.[1]`x', Other], use: [Feed], tolerance: 80, interval: 300}, {name: ProviderAuto, type: fallback, include-all: true, proxies: [Other]}]\nrules: ['MATCH,Auto']\n";
         let mut settings = Settings {
             active_profile: Some(id.clone()),
             ..Default::default()
@@ -1112,6 +1155,7 @@ mod tests {
         let before = crate::config::runtime_config(raw, &settings).unwrap();
         let proxies = serde_json::from_value::<crate::api::Proxies>(serde_json::json!({"proxies":{
             "Auto":{"type":"URLTest","now":"node.[1]`x","fixed":"Other","all":["node.[1]`x","Other"]},
+            "ProviderAuto":{"type":"Fallback","now":"feed.[1]`x","all":["Other","feed.[1]`x"]},
             "Main":{"type":"Selector","now":"Auto","all":["Auto"]}}}))
         .unwrap();
         let mut protection = Protection::new(
@@ -1124,7 +1168,7 @@ mod tests {
             },
         );
         protection.capture_automatic_groups(&proxies);
-        assert_eq!(protection.locked_groups.len(), 1);
+        assert_eq!(protection.locked_groups.len(), 2);
         settings.claude_protection = Some(std::sync::Arc::new(protection));
         let mut restored: Settings =
             serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
@@ -1137,10 +1181,18 @@ mod tests {
         let group = &protected["proxy-groups"][0];
         assert_eq!(group["type"], "select");
         assert_eq!(group["empty-fallback"], "REJECT");
-        assert_eq!(group["filter"], r"^node\.\[1\]\x60x$");
-        assert_eq!(group["exclude-filter"], r"^(?!node\.\[1\]\x60x$)");
-        assert_eq!(group["use"][0], "Feed");
-        assert_eq!(group["proxies"][1], "Other");
+        assert_eq!(
+            group["proxies"],
+            yaml_serde::to_value(["node.[1]`x"]).unwrap()
+        );
+        assert!(group["use"].is_null());
+        let provider_group = &protected["proxy-groups"][1];
+        assert_eq!(provider_group["type"], "select");
+        assert!(provider_group["include-all"].is_null());
+        assert!(provider_group["include-all-proxies"].is_null());
+        assert_eq!(provider_group["include-all-providers"], true);
+        assert!(provider_group["proxies"].is_null());
+        assert_eq!(provider_group["filter"], r"^feed\.\[1\]\x60x$");
         restored.claude_protection = None;
         assert_eq!(
             crate::config::runtime_config(raw, &restored).unwrap(),
