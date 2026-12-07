@@ -150,7 +150,7 @@ fn outbound_follows_target_identity() {
     let capped = compile(SOURCE, &saved, true);
     assert!(route(&capped).ends_with(",(NETWORK,UDP)),REJECT"));
     assert!(capped[RULES][1].as_str().unwrap().ends_with(",Original"));
-    assert_eq!(capped[RULES].as_sequence().unwrap().len(), 2);
+    assert_eq!(capped[RULES].as_sequence().unwrap().len(), 3);
     assert_eq!(capped["proxy-groups"].as_sequence().unwrap().len(), 1);
 
     rule.target = group.clone();
@@ -162,6 +162,96 @@ fn outbound_follows_target_identity() {
     );
     assert_eq!(selector["proxies"][0].as_str(), Some(group.name.as_str()));
     assert!(route(&selected).ends_with(selector["name"].as_str().unwrap()));
+}
+
+#[test]
+fn merged_outbound_names_cannot_rebind_or_shadow_desktop_targets() {
+    let node = targets(SOURCE)
+        .unwrap()
+        .into_iter()
+        .find(|target| target.kind == TargetKind::Node)
+        .unwrap();
+    let saved = settings(Rule {
+        target: node,
+        ..binding(TargetKind::Node)
+    });
+    for name in [
+        "<<: {name: Original}",
+        "<<: [{type: socks5}, {<<: {name: Original}}]",
+        "!str name: Original",
+    ] {
+        let duplicate = SOURCE.replace(
+            "proxy-groups:",
+            &format!(
+                "  - {{{name}, type: socks5, server: second.example, port: 1080}}\nproxy-groups:"
+            ),
+        );
+        let compiled = compile(&duplicate, &saved, true);
+        assert!(route(&compiled).ends_with(",REJECT"), "{name}");
+        let payload = runtime_config(&duplicate, &saved).unwrap();
+        let compiled = runtime(SOURCE, &payload, &saved, PROFILE, true).unwrap();
+        assert!(
+            route(&parse_profile(&compiled).unwrap()).ends_with(",REJECT"),
+            "{name}"
+        );
+    }
+    let literal = SOURCE.replace(
+        "proxy-groups:",
+        "  - {!str <<: {name: Original}, type: socks5, server: second.example, port: 1080}\nproxy-groups:",
+    );
+    assert!(route(&compile(&literal, &saved, true)).ends_with(",Original"));
+}
+
+#[test]
+fn leniently_dropped_group_respects_missing_policy_for_direct_names_and_selectors() {
+    for name in ["Ordinary", " Group, As Saved "] {
+        let source = SOURCE
+            .replace(" Group, As Saved ", name)
+            .replace("type: select", "type: unsupported-fixture");
+        let target = targets(&source)
+            .unwrap()
+            .into_iter()
+            .find(|target| target.kind == TargetKind::Group)
+            .unwrap();
+        let mut rule = Rule {
+            target,
+            ..binding(TargetKind::Group)
+        };
+        let rejected = compile(&source, &settings(rule.clone()), true);
+        let first = route(&rejected);
+        let (condition, outbound) = first.rsplit_once(',').unwrap();
+        assert_eq!(
+            rejected[RULES][1].as_str().unwrap(),
+            format!("{condition},REJECT")
+        );
+        rule.reject_missing = false;
+        let mut follow = settings(rule);
+        let followed = compile(&source, &follow, true);
+        assert_eq!(followed[RULES].as_sequence().unwrap().len(), 1);
+        assert_eq!(route(&followed), first);
+        assert_eq!(followed["rules"], rejected["rules"]);
+        if outbound != name {
+            // When the only named member is dropped, Meow drops the selector
+            // too. A second member would turn the missing alias into a live target.
+            let selector = &followed["proxy-groups"][1];
+            assert_eq!(selector["name"].as_str(), Some(outbound));
+            assert_eq!(selector["proxies"], yaml_serde::to_value([name]).unwrap());
+        }
+        follow.udp = false;
+        let capped = compile(&source, &follow, true);
+        assert_eq!(
+            route(&capped),
+            format!(
+                "{},(NETWORK,UDP)),REJECT",
+                condition.strip_suffix(')').unwrap()
+            )
+        );
+        assert_eq!(capped[RULES][1].as_str(), Some(first));
+        assert_eq!(capped[RULES].as_sequence().unwrap().len(), 2);
+        assert!(
+            !compile("proxies: []\nrules: ['MATCH,DIRECT']", &follow, true).contains_key(RULES)
+        );
+    }
 }
 
 #[test]
@@ -179,29 +269,59 @@ fn internal_selectors_preserve_exact_names_and_avoid_subscription_outbounds() {
         });
         let first = compile(&source, &saved, true);
         let alias = first["proxy-groups"][1]["name"].as_str().unwrap();
-        let source = source.replace(
-            "proxy-groups:",
-            &format!(
-                "  - {{name: {alias}, type: socks5, server: example.test, port: 1080}}\nproxy-groups:"
-            ),
-        );
-        let mut inherited = parse_profile(&source).unwrap();
-        let mut merged = Mapping::new();
-        merged.insert(
-            "proxy-groups".into(),
-            inherited.remove("proxy-groups").unwrap(),
-        );
-        inherited.insert("<<".into(), yaml_serde::Value::Mapping(merged));
-        for input in [source, yaml_serde::to_string(&inherited).unwrap()] {
+        let inherited_group =
+            source.replace("proxy-groups:\n  -", "<<: !map\n  proxy-groups:\n    -");
+        for input in [
+            source.replace("proxy-groups:", &format!("  - {{name: {alias}, type: socks5, server: example.test, port: 1080}}\nproxy-groups:")),
+            source.replace("proxy-groups:", &format!("  - {{<<: {{name: {alias}}}, type: socks5, server: example.test, port: 1080}}\nproxy-groups:")),
+            inherited_group.replace("<<: !map", &format!("  - {{<<: {{name: {alias}}}, type: socks5, server: example.test, port: 1080}}\n<<: !map")),
+        ] {
             let compiled = compile(&input, &saved, true);
             let selector = &compiled["proxy-groups"][1];
             let safe_alias = selector["name"].as_str().unwrap();
             assert_ne!(safe_alias, alias);
-            assert_eq!(compiled["proxies"][1]["name"].as_str(), Some(alias));
             assert_eq!(compiled["proxy-groups"][0]["name"].as_str(), Some(name));
             assert_eq!(selector["proxies"][0].as_str(), Some(name));
             assert!(route(&compiled).ends_with(safe_alias));
         }
+    }
+}
+
+#[test]
+fn tagged_root_and_merge_keys_cannot_supply_the_local_route_table() {
+    let settings = Settings::default();
+    for injected in [
+        format!("!str {RULES}: ['MATCH,REJECT']"),
+        format!("!!merge <<: {{!str {RULES}: ['MATCH,REJECT'], x-merge: keep-value}}"),
+        format!("<<: !map {{{RULES}: ['MATCH,REJECT'], x-merge: keep-value}}"),
+        format!(
+            "<<: !seq [!map {{<<: !map {{!str {RULES}: ['MATCH,REJECT'], x-merge: keep-value}}}}]"
+        ),
+    ] {
+        let source = format!("{SOURCE}\n!str x-fixture: !str left-alone\n{injected}\n");
+        for config in [
+            runtime_config(&source, &settings).unwrap(),
+            runtime(&source, &source, &settings, PROFILE, false).unwrap(),
+        ] {
+            assert!(!config.contains(RULES), "{injected}");
+            assert!(config.contains("left-alone"), "{injected}");
+            if injected.contains("keep-value") {
+                assert!(config.contains("keep-value"), "{injected}");
+            }
+        }
+    }
+    let literal = format!("{SOURCE}\n!str <<: {{{RULES}: ['MATCH,REJECT']}}\n");
+    for config in [
+        runtime_config(&literal, &settings).unwrap(),
+        runtime(&literal, &literal, &settings, PROFILE, false).unwrap(),
+    ] {
+        let literal_key = parse_profile(&config).unwrap();
+        let (key, value) = literal_key
+            .iter()
+            .find(|(key, _)| key.as_str() == Some("<<"))
+            .unwrap();
+        assert!(matches!(key, yaml_serde::Value::Tagged(tag) if tag.tag == "str"));
+        assert_eq!(value[RULES][0].as_str(), Some("MATCH,REJECT"));
     }
 }
 

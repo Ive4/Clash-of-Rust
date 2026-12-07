@@ -10,22 +10,32 @@ pub use crate::application_rules::Target;
 
 const CONFIG_KEY: &str = "local-application-rules";
 
+fn is_merge_key(key: &Value) -> bool {
+    // yaml_serde represents implicit and !!merge keys as strings and retains
+    // local tags. Meow treats a locally tagged !str << as a literal key.
+    matches!(key, Value::String(name) if name == "<<")
+}
+
 pub(crate) fn strip_untrusted_table(config: &mut Mapping) -> bool {
-    let stripped = config.remove(CONFIG_KEY).is_some();
+    let len = config.len();
+    config.retain(|key, _| key.as_str() != Some(CONFIG_KEY));
+    let mut stripped = config.len() != len;
     // Meow expands root YAML merge keys. Sanitize each contributing mapping
     // without removing the idiom or changing any unrelated subscription value.
-    let merged = match config.get_mut("<<") {
-        Some(Value::Mapping(map)) => strip_untrusted_table(map),
-        Some(Value::Sequence(maps)) => {
-            let mut stripped = false;
+    for (key, merge) in config.iter_mut() {
+        if !is_merge_key(key) {
+            continue;
+        }
+        // The Value accessors see through YAML tags, as Meow does.
+        if let Some(map) = merge.as_mapping_mut() {
+            stripped |= strip_untrusted_table(map);
+        } else if let Some(maps) = merge.as_sequence_mut() {
             for map in maps.iter_mut().filter_map(Value::as_mapping_mut) {
                 stripped |= strip_untrusted_table(map);
             }
-            stripped
         }
-        _ => false,
-    };
-    stripped || merged
+    }
+    stripped
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,14 +89,25 @@ fn absolute_image_path(path: &str) -> bool {
 
 type Outbounds<'a> = BTreeMap<&'a str, Option<(TargetKind, &'a Value)>>;
 
-fn root_value<'a>(config: &'a Mapping, key: &str) -> Option<&'a Value> {
-    config.get(key).or_else(|| match config.get("<<")? {
-        Value::Mapping(map) => root_value(map, key),
-        Value::Sequence(maps) => maps
+fn effective_value<'a>(config: &'a Mapping, key: &str) -> Option<&'a Value> {
+    let lookup = |name| {
+        config
             .iter()
-            .filter_map(Value::as_mapping)
-            .find_map(|map| root_value(map, key)),
-        _ => None,
+            .find_map(|(field, value)| (field.as_str() == Some(name)).then_some(value))
+    };
+    lookup(key).or_else(|| {
+        let merge = config
+            .iter()
+            .find_map(|(field, value)| is_merge_key(field).then_some(value))?;
+        if let Some(map) = merge.as_mapping() {
+            effective_value(map, key)
+        } else {
+            merge
+                .as_sequence()?
+                .iter()
+                .filter_map(Value::as_mapping)
+                .find_map(|map| effective_value(map, key))
+        }
     })
 }
 
@@ -96,12 +117,16 @@ fn outbounds(config: &Mapping) -> Outbounds<'_> {
         ("proxies", TargetKind::Node),
         ("proxy-groups", TargetKind::Group),
     ] {
-        for outbound in root_value(config, key)
+        for outbound in effective_value(config, key)
             .and_then(Value::as_sequence)
             .into_iter()
             .flatten()
         {
-            if let Some(name) = outbound.get("name").and_then(Value::as_str) {
+            if let Some(name) = outbound
+                .as_mapping()
+                .and_then(|values| effective_value(values, "name"))
+                .and_then(Value::as_str)
+            {
                 names
                     .entry(name)
                     .and_modify(|entry| *entry = None)
@@ -239,6 +264,14 @@ pub fn runtime(
             routes.push(format!("AND,({condition},(NETWORK,UDP)),REJECT"));
         }
         routes.push(format!("AND,({condition}),{destination}"));
+        if rule.reject_missing
+            && destination != "REJECT"
+            && matches!(target.kind, TargetKind::Node | TargetKind::Group)
+        {
+            // A lenient Meow build can drop a declared group or its single-member
+            // alias. The managed matcher continues to this rule on a registry miss.
+            routes.push(format!("AND,({condition}),REJECT"));
+        }
     }
     if routes.is_empty() {
         return unchanged(&config);
@@ -246,14 +279,20 @@ pub fn runtime(
     if !groups.is_empty() {
         // An explicit sequence takes precedence over a root merge in Meow.
         // Carry over inherited groups before making the sequence explicit.
-        if !config.contains_key("proxy-groups") {
-            let inherited = root_value(&config, "proxy-groups")
+        let explicit = config
+            .keys()
+            .find(|key| key.as_str() == Some("proxy-groups"))
+            .cloned();
+        let group_key = explicit.unwrap_or_else(|| {
+            let key = Value::from("proxy-groups");
+            let inherited = effective_value(&config, "proxy-groups")
                 .cloned()
                 .unwrap_or_else(|| Value::Sequence(Vec::new()));
-            config.insert("proxy-groups".into(), inherited);
-        }
+            config.insert(key.clone(), inherited);
+            key
+        });
         config
-            .get_mut("proxy-groups")
+            .get_mut(group_key)
             .and_then(Value::as_sequence_mut)
             .context("策略组配置无效")?
             .extend(groups);
