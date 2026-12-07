@@ -477,11 +477,6 @@ def build(arch, gradle_offline=False):
     from ci_test_policy import enabled, extended_tests, mobile_ui_tests
     abi, target, clang_target, runtime_target = ABIS[arch]
     ci = os.environ.get('GITHUB_ACTIONS') == 'true'
-    ndk = Path(os.environ['ANDROID_NDK_ROOT'])
-    ndk_properties = (ndk/'source.properties').read_text(encoding='utf-8')
-    expected_ndk = android_versions()['ndk']
-    if not re.search(r'^Pkg\.Revision\s*=\s*'+re.escape(expected_ndk)+r'\s*$', ndk_properties, re.MULTILINE):
-        raise ValueError(f'Android native build requires pinned NDK {expected_ndk}')
     cargo_output = cargo_target_directory()
     build_env = meow_cargo_environment(dict(os.environ, CARGO_TARGET_DIR=str(cargo_output)))
     if ci:
@@ -501,6 +496,11 @@ def build(arch, gradle_offline=False):
                   if ui_tests else [])
     run(['cargo', 'test', *test_packages, '--release', '--locked', '--lib', *ui_targets,
          '--no-fail-fast', '--', '--test-threads=1'], cwd=ROOT, env=build_env)
+    ndk = Path(os.environ['ANDROID_NDK_ROOT'])
+    ndk_properties = (ndk/'source.properties').read_text(encoding='utf-8')
+    expected_ndk = android_versions()['ndk']
+    if not re.search(r'^Pkg\.Revision\s*=\s*'+re.escape(expected_ndk)+r'\s*$', ndk_properties, re.MULTILINE):
+        raise ValueError(f'Android native build requires pinned NDK {expected_ndk}')
     llvm = ndk/'toolchains/llvm/prebuilt/linux-x86_64'
     toolchain = llvm/'bin'
     clang = toolchain/(clang_target+'26-clang')

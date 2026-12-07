@@ -3637,18 +3637,29 @@ class BuildTests(unittest.TestCase):
         ])['linux_user_tests'])
 
     def test_android_build_uses_a_separate_local_cargo_directory(self):
-        local_target = build.ROOT/'target/mobile'
-        with patch.dict(os.environ, {'ANDROID_NDK_ROOT': '/tmp/ndk'}, clear=True), \
-                patch.object(local_cache, 'workspace_sources') as receipts, \
-                patch.object(local_cache, 'compiler_cache_checkpoint'), \
-                patch.object(android_build, 'cargo_build') as cargo, \
-                patch.object(android_build, 'run') as invoke, \
-                patch.object(android_build, 'android_versions',
-                             return_value={'platform': '36', 'build_tools': '36.0.0'}), \
-                patch.object(android_build.Path, 'mkdir'), \
-                patch.object(android_build.shutil, 'copy2', side_effect=RuntimeError('native artifact')) as copy:
-            with self.assertRaisesRegex(RuntimeError, 'native artifact'):
-                android_build.build('arm64')
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            local_target = root/'target/mobile'
+            ndk = root/'ndk'
+            ndk.mkdir()
+            versions = build_inputs.android_versions()
+            (ndk/'source.properties').write_text(f"Pkg.Revision = {versions['ndk']}\n")
+            mobile_core = build.ROOT/'apps/android/app/src/main/java/org/clashofrust/android/MobileCore.java'
+            exports = '\n'.join(
+                f'Java_org_clashofrust_android_MobileCore_{method} T 0 0'
+                for method in re.findall(r'\bnative\s+\w+\s+(\w+)\(', mobile_core.read_text()))
+            with patch.dict(os.environ, {'ANDROID_NDK_ROOT': str(ndk)}, clear=True), \
+                    patch.object(android_build, 'ROOT', root), \
+                    patch.object(android_build, 'ANDROID', root/'apps/android'), \
+                    patch.object(local_cache, 'workspace_sources') as receipts, \
+                    patch.object(local_cache, 'compiler_cache_checkpoint'), \
+                    patch.object(android_build, 'cargo_build') as cargo, \
+                    patch.object(android_build, 'run') as invoke, \
+                    patch.object(android_build, 'android_versions', return_value=versions), \
+                    patch.object(android_build.subprocess, 'check_output', return_value=exports), \
+                    patch.object(android_build.shutil, 'copy2', side_effect=RuntimeError('native artifact')) as copy:
+                with self.assertRaisesRegex(RuntimeError, 'native artifact'):
+                    android_build.build('arm64')
         receipts.assert_not_called()
         self.assertTrue(cargo.call_args_list)
         for call in cargo.call_args_list:
@@ -3866,6 +3877,10 @@ class BuildTests(unittest.TestCase):
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_bytes(macos.plistlib.dumps(metadata))
                 mounted.return_value.__enter__.return_value = root
+                resources = app/'Contents/Resources/resources'
+                resources.mkdir(parents=True)
+                (resources/'meow').write_bytes(b'fixture core')
+                (resources/'mihomo').symlink_to('meow')
                 macos.installed_package_tests(root/'app.dmg', {
                     'version': '0.7.2', 'arch': 'arm64',
                     'tests': {'core_integration': 'core_integration'},
@@ -5648,8 +5663,8 @@ Private_Clean: 2 kB
                     patch.dict(os.environ, {'ANDROID_NDK_ROOT': directory}):
                 report = build_inputs.toolchain_report('android')
             self.assertEqual([call.args[0][0] for call in execute.call_args_list],
-                             ['rustc', 'cargo', 'go', 'java', 'gradle'])
-            self.assertEqual(set(report), {'python', 'rustc', 'cargo', 'go', 'java', 'gradle', 'android_ndk'})
+                             ['rustc', 'cargo', 'java', 'gradle'])
+            self.assertEqual(set(report), {'python', 'rustc', 'cargo', 'java', 'gradle', 'android_ndk'})
             self.assertEqual(report['android_ndk'], 'Pkg.Revision = fixture')
 
     def test_toolchain_report_rejects_an_unknown_system_before_running_tools(self):
