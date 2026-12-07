@@ -10,11 +10,14 @@ import subprocess
 
 from build_support import ROOT, run, host_system
 
+SYSTEM_PROXY_TEST = 'basic_system_proxy_and_tun'
+APPLICATION_OUTBOUND_TEST = 'application_outbound_uses_exact_image_path'
+
 
 @contextlib.contextmanager
-def optional_proxy_benchmark():
+def optional_proxy_benchmark(test_case):
     from ci_test_policy import proxy_benchmark
-    if proxy_benchmark():
+    if test_case == SYSTEM_PROXY_TEST and proxy_benchmark():
         from proxy_benchmark import fixture
         with fixture() as environment:
             yield environment
@@ -22,7 +25,7 @@ def optional_proxy_benchmark():
         yield {}
 
 
-def check(binary, bundle, test_case='basic_system_proxy_and_tun'):
+def check(binary, bundle, test_case=SYSTEM_PROXY_TEST):
     from linux_guest_environment import is_disposable_test_environment
     if not is_disposable_test_environment():
         raise RuntimeError('Proxy/TUN checks require a disposable Actions runner or VM')
@@ -40,10 +43,10 @@ def check(binary, bundle, test_case='basic_system_proxy_and_tun'):
     if system == 'linux':
         from ci_test_policy import linux_user_tests, proxy_benchmark
         sudo = ['sudo']
-        user_tests = ['--with-user-tests'] if linux_user_tests() else []
+        user_tests = ['--with-user-tests'] if test_case == SYSTEM_PROXY_TEST and linux_user_tests() else []
         if os.environ.get('COR_LINUX_VM_ACCELERATION') == 'tcg':
             user_tests += ['--tcg']
-        if proxy_benchmark():
+        if test_case == SYSTEM_PROXY_TEST and proxy_benchmark():
             user_tests += ['--proxy-benchmark']
         installed = Path('/opt/clash-of-rust')
         if bundle.resolve() != installed:
@@ -90,7 +93,7 @@ def check(binary, bundle, test_case='basic_system_proxy_and_tun'):
             # Production helper and launchd service, ordinary-user client. Only
             # initial administrative installation is performed by runner sudo.
             run(['/usr/bin/sudo', '-n', stage/'clash-tun-launcher', '--macos-install-service', os.getuid()])
-            with optional_proxy_benchmark() as benchmark_environment:
+            with optional_proxy_benchmark(test_case) as benchmark_environment:
                 run(command, env=dict(env, **benchmark_environment),
                     timeout=360 if benchmark_environment else 240)
     elif system == 'windows':
@@ -106,10 +109,10 @@ def check(binary, bundle, test_case='basic_system_proxy_and_tun'):
             run([helper, '--windows-service-install'])
         try:
             env['CLASH_EXPECT_UNELEVATED'] = '1'
-            with optional_proxy_benchmark() as benchmark_environment:
+            with optional_proxy_benchmark(test_case) as benchmark_environment:
                 run_unelevated(command, dict(env, **benchmark_environment),
                                timeout=360 if benchmark_environment else 240)
-            if extended_tests():
+            if test_case == SYSTEM_PROXY_TEST and extended_tests():
                 run([helper, '--windows-service-stop'])
                 run_unelevated(command, env)
                 import json, socket, time
@@ -155,8 +158,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--test-binary', type=Path, required=True)
     parser.add_argument('--bundle', type=Path, required=True)
+    parser.add_argument('--test-case', default=SYSTEM_PROXY_TEST,
+                        choices=(SYSTEM_PROXY_TEST, APPLICATION_OUTBOUND_TEST))
     args = parser.parse_args()
-    check(args.test_binary.resolve(strict=True), args.bundle.resolve(strict=True))
+    check(args.test_binary.resolve(strict=True), args.bundle.resolve(strict=True), args.test_case)
 
 
 if __name__ == '__main__':

@@ -12,6 +12,9 @@ mod macos_dns;
 #[path = "support/protected_dns.rs"]
 mod protected_dns;
 
+#[path = "support/application_outbound.rs"]
+mod application_outbound;
+
 #[path = "support/proxy_benchmark.rs"]
 mod proxy_benchmark;
 
@@ -1182,4 +1185,16 @@ async fn basic_system_proxy_and_tun() {
         "cor stop returned before its independent owner finished cleanup"
     );
     println!("PASS: native system proxy, HTTP forwarding, TUN capture and cleanup");
+}
+
+#[tokio::test]
+#[ignore = "Requires the disposable native proxy/TUN wrapper and a candidate Meow bundle"]
+async fn application_outbound_uses_exact_image_path() {
+    application_outbound::check().await;
+}
+
+#[tokio::test]
+#[ignore = "Client fixture spawned by application_outbound_uses_exact_image_path"]
+async fn application_outbound_client() {
+    application_outbound::client().await;
 }

@@ -827,7 +827,8 @@ def main():
     parser.add_argument('--with-user-tests', action='store_true')
     parser.add_argument('--tcg', action='store_true')
     parser.add_argument('--proxy-benchmark', action='store_true')
-    parser.add_argument('--test-case', default='basic_system_proxy_and_tun', choices=('basic_system_proxy_and_tun',))
+    parser.add_argument('--test-case', default='basic_system_proxy_and_tun',
+                        choices=('basic_system_proxy_and_tun', 'application_outbound_uses_exact_image_path'))
     args = parser.parse_args()
     assert os.geteuid() == 0 and args.uid != 0
     binary = args.test_binary.resolve(strict=True)
