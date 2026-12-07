@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Component, Path},
+};
 
 use anyhow::{Context, Result, ensure};
 use reqwest::Url;
@@ -91,6 +94,57 @@ pub struct RuleSetView<'a> {
     pub bindings: &'a [Binding],
 }
 
+fn relative_provider_path(path: &str) -> Option<String> {
+    let mut parts = Vec::new();
+    for component in Path::new(path).components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                parts.pop()?;
+            }
+            Component::Normal(part) => parts.push(part.to_str()?),
+            _ => return None,
+        }
+    }
+
+    let mut path = parts.join("/");
+    if cfg!(windows) {
+        path.make_ascii_lowercase();
+    }
+    Some(path)
+}
+
+fn existing_provider_paths(map: &Mapping) -> BTreeSet<String> {
+    let mut paths = BTreeSet::new();
+    for section in ["rule-providers", "proxy-providers"] {
+        let Some(providers) = map.get(section).and_then(Value::as_mapping) else {
+            continue;
+        };
+        for (name, provider) in providers {
+            let path = provider
+                .get("path")
+                .and_then(Value::as_str)
+                .and_then(relative_provider_path);
+            if let Some(path) = path {
+                paths.insert(path);
+            } else if provider.get("path").is_none_or(Value::is_null)
+                && let Some(name) = name.as_str()
+            {
+                // Match the pinned Meow cache defaults for file-backed providers.
+                let implicit = match (section, provider.get("type").and_then(Value::as_str)) {
+                    ("rule-providers", Some("file" | "http")) => {
+                        format!("rule-providers/{name}.yaml")
+                    }
+                    ("proxy-providers", Some("http")) => format!("provider_{name}.yaml"),
+                    _ => continue,
+                };
+                paths.extend(relative_provider_path(&implicit));
+            }
+        }
+    }
+    paths
+}
+
 pub fn inject_rule_sets(map: &mut Mapping, view: RuleSetView<'_>) -> Result<()> {
     if view.bindings.is_empty() {
         return Ok(());
@@ -110,6 +164,7 @@ pub fn inject_rule_sets(map: &mut Mapping, view: RuleSetView<'_>) -> Result<()> 
         .filter(|value| !value.is_null())
         .map(|value| value.as_mapping().context("rule-providers 必须是配置对象"))
         .transpose()?;
+    let existing_paths = existing_provider_paths(map);
     let targets: BTreeSet<_> = ["proxies", "proxy-groups"]
         .into_iter()
         .filter_map(|key| map.get(key).and_then(Value::as_sequence))
@@ -146,12 +201,17 @@ pub fn inject_rule_sets(map: &mut Mapping, view: RuleSetView<'_>) -> Result<()> 
             !existing_providers.is_some_and(|providers| providers.contains_key(&key)),
             "受管规则集与现有 provider 键冲突：{key}"
         );
+        let path = set.snapshot_path();
+        ensure!(
+            !existing_paths.contains(path.trim_start_matches("./")),
+            "受管规则集快照路径与现有 provider 冲突：{path}"
+        );
         new_providers
             .entry(Value::from(key.as_str()))
             .or_insert_with(|| {
                 Value::Mapping(Mapping::from_iter([
                     ("type".into(), "file".into()),
-                    ("path".into(), set.snapshot_path().into()),
+                    ("path".into(), path.into()),
                     ("format".into(), set.format.as_str().into()),
                     ("behavior".into(), set.behavior.as_str().into()),
                 ]))
@@ -171,7 +231,7 @@ pub fn inject_rule_sets(map: &mut Mapping, view: RuleSetView<'_>) -> Result<()> 
         .position(|rule| {
             rule.as_str()
                 .and_then(|text| text.split_once(','))
-                .is_some_and(|(kind, _)| kind.trim().eq_ignore_ascii_case("MATCH"))
+                .is_some_and(|(kind, _)| matches!(kind.trim(), "MATCH" | "Match"))
         })
         .unwrap_or(rules.len());
     rules.splice(fallback..fallback, new_rules);
@@ -338,6 +398,98 @@ rules:
                 )
                 .is_err()
             );
+            assert_eq!(map, original);
+        }
+    }
+
+    #[test]
+    fn rule_sets_insert_before_the_first_match_meow_accepts() {
+        let sets = [rule_set(1, Format::Yaml, Behavior::Domain)];
+        let bindings = [binding(&sets[0], "DIRECT")];
+        for kind in ["MATCH", "Match"] {
+            let raw = format!(
+                "proxies: []\nrules:\n  - match,DIRECT\n  - DOMAIN,later.example.test,DIRECT\n  - {kind},DIRECT\n"
+            );
+            let mut map: Mapping = yaml_serde::from_str(&raw).unwrap();
+            inject_rule_sets(
+                &mut map,
+                RuleSetView {
+                    sets: &sets,
+                    bindings: &bindings,
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                map["rules"],
+                yaml_serde::to_value([
+                    "match,DIRECT",
+                    "DOMAIN,later.example.test,DIRECT",
+                    "RULE-SET,cor-set-00000000-0000-0000-0000-000000000001,DIRECT",
+                    &format!("{kind},DIRECT"),
+                ])
+                .unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn rule_sets_reject_foreign_provider_snapshot_aliases() {
+        let sets = [rule_set(1, Format::Yaml, Behavior::Domain)];
+        let bindings = [binding(&sets[0], "DIRECT")];
+        let view = RuleSetView {
+            sets: &sets,
+            bindings: &bindings,
+        };
+        let id = sets[0].id.0;
+        let mut aliases = vec![
+            sets[0].snapshot_path(),
+            format!("other/../rule-sets//./{id}.yaml"),
+        ];
+        if cfg!(windows) {
+            aliases.push(format!(r"RULE-SETS\{id}.YAML"));
+        }
+        for section in ["rule-providers", "proxy-providers"] {
+            for path in &aliases {
+                let raw =
+                    format!("{PROFILE}\n{section}:\n  foreign: {{type: file, path: '{path}'}}");
+                let mut map: Mapping = yaml_serde::from_str(&raw).unwrap();
+                let original = map.clone();
+                let error = inject_rule_sets(&mut map, view).unwrap_err();
+                assert!(error.to_string().contains(&sets[0].snapshot_path()));
+                assert_eq!(map, original);
+            }
+
+            let raw = format!(
+                "{PROFILE}\n{section}:\n  foreign: {{type: file, path: './other/{id}.yaml'}}"
+            );
+            let mut map: Mapping = yaml_serde::from_str(&raw).unwrap();
+            let foreign = map[section]["foreign"].clone();
+            inject_rule_sets(&mut map, view).unwrap();
+            assert_eq!(map[section]["foreign"], foreign);
+        }
+    }
+
+    #[test]
+    fn rule_sets_reject_foreign_provider_default_path_aliases() {
+        let sets = [rule_set(1, Format::Yaml, Behavior::Domain)];
+        let bindings = [binding(&sets[0], "DIRECT")];
+        let id = sets[0].id.0;
+        for (section, name) in [
+            ("rule-providers", format!("../rule-sets/{id}")),
+            ("proxy-providers", format!("foreign/../rule-sets/{id}")),
+        ] {
+            let raw = format!("{PROFILE}\n{section}:\n  '{name}': {{type: http}}");
+            let mut map: Mapping = yaml_serde::from_str(&raw).unwrap();
+            let original = map.clone();
+            let error = inject_rule_sets(
+                &mut map,
+                RuleSetView {
+                    sets: &sets,
+                    bindings: &bindings,
+                },
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains(&sets[0].snapshot_path()));
             assert_eq!(map, original);
         }
     }
