@@ -14,6 +14,7 @@ pub mod documents;
 pub mod ingress;
 mod locale;
 pub mod overrides;
+pub mod rule_sets;
 pub mod source_view;
 
 pub use locale::{Language, LanguagePreference};
@@ -798,6 +799,17 @@ pub fn runtime_config_with_override(
     builtin: bool,
     global_override: Option<&overrides::GlobalOverride>,
 ) -> Result<String> {
+    runtime_config_with_rule_sets(raw, settings, rules, builtin, global_override, None)
+}
+
+pub fn runtime_config_with_rule_sets(
+    raw: &str,
+    settings: &Settings,
+    rules: Option<&crate::rule_manager::ProfileRules>,
+    builtin: bool,
+    global_override: Option<&overrides::GlobalOverride>,
+    sets: Option<rule_sets::RuleSetView<'_>>,
+) -> Result<String> {
     settings.validate()?;
     let mut map = parse_profile(raw)?;
     if let Some(rules) = rules {
@@ -807,6 +819,9 @@ pub fn runtime_config_with_override(
     }
     if !builtin && let Some(global_override) = global_override {
         global_override.apply(&mut map)?;
+    }
+    if let Some(sets) = sets {
+        rule_sets::inject_rule_sets(&mut map, sets)?;
     }
     // Preserve the rule admission default used before Meow 0.30.0-f3.
     let strict = map.entry(Value::from("strict")).or_insert(Value::Null);
