@@ -48,7 +48,7 @@
   "action_node_selected": "Selected {node}",
   "action_node_sort_saved": "Node sort order saved",
   "action_port_saved": "Port saved. The running core was restarted.",
-  "action_proxy_mode_disabled": "Proxy mode disabled",
+  "action_proxy_mode_disabled": "Switched to port-only proxy",
   "action_routing_mode_changed": "Routing mode changed",
   "action_subscription_deleted": "Subscription removed. If it was active, the app switched to the default direct connection.",
   "action_subscription_directory_opened": "Subscription directory opened",

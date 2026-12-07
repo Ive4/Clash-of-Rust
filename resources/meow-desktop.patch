@@ -1,8 +1,8 @@
 diff --git a/crates/meow-api/src/routes.rs b/crates/meow-api/src/routes.rs
-index 3f6b0b1..e8eeff7 100644
+index e45c661c..c073b3e0 100644
 --- a/crates/meow-api/src/routes.rs
 +++ b/crates/meow-api/src/routes.rs
-@@ -5282,6 +5282,43 @@ struct PutConfigsBody {
+@@ -5470,6 +5470,36 @@ struct PutConfigsBody {
      payload: Option<String>,
  }
  
@@ -12,15 +12,8 @@ index 3f6b0b1..e8eeff7 100644
 +            (Some(_), _) if !allow_file => Err("managed desktop requires a config payload".into()),
 +            (Some(path), _) => tokio::fs::read_to_string(path)
 +                .await
-+                .map_err(|e| e.to_string()),
-+            (_, Some(encoded)) => {
-+                use base64::engine::general_purpose::STANDARD;
-+                use base64::Engine as _;
-+                let bytes = STANDARD
-+                    .decode(encoded)
-+                    .map_err(|_| "payload is not valid base64".to_string())?;
-+                String::from_utf8(bytes).map_err(|_| "payload is not valid UTF-8".to_string())
-+            }
++                .map_err(|err| err.to_string()),
++            (_, Some(payload)) => decode_config_payload(&payload).map_err(str::to_owned),
 +            _ => Err("request body must contain 'path' or 'payload'".into()),
 +        }
 +    }
@@ -43,31 +36,22 @@ index 3f6b0b1..e8eeff7 100644
 +    assert!(body.read(false).await.is_err());
 +}
 +
- async fn put_configs(
-     State(state): State<Arc<AppState>>,
-     Query(params): Query<HashMap<String, String>>,
-@@ -5290,30 +5327,9 @@ async fn put_configs(
+ #[cfg(feature = "listener-mixed")]
+ fn startup_listener_change(
+     old: &RawConfig,
+@@ -5583,21 +5613,9 @@ async fn put_configs(
  ) -> Response {
-     let force = params.get("force").is_some_and(|v| v == "true");
+     let force_requested = params.get("force").is_some_and(|v| v == "true");
  
 -    let yaml = match (body.path, body.payload) {
 -        (Some(p), _) => match tokio::fs::read_to_string(&p).await {
 -            Ok(s) => s,
 -            Err(e) => return reload_rejected(StatusCode::BAD_REQUEST, &e.to_string()),
 -        },
--        (_, Some(b64)) => {
--            use base64::engine::general_purpose::STANDARD;
--            use base64::Engine as _;
--            let Ok(bytes) = STANDARD.decode(&b64) else {
--                return reload_rejected(StatusCode::BAD_REQUEST, "payload is not valid base64");
--            };
--            match String::from_utf8(bytes) {
--                Ok(s) => s,
--                Err(_) => {
--                    return reload_rejected(StatusCode::BAD_REQUEST, "payload is not valid UTF-8")
--                }
--            }
--        }
+-        (_, Some(b64)) => match decode_config_payload(&b64) {
+-            Ok(yaml) => yaml,
+-            Err(err) => return reload_rejected(StatusCode::BAD_REQUEST, err),
+-        },
 -        _ => {
 -            return reload_rejected(
 -                StatusCode::BAD_REQUEST,
@@ -81,10 +65,10 @@ index 3f6b0b1..e8eeff7 100644
  
      // YAML syntax check — always 400 even with force=true (per spec).
 diff --git a/crates/meow-app/src/main.rs b/crates/meow-app/src/main.rs
-index 04aa64a..cfaf06a 100644
+index 7ce0fec4..b24ee3a3 100644
 --- a/crates/meow-app/src/main.rs
 +++ b/crates/meow-app/src/main.rs
-@@ -125,6 +125,15 @@ struct Args {
+@@ -130,6 +130,15 @@ struct Args {
      #[arg(long)]
      no_external_plugins: bool,
  
@@ -100,7 +84,7 @@ index 04aa64a..cfaf06a 100644
      #[command(subcommand)]
      command: Option<Command>,
  }
-@@ -247,6 +256,24 @@ fn main() -> Result<()> {
+@@ -264,6 +273,24 @@ fn main() -> Result<()> {
  
      let args = Args::parse();
      meow_config::set_external_plugins_allowed(!args.no_external_plugins);
@@ -125,7 +109,7 @@ index 04aa64a..cfaf06a 100644
  
      // Hard-error on unsupported flags instead of silently ignoring them.
      if args.post_up.is_some() {
-@@ -273,7 +300,21 @@ fn main() -> Result<()> {
+@@ -290,7 +317,21 @@ fn main() -> Result<()> {
          return handle_subcommand(cmd, &args);
      }
  
@@ -148,7 +132,7 @@ index 04aa64a..cfaf06a 100644
  }
  
  #[allow(clippy::unnecessary_wraps)] // WindowsService arm uses `?`
-@@ -2767,6 +2808,10 @@ async fn run(
+@@ -2833,6 +2874,10 @@ async fn run(
      // Wait for shutdown signal
      let by = shutdown.wait().await?;
      info!("Shutting down ({by})...");
@@ -156,14 +140,14 @@ index 04aa64a..cfaf06a 100644
 +        #[cfg(feature = "listener-tun")]
 +        tunnel.stop_tun().await;
 +    }
+     #[cfg(feature = "listener-mixed")]
+     tcp_listeners.shutdown().await;
      ntp_supervisor.shutdown().await;
-     meow_common::logbook::engine_stopped(meow_common::logbook::Stop::Requested(by));
-     meow_common::traffic_ledger::uninstall();
 diff --git a/crates/meow-config/src/dns_parser.rs b/crates/meow-config/src/dns_parser.rs
-index 846e156..19f4d52 100644
+index 56d851e2..df89438f 100644
 --- a/crates/meow-config/src/dns_parser.rs
 +++ b/crates/meow-config/src/dns_parser.rs
-@@ -1094,8 +1094,23 @@ fn validate_node_policy_proxy_tags(
+@@ -1091,8 +1091,23 @@ fn validate_node_policy_proxy_tags(
                                  })
                                  .is_some()
                          });
@@ -189,7 +173,7 @@ index 846e156..19f4d52 100644
              }
          }
      }
-@@ -4353,7 +4368,7 @@ mod tests {
+@@ -4391,7 +4406,7 @@ mod tests {
              &self.health
          }
          fn adapter_type(&self) -> meow_common::AdapterType {
@@ -198,7 +182,7 @@ index 846e156..19f4d52 100644
          }
          fn addr(&self) -> &str {
              &self.addr
-@@ -5626,6 +5641,45 @@ dns:
+@@ -5664,6 +5679,45 @@ dns:
          assert!(error.to_string().contains("proxy-server-nameserver-policy"));
      }
  
@@ -245,10 +229,10 @@ index 846e156..19f4d52 100644
      async fn node_policy_rejects_declared_chain_when_group_selects_reject() {
          let raw: RawConfig = serde_saphyr::from_str(
 diff --git a/crates/meow-config/src/geodata.rs b/crates/meow-config/src/geodata.rs
-index 30374d1..07c1ff3 100644
+index 8f065ade..a2cc5a33 100644
 --- a/crates/meow-config/src/geodata.rs
 +++ b/crates/meow-config/src/geodata.rs
-@@ -161,7 +161,22 @@ pub fn parse_geodata(raw: &RawConfig) -> Result<GeoDataConfig, anyhow::Error> {
+@@ -165,7 +165,22 @@ pub fn parse_geodata(raw: &RawConfig) -> Result<GeoDataConfig, anyhow::Error> {
          warn!("{key} {interval}h exceeds the {MAX_AUTO_UPDATE_INTERVAL_HOURS}h ceiling; clamped");
      }
  
@@ -273,10 +257,10 @@ index 30374d1..07c1ff3 100644
  
  /// Emit the geo-selector compatibility warnings for one validation pass.
 diff --git a/crates/meow-config/src/lib.rs b/crates/meow-config/src/lib.rs
-index e9b3ede..901b2d8 100644
+index 1903f547..3724fbe7 100644
 --- a/crates/meow-config/src/lib.rs
 +++ b/crates/meow-config/src/lib.rs
-@@ -1843,7 +1843,17 @@ pub fn set_external_plugins_allowed(allowed: bool) {
+@@ -2198,7 +2198,17 @@ pub fn set_external_plugins_allowed(allowed: bool) {
  }
  
  pub fn external_plugins_allowed() -> bool {
@@ -296,7 +280,7 @@ index e9b3ede..901b2d8 100644
  
  pub async fn load_config(path: &str) -> Result<Config, anyhow::Error> {
 diff --git a/crates/meow-config/src/safe_path.rs b/crates/meow-config/src/safe_path.rs
-index 9a57a47..cc97b9c 100644
+index 59b94fe4..a6e0a46e 100644
 --- a/crates/meow-config/src/safe_path.rs
 +++ b/crates/meow-config/src/safe_path.rs
 @@ -20,7 +20,7 @@ const SKIP_ENV: &str = "SKIP_SAFE_PATH_CHECK";
@@ -319,8 +303,26 @@ index 9a57a47..cc97b9c 100644
      SAFE_PATHS.get_or_init(|| {
          SafePaths::from_lexical(
              std::env::var_os("SAFE_PATHS")
+diff --git a/crates/meow-dns/src/client.rs b/crates/meow-dns/src/client.rs
+index a1806e79..813e4019 100644
+--- a/crates/meow-dns/src/client.rs
++++ b/crates/meow-dns/src/client.rs
+@@ -3499,7 +3499,12 @@ fn tls_layer(sni: &str, alpn: &[&str], extra_roots: &[Vec<u8>]) -> Result<TlsLay
+         additional_roots: extra_roots.to_vec(),
+         ..TlsConfig::new(sni)
+     };
+-    TlsLayer::new(&config).map_err(|e| ClientError::Tls(format!("invalid SNI '{sni}': {e}")))
++    let layer = if cfg!(target_os = "linux") {
++        TlsLayer::with_system_roots(&config)
++    } else {
++        TlsLayer::new(&config)
++    };
++    layer.map_err(|e| ClientError::Tls(format!("invalid SNI '{sni}': {e}")))
+ }
+ 
+ #[cfg(test)]
 diff --git a/crates/meow-listener/src/tun/dns.rs b/crates/meow-listener/src/tun/dns.rs
-index 1425805..8701d39 100644
+index 14258053..8701d397 100644
 --- a/crates/meow-listener/src/tun/dns.rs
 +++ b/crates/meow-listener/src/tun/dns.rs
 @@ -17,6 +17,27 @@ use std::net::{IpAddr, Ipv4Addr};
@@ -464,7 +466,7 @@ index 1425805..8701d39 100644
      const MARKER: &str = "# Generated by meow-rs TUN dns-guard";
      /// On-disk copy of the pre-meow resolv.conf, written before we touch
 diff --git a/crates/meow-listener/src/tun/mod.rs b/crates/meow-listener/src/tun/mod.rs
-index c75d196..5fc365b 100644
+index c75d196e..5fc365bc 100644
 --- a/crates/meow-listener/src/tun/mod.rs
 +++ b/crates/meow-listener/src/tun/mod.rs
 @@ -129,6 +129,10 @@ const TUN_SNIFF_WINDOW: Duration = crate::stream_sniff::STREAM_SNIFF_WINDOW;
@@ -554,9 +556,10 @@ index c75d196..5fc365b 100644
                      }
                      info!("dns-guard setup took {dns_ms:.0}ms (active: {dns_active})");
 diff --git a/crates/meow-proxy/src/health.rs b/crates/meow-proxy/src/health.rs
+index bb9588a1..4b93c58f 100644
 --- a/crates/meow-proxy/src/health.rs
 +++ b/crates/meow-proxy/src/health.rs
-@@ -986,7 +986,12 @@
+@@ -986,7 +986,12 @@ async fn probe_once(
          // Same TlsLayer the proxies dial with (BoringSSL by default). Both
          // backends memoise the TLS context per (alpn, skip_cert_verify), so
          // building a layer per probe is a hash lookup, not a root-store clone.
@@ -570,20 +573,3 @@ diff --git a/crates/meow-proxy/src/health.rs b/crates/meow-proxy/src/health.rs
              .map_err(|e| UrlTestError::from_error("tls sni", &e))?;
          let tls = tls
              .connect(Box::new(conn))
-diff --git a/crates/meow-dns/src/client.rs b/crates/meow-dns/src/client.rs
---- a/crates/meow-dns/src/client.rs
-+++ b/crates/meow-dns/src/client.rs
-@@ -3253,7 +3253,12 @@
-         additional_roots: extra_roots.to_vec(),
-         ..TlsConfig::new(sni)
-     };
--    TlsLayer::new(&config).map_err(|e| ClientError::Tls(format!("invalid SNI '{sni}': {e}")))
-+    let layer = if cfg!(target_os = "linux") {
-+        TlsLayer::with_system_roots(&config)
-+    } else {
-+        TlsLayer::new(&config)
-+    };
-+    layer.map_err(|e| ClientError::Tls(format!("invalid SNI '{sni}': {e}")))
- }
- 
- #[cfg(test)]

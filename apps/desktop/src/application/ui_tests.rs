@@ -916,6 +916,7 @@ fn home_mode_choices_have_visible_hit_targets_and_dispatch_each_action() {
     let mut models = ViewModels::default();
     models.attach(&data);
     app.present_slint(&data, &mut models);
+    data.set_proxy_mode(2);
     let events = pointer_events(&window);
     window.show().unwrap();
     let _ = window.window().take_snapshot().unwrap();
@@ -925,7 +926,7 @@ fn home_mode_choices_have_visible_hit_targets_and_dispatch_each_action() {
         ("直连", Intent::Mode, "2"),
         ("系统代理", Intent::ProxyMode, "0"),
         ("TUN", Intent::ProxyMode, "1"),
-        ("关闭", Intent::ProxyMode, "2"),
+        ("仅端口", Intent::ProxyMode, "2"),
     ] {
         let key = format!("button:{title}");
         let bounds = target_bounds(&key);
@@ -940,6 +941,13 @@ fn home_mode_choices_have_visible_hit_targets_and_dispatch_each_action() {
         assert_eq!(recorded[0].0, expected);
         assert_eq!(recorded[0].1.as_str(), value);
     }
+    data.set_proxy_mode(0);
+    events.borrow_mut().clear();
+    click_target(&window, "button:系统代理");
+    let recorded = events.borrow();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].0, Intent::ProxyMode);
+    assert_eq!(recorded[0].1.as_str(), "2");
     window.hide().unwrap();
 }
 

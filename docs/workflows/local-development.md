@@ -60,6 +60,24 @@ python3 scripts/build-installer.py --prebuilt dist/local-build
 
 安装包与 SHA256 输出到 `dist/`，重复打包时为导出与暂存指定新目录。`--no-run` 仅编译集成测试程序，不执行代理/TUN 系统测试；本地产物清单不代表已经通过 CI，也不会创建 Release。`build-installer.py --prebuilt` 需要上述完整产物目录，不能直接传入 `target/release/`。`run-ci.py` 包含专用系统集成测试，不作为普通本地构建入口。
 
+## 独立 Meow 内核包
+
+桌面内核使用自己的版本和源码清单。用当前平台工具链可单独产出受管 Meow ZIP 与 SHA256，构建过程只需要固定的 Meow 源码、桌面补丁和 Windows 的 Wintun 驱动。
+
+```sh
+python scripts/meow_build.py build dist/Meow-0.30.0-f3-windows-x64.zip
+```
+
+兼容的 Windows 和 Linux 安装可离线应用内核包。退出客户端及其后台后，把可信来源提供的 ZIP 摘要和安装资源目录传入安装命令。
+
+```sh
+python scripts/meow_build.py install <ZIP> --sha256 <SHA256> --resources <安装目录下的-resources>
+```
+
+更新校验整个 ZIP、内核、平台和架构，并在 Windows 上同时核对 Wintun。独立更新只替换内核、清单和配套许可证。Windows 已授权过的 TUN 助手会在下次启用 TUN 时核对新资源，并在需要时请求系统授权更新。缺少现代 Meow 清单或 Wintun 的旧 Windows 安装需先使用完整安装包修复。macOS 签名应用通过完整应用包更新，Android 的 Meow 随 APK 内嵌更新。
+
+强制中断后如果资源目录保留 `.meow-update`，先退出客户端和后台，再通过完整安装包修复或从 `.meow-update/previous` 恢复成组资源，校验后移走事务目录。
+
 ## UI 预览与静态资源
 
 持久安装官方 Slint Viewer 后运行：

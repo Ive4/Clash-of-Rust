@@ -116,7 +116,7 @@ Linux 的桌面导出及 `cor diagnose`／`--offline` 另保存：
 | `observed_stage`、`traffic` | TCP/UDP 的跟踪器是否已创建，以及当时有无上传和下载字节。只有上传可作为收发卡住的线索，不能据此诊断 TLS、QUIC、服务端超时或确认上传内容已被收到。 |
 | `outbound_dial_failures` | 当前日志缓冲中匹配 TCP/UDP 出站初始化失败格式的行数。同一失败的重复记录或重试均可能增加计数，有些协议的初始握手也在这个阶段。计数独立于活动连接列表，不能对应到某一行连接。未读取日志时记为 `not_sampled`。 |
 
-新增字段只包含分类、计数和链路代号，不含连接 ID、完整域名、IP、节点名或日志正文。故障时先在「连接」详情查看是否有对应请求和实际策略，再及时导出诊断。对比同设备同网络的开关 TUN 或单项 IPv4 出站测试，记录时间和是否能重复出现。Clash of Rust 已默认打开 `tcp-concurrent`；握手竞速解决的是建连阶段。对原本走直连、已确认 IPv4 健康且反复出现 IPv6 握手后卡顿的域名，可试局部 `ipv4-prefer`，仍复现再用 `ipv4`。IPv6 字面地址和 UDP 没有可通用重放的回退路径。协议和字段依据见 [Meow 连接接口](https://github.com/Ive4/meow-rs/blob/fe61ebebcf7fb03d631ec5f537cd676c62495229/crates/meow-api/src/routes.rs)及[RFC 8305](https://www.rfc-editor.org/rfc/rfc8305.html#section-9)。
+新增字段只包含分类、计数和链路代号，不含连接 ID、完整域名、IP、节点名或日志正文。故障时先在「连接」详情查看是否有对应请求和实际策略，再及时导出诊断。对比同设备同网络的开关 TUN 或单项 IPv4 出站测试，记录时间和是否能重复出现。Clash of Rust 已默认打开 `tcp-concurrent`；握手竞速解决的是建连阶段。对原本走直连、已确认 IPv4 健康且反复出现 IPv6 握手后卡顿的域名，可试局部 `ipv4-prefer`，仍复现再用 `ipv4`。IPv6 字面地址和 UDP 没有可通用重放的回退路径。协议和字段依据见 [Meow 连接接口](https://github.com/Ive4/meow-rs/blob/898daaf6126e31b19cfba7e63245291870e5c2b3/crates/meow-api/src/routes.rs)及[RFC 8305](https://www.rfc-editor.org/rfc/rfc8305.html#section-9)。
 
 ## 测速记录
 
@@ -141,7 +141,7 @@ Linux 的桌面导出及 `cor diagnose`／`--offline` 另保存：
 
 非节点类错误使本轮测速明确失败，不再用 `unwrap_or(0)` 吞掉错误；不发布不完整结果，不触发“全部节点不可达”恢复确认，旧测量值也不冒充本次结果。只有收到有效节点失败结果后，才沿用双目标确认与保留接管的策略。成功响应仍保持 CLI 原有的节点到延迟数值映射。
 
-测速状态依据 Meow 的节点及 provider 延迟接口。升级内核时须复核实际 HTTP 分类。 [固定提交的路由实现](https://github.com/Ive4/meow-rs/blob/fe61ebebcf7fb03d631ec5f537cd676c62495229/crates/meow-api/src/routes.rs)
+测速状态依据 Meow 的节点及 provider 延迟接口。升级内核时须复核实际 HTTP 分类。 [固定提交的路由实现](https://github.com/Ive4/meow-rs/blob/898daaf6126e31b19cfba7e63245291870e5c2b3/crates/meow-api/src/routes.rs)
 
 ## Android 现场
 

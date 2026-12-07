@@ -550,13 +550,17 @@ async fn basic_system_proxy_and_tun() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let target = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
-        let mut request = [0; 4096];
-        assert!(socket.read(&mut request).await.unwrap() > 0);
-        socket
-            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nproxy-ok")
-            .await
-            .unwrap();
+        for _ in 0..2 {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0; 4096];
+            assert!(socket.read(&mut request).await.unwrap() > 0);
+            socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nproxy-ok",
+                )
+                .await
+                .unwrap();
+        }
     });
     let client = reqwest::Client::builder()
         .no_proxy()
@@ -564,19 +568,29 @@ async fn basic_system_proxy_and_tun() {
         .timeout(Duration::from_secs(5))
         .build()
         .unwrap();
-    assert_eq!(
-        client
-            .get(format!("http://{target}/"))
-            .send()
-            .await
-            .unwrap()
-            .text()
-            .await
-            .unwrap(),
-        "proxy-ok"
-    );
+    for proxy_mode in [ProxyMode::System, ProxyMode::Off] {
+        if proxy_mode == ProxyMode::Off {
+            engine.select_proxy_mode(proxy_mode).await.unwrap();
+            let state = engine.poll(Scope::Home).await.unwrap();
+            assert!(state.running && !state.system_proxy && !state.tun);
+            assert_eq!(store.load_settings().unwrap().proxy_mode, ProxyMode::Off);
+            assert!(!store.root.join("system-proxy.json").exists());
+        }
+        assert_eq!(
+            client
+                .get(format!("http://{target}/"))
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap(),
+            "proxy-ok"
+        );
+    }
     server.await.unwrap();
-    println!("PASS: native system proxy and HTTP forwarding");
+    println!("PASS: mixed port forwards with system proxy enabled and disabled");
+    engine.select_proxy_mode(ProxyMode::System).await.unwrap();
     #[cfg(target_os = "macos")]
     check_macos_proxy_bypass_edits(&mut engine, &store).await;
     mixed_port = free_port();

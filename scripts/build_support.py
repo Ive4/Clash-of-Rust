@@ -17,6 +17,7 @@ import urllib.request
 import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
+MEOW_VERSION = re.compile(r'\d+\.\d+\.\d+(?:-f[1-9]\d*)?')
 RESOURCE_NAMES = ('default.yaml', 'settings-defaults.json')
 GEO_NAMES = ('GeoIP.dat', 'GeoSite.dat', 'Country.mmdb', 'ASN.mmdb')
 
@@ -264,7 +265,7 @@ def write_core_notice(destination, core, system):
     repository, revision, version = (core[key] for key in ('repository', 'revision', 'version'))
     if (not re.fullmatch(r'https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\.git', repository)
             or not re.fullmatch(r'[0-9a-f]{40}', revision)
-            or not re.fullmatch(r'\d+\.\d+\.\d+', version)):
+            or not MEOW_VERSION.fullmatch(version)):
         raise ValueError('Invalid Meow source identity in build inputs')
     text = (ROOT/'resources/THIRD-PARTY-NOTICES.txt').read_text(encoding='utf-8')
     source = repository.removesuffix('.git')+'/tree/'+revision

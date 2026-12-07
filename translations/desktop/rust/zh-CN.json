@@ -48,7 +48,7 @@
   "action_node_selected": "已选择 {node}",
   "action_node_sort_saved": "节点排序已保存",
   "action_port_saved": "端口已保存，运行中的内核已自动重启",
-  "action_proxy_mode_disabled": "代理模式已关闭",
+  "action_proxy_mode_disabled": "已切换到仅端口代理",
   "action_routing_mode_changed": "运行模式已切换",
   "action_subscription_deleted": "订阅已删除；使用中的订阅会先切换到默认直连",
   "action_subscription_directory_opened": "已打开订阅配置目录",

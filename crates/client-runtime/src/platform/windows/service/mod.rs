@@ -1,6 +1,6 @@
 //! A demand-start Windows service owns only the fixed, verified Meow core and driver.
 //! The GUI and its bridge retain the user's ordinary token across every launch.
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
     io::{BufRead, Read, Write},
@@ -52,19 +52,27 @@ pub fn installed_directory() -> Result<PathBuf> {
 pub fn ensure_available(source: &Path, interactive: bool) -> Result<()> {
     let root = installed_directory()?;
     let installed = root.join("clash-tun-launcher.exe");
+    let resources = source
+        .parent()
+        .context("无法定位 Windows 网络助手安装资源")?
+        .join("resources");
+    ensure!(
+        !resources.join(".meow-update").exists(),
+        "Meow 内核更新尚未完成，请检查安装资源"
+    );
     let current = scm::exists()
         && installed.is_file()
         && crate::file_hash::hash_file(source).is_ok_and(|source| {
             crate::file_hash::hash_file(&installed).is_ok_and(|installed| source == installed)
         })
-        && source
-            .parent()
-            .is_some_and(|bundle| runtime::matches_bundle(&root, &bundle.join("resources")));
+        && runtime::matches_bundle(&root, &resources);
     if !current {
         ensure!(
             interactive,
             "Windows TUN 助手需要安装或修复，请打开客户端并点击 TUN 模式授权一次"
         );
+        runtime::verify_core(&resources)
+            .context("Windows TUN 需要完整的 Meow 和 Wintun 安装资源")?;
         let file = security::wide(source);
         let verb = security::wide("runas");
         let parameters = security::wide("--windows-service-install");

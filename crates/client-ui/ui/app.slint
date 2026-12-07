@@ -141,7 +141,7 @@ export component AppWindow inherits Window {
             ConnectionPower {
                 width: 30px; height: 30px;
                 connected: UiData.running && UiData.proxy-mode != 2;
-                label: self.connected ? @tr("关闭代理") : UiData.retry-core ? @tr("重启内核") : @tr("连接代理");
+                label: UiData.retry-core ? @tr("重启内核") : UiData.proxy-mode == 1 ? @tr("关闭 TUN") : UiData.proxy-mode == 0 ? @tr("关闭系统代理") : @tr("开启系统代理");
                 enabled: (UiData.ready || UiData.retry-core) && !UiData.working && (UiData.retry-core || (!UiData.protected && !UiData.protection-pending)) && UiData.modal == 0 && !UiData.notice-modal;
                 clicked => {
                     if UiData.retry-core { UiActions.dispatch(Intent.restart-core, "", ""); }
@@ -149,7 +149,7 @@ export component AppWindow inherits Window {
                 }
             }
             if !root.compact-sidebar: Label {
-                text: !UiData.running ? @tr("内核未启动") : UiData.proxy-mode == 2 ? @tr("代理已关闭") : @tr("已连接");
+                text: !UiData.running ? @tr("内核未启动") : UiData.proxy-mode == 2 ? @tr("仅端口代理") : @tr("已连接");
                 font-weight: 500; color: Theme.chrome-ink;
             }
         }

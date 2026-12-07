@@ -9509,6 +9509,46 @@ runpy.run_path(str(script), run_name='__main__')
             with self.assertRaises(ValueError):
                 build.validate_resources(source,'windows')
 
+    def test_core_archive_updates_only_meow_and_restores_previous_core_on_failure(self):
+        from meow_build import install_core_archive
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            resources = root/'resources'
+            incoming = root/'incoming'
+            self.resources(resources)
+            self.resources(incoming)
+            manifest = json.loads((incoming/'core.json').read_text())
+            (incoming/'meow.exe').write_bytes((incoming/'wintun.dll').read_bytes())
+            manifest['exe_sha256'] = build.sha256(incoming/'meow.exe')
+            build.write_json(incoming/'core.json', manifest)
+            archive_path = root/'meow.zip'
+            names = (*build.core_resource_names('windows'), 'core.json')
+            with zipfile.ZipFile(archive_path, 'w') as archive:
+                for name in names:
+                    archive.write(incoming/name, name)
+            digest = build.sha256(archive_path)
+            before = {path.name: path.read_bytes() for path in resources.iterdir()}
+            replace = Path.replace
+
+            def fail_manifest(path, target):
+                if path.parent.name == 'incoming' and path.name == 'core.json':
+                    raise PermissionError('locked manifest')
+                return replace(path, target)
+
+            with patch('meow_build.host_system', return_value='windows'):
+                with self.assertRaisesRegex(ValueError, 'checksum'):
+                    install_core_archive(archive_path, resources, '0'*64)
+                with patch.object(Path, 'replace', fail_manifest):
+                    with self.assertRaisesRegex(PermissionError, 'locked manifest'):
+                        install_core_archive(archive_path, resources, digest)
+                self.assertEqual({p.name: p.read_bytes() for p in resources.iterdir()}, before)
+                install_core_archive(archive_path, resources, digest)
+            for name, original in before.items():
+                expected = (incoming/name).read_bytes() if name in names else original
+                self.assertEqual((resources/name).read_bytes(), expected, name)
+            self.assertFalse((resources/'.meow-update').exists())
+
     def test_android_notice_uses_the_pinned_meow_and_flclash_source(self):
         from meow_build import meow_identity
 

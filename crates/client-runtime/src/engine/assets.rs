@@ -72,6 +72,9 @@ pub fn discover() -> Result<PathBuf> {
 }
 
 pub fn core_path(resources: &Path) -> Result<PathBuf> {
+    if resources.join(".meow-update").exists() {
+        bail!("Meow 内核更新尚未完成，请检查安装资源");
+    }
     let path = resources.join(CORE_EXECUTABLE);
     let path = std::fs::canonicalize(path).context("安装包内核缺失，请重新安装")?;
     if !path.is_file() {

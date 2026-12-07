@@ -305,20 +305,26 @@ msgstr "Claude check"
 msgid "设置"
 msgstr "Settings"
 
-msgid "关闭代理"
-msgstr "Disable proxy"
+msgid "关闭系统代理"
+msgstr "Disable system proxy"
+
+msgid "关闭 TUN"
+msgstr "Disable TUN"
 
 msgid "重启内核"
 msgstr "Restart core"
 
-msgid "连接代理"
-msgstr "Enable proxy"
+msgid "开启系统代理"
+msgstr "Enable system proxy"
 
 msgid "内核未启动"
 msgstr "Core stopped"
 
-msgid "代理已关闭"
-msgstr "Proxy off"
+msgid "仅端口代理"
+msgstr "Port-only proxy"
+
+msgid "仅端口"
+msgstr "Port only"
 
 msgid "已连接"
 msgstr "Connected"
@@ -603,8 +609,8 @@ msgstr "TUN · System-wide routing"
 msgid "系统代理  ·  按当前规则路由"
 msgstr "System proxy · Route by current rules"
 
-msgid "系统网络"
-msgstr "System network"
+msgid "通过本地混合端口代理"
+msgstr "Proxy through the local mixed port"
 
 msgid "重试启动"
 msgstr "Retry"
@@ -617,10 +623,6 @@ msgstr "Direct"
 
 msgid "系统代理"
 msgstr "System proxy"
-
-msgctxt "mode"
-msgid "关闭"
-msgstr "Off"
 
 msgid "关闭"
 msgstr "Close"

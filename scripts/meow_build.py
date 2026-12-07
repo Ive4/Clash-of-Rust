@@ -1,6 +1,8 @@
 """Fetch the pinned Meow source and build the desktop proxy core."""
+import argparse
 from contextlib import contextmanager
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -12,7 +14,10 @@ import tempfile
 import tomllib
 import zipfile
 
-from build_support import ROOT, download, host_arch, host_system, sha256, validate_binary_arch, write_json
+from build_support import (
+    MEOW_VERSION, ROOT, core_filename, core_resource_names, download, host_arch,
+    host_system, sha256, validate_binary_arch, validate_core_resources, write_json,
+)
 import build_inputs
 from windows_gnu import MINGW_TARGETS, WINDOWS_GNU_TARGETS, llvm_mingw_identity, windows_gnu_environment
 
@@ -25,13 +30,14 @@ TARGETS = {
     ('linux', 'arm64'): 'aarch64-unknown-linux-musl',
 }
 DESKTOP_PATCH = ROOT/'resources/meow-desktop.patch'
+CORE_ARCHIVE_LIMIT = 128 * 1024 * 1024
 
 
 def meow_identity(snapshot=None):
     pin = build_inputs.approved()['upstream']['meow']
     if (not re.fullmatch(r'https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\.git', pin['repository'])
             or any(not re.fullmatch(r'[0-9a-f]{40}', pin[key]) for key in ('revision', 'tree'))
-            or not re.fullmatch(r'\d+\.\d+\.\d+', pin['version'])):
+            or not MEOW_VERSION.fullmatch(pin['version'])):
         raise ValueError('Invalid approved Meow source identity')
     value = build_inputs.manifest() if snapshot is None else snapshot
     if value:
@@ -61,7 +67,11 @@ def meow_source():
             raise ValueError('Meow checkout differs from the approved commit and tree')
         subprocess.run([*git, 'checkout', '--quiet', '--detach', 'FETCH_HEAD'], check=True)
         package = tomllib.loads((source/'Cargo.toml').read_text(encoding='utf-8'))['workspace']['package']
-        if package['version'] != pin['version'] or package['license'] != 'MIT':
+        version = package['version']
+        fork_revision = source/'crates/meow-common/fork-revision.txt'
+        if fork_revision.is_file():
+            version += '-f'+fork_revision.read_text(encoding='ascii').strip()
+        if version != pin['version'] or package['license'] != 'MIT':
             raise ValueError('Meow package version or license differs from the approved source')
         yield source
 
@@ -166,8 +176,6 @@ def meow_windows_environment(env, target_dir, arch, proxy):
 
 
 def stage_desktop_core(resources, system, arch, proxy=''):
-    from build_support import core_filename, core_resource_names, validate_core_resources
-
     pin = meow_identity()
     target = TARGETS[system, arch]
     identity = {key: pin[key] for key in ('repository', 'revision', 'tree', 'version')}
@@ -199,8 +207,8 @@ def stage_desktop_core(resources, system, arch, proxy=''):
     if system != host_system():
         raise ValueError(f'Build the {system} Meow core on a {system} toolchain host')
     rust = identity['rust']
-    env = dict(os.environ, RUSTUP_TOOLCHAIN=rust, CARGO_INCREMENTAL='0',
-               MEOW_VERSION_SUFFIX='+g'+pin['revision'][:12])
+    env = dict(os.environ, RUSTUP_TOOLCHAIN=rust, CARGO_INCREMENTAL='0')
+    env.pop('MEOW_VERSION_SUFFIX', None)
     fingerprint = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     target_dir = ROOT/'target/meow-desktop'/fingerprint[:16]
     target_dir.mkdir(parents=True, exist_ok=True)
@@ -229,8 +237,8 @@ def stage_desktop_core(resources, system, arch, proxy=''):
         binary = target_dir/target/'release'/executable
         validate_binary_arch(binary, system, arch)
         if host_arch() == arch:
-            version = subprocess.check_output([binary, '--version'], text=True, timeout=15)
-            if pin['version']+'+g'+pin['revision'][:12] not in version:
+            version = subprocess.check_output([binary, '--version'], text=True, timeout=15).strip()
+            if version != 'meow '+pin['version']:
                 raise ValueError('Built Meow version differs from the approved source')
         identity['exe_sha256'] = sha256(binary)
         shutil.copy2(binary, staging/executable)
@@ -247,3 +255,102 @@ def stage_desktop_core(resources, system, arch, proxy=''):
         validate_core_resources(staging, system)
         for name in (*core_resource_names(system), 'core.json'):
             (staging/name).replace(resources/name)
+
+
+def build_core_archive(output, system, arch, proxy=''):
+    output = output.resolve()
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output.parent, prefix='.meow-build-') as temporary:
+        staging = Path(temporary)
+        stage_desktop_core(staging, system, arch, proxy)
+        archive_path = staging/'core.zip'
+        with zipfile.ZipFile(archive_path, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+            for name in (*core_resource_names(system), 'core.json'):
+                archive.write(staging/name, name)
+        digest = sha256(archive_path)
+        archive_path.replace(output)
+    output.with_name(output.name+'.sha256').write_text(digest+'\n', encoding='ascii')
+
+
+def install_core_archive(package, resources, expected_sha256):
+    system = host_system()
+    resources = resources.resolve(strict=True)
+    if system == 'macos' and any(path.suffix.lower() == '.app' for path in (resources, *resources.parents)):
+        raise ValueError('The signed macOS app must be updated as a whole')
+    transaction = resources/'.meow-update'
+    if transaction.exists():
+        raise ValueError(f'An unfinished Meow update is present: {transaction}')
+    with package.open('rb') as file:
+        payload = file.read(CORE_ARCHIVE_LIMIT + 1)
+    if (len(payload) > CORE_ARCHIVE_LIMIT
+            or hashlib.sha256(payload).hexdigest() != expected_sha256.lower()):
+        raise ValueError('Meow archive checksum or size verification failed')
+    names = (*core_resource_names(system), 'core.json')
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        members = archive.infolist()
+        if (sorted(entry.filename for entry in members) != sorted(names)
+                or sum(entry.file_size for entry in members) > CORE_ARCHIVE_LIMIT):
+            raise ValueError('Invalid Meow archive contents')
+        if (resources/'core.json').is_symlink():
+            raise ValueError('The installed Meow manifest must be a regular file')
+        validate_core_resources(resources, system)
+        current = json.loads((resources/'core.json').read_text(encoding='utf-8'))
+        transaction.mkdir()
+        try:
+            incoming = transaction/'incoming'
+            incoming.mkdir()
+            archive.extractall(incoming)
+            validate_core_resources(incoming, system)
+            candidate = json.loads((incoming/'core.json').read_text(encoding='utf-8'))
+            if candidate['arch'] != current['arch'] or not MEOW_VERSION.fullmatch(candidate.get('version', '')):
+                raise ValueError('Meow archive version or architecture does not match this installation')
+            validate_binary_arch(incoming/core_filename(system), system, candidate['arch'])
+            if system != 'windows':
+                shutil.copymode(resources/core_filename(system), incoming/core_filename(system))
+            previous = transaction/'previous'
+            previous.mkdir()
+            for name in names:
+                shutil.copy2(resources/name, previous/name)
+        except BaseException:
+            shutil.rmtree(transaction)
+            raise
+
+        replaced = []
+        try:
+            for name in names:
+                (incoming/name).replace(resources/name)
+                replaced.append(name)
+        except BaseException:
+            try:
+                for name in reversed(replaced):
+                    (previous/name).replace(resources/name)
+            except OSError as error:
+                raise RuntimeError(f'Could not restore the previous Meow; backup: {previous}') from error
+            shutil.rmtree(transaction)
+            raise
+        shutil.rmtree(transaction)
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Build or update the standalone managed Meow core.')
+    commands = parser.add_subparsers(dest='command', required=True)
+    build = commands.add_parser('build', help='Build a Meow-only ZIP and SHA256')
+    build.add_argument('output', type=Path)
+    build.add_argument('--system', choices=('windows', 'linux', 'macos'), default=host_system())
+    build.add_argument('--arch', choices=('x64', 'arm64'), default=host_arch())
+    build.add_argument('--proxy', default='')
+    install = commands.add_parser('install', help='Update a compatible desktop installation after it exits')
+    install.add_argument('package', type=Path)
+    install.add_argument('--sha256', required=True)
+    install.add_argument('--resources', required=True, type=Path)
+    args = parser.parse_args()
+    if args.command == 'build':
+        build_core_archive(args.output, args.system, args.arch, args.proxy)
+        print('Meow archive and SHA256 saved:', args.output)
+    else:
+        install_core_archive(args.package, args.resources, args.sha256)
+        print('Meow resources updated:', args.resources)
+
+
+if __name__ == '__main__':
+    main()

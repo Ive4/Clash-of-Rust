@@ -19,6 +19,10 @@ Geo 原先没有读取桌面备用系统代理，元数据及每个文件也各�
 
 Android VPN 由系统建立接口和应用范围，内核新 socket 通过 `protect(fd)` 绕过自身 VPN。普通 Rust 请求与内核出站不是同一个 socket；仅应用分流、系统 DNS 和 VPN 状态也可能改变前者的系统网络路线。保护器失败计数保留在[诊断](diagnostics.md#android-现场)，不以 VPN 图标或内核运行为成功依据。
 
+## 桌面仅端口代理
+
+首页再次点击已选中的「系统代理」，或直接选择「仅端口」，会解除操作系统的代理接管。Meow 继续在配置的混合端口上提供 HTTP 和 SOCKS5，使用该端口的应用继续走当前规则。终端可使用 `cor proxy off` 解除接管，`cor stop` 用于停止内核。
+
 ## 应用升级后的 Geo 数据
 
 桌面后台和 Android 内核下次冷启动时，比较随安装包提供的 Geo 数据和本机数据。设置里的“数据版本”显示上游标签和发布时间。比较以清单中的上游发布时间为准，只有随包数据的发布时间严格较晚且四个数据库的大小和 SHA256 均通过校验时，才连同清单作为一组切换。时间相同、缺失或无法解析时保留通过校验的本机数据。
@@ -43,7 +47,7 @@ TLS 握手提前关闭的 `UnexpectedEof` 也属于上述有界重连。[当前 
 
 ## 跨用户路由检查
 
-同一网络命名空间中，TUN 覆盖取决于路由、UID、mark 与接口条件。核对其他用户的 TUN 时，以当前用户与当前目的地址的路由结果为准。[Meow TUN 设置](https://github.com/Ive4/meow-rs/blob/fe61ebebcf7fb03d631ec5f537cd676c62495229/docs/tun.md)
+同一网络命名空间中，TUN 覆盖取决于路由、UID、mark 与接口条件。核对其他用户的 TUN 时，以当前用户与当前目的地址的路由结果为准。[Meow TUN 设置](https://github.com/Ive4/meow-rs/blob/898daaf6126e31b19cfba7e63245291870e5c2b3/docs/tun.md)
 
 [主机观察器](../crates/client-runtime/src/platform/host_network.rs)同时保留普通 IPv4/IPv6 查询和当前有效 UID 的 TCP/443 查询，后者用于普通覆盖检查。导出诊断另补 root 或 `SUDO_UID` 的对照及策略规则，不以另一用户身份发送请求。查询只读取路由，不修改 DNS、Tailscale、防火墙或任何用户的 TUN。
 

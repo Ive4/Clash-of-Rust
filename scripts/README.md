@@ -16,7 +16,7 @@
 | `test-cache-restore.cjs` | 离线测试 | 验证 CI 缓存恢复的未命中、临时故障、清理和重试上限。 |
 | `workflow_storage.py` | CLI | main 每个目标只留最新缓存，清除其他 ref 缓存；`--dry-run` 预览删除计划。 |
 | `prepare-resources.py` | CLI | 编译固定版本的 Meow 内核，准备 Geo 和桌面共享资源。 |
-| `meow_build.py` | 共享模块 | 核对 Meow 源码提交及源码树，编译桌面内核，准备 Windows 签名 Wintun 驱动。 |
+| `meow_build.py` | CLI / 模块 | 核对 Meow 源码提交和源码树，编译受管桌面内核并准备 Windows 签名 Wintun 驱动。支持构建和安装[独立内核包](../docs/workflows/local-development.md#独立-meow-内核包)。 |
 | `prepare-assets.py` | 维护 CLI | 生成图标、CLDR 国家名称，或核验 Windows 嵌入图标；普通构建不运行，不生成国旗图片。 |
 | `android.py` | CLI / 模块 | Android 编译、模拟器、产物导出与 APK 打包。[CI](../docs/workflows/ci.md#android-工具与原包)复用同一 Gradle 任务预热依赖及离线构建。`application-preview --arch x64 --api LEVEL --build DIRECTORY --compatibility` 复用 CI APK 验证基础代理/TUN，可加 `--screenshots`、`--verify-diagnostics`，见[兼容验证](../docs/workflows/android-compatibility.md)。不带 `--compatibility` 的本地入口仍只截图或诊断。 |
 | `build-installer.py` | CLI | 只组装已验证产物为 Windows、Linux 或 macOS 安装包。 |
