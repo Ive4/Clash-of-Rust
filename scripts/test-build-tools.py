@@ -10751,19 +10751,21 @@ class ReleaseTests(unittest.TestCase):
                 self.assertEqual(request.get_method(),method)
 
     def test_update_metadata_reads_exact_public_client_endpoints_without_credentials(self):
+        repo = 'Ive4/Clash-of-Rust'
         client_source = (release.ROOT/'crates/client-core/src/update/metadata.rs').read_text()
+        self.assertIn(f'"https://github.com/{repo}/releases"', client_source)
         self.assertIn('pub const RESPONSE_LIMIT: usize = 2 * 1024 * 1024;', client_source)
         self.assertEqual(release.UPDATE_METADATA_LIMIT, 2 * 1024 * 1024)
         transport = MagicMock()
         for path in (release.UPDATE_LATEST, release.UPDATE_FIRST_PAGE):
-            endpoint = 'https://api.github.com/repos/Fu021/Clash-of-Rust' + path
+            endpoint = f'https://api.github.com/repos/{repo}{path}'
             self.assertIn(f'"{endpoint}"', client_source)
             oversized = io.BytesIO(b'x' * (release.UPDATE_METADATA_LIMIT + 2))
             oversized.status = 200
             oversized.headers = {}
             transport.open.return_value = oversized
             with patch.object(release, 'opener', return_value=transport):
-                client = release.GitHub('Fu021/Clash-of-Rust', 'test-only-token')
+                client = release.GitHub(repo, 'test-only-token')
                 body = client(path, public=True)
             request = transport.open.call_args.args[0]
             self.assertEqual(request.full_url, endpoint)
