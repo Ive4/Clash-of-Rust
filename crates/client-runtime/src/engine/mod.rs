@@ -16,6 +16,7 @@ use crate::{
     platform,
 };
 use anyhow::{Context, Result, bail, ensure};
+use clash_client_core::subscription::{DownloadedSubscription, UNNAMED_NAME};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -1516,7 +1517,7 @@ impl Engine {
         if source.trim().is_empty() {
             bail!("请输入订阅 URL 或本地 YAML 路径");
         }
-        let (raw, usage) = if source.starts_with("https://") || source.starts_with("http://") {
+        let download = if source.starts_with("https://") || source.starts_with("http://") {
             let url = reqwest::Url::parse(&source).context("订阅 URL 无效")?;
             crate::subscription::download(
                 &url,
@@ -1529,17 +1530,21 @@ impl Engine {
                 "订阅下载失败"
             })?
         } else {
-            (read_profile(std::path::Path::new(&source))?, None)
+            DownloadedSubscription {
+                raw: read_profile(std::path::Path::new(&source))?,
+                usage: None,
+                name: None,
+            }
         };
-        self.import_content(name, source, existing, raw, usage)
+        self.import_content(name, source, existing, download)
             .await
+            .map(|_| ())
     }
 
     pub(crate) async fn update_subscription(
         &mut self,
         pending: &clash_client_core::subscription::schedule::PendingUpdate,
-        raw: String,
-        usage: Option<String>,
+        download: DownloadedSubscription,
     ) -> Result<bool> {
         if !pending.is_current(&self.settings, &self.profiles, &self.store)? {
             return Ok(false);
@@ -1548,8 +1553,7 @@ impl Engine {
             pending.profile.name.clone(),
             pending.profile.source.clone(),
             Some(pending.profile.id.clone()),
-            raw,
-            usage,
+            download,
         )
         .await?;
         Ok(true)
@@ -1560,10 +1564,24 @@ impl Engine {
         name: String,
         source: String,
         existing: Option<String>,
-        raw: String,
-        usage: Option<String>,
-    ) -> Result<()> {
+        download: DownloadedSubscription,
+    ) -> Result<Option<String>> {
         self.settings.require_mutable()?;
+        let DownloadedSubscription {
+            raw,
+            usage,
+            name: suggested,
+        } = download;
+        let automatic = name.trim().is_empty();
+        let new = existing.is_none();
+        let name = if automatic {
+            suggested
+                .filter(|_| new)
+                .unwrap_or_else(|| UNNAMED_NAME.into())
+        } else {
+            name
+        };
+        let imported_name = (automatic && new).then(|| name.clone());
         let id = existing.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         let path = self.store.profile_path(&id)?;
         let payload = self.profile_payload(&raw, &self.settings, &id)?;
@@ -1571,11 +1589,7 @@ impl Engine {
         let profile = Profile {
             builtin: false,
             id: id.clone(),
-            name: if name.trim().is_empty() {
-                "未命名订阅".into()
-            } else {
-                name
-            },
+            name,
             source,
             usage,
             updated: SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs(),
@@ -1607,7 +1621,7 @@ impl Engine {
         self.subscription_failure = None;
         self.invalidate_views();
         append(&self.logs, "[客户端] 配置已导入/更新");
-        Ok(())
+        Ok(imported_name)
     }
 
     async fn commit_profile(

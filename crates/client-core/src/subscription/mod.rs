@@ -5,10 +5,19 @@ use reqwest::{Client, Url, header};
 use std::time::Duration;
 mod compatibility;
 mod info;
+mod name;
 pub mod schedule;
 pub use info::{SummaryPart, summary, summary_parts};
 
 const LIMIT: usize = 10 * 1024 * 1024;
+pub const UNNAMED_NAME: &str = "未命名订阅";
+
+#[derive(Debug)]
+pub struct DownloadedSubscription {
+    pub raw: String,
+    pub usage: Option<String>,
+    pub name: Option<String>,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct UpdateFailure {
@@ -21,7 +30,7 @@ pub fn format_notice(error: &anyhow::Error) -> Option<String> {
     incompatible_format(error).map(|error| error.to_string())
 }
 
-pub async fn download_routes(url: &Url, routes: &[Route]) -> Result<(String, Option<String>)> {
+pub async fn download_routes(url: &Url, routes: &[Route]) -> Result<DownloadedSubscription> {
     let mut errors = Vec::new();
     let mut format_error = None;
     for (index, route) in routes.iter().enumerate() {
@@ -56,7 +65,7 @@ async fn download_route(
     url: &Url,
     route: &Route,
     retry_slow: bool,
-) -> Result<(String, Option<String>)> {
+) -> Result<DownloadedSubscription> {
     let client = route
         .apply(
             crate::network::client_builder()
@@ -78,7 +87,7 @@ async fn download_agent(
     client: &Client,
     url: &Url,
     retry_slow: bool,
-) -> Result<(String, Option<String>)> {
+) -> Result<DownloadedSubscription> {
     let mut response = client
         .get(url.clone())
         .header(header::USER_AGENT, compatibility::USER_AGENT)
@@ -123,7 +132,11 @@ async fn download_agent(
     // Captive portals and error pages can return HTTP 200. Try the next route
     // before allowing any caller to replace its cached subscription.
     compatibility::validate(&raw)?;
-    Ok((raw, usage))
+    Ok(DownloadedSubscription {
+        raw,
+        usage,
+        name: name::from_headers(response.headers()),
+    })
 }
 
 #[cfg(test)]
@@ -177,9 +190,11 @@ mod tests {
     async fn subscription_request_uses_unversioned_mihomo_aliases() {
         let (url, task) = server(response()).await;
         let url = Url::parse(&format!("{url}/private-subscription?token=secret")).unwrap();
-        let (raw, usage) = download_routes(&url, &routes(None, None)).await.unwrap();
+        let DownloadedSubscription { raw, usage, name } =
+            download_routes(&url, &routes(None, None)).await.unwrap();
         assert_eq!(raw, "proxies: []\n");
         assert_eq!(usage.as_deref(), Some("upload=1; download=2; total=3"));
+        assert_eq!(name, None);
         let request = task.await.unwrap();
         assert!(request.starts_with("GET /private-subscription?token=secret HTTP/1.1"));
         assert_eq!(
@@ -235,7 +250,8 @@ mod tests {
             }
         });
         let url = Url::parse(&format!("http://{address}/config")).unwrap();
-        let (raw, usage) = download_routes(&url, &routes(None, None)).await.unwrap();
+        let DownloadedSubscription { raw, usage, .. } =
+            download_routes(&url, &routes(None, None)).await.unwrap();
         assert_eq!(raw, "proxies: []\n");
         assert_eq!(usage.as_deref(), Some("upload=1; download=2; total=3"));
         server.await.unwrap();
@@ -317,9 +333,10 @@ mod tests {
         drop(closed);
         let (proxy, task) = server(response()).await;
         let url = Url::parse("http://subscription.invalid/config").unwrap();
-        let (raw, usage) = download_routes(&url, &routes(Some(port), Some(proxy)))
-            .await
-            .unwrap();
+        let DownloadedSubscription { raw, usage, .. } =
+            download_routes(&url, &routes(Some(port), Some(proxy)))
+                .await
+                .unwrap();
         assert_eq!(raw, "proxies: []\n");
         assert_eq!(usage.as_deref(), Some("upload=1; download=2; total=3"));
         assert!(
@@ -339,7 +356,7 @@ mod tests {
             download_routes(&url, &routes(None, Some(proxy)))
                 .await
                 .unwrap()
-                .0,
+                .raw,
             "proxies: []\n"
         );
         assert!(
@@ -402,8 +419,8 @@ mod tests {
             None,
         );
         let url = Url::parse("http://unreachable-origin.invalid/subscription").unwrap();
-        let (raw, _) = download_routes(&url, &routes).await.unwrap();
-        assert_eq!(raw, "proxies: []\n");
+        let subscription = download_routes(&url, &routes).await.unwrap();
+        assert_eq!(subscription.raw, "proxies: []\n");
         assert!(
             failed_task
                 .await
@@ -451,17 +468,18 @@ mod tests {
     async fn invalid_success_response_falls_back_to_a_valid_route() {
         for raw in ["", "<html>Sign in</html>", "proxies: ["] {
             let wire = format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{raw}",
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nProfile-Title: Rejected\r\n\r\n{raw}",
                 raw.len()
             );
             let (proxy, proxy_task) = server(wire.into_bytes()).await;
             let (origin, origin_task) = server(response()).await;
-            let (raw, usage) =
+            let DownloadedSubscription { raw, usage, name } =
                 download_routes(&Url::parse(&origin).unwrap(), &routes(None, Some(proxy)))
                     .await
                     .unwrap();
             assert_eq!(raw, "proxies: []\n");
             assert_eq!(usage.as_deref(), Some("upload=1; download=2; total=3"));
+            assert_eq!(name, None);
             proxy_task.await.unwrap();
             origin_task.await.unwrap();
         }

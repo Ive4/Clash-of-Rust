@@ -24,6 +24,8 @@ Meow 的 TUN 使用 `any:53` 等通配项同时接管 TCP 和 UDP 53，空列表
 
 ## 订阅操作
 
+新增远程订阅可以留空名称。客户端优先采用手填名称，其次依次读取响应头 `Profile-Title`（含 Base64 编码）和 `Content-Disposition`（优先 `filename*`，其次 `filename`）。文件名末尾的 `.yaml` 或 `.yml` 会去掉。响应没有可用名称时显示“未命名订阅”。Android 自动取得的名称若与已有订阅重名，会附加数字。手动和定时更新沿用已保存的名称。响应头约定见 [Hiddify](https://github.com/hiddify/hiddify-app/wiki/URL-Scheme/a64f1ea602af0234a246ba05019bdff97742ff2c#profile-title-1) 和 [Clash Verge Rev](https://clashvergerev.com/en/guide/url_schemes#content-disposition)。
+
 桌面和 Android 订阅页支持按名称或来源搜索，宫格和列表默认显示全部订阅，也可切换为分页显示。已保存的分页偏好会在重开后恢复。
 
 桌面宫格、列表保留“使用／使用中”“更新”“编辑”和“详情”入口，详情内保留“删除”。移动端宫格、列表常显“使用／使用中”和“详情”，展开详情后统一显示“更新”“编辑”“删除”，减少卡片占用。远程来源统一标为“订阅”，文件路径或空来源标为“本地”，不按来源是否为空区分。本地导入的订阅可以编辑、删除，“更新”置灰；改名读取已保存的 YAML，不要求原始导入文件仍存在。内置默认直连的“更新”“编辑”“删除”均置灰，后端仍拒绝编辑和删除默认直连。各端同一区域内的不可用操作不隐藏，避免不同类型订阅的按钮位置跳动。

@@ -99,8 +99,8 @@ pub static COMMANDS: &[Spec] = &[
     command!(
         "profile add",
         help_describe_profile_add,
-        "profile add NAME SOURCE",
-        2,
+        "profile add [NAME] SOURCE",
+        1,
         2,
         ""
     ),
@@ -1507,6 +1507,9 @@ mod tests {
         assert_eq!(parsed.path, "profile add");
         assert!(parsed.flag("json"));
         assert_eq!(parsed.positional[1], "--not-an-option");
+        let unnamed = args(&["profile", "add", "https://example.test/sub"]).unwrap();
+        assert_eq!(unnamed.positional, ["https://example.test/sub"]);
+        assert!(args(&["profile", "add"]).is_err());
         assert!(args(&["profile", "list", "--srot", "name"]).is_err());
         assert!(args(&["mode", "rule", "extra"]).is_err());
         assert!(args(&["--json", "--json", "status"]).is_err());

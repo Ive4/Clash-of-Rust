@@ -146,7 +146,9 @@ impl Engine {
         existing: Option<String>,
     ) -> Result<()> {
         let expect_current = existing.is_some();
-        Self::import_cancellable(shared, name, source, existing, expect_current, None).await
+        Self::import_cancellable(shared, name, source, existing, expect_current, None)
+            .await
+            .map(|_| ())
     }
 
     pub(crate) async fn import_cancellable(
@@ -156,11 +158,11 @@ impl Engine {
         existing: Option<String>,
         expect_current: bool,
         disconnected: Option<watch::Receiver<bool>>,
-    ) -> Result<()> {
+    ) -> Result<Option<String>> {
         ensure!(!expect_current || existing.is_some(), "订阅不存在");
         let remote = shared.lock().await.remote.clone();
         if let Some(remote) = remote {
-            let _: Value = remote
+            let imported = remote
                 .request(ControlCommand::Import {
                     name,
                     source,
@@ -169,7 +171,8 @@ impl Engine {
                 })
                 .await?;
             let mut engine = shared.lock().await;
-            return engine.apply_meta(remote.request(ControlCommand::Meta).await?);
+            engine.apply_meta(remote.request(ControlCommand::Meta).await?)?;
+            return Ok(imported);
         }
         if !(source.starts_with("https://") || source.starts_with("http://")) {
             let mut engine = shared.lock().await;
@@ -177,7 +180,7 @@ impl Engine {
                 let id = existing.as_deref().context("订阅不存在")?;
                 engine.require_current_import(id, &name, &source)?;
             }
-            return engine.import(name, source, existing).await;
+            return engine.import(name, source, existing).await.map(|()| None);
         }
         Self::import_remote_with(
             shared,
@@ -199,10 +202,10 @@ impl Engine {
         expect_current: bool,
         mut disconnected: Option<watch::Receiver<bool>>,
         download: F,
-    ) -> Result<()>
+    ) -> Result<Option<String>>
     where
         F: FnOnce(reqwest::Url, Option<crate::network::DownloadPorts>) -> Fut,
-        Fut: Future<Output = Result<(String, Option<String>)>>,
+        Fut: Future<Output = Result<DownloadedSubscription>>,
     {
         let url = reqwest::Url::parse(&source).context("订阅 URL 无效")?;
         let (mut job, pending, port) = {
@@ -234,7 +237,7 @@ impl Engine {
                 engine.running().then_some(engine.settings.download_ports()),
             )
         };
-        let (raw, usage) = job
+        let download = job
             .download(download(url, port), &mut disconnected)
             .await
             .context(if existing.is_some() {
@@ -251,7 +254,7 @@ impl Engine {
             );
         }
         engine
-            .import_content(name, source, existing, raw, usage)
+            .import_content(name, source, existing, download)
             .await
     }
 
@@ -702,7 +705,11 @@ mod tests {
                 |_, _| async move {
                     started.send(()).unwrap();
                     resume.await.unwrap();
-                    Ok(("proxies: []\nrules: ['MATCH,REJECT']\n".into(), None))
+                    Ok(DownloadedSubscription {
+                        raw: "proxies: []\nrules: ['MATCH,REJECT']\n".into(),
+                        usage: None,
+                        name: None,
+                    })
                 },
             )
             .await
@@ -757,7 +764,7 @@ mod tests {
                 None,
                 |_, _| async move {
                     started.send(()).unwrap();
-                    std::future::pending::<Result<(String, Option<String>)>>().await
+                    std::future::pending().await
                 },
             )
             .await

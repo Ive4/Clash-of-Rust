@@ -237,11 +237,11 @@ pub(crate) mod tests {
         .await;
         let url = reqwest::Url::parse(&origin).unwrap();
         let routes = crate::network::routes(None, Some(proxy));
-        let (raw, usage) = crate::subscription::download_routes(&url, &routes)
+        let subscription = crate::subscription::download_routes(&url, &routes)
             .await
             .unwrap();
-        assert_eq!(raw, "proxies: []\nproxy-groups: []\n");
-        assert_eq!(usage.as_deref(), Some("upload=2"));
+        assert_eq!(subscription.raw, "proxies: []\nproxy-groups: []\n");
+        assert_eq!(subscription.usage.as_deref(), Some("upload=2"));
         partial.await.unwrap();
         complete.await.unwrap();
     }
@@ -260,15 +260,15 @@ pub(crate) mod tests {
             .await;
             let url = reqwest::Url::parse(&origin).unwrap();
             let routes = crate::network::routes(None, Some(proxy));
-            let (raw, usage) = tokio::time::timeout(
+            let subscription = tokio::time::timeout(
                 Duration::from_secs(5),
                 crate::subscription::download_routes(&url, &routes),
             )
             .await
             .unwrap()
             .unwrap();
-            assert_eq!(raw, "proxies: []\nproxy-groups: []\n");
-            assert_eq!(usage.as_deref(), Some("upload=2"));
+            assert_eq!(subscription.raw, "proxies: []\nproxy-groups: []\n");
+            assert_eq!(subscription.usage.as_deref(), Some("upload=2"));
             tokio::time::timeout(Duration::from_secs(2), interrupted)
                 .await
                 .expect("the interrupted route should be attempted twice")

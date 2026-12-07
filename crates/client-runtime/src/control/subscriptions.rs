@@ -60,8 +60,8 @@ pub(super) fn start(
                 continue;
             }
             match result {
-                Ok((raw, usage)) => {
-                    if let Err(error) = owner.update_subscription(&pending, raw, usage).await {
+                Ok(download) => {
+                    if let Err(error) = owner.update_subscription(&pending, download).await {
                         owner.record_subscription_format_failure(&error);
                         owner.record_failure("订阅定时更新失败，已保留原配置与运行状态");
                     }

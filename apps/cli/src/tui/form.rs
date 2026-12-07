@@ -80,17 +80,25 @@ impl Form {
             .skip(spec.path.split_whitespace().count())
             .take(spec.max)
             .enumerate()
-            .map(|(index, word)| Field {
-                label: if index < spec.min {
-                    messages::tui_form_required(language, word.trim_matches(['[', ']']))
+            .map(|(index, word)| {
+                let required = if spec.path == "profile add" {
+                    index == 1
                 } else {
-                    messages::tui_form_optional(language, word.trim_matches(['[', ']']))
-                },
-                value: String::new(),
-                option: None,
-                secret: false,
-                locked: false,
-                choices: Vec::new(),
+                    index < spec.min
+                };
+                let label = word.trim_matches(['[', ']']);
+                Field {
+                    label: if required {
+                        messages::tui_form_required(language, label)
+                    } else {
+                        messages::tui_form_optional(language, label)
+                    },
+                    value: String::new(),
+                    option: None,
+                    secret: false,
+                    locked: false,
+                    choices: Vec::new(),
+                }
             })
             .collect::<Vec<_>>();
         fields.extend(spec.options.split_whitespace().map(|key| Field {
@@ -265,6 +273,13 @@ impl Form {
             }
         }
         words.push("--".into());
+        if self.spec.path == "profile add" {
+            ensure!(
+                !self.fields[1].value.trim().is_empty(),
+                "{}",
+                self.fields[1].label
+            );
+        }
         let mut missing = false;
         for (index, field) in self
             .fields
@@ -273,7 +288,7 @@ impl Form {
             .enumerate()
         {
             if field.value.is_empty() {
-                missing = true;
+                missing = self.spec.path != "profile add" || index != 0;
             } else {
                 ensure!(
                     !missing,

@@ -165,7 +165,7 @@ pub(super) async fn execute(
         expect_current,
     } = &operation
     {
-        Engine::import_cancellable(
+        let imported = Engine::import_cancellable(
             shared,
             name.clone(),
             source.clone(),
@@ -174,7 +174,7 @@ pub(super) async fn execute(
             disconnected,
         )
         .await?;
-        return Ok(Value::Null.into());
+        return Ok(json!(imported).into());
     }
     // GUI actions already return their fresh models. Console mutations also
     // invalidate attached views, without copying full lists on every tick.

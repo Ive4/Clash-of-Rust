@@ -34,7 +34,11 @@ pub(super) async fn execute(args: &Args) -> Result<()> {
         }
         "profile add" | "profile import" => {
             let (name, source) = if args.path == "profile add" {
-                (&*args.positional[0], &*args.positional[1])
+                match args.positional.as_slice() {
+                    [source] => ("", source.as_str()),
+                    [name, source] => (name.as_str(), source.as_str()),
+                    _ => unreachable!(),
+                }
             } else {
                 (
                     args.get("name").context(args.language().text(
@@ -45,7 +49,7 @@ pub(super) async fn execute(args: &Args) -> Result<()> {
                 )
             };
             let source = source_path(args, source)?;
-            let _: Value = backend::request(
+            let imported: Option<String> = backend::request(
                 args,
                 Command::Import {
                     name: name.into(),
@@ -55,6 +59,11 @@ pub(super) async fn execute(args: &Args) -> Result<()> {
                 },
             )
             .await?;
+            let name = imported.as_deref().unwrap_or(if name.trim().is_empty() {
+                clash_client_core::subscription::UNNAMED_NAME
+            } else {
+                name
+            });
             output::emit(args, json!({"imported":name}))
         }
         "profile update" => {

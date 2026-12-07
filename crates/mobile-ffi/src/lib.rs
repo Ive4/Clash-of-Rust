@@ -8,6 +8,7 @@ use core::{
         documents::{ApplyStage, Recovery},
     },
     rule_manager::{CustomRule, Document, ProfileRules},
+    subscription::{DownloadedSubscription, UNNAMED_NAME},
 };
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc, time::Instant};
@@ -886,26 +887,45 @@ impl Session {
         if let (Some(id), None) = (id, content) {
             return self.edit_profile(id, name, source);
         }
-        ensure!(!name.trim().is_empty(), "订阅名称不能为空");
-        ensure!(
-            !self
-                .profiles
-                .iter()
-                .any(|p| p.name == name.trim() && Some(p.id.as_str()) != id),
-            "订阅名称已存在"
-        );
-        let (raw, usage) = if let Some(raw) = content {
-            (raw.to_owned(), None)
+        let name = name.trim();
+        let automatic = name.is_empty() && id.is_none() && content.is_none();
+        if !automatic {
+            ensure!(!name.is_empty(), "订阅名称不能为空");
+            ensure!(
+                !self
+                    .profiles
+                    .iter()
+                    .any(|p| p.name == name && Some(p.id.as_str()) != id),
+                "订阅名称已存在"
+            );
+        }
+        if let Some(raw) = content {
+            return self.save_profile_content(id, name, source, raw.to_owned(), None);
+        }
+        ensure!(!source.is_empty(), "本地配置需要导入文件");
+        let download = self
+            .download_subscription(source)
+            .await
+            .context("订阅下载失败")?;
+        let name = if automatic {
+            self.unique_profile_name(download.name.as_deref().unwrap_or(UNNAMED_NAME))
         } else {
-            ensure!(!source.is_empty(), "本地配置需要导入文件");
-            self.download_subscription(source)
-                .await
-                .context("订阅下载失败")?
+            name.to_owned()
         };
-        self.save_profile_content(id, name, source, raw, usage)
+        self.save_profile_content(id, &name, source, download.raw, download.usage)
     }
 
-    async fn download_subscription(&self, source: &str) -> Result<(String, Option<String>)> {
+    pub fn unique_profile_name(&self, base: &str) -> String {
+        let mut name = base.to_owned();
+        let mut suffix = 2;
+        while self.profiles.iter().any(|profile| profile.name == name) {
+            name = format!("{base} ({suffix})");
+            suffix += 1;
+        }
+        name
+    }
+
+    async fn download_subscription(&self, source: &str) -> Result<DownloadedSubscription> {
         let url = core::probe::validate_url(source)?;
         core::subscription::download_routes(
             &url,
@@ -1084,11 +1104,17 @@ impl Session {
             .clone();
         ensure!(!profile.is_default(), "默认直连配置不能编辑");
         ensure!(!profile.is_local(), "本地配置没有更新地址");
-        let (raw, usage) = self
+        let download = self
             .download_subscription(&profile.source)
             .await
             .context("订阅更新失败，已保留原配置与运行状态")?;
-        self.save_profile_content(Some(id), &profile.name, &profile.source, raw, usage)
+        self.save_profile_content(
+            Some(id),
+            &profile.name,
+            &profile.source,
+            download.raw,
+            download.usage,
+        )
     }
     pub fn activate(&mut self, id: &str) -> Result<()> {
         ensure!(
@@ -2468,6 +2494,59 @@ mod tests {
         restored.store.save_profiles(&profiles).unwrap();
         let restored = Session::open(root.path().into(), Arc::new(Fake)).unwrap();
         assert_eq!(restored.profiles.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn unnamed_remote_import_saves_the_response_name() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let root = tempfile::tempdir().unwrap();
+        let mut session = Session::open(root.path().into(), Arc::new(Fake)).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let source = format!(
+            "http://{}/sub?token=fixture",
+            listener.local_addr().unwrap()
+        );
+        let server = tokio::spawn(async move {
+            for header in [
+                "Content-Disposition: attachment; filename*=UTF-8''%E6%B5%8B%E8%AF%95.yaml\r\n",
+                "Profile-Title: base64:5rWL6K+V\r\n",
+                "Profile-Title: Provider name\r\n",
+                "",
+                "Profile-Title: Refreshed name\r\n",
+            ] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                assert!(socket.read(&mut [0; 4096]).await.unwrap() > 0);
+                let response =
+                    format!("HTTP/1.1 200 OK\r\nContent-Length: 12\r\n{header}\r\nproxies: []\n");
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+
+        session
+            .save_profile(None, "  ", &source, None)
+            .await
+            .unwrap();
+        assert_eq!(session.profiles.last().unwrap().name, "测试");
+        let id = session.profiles.last().unwrap().id.clone();
+        session.save_profile(None, "", &source, None).await.unwrap();
+        session
+            .save_profile(None, "Custom", &source, None)
+            .await
+            .unwrap();
+        session.save_profile(None, "", &source, None).await.unwrap();
+        session.edit_profile(&id, "Renamed", &source).unwrap();
+        session.update_profile(&id).await.unwrap();
+        server.await.unwrap();
+
+        let reopened = Session::open(root.path().into(), Arc::new(Fake)).unwrap();
+        let names: Vec<_> = reopened
+            .profiles
+            .iter()
+            .filter(|profile| !profile.is_default())
+            .map(|profile| profile.name.as_str())
+            .collect();
+        assert_eq!(names, ["Renamed", "测试 (2)", "Custom", UNNAMED_NAME]);
     }
 
     #[tokio::test]

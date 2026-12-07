@@ -766,7 +766,7 @@ enum Update {
     Subscription(
         u64,
         core::subscription::schedule::PendingUpdate,
-        Result<(String, Option<String>)>,
+        Result<core::subscription::DownloadedSubscription>,
     ),
     Delays(u64, std::result::Result<BTreeMap<String, u32>, String>),
     Unreachable(
@@ -1948,7 +1948,7 @@ async fn run_loop(
                         subscription_job = None;
                         if !profile_gate.busy() && state.protection_change.is_none() {
                             match result {
-                                Ok((raw, usage)) => match state.session.update_subscription(&pending, raw, usage) {
+                                Ok(download) => match state.session.update_subscription(&pending, download.raw, download.usage) {
                                     Ok(true) => {
                                         network_generation = network_generation.wrapping_add(1);
                                         if let Some(job) = network_job.take() { job.abort(); }
@@ -2996,21 +2996,6 @@ fn picker_request(value: &Value, language: config::Language) -> Result<i32> {
         .context(language.text("本地文件请求无效", "Invalid local file request"))
 }
 
-fn unique_profile_name(state: &State, base: &str) -> String {
-    let mut name = base.to_owned();
-    let mut suffix = 2;
-    while state
-        .session
-        .profiles
-        .iter()
-        .any(|profile| profile.name == name)
-    {
-        name = format!("{base} ({suffix})");
-        suffix += 1;
-    }
-    name
-}
-
 fn settle_picker(
     state: &mut State,
     request: i32,
@@ -3219,7 +3204,7 @@ async fn native_event(state: &mut State, value: &Value) -> Result<()> {
                 EVENTS.finish_file(request);
                 return Ok(());
             }
-            let name = unique_profile_name(state, base);
+            let name = state.session.unique_profile_name(base);
             settle_picker(state, request, Some(name), language);
             EVENTS.finish_file(request);
         }

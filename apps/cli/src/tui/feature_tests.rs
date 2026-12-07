@@ -385,6 +385,26 @@ fn form_values_preserve_unicode_literals_and_original_account_without_shell_pars
 }
 
 #[test]
+fn profile_add_form_accepts_a_link_without_a_name() {
+    let spec = form::commands()
+        .find(|spec| spec.path == "profile add")
+        .unwrap();
+    let mut form = Form::new(spec);
+    form.fields[0].value = "Custom".into();
+    assert!(form.args(&context()).is_err());
+
+    let source = "https://example.test/sub?token=fixture";
+    form.fields[1].value = source.into();
+    assert_eq!(
+        form.args(&context()).unwrap().positional,
+        ["Custom", source]
+    );
+    form.fields[0].value.clear();
+    assert_eq!(form.args(&context()).unwrap().positional, [source]);
+    assert!(!form.visible_value(1).contains("fixture"));
+}
+
+#[test]
 fn forms_reject_missing_required_values_bad_flags_and_incomplete_export_paths() {
     let mut form = Form::new(
         form::commands()
