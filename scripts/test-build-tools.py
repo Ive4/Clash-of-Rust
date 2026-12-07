@@ -224,6 +224,39 @@ class TunDnsFixtureTests(unittest.TestCase):
         self.assertEqual(events[1]['body_bytes'], 36)
         self.assertIsNone(events[3]['body_bytes'])
 
+    def test_doh_fixture_accepts_binary_post_and_legacy_get(self):
+        import asyncio
+        import base64
+        from unittest.mock import AsyncMock
+
+        packet = self.query('node.fixture.test', 1)
+        encoded = base64.urlsafe_b64encode(packet).rstrip(b'=')
+        requests = (
+            b'GET /dns-query?dns=' + encoded + b' HTTP/1.1\r\n\r\n',
+            (f'POST /dns-query HTTP/1.1\r\nContent-Type: application/dns-message\r\n'
+             f'Content-Length: {len(packet)}\r\n\r\n').encode() + packet,
+        )
+
+        async def request(payload):
+            reader = asyncio.StreamReader()
+            reader.feed_data(payload)
+            reader.feed_eof()
+            writer = MagicMock()
+            writer.get_extra_info.side_effect = lambda name: (
+                ('192.0.2.254', 443) if name == 'sockname' else ('192.0.2.1', 12345))
+            writer.drain = AsyncMock()
+            await tun_dns_fixture.http(reader, writer)
+            writer.close.assert_called_once()
+            return writer.write.call_args.args[0]
+
+        with patch.dict(tun_dns_fixture.METRICS, bootstrap=0, web=0):
+            for payload in requests:
+                head, body = asyncio.run(request(payload)).split(b'\r\n\r\n', 1)
+                self.assertIn(b'Content-Type: application/dns-message', head)
+                self.assertEqual(body, tun_dns_fixture.dns_response(packet, bootstrap=True))
+            self.assertEqual(tun_dns_fixture.METRICS['bootstrap'], 2)
+            self.assertEqual(tun_dns_fixture.METRICS['web'], 0)
+
     def test_update_addresses_stay_outside_tun_traffic_targets(self):
         import ipaddress
         for kind, offset in ((1, 0), (28, 1)):

@@ -234,7 +234,8 @@ mod tests {
     fn old_cache(inline: bool) -> Vec<u8> {
         const PAGE: usize = 4096;
         let mut data = vec![0; 5 * PAGE];
-        for (index, page) in data[..2 * PAGE].chunks_exact_mut(PAGE).enumerate() {
+        let (meta_pages, _) = data[..2 * PAGE].as_chunks_mut::<PAGE>();
+        for (index, page) in meta_pages.iter_mut().enumerate() {
             page[..8].copy_from_slice(&(index as u64).to_le_bytes());
             page[8..10].copy_from_slice(&META.to_le_bytes());
             page[16..20].copy_from_slice(&0xed0cdaedu32.to_le_bytes());

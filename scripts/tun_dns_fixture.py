@@ -98,7 +98,8 @@ async def http(reader, writer):
         if head.startswith(b'HEAD /auto-check '):
             await auto_check_head(reader, writer, head)
             return
-        path = head.split(b' ', 2)[1].decode('ascii')
+        method, target, _ = head.split(b' ', 2)
+        path = target.decode('ascii')
         local = writer.get_extra_info('sockname')[0]
         peer = writer.get_extra_info('peername')[0]
         direct = peer in ('192.0.2.1', '2001:db8:1::1')
@@ -128,7 +129,8 @@ async def http(reader, writer):
                 'events': list(SUBSCRIPTION_EVENTS),
             }).encode()
             content_type = 'application/json'
-        elif path.startswith('/dns-query?dns='):
+        elif (method == b'POST' and path == '/dns-query') or (
+                method == b'GET' and path.startswith('/dns-query?dns=')):
             fixed = local in BOOTSTRAP or local == PUBLIC[2]
             bootstrap = fixed or local in ('192.0.2.254', '2001:db8:1::fe')
             if fixed and direct and BLOCK_FIXED_BOOTSTRAP:
@@ -138,6 +140,18 @@ async def http(reader, writer):
                 return
             if not direct and BLOCK_PUBLIC_DNS:
                 return
+            if method == b'POST':
+                headers = {}
+                for field in head.split(b'\r\n')[1:-2]:
+                    key, value = field.split(b':', 1)
+                    headers[key.lower()] = value.strip()
+                size = int(headers.get(b'content-length', b'0'))
+                if not 12 <= size <= 65535 or headers.get(b'content-type') != b'application/dns-message':
+                    return
+                query = await asyncio.wait_for(reader.readexactly(size), 8)
+            else:
+                encoded = path.split('dns=', 1)[1].split('&', 1)[0]
+                query = base64.urlsafe_b64decode(encoded + '=' * (-len(encoded) % 4))
             if bootstrap and direct:
                 METRICS['bootstrap'] += 1
             elif not direct:
@@ -145,8 +159,6 @@ async def http(reader, writer):
                 bootstrap = False
             else:
                 METRICS['direct_public_dns'] += 1
-            encoded = path.split('dns=', 1)[1].split('&', 1)[0]
-            query = base64.urlsafe_b64decode(encoded + '=' * (-len(encoded) % 4))
             name, kind, _ = dns_question(query)
             if DELAY_NODE6_AAAA and bootstrap and direct and name.startswith('node6.'):
                 if kind == 1:
