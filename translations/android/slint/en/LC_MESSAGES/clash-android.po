@@ -220,8 +220,8 @@ msgstr "Application rules"
 msgid "应用分流"
 msgstr "Application routing"
 
-msgid "陶土"
-msgstr "Terracotta"
+msgid "钢蓝"
+msgstr "Steel blue"
 
 msgid "蓝色"
 msgstr "Blue"

@@ -524,8 +524,8 @@ export component MNav inherits Rectangle {
     in property <bool> pill: true;
     callback clicked();
     min-height: 48px; border-radius: root.stacked ? 12px : 6px;
-    background: Theme.seasonal ? (root.selected ? Theme.chrome-active : area.pressed ? Theme.chrome-hover : transparent)
-        : root.selected && !root.stacked ? Theme.inset : area.pressed ? Theme.inset : transparent;
+    background: root.selected && (Theme.seasonal || !root.stacked) ? Theme.chrome-active
+        : area.pressed ? (Theme.seasonal ? Theme.chrome-hover : Theme.inset) : transparent;
     border-width: Theme.seasonal && root.selected ? 1px : 0px;
     border-color: Theme.trim;
     animate background { duration: Motion.control; enabled: Motion.active; }

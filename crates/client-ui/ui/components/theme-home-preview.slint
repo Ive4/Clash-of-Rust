@@ -28,7 +28,9 @@ component HomePreview inherits Rectangle {
             x: root.gap; y: parent.height * (0.30 + index * 0.13);
             width: parent.width * (index == 0 ? 0.72 : 0.46);
             height: index == 0 ? root.gap : 2px; border-radius: 2px;
-            background: index == 0 ? root.accent.with-alpha(0.34) : root.secondary.with-alpha(0.68);
+            background: index == 0
+                ? (root.seasonal ? root.accent.with-alpha(0.34) : StandardColors.chrome-active(root.dark))
+                : root.secondary.with-alpha(0.68);
         }
         Rectangle {
             x: parent.width - 1px; width: 1px; height: parent.height;
@@ -45,7 +47,7 @@ component HomePreview inherits Rectangle {
         Rectangle {
             x: parent.width - self.width; y: (parent.height - self.height) / 2;
             width: parent.width * 0.17; height: 4px; border-radius: 2px;
-            background: root.seasonal ? root.colors.success : root.dark ? #7ec598 : #2f7a4c;
+            background: root.seasonal ? root.colors.success : StandardColors.success(root.dark);
         }
     }
     Rectangle {
@@ -69,12 +71,12 @@ component HomePreview inherits Rectangle {
         Rectangle {
             width: parent.height * 0.46; height: self.width; border-radius: self.width / 2;
             x: parent.width - self.width - root.gap; y: parent.height * 0.15;
-            background: root.seasonal ? root.colors.primary : root.accent;
+            background: root.seasonal ? root.colors.primary : AccentPalette.primary(root.dark, Theme.accent-index);
             border-width: 1px; border-color: root.seasonal ? root.colors.trim : transparent;
             PowerGlyph {
                 width: parent.width * 0.56; height: self.width;
                 x: (parent.width - self.width) / 2; y: self.x;
-                stroke: root.seasonal ? root.ink : root.dark ? StandardColors.canvas(true) : #ffffff;
+                stroke: root.seasonal ? root.ink : #ffffff;
             }
         }
     }

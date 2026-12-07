@@ -232,8 +232,8 @@ msgstr "Attention"
 msgid "查看 {} 项详情 →"
 msgstr "Details ({}) →"
 
-msgid "陶土"
-msgstr "Terracotta"
+msgid "钢蓝"
+msgstr "Steel blue"
 
 msgid "蓝色"
 msgstr "Blue"
