@@ -26,6 +26,7 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc
 tempfile = { workspace = true }
 uuid = { workspace = true }
 futures-util = { workspace = true }
+same-file = "1"
 sha2 = { workspace = true }
 regex = { workspace = true }
 base64 = { workspace = true }

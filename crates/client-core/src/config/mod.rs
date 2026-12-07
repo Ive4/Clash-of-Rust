@@ -14,6 +14,7 @@ pub mod documents;
 pub mod ingress;
 mod locale;
 pub mod overrides;
+mod rule_set_catalog;
 pub mod rule_sets;
 pub mod source_view;
 

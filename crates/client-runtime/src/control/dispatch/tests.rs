@@ -174,3 +174,74 @@ async fn protected_display_patch_persists_without_starting_or_changing_protectio
     assert_eq!(engine.settings, settings);
     assert_eq!(engine.store.load_settings().unwrap(), settings);
 }
+
+#[test]
+fn rule_set_refresh_preserves_snapshot_and_bindings() {
+    use crate::config::rule_sets::*;
+    let dir = tempfile::tempdir().unwrap();
+    let record = RuleSetImport {
+        id: None,
+        label: "docs".into(),
+        source: RuleSetSource::LocalSnapshot,
+        format: Format::Yaml,
+        behavior: Behavior::Domain,
+    };
+    let mut catalog = Catalog::default();
+    let first = catalog
+        .candidate(&record, b"payload: [example.test]", 0)
+        .unwrap();
+    first
+        .install_snapshot(dir.path(), b"payload: [example.test]")
+        .unwrap();
+    catalog.select(first.clone(), 1).unwrap();
+    catalog.bindings.insert(
+        "active".into(),
+        vec![Binding {
+            set_id: first.id,
+            target: "DIRECT".into(),
+        }],
+    );
+    let stored = serde_json::to_vec(&catalog).unwrap();
+    let refresh = RuleSetImport {
+        id: Some(first.id),
+        ..record
+    };
+    assert!(catalog.candidate(&refresh, b"rules: []", 1).is_err());
+    assert!(
+        catalog
+            .candidate(&refresh, &vec![0; 8 * 1024 * 1024 + 1], 1)
+            .is_err()
+    );
+    assert!(
+        catalog
+            .candidate(&refresh, b"payload: [changed.test]", 0)
+            .is_err()
+    );
+    let next = catalog
+        .candidate(&refresh, b"payload: [changed.test]", 1)
+        .unwrap();
+    assert_eq!(first.id, next.id);
+    assert_ne!(first.snapshot_path(), next.snapshot_path());
+    next.install_snapshot(dir.path(), b"payload: [changed.test]")
+        .unwrap();
+    assert_eq!(
+        std::fs::read(dir.path().join(first.snapshot_path())).unwrap(),
+        b"payload: [example.test]"
+    );
+    assert_eq!(stored, serde_json::to_vec(&catalog).unwrap());
+}
+#[test]
+fn rule_set_references_include_inactive_profiles() {
+    use crate::config::rule_sets::*;
+    let id = RuleSetId(uuid::Uuid::new_v4());
+    let mut catalog = Catalog::default();
+    catalog.bindings.insert(
+        "inactive".into(),
+        vec![Binding {
+            set_id: id,
+            target: "REJECT".into(),
+        }],
+    );
+    assert_eq!(catalog.references(id), vec!["inactive"]);
+    assert!(catalog.remove(id).is_err());
+}

@@ -61,6 +61,7 @@ impl Engine {
             version: meta.version,
             node_root: Mutex::new(None),
             rule_shortcut_cache: None,
+            private_rule_sets: None,
             protection_guard: None,
             _instance_lock: None,
             remote: Some(remote),

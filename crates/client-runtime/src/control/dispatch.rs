@@ -98,6 +98,12 @@ pub(super) async fn execute(
     disconnected: Option<watch::Receiver<bool>>,
 ) -> Result<Payload> {
     operation.check_protection(&shared.lock().await.settings)?;
+    if matches!(
+        operation,
+        Command::RuleSetImport { .. } | Command::RuleSetRefresh { .. }
+    ) {
+        return json_payload(Engine::acquire_rule_set(shared, operation, disconnected).await?);
+    }
     if let Command::SubscriptionSource { request } = operation {
         return json_payload(Engine::subscription_source(shared, request, disconnected).await?);
     }
@@ -290,6 +296,26 @@ pub(super) async fn execute(
         Command::EditProfile { id, name, source } => engine.edit_profile(&id, &name, &source)?,
         Command::Activate { id } => engine.activate(id).await?,
         Command::DeleteProfile { id } => engine.delete_profile(&id).await?,
+        Command::RuleSetList => {
+            return json_payload(engine.rule_set_list().await?);
+        }
+        Command::RuleSetPreview { id } => return json_payload(engine.rule_set_preview(id).await?),
+        Command::RuleSetBindings {
+            profile_id,
+            bindings,
+            expected,
+        } => {
+            engine
+                .bind_rule_sets(&profile_id, bindings, expected)
+                .await?;
+            return json_payload(
+                json!({"pending_activation":engine.rule_sets_pending(&profile_id)}),
+            );
+        }
+        Command::RuleSetRemove { id, expected } => engine.remove_rule_set(id, expected).await?,
+        Command::RuleSetImport { .. } | Command::RuleSetRefresh { .. } => {
+            unreachable!("handled before locking")
+        }
         Command::RuleDocument { id, summary_only } => {
             if summary_only {
                 let (status, source_bytes) = engine.rule_shortcuts(&id)?;

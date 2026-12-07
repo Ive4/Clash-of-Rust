@@ -1162,6 +1162,7 @@ dependencies = [
  "reqwest",
  "resvg",
  "roxmltree",
+ "same-file",
  "semver",
  "serde",
  "serde-saphyr",

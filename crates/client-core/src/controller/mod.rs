@@ -706,6 +706,18 @@ impl Api {
             .context("无法连接 Meow 控制接口")?;
         decode_json(Self::checked(response).await?).await
     }
+    pub async fn rule_provider_count(&self, name: &str) -> Result<Option<u64>> {
+        #[derive(Deserialize)]
+        struct Provider {
+            #[serde(rename = "ruleCount")]
+            count: Option<u64>,
+        }
+        let response = self
+            .read_response(self.url(&["providers", "rules", name])?)
+            .await?;
+        let provider: Provider = decode_json(Self::checked(response).await?).await?;
+        Ok(provider.count)
+    }
     /// Decode a bounded streaming response without buffering the entire document.
     pub async fn get_decoded<T: Send + 'static>(
         &self,

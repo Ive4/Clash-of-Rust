@@ -9,6 +9,7 @@ mod mutations;
 pub(crate) mod network;
 mod subscriptions;
 mod transport;
+use crate::config::rule_sets::{Binding, RuleSetId, RuleSetImport};
 use crate::{
     assets::GeoManifest,
     config::{Profile, Settings},
@@ -112,6 +113,27 @@ pub enum Command {
     DeleteProfile {
         id: String,
     },
+    RuleSetList,
+    RuleSetImport {
+        draft: RuleSetImport,
+        file: Option<PathBuf>,
+        expected: u64,
+    },
+    RuleSetRefresh {
+        id: RuleSetId,
+    },
+    RuleSetPreview {
+        id: RuleSetId,
+    },
+    RuleSetBindings {
+        profile_id: String,
+        bindings: Vec<Binding>,
+        expected: u64,
+    },
+    RuleSetRemove {
+        id: RuleSetId,
+        expected: u64,
+    },
     RuleDocument {
         id: String,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -198,6 +220,8 @@ impl Command {
             Self::Meta
             | Self::Start
             | Self::Snapshot { .. }
+            | Self::RuleSetList
+            | Self::RuleSetPreview { .. }
             | Self::RuleDocument { .. }
             | Self::GlobalOverrideDocument
             | Self::SubscriptionSource { .. }
@@ -225,6 +249,10 @@ impl Command {
             | Self::EditProfile { .. }
             | Self::Activate { .. }
             | Self::DeleteProfile { .. }
+            | Self::RuleSetImport { .. }
+            | Self::RuleSetRefresh { .. }
+            | Self::RuleSetBindings { .. }
+            | Self::RuleSetRemove { .. }
             | Self::SaveRules { .. }
             | Self::SaveGlobalOverride { .. }
             | Self::CheckGlobalOverride { .. }

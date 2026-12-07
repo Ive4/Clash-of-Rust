@@ -177,10 +177,13 @@ impl Snapshot {
         let path = directory.path().join("config.yaml");
         let file = File::open(&path)?;
         ensure!(file.metadata()?.len() <= 32 * 1024 * 1024, "内核配置过大");
-        let mut config: yaml_serde::Mapping = yaml_serde::from_reader(file)?;
-        clash_client_core::config::ingress::privileged(&mut config)?;
-        clash_client_core::config::ingress::provider_paths(&mut config, original)?;
-        std::fs::write(path, yaml_serde::to_string(&config)?)?;
+        let mut bytes = Vec::new();
+        file.take(32 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
+        ensure!(bytes.len() <= 32 * 1024 * 1024, "内核配置过大");
+        std::fs::write(
+            path,
+            clash_client_core::config::rule_sets::private_snapshot_payload(&bytes, original)?,
+        )?;
         std::fs::create_dir(directory.path().join("temp"))?;
         Ok(Self {
             directory,
@@ -196,6 +199,9 @@ impl Snapshot {
         let owner = unsafe { libc::geteuid() };
         collect(&source, Path::new(""), owner, &mut files, &mut 0, &mut 0)?;
         for (relative, source, size) in files {
+            if clash_client_core::config::rule_sets::is_snapshot_file(&relative) {
+                continue;
+            }
             if relative.components().count() == 1
                 && !matches!(relative.to_str(), Some("cache.db" | ".cache"))
             {

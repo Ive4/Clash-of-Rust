@@ -347,6 +347,8 @@ pub async fn serve(engine: &Arc<Mutex<Engine>>, owner: Owner) -> Result<()> {
                         | Command::UpdateInstall
                         | Command::UpdatePrepareTerminal
                         | Command::UpdateSelected { .. }
+                        | Command::RuleSetImport { .. }
+                        | Command::RuleSetRefresh { .. }
                         | Command::Import { .. }
                         | Command::SubscriptionSource { .. }
                 ) {

@@ -3,21 +3,23 @@ use std::{
     path::{Component, Path},
 };
 
+pub use super::rule_set_catalog::*;
 use anyhow::{Context, Result, ensure};
 use reqwest::Url;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use yaml_serde::{Mapping, Value};
 
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 pub struct RuleSetId(pub Uuid);
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum RuleSetSource {
-    Https(Url),
+    Https(#[serde(with = "https_url")] Url),
     LocalSnapshot,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum Format {
     Yaml,
     Text,
@@ -34,7 +36,7 @@ impl Format {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum Behavior {
     Domain,
     IpCidr,
@@ -51,13 +53,14 @@ impl Behavior {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RuleSet {
     pub id: RuleSetId,
     pub label: String,
     pub source: RuleSetSource,
     pub format: Format,
     pub behavior: Behavior,
+    pub revision: Option<[u8; 32]>,
 }
 
 impl RuleSet {
@@ -78,11 +81,23 @@ impl RuleSet {
     }
 
     pub fn snapshot_path(&self) -> String {
-        format!("./rule-sets/{}.{}", self.id.0, self.format.as_str())
+        let suffix = self
+            .revision
+            .map(|digest| {
+                format!(
+                    "-{}",
+                    digest
+                        .iter()
+                        .map(|byte| format!("{byte:02x}"))
+                        .collect::<String>()
+                )
+            })
+            .unwrap_or_default();
+        format!("./rule-sets/{}{suffix}.{}", self.id.0, self.format.as_str())
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Binding {
     pub set_id: RuleSetId,
     pub target: String,
@@ -149,7 +164,7 @@ fn existing_provider_paths(map: &Mapping) -> BTreeSet<String> {
     paths
 }
 
-pub(super) fn parse_managed_yaml(raw: &str) -> Result<Value> {
+pub fn parse_managed_yaml(raw: &str) -> Result<Value> {
     // Match Meow 0.30.0-f3 config parsing, including its depth bound and stack.
     std::thread::scope(|scope| {
         let parser = std::thread::Builder::new()
@@ -173,10 +188,60 @@ pub(super) fn parse_managed_yaml(raw: &str) -> Result<Value> {
     })
 }
 
-pub(super) fn serialize_managed_yaml(map: &Mapping) -> Result<String> {
+pub fn serialize_managed_yaml(map: &Mapping) -> Result<String> {
     // The serializer quotes literal merge-key names such as a provider named "<<".
     let options = serde_saphyr::ser_options! { folded_wrap_chars: usize::MAX };
     serde_saphyr::to_string_with_options(map, options).context("无法序列化候选 YAML 配置")
+}
+
+// Final host payloads opt in explicitly. User-supplied YAML comments are discarded by the compiler.
+pub const MANAGED_HEADER: &str = "# Clash of Rust managed rule sets\n";
+
+pub fn emit_managed_payload(map: &Mapping) -> Result<String> {
+    Ok(format!("{MANAGED_HEADER}{}", serialize_managed_yaml(map)?))
+}
+
+/// Recheck the privileged ingress after copying files into the helper-owned private directory.
+pub fn private_snapshot_payload(bytes: &[u8], original: &Path) -> Result<String> {
+    let managed = bytes.starts_with(MANAGED_HEADER.as_bytes());
+    let mut config: Mapping = if managed {
+        match parse_managed_yaml(std::str::from_utf8(bytes)?)? {
+            Value::Mapping(map) => map,
+            _ => anyhow::bail!("Invalid runtime mapping"),
+        }
+    } else {
+        yaml_serde::from_slice(bytes)?
+    };
+    super::ingress::privileged(&mut config)?;
+    super::ingress::provider_paths(&mut config, original)?;
+    if managed {
+        emit_managed_payload(&config)
+    } else {
+        Ok(yaml_serde::to_string(&config)?)
+    }
+}
+
+pub fn is_snapshot_file(path: &Path) -> bool {
+    if path.parent() != Some(Path::new("rule-sets"))
+        || !matches!(
+            path.extension().and_then(|s| s.to_str()),
+            Some("yaml" | "text" | "mrs")
+        )
+    {
+        return false;
+    }
+    let Some((id, digest)) = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .and_then(|s| s.rsplit_once('-'))
+    else {
+        return false;
+    };
+    Uuid::parse_str(id).is_ok_and(|value| value.to_string() == id)
+        && digest.len() == 64
+        && digest
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
 /// Inject into a mapping parsed with YAML merges already resolved.
@@ -282,6 +347,16 @@ pub fn inject_rule_sets(map: &mut Mapping, view: RuleSetView<'_>) -> Result<()> 
     Ok(())
 }
 
+mod https_url {
+    use super::*;
+    pub fn serialize<S: serde::Serializer>(url: &Url, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(url.as_str())
+    }
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Url, D::Error> {
+        Url::parse(&String::deserialize(d)?).map_err(serde::de::Error::custom)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{
@@ -314,6 +389,7 @@ rules:
             source: RuleSetSource::LocalSnapshot,
             format,
             behavior,
+            revision: None,
         }
     }
 

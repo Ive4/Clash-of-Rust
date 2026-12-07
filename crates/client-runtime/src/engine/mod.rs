@@ -1,6 +1,7 @@
 mod control;
 pub(crate) mod downloads;
 mod recovery;
+pub mod rule_sets;
 mod startup;
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -226,6 +227,7 @@ pub struct Engine {
     last_totals: Option<(Instant, u64, u64)>,
     version: String,
     node_root: Mutex<Option<String>>,
+    private_rule_sets: Option<rule_sets::PrivateRuleSets>,
     rule_shortcut_cache: Option<([u8; 32], crate::rule_manager::ShortcutStatus)>,
     protection_guard: Option<crate::claude_check::guard::Guard>,
     // Held for the entire application lifetime; prevents two clients racing on recovery.
@@ -393,6 +395,7 @@ impl Engine {
             version: String::new(),
             node_root: Mutex::new(None),
             rule_shortcut_cache: None,
+            private_rule_sets: None,
             protection_guard: None,
             _instance_lock: Some(instance),
             remote: None,
@@ -687,6 +690,15 @@ impl Engine {
         drop(controller);
         drop(direct);
         trace.stage("launch_core");
+        #[cfg(windows)]
+        let private = self.windows_tun;
+        #[cfg(target_os = "macos")]
+        let private = self.mac_tun.is_some();
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let private = false;
+        let private_rule_sets = private
+            .then(|| rule_sets::PrivateRuleSets::capture(&self.store))
+            .transpose()?;
         let mut child = self
             .command()?
             .arg("-d")
@@ -708,11 +720,13 @@ impl Engine {
                 .push(tokio::spawn(read_core_logs(stderr, logs)));
         }
         self.child = Some(child);
+        self.private_rule_sets = private_rule_sets;
         trace.stage("check_controller");
         for _ in 0..30 {
             if let Some(status) = self.child.as_mut().unwrap().try_wait()? {
                 trace.process_exit(status);
                 self.child = None;
+                self.private_rule_sets = None;
                 for mut reader in self.readers.drain(..) {
                     if tokio::time::timeout(Duration::from_millis(200), &mut reader)
                         .await
@@ -872,6 +886,7 @@ impl Engine {
                 child.kill().await?;
             }
             child.wait().await?;
+            self.private_rule_sets = None;
             #[cfg(target_os = "macos")]
             if let Some(session) = &self.mac_tun {
                 session.wait_idle()?;
@@ -951,14 +966,35 @@ impl Engine {
         builtin: bool,
         overrides: Option<&overrides::GlobalOverride>,
     ) -> Result<String> {
-        let payload = crate::config::runtime_config_with_override(
+        let catalog = crate::config::rule_sets::Catalog::load(&store.root)?;
+        for binding in catalog.view(id).bindings {
+            catalog
+                .find(binding.set_id)?
+                .snapshot_bytes(&store.runtime())?;
+        }
+        Self::profile_payload_with_catalog(store, raw, settings, id, builtin, overrides, &catalog)
+    }
+
+    fn profile_payload_with_catalog(
+        store: &Store,
+        raw: &str,
+        settings: &Settings,
+        id: &str,
+        builtin: bool,
+        overrides: Option<&overrides::GlobalOverride>,
+        catalog: &crate::config::rule_sets::Catalog,
+    ) -> Result<String> {
+        let view = catalog.view(id);
+        let managed = !view.bindings.is_empty();
+        let payload = crate::config::runtime_config_with_rule_sets(
             raw,
             settings,
             settings.rule_profiles.get(id).map(AsRef::as_ref),
             builtin,
             overrides,
+            Some(view),
         )?;
-        let mut config: yaml_serde::Value = yaml_serde::from_str(&payload)?;
+        let mut config = rule_sets::parse_payload(&payload, managed)?;
         crate::network::apply_system_dns(&mut config);
         let ipv6 = config["ipv6"].as_bool() == Some(true);
         #[cfg(target_os = "linux")]
@@ -966,6 +1002,26 @@ impl Engine {
             && !platform::host_network::ipv6::Observation::read()
                 .is_ok_and(|observation| observation.state == "unavailable");
         configure_tun_ipv6(&mut config, ipv6, settings.claude_protection.is_some());
+        if !catalog.sets.is_empty() {
+            // Meow ignores path on inline providers. Remove it before applying privilege-path checks.
+            for section in ["proxy-providers", "rule-providers"] {
+                if let Some(providers) = config
+                    .get_mut(section)
+                    .and_then(yaml_serde::Value::as_mapping_mut)
+                {
+                    for provider in providers
+                        .values_mut()
+                        .filter_map(yaml_serde::Value::as_mapping_mut)
+                    {
+                        if provider.get("type").and_then(yaml_serde::Value::as_str)
+                            == Some("inline")
+                        {
+                            provider.remove("path");
+                        }
+                    }
+                }
+            }
+        }
         #[cfg(any(windows, target_os = "macos"))]
         crate::config::ingress::provider_paths(
             config
@@ -973,9 +1029,17 @@ impl Engine {
                 .context("运行配置必须是 YAML 对象")?,
             &store.runtime(),
         )?;
-        #[cfg(not(any(windows, target_os = "macos")))]
-        let _ = store;
-        Ok(yaml_serde::to_string(&config)?)
+        let output = rule_sets::emit_payload(&config, managed)?;
+        if !catalog.sets.is_empty() {
+            // Inspect what Meow will actually parse after platform rewrites. The unbound emitter stays unchanged.
+            let effective = crate::config::rule_sets::parse_managed_yaml(&output)?;
+            catalog.protect_paths(
+                effective.as_mapping().context("无效运行配置")?,
+                &store.runtime(),
+                id,
+            )?;
+        }
+        Ok(output)
     }
 
     pub async fn subscription_source(
@@ -1159,7 +1223,7 @@ impl Engine {
                 );
             }
         } else {
-            self.commit_profile_checked(transaction, &payload, true, Some(&change))
+            self.commit_profile_checked(transaction, &payload, Some(active), Some(&change))
                 .await?;
         }
         self.settings = settings;
@@ -1258,7 +1322,8 @@ impl Engine {
             &serde_json::to_vec_pretty(&settings)?,
         )?;
         let active = self.settings.active_profile.as_deref() == Some(id);
-        self.commit_profile(transaction, &payload, active).await?;
+        self.commit_profile(transaction, &payload, active.then_some(id))
+            .await?;
         self.settings = settings;
         append(&self.logs, "[客户端] 规则已校验并保存；原始订阅文件保留");
         Ok(())
@@ -1292,7 +1357,8 @@ impl Engine {
             &self.store.root.join("settings.json"),
             &serde_json::to_vec_pretty(&settings)?,
         )?;
-        self.commit_profile(transaction, &payload, true).await?;
+        self.commit_profile(transaction, &payload, settings.active_profile.as_deref())
+            .await?;
         self.settings = settings;
         append(&self.logs, "[客户端] 订阅附加规则已保存并应用");
         Ok(())
@@ -1340,7 +1406,8 @@ impl Engine {
                     &self.store.root.join("settings.json"),
                     &serde_json::to_vec_pretty(&settings)?,
                 )?;
-                self.commit_profile(transaction, &payload, true).await?;
+                self.commit_profile(transaction, &payload, settings.active_profile.as_deref())
+                    .await?;
             } else {
                 self.store.save_settings(&settings)?;
             }
@@ -1615,7 +1682,12 @@ impl Engine {
             &serde_json::to_vec_pretty(&settings)?,
         )?;
         drop(raw);
-        self.commit_profile(transaction, &payload, active).await?;
+        self.commit_profile(
+            transaction,
+            &payload,
+            settings.active_profile.as_deref().filter(|_| active),
+        )
+        .await?;
         self.profiles = profiles;
         self.settings = settings;
         self.subscription_failure = None;
@@ -1628,7 +1700,7 @@ impl Engine {
         &self,
         transaction: crate::profile_transaction::Transaction,
         payload: &str,
-        active: bool,
+        active: Option<&str>,
     ) -> Result<()> {
         self.commit_profile_checked(transaction, payload, active, None)
             .await
@@ -1636,24 +1708,64 @@ impl Engine {
 
     async fn commit_profile_checked(
         &self,
-        mut transaction: crate::profile_transaction::Transaction,
+        transaction: crate::profile_transaction::Transaction,
         payload: &str,
-        active: bool,
+        active: Option<&str>,
         override_change: Option<&overrides::Change>,
     ) -> Result<()> {
+        let catalog = crate::config::rule_sets::Catalog::load(&self.store.root)?;
+        self.commit_profile_with_catalog(
+            transaction,
+            payload,
+            active,
+            override_change,
+            &catalog,
+            &catalog,
+        )
+        .await
+    }
+
+    async fn commit_profile_with_catalog(
+        &self,
+        mut transaction: crate::profile_transaction::Transaction,
+        payload: &str,
+        active: Option<&str>,
+        override_change: Option<&overrides::Change>,
+        previous_catalog: &crate::config::rule_sets::Catalog,
+        next_catalog: &crate::config::rule_sets::Catalog,
+    ) -> Result<()> {
         let private = override_change.is_some() || self.settings.global_override_enabled;
-        let running = active && self.running();
+        let running = active.is_some() && self.running();
+        if running && let Some(profile) = active {
+            ensure!(
+                !self.private_missing(next_catalog, profile),
+                "规则集已保存，请重启内核后应用"
+            );
+        }
+        let previous_catalog = self.effective_catalog(previous_catalog);
         let (previous, next) = if running {
             let path = self.store.runtime().join("config.yaml");
             let current: ConfigStatus = self.api.get("configs").await?;
-            let preserved = |raw: &str| -> Result<String> {
-                let mut value: yaml_serde::Value = yaml_serde::from_str(raw)?;
+            let preserved = |raw: &str, managed: bool| -> Result<String> {
+                let mut value = rule_sets::parse_payload(raw, managed)?;
                 value["mode"] = yaml_serde::Value::from(current.mode.clone());
                 value["tun"]["enable"] = yaml_serde::Value::from(current.tun.enable);
-                Ok(yaml_serde::to_string(&value)?)
+                rule_sets::emit_payload(&value, managed)
             };
-            let previous = preserved(&read_runtime_config(&path)?)?;
-            let next = preserved(payload)?;
+            let previous = preserved(
+                &read_runtime_config(&path)?,
+                !previous_catalog
+                    .view(self.settings.active_profile.as_deref().unwrap_or_default())
+                    .bindings
+                    .is_empty(),
+            )?;
+            let next = preserved(
+                payload,
+                !next_catalog
+                    .view(active.unwrap_or_default())
+                    .bindings
+                    .is_empty(),
+            )?;
             self.validate_candidate(&next, &self.store.runtime(), private)
                 .await?;
             transaction.stage(&path, next.as_bytes())?;
@@ -1713,7 +1825,7 @@ impl Engine {
                 ),
             }
         }
-        if active {
+        if active.is_some() {
             self.node_root.lock().expect("header route lock").take();
         }
         Ok(())
@@ -1742,7 +1854,8 @@ impl Engine {
             &self.store.root.join("settings.json"),
             &serde_json::to_vec_pretty(&settings)?,
         )?;
-        self.commit_profile(transaction, &payload, true).await?;
+        self.commit_profile(transaction, &payload, settings.active_profile.as_deref())
+            .await?;
         self.settings = settings;
         Ok(())
     }
@@ -1953,8 +2066,14 @@ impl Engine {
             .as_deref()
             .context("请先选择订阅")?;
         let raw = read_profile(&self.store.profile_path(id)?)?;
-        let mut next: yaml_serde::Value =
-            yaml_serde::from_str(&self.profile_payload(&raw, &candidate, id)?)?;
+        let catalog = crate::config::rule_sets::Catalog::load(&self.store.root)?;
+        ensure!(
+            !self.private_missing(&catalog, id),
+            "规则集已保存，请先重启内核"
+        );
+        let managed = !catalog.view(id).bindings.is_empty();
+        let mut next =
+            rule_sets::parse_payload(&self.profile_payload(&raw, &candidate, id)?, managed)?;
         drop(raw);
         let desired = if let Some(protection) = &protection {
             let mut selectors = previous
@@ -1985,7 +2104,7 @@ impl Engine {
         };
         next["mode"] = desired.mode.clone().into();
         next["tun"]["enable"] = yaml_serde::Value::from(self.running() && desired.tun);
-        let next = yaml_serde::to_string(&next)?;
+        let next = rule_sets::emit_payload(&next, managed)?;
         self.validate(&next).await?;
         // Authorization is requested before the durable transaction is opened.
         // Cancellation therefore cannot leave an enabled preference behind.
@@ -2008,12 +2127,12 @@ impl Engine {
             }
         }
         let path = self.store.runtime().join("config.yaml");
-        let mut original: yaml_serde::Value = yaml_serde::from_str(&read_runtime_config(&path)?)?;
+        let mut original = rule_sets::parse_payload(&read_runtime_config(&path)?, managed)?;
         if let Some(previous) = &previous {
             original["mode"] = previous.mode.clone().into();
             original["tun"]["enable"] = previous.tun.into();
         }
-        let original = yaml_serde::to_string(&original)?;
+        let original = rule_sets::emit_payload(&original, managed)?;
         let mut transaction = crate::profile_transaction::Transaction::new(&self.store.root)?;
         transaction.stage(
             &self.store.root.join("settings.json"),
@@ -2201,6 +2320,14 @@ impl Engine {
             None
         };
         let mut transaction = crate::profile_transaction::Transaction::new(&self.store.root)?;
+        let mut catalog = crate::config::rule_sets::Catalog::load(&self.store.root)?;
+        if catalog.bindings.remove(id).is_some() {
+            catalog.advance()?;
+            transaction.stage(
+                &self.store.root.join("rule-sets.json"),
+                &serde_json::to_vec(&catalog)?,
+            )?;
+        }
         transaction.stage_remove(&self.store.profile_path(id)?)?;
         transaction.stage(
             &self.store.root.join("profiles.json"),
@@ -2211,7 +2338,8 @@ impl Engine {
             &serde_json::to_vec_pretty(&settings)?,
         )?;
         if let Some(payload) = payload {
-            self.commit_profile(transaction, &payload, true).await?;
+            self.commit_profile(transaction, &payload, settings.active_profile.as_deref())
+                .await?;
         } else {
             transaction.prepare()?;
             if let Err(error) = transaction.commit() {
@@ -2931,6 +3059,7 @@ impl Engine {
             && let Some(status) = child.try_wait()?
         {
             self.child = None;
+            self.private_rule_sets = None;
             self.protection_guard = None;
             for reader in self.readers.drain(..) {
                 reader.abort();
