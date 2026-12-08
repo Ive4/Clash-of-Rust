@@ -1,15 +1,25 @@
 //! Portable backup v1. Archive names are independent of subscription IDs and paths.
-use super::{AccentColor, LanguagePreference, Settings, Store, ThemeMode, overrides, read_profile};
-use crate::{file_hash::hex, rule_manager::ProfileRules};
+use super::{
+    AccentColor, DEFAULT_FAKE_IP_EXCLUSIONS, FAKE_IP_EXCLUSION_LIMIT, LanguagePreference, Settings,
+    Store, ThemeMode, appearance::Style, overrides, read_profile,
+};
+use crate::{
+    file_hash::hex,
+    rule_manager::{CUSTOM_RULE_LIMIT, CustomRule, ProfileRules, RULE_ORDER_ID_BYTES},
+};
 use anyhow::{Context, Result, anyhow, ensure};
 use reqwest::Url;
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize, Deserializer, Serialize,
+    de::{self, SeqAccess, Visitor},
+};
 use sha2::{Digest, Sha256};
 use std::{
     borrow::Cow,
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fmt, fs,
     io::{self, Read, Seek, SeekFrom, Write},
+    marker::PhantomData,
 };
 use uuid::Uuid;
 use zip::{
@@ -67,13 +77,19 @@ pub struct PortableSettings {
     pub language: LanguagePreference,
     pub dark: bool,
     pub theme_mode: Option<ThemeMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appearance_style: Option<Style>,
     pub accent_color: AccentColor,
     pub text_scale: u16,
     pub ipv6: bool,
     pub udp: bool,
     pub dns_override: bool,
     pub fake_ip: bool,
+    #[serde(deserialize_with = "deserialize_bounded_vec::<_, _, FAKE_IP_EXCLUSION_LIMIT>")]
     pub fake_ip_exclusions: Vec<String>,
+    #[serde(
+        deserialize_with = "deserialize_bounded_vec::<_, _, { DEFAULT_FAKE_IP_EXCLUSIONS.len() }>"
+    )]
     pub fake_ip_disabled_defaults: Vec<String>,
     pub subscription_update_interval_minutes: u32,
 }
@@ -140,6 +156,7 @@ impl From<&Settings> for PortableSettings {
             language: settings.language,
             dark: settings.dark,
             theme_mode: settings.theme_mode,
+            appearance_style: Some(settings.appearance_style),
             accent_color: settings.accent_color,
             text_scale: settings.text_scale,
             ipv6: settings.ipv6,
@@ -158,6 +175,10 @@ impl PortableSettings {
         settings.language = self.language;
         settings.dark = self.dark;
         settings.theme_mode = self.theme_mode;
+        // Older v1 archives omit this field, so retain the target's style.
+        if let Some(style) = self.appearance_style {
+            settings.appearance_style = style;
+        }
         settings.accent_color = self.accent_color;
         settings.text_scale = self.text_scale;
         settings.ipv6 = self.ipv6;
@@ -184,6 +205,7 @@ impl PortableSettings {
 #[serde(deny_unknown_fields)]
 struct Manifest<'a> {
     version: u32,
+    #[serde(deserialize_with = "deserialize_bounded_vec::<_, _, { MAX_ENTRIES - 1 }>")]
     profiles: Vec<ManifestProfile<'a>>,
     settings: Option<Cow<'a, PortableSettings>>,
     global_override_sha256: Option<String>,
@@ -197,6 +219,109 @@ struct ManifestProfile<'a> {
     remote_url: Option<Cow<'a, str>>,
     source_sha256: String,
     rules_sha256: Option<String>,
+}
+
+fn deserialize_bounded_vec<'de, D, T, const LIMIT: usize>(
+    deserializer: D,
+) -> Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct BoundedVec<T, const LIMIT: usize>(PhantomData<T>);
+
+    impl<'de, T: Deserialize<'de>, const LIMIT: usize> Visitor<'de> for BoundedVec<T, LIMIT> {
+        type Value = Vec<T>;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(formatter, "a sequence of at most {LIMIT} entries")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut sequence: A) -> Result<Self::Value, A::Error> {
+            let mut entries = Vec::new();
+            for _ in 0..LIMIT {
+                let Some(entry) = sequence.next_element()? else {
+                    return Ok(entries);
+                };
+                entries.push(entry);
+            }
+            if sequence.next_element::<de::IgnoredAny>()?.is_some() {
+                return Err(de::Error::invalid_length(LIMIT + 1, &self));
+            }
+            Ok(entries)
+        }
+    }
+
+    deserializer.deserialize_seq(BoundedVec::<T, LIMIT>(PhantomData))
+}
+
+// ProfileRules is also used by the settings store and control protocol.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ArchiveRules {
+    enabled: [bool; 5],
+    #[serde(deserialize_with = "deserialize_bounded_vec::<_, _, CUSTOM_RULE_LIMIT>")]
+    custom: Vec<CustomRule>,
+    #[serde(deserialize_with = "deserialize_rule_order")]
+    order: Vec<String>,
+}
+
+fn deserialize_rule_order<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<String>, D::Error> {
+    struct RuleOrder;
+
+    impl<'de> Visitor<'de> for RuleOrder {
+        type Value = Vec<String>;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a sequence of distinct rule order IDs")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut sequence: A) -> Result<Self::Value, A::Error> {
+            let mut positions = BTreeMap::new();
+            while let Some(RuleOrderId(id)) = sequence.next_element()? {
+                if positions.insert(id, positions.len()).is_some() {
+                    return Err(de::Error::custom("duplicate rule order ID"));
+                }
+            }
+            let mut order = vec![String::new(); positions.len()];
+            for (id, position) in positions {
+                order[position] = id;
+            }
+            Ok(order)
+        }
+    }
+
+    deserializer.deserialize_seq(RuleOrder)
+}
+
+struct RuleOrderId(String);
+
+impl<'de> Deserialize<'de> for RuleOrderId {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct OrderId;
+
+        impl Visitor<'_> for OrderId {
+            type Value = RuleOrderId;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(
+                    formatter,
+                    "a rule order ID of at most {RULE_ORDER_ID_BYTES} bytes"
+                )
+            }
+
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                if value.len() > RULE_ORDER_ID_BYTES {
+                    return Err(E::invalid_length(value.len(), &self));
+                }
+                Ok(RuleOrderId(value.to_owned()))
+            }
+        }
+
+        deserializer.deserialize_str(OrderId)
+    }
 }
 
 fn source_name(index: usize) -> String {
@@ -461,9 +586,19 @@ pub fn read_zip<R: Read + Seek>(reader: R) -> Result<PortableSnapshot> {
             .as_deref()
             .map(|hash| {
                 let bytes = read_entry(&mut zip, &rules_name(index), &mut remaining, Some(hash))?;
-                let rules =
-                    serde_json::from_slice(&bytes).map_err(|_| anyhow!("备份订阅规则格式无效"))?;
-                validate_rules(&rules)?;
+                let ArchiveRules {
+                    enabled,
+                    custom,
+                    order,
+                } = serde_json::from_slice(&bytes).map_err(|_| anyhow!("备份订阅规则格式无效"))?;
+                let rules = ProfileRules {
+                    enabled,
+                    custom,
+                    order,
+                };
+                rules
+                    .validate_custom_rules()
+                    .map_err(|_| anyhow!("备份订阅规则无效"))?;
                 Ok::<_, anyhow::Error>(rules)
             })
             .transpose()?;
@@ -518,11 +653,12 @@ fn read_entry<R: Read + Seek>(
     Ok(bytes)
 }
 
-// V1 uses plain ZIP32 with compact central records. Keep the checked metadata so
+// V1 uses seekable ZIP32 without data descriptors. Keep the checked metadata so
 // ZipArchive builds its directory from those exact bytes even if the input changes.
 fn preflight_zip<R: Read + Seek>(mut reader: R) -> Result<(CheckedZip<R>, usize)> {
     const FOOTER_BYTES: u64 = 22;
     const CENTRAL_HEADER_BYTES: usize = 46;
+    const DATA_DESCRIPTOR_FLAG: u8 = 1 << 3;
     const MAX_NAME_BYTES: usize = "profiles/2047.yaml".len();
     let length = reader.seek(SeekFrom::End(0))?;
     ensure!(length <= MAX_ARCHIVE_BYTES, ARCHIVE_LIMIT);
@@ -564,7 +700,9 @@ fn preflight_zip<R: Read + Seek>(mut reader: R) -> Result<(CheckedZip<R>, usize)
             .split_at_checked(CENTRAL_HEADER_BYTES)
             .context("备份 ZIP 中央目录条目数不一致")?;
         ensure!(
-            header[..4] == *b"PK\x01\x02" && header[30..36] == [0; 6],
+            header[..4] == *b"PK\x01\x02"
+                && header[8] & DATA_DESCRIPTOR_FLAG == 0
+                && header[30..36] == [0; 6],
             "备份 ZIP 中央目录条目无效"
         );
         let name_len = usize::from(u16::from_le_bytes([header[28], header[29]]));
@@ -801,6 +939,69 @@ mod tests {
         );
     }
 
+    #[test]
+    fn backup_restores_builtin_styles_across_devices() {
+        #[cfg(feature = "theme-packs")]
+        use crate::config::theme_pack;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(dir.path().into()).unwrap();
+        #[cfg(feature = "theme-packs")]
+        theme_pack::install(&store.root, theme_pack::EXAMPLE).unwrap();
+
+        for (source, target, device_preference) in [
+            (Style::Christmas, Style::Original, false),
+            (Style::Original, Style::Christmas, true),
+            (Style::Automatic, Style::Christmas, false),
+        ] {
+            let settings = Settings {
+                appearance_style: source,
+                theme_pack_disabled: !device_preference,
+                hide_seasonal_greeting: !device_preference,
+                ..Settings::default()
+            };
+            let snapshot = PortableSnapshot::from_store(&store, &settings).unwrap();
+            let mut archive = Cursor::new(Vec::new());
+            write_zip(&mut archive, &snapshot).unwrap();
+            let portable = read_zip(&mut archive).unwrap().settings.unwrap();
+            assert_eq!(ZipArchive::new(archive).unwrap().len(), 1);
+
+            let mut settings = Settings {
+                appearance_style: target,
+                theme_pack_disabled: device_preference,
+                hide_seasonal_greeting: device_preference,
+                ..Settings::default()
+            };
+            portable.apply_to(&mut settings);
+            assert_eq!(settings.appearance_style, source);
+            assert_eq!(settings.theme_pack_disabled, device_preference);
+            assert_eq!(settings.hide_seasonal_greeting, device_preference);
+        }
+        #[cfg(feature = "theme-packs")]
+        assert_eq!(
+            fs::read(store.root.join("appearance.cor-theme")).unwrap(),
+            theme_pack::EXAMPLE
+        );
+    }
+
+    #[test]
+    fn backup_without_style_preserves_existing_appearance() {
+        let mut settings =
+            serde_json::to_value(PortableSettings::from(&Settings::default())).unwrap();
+        settings.as_object_mut().unwrap().remove("appearance_style");
+        let manifest = json!({"version": 1, "profiles": [], "settings": settings});
+        let encoded = serde_json::to_vec(&manifest).unwrap();
+        let archive = fixture_zip(&[(MANIFEST, &encoded)]);
+        let portable = read_zip(Cursor::new(archive)).unwrap().settings.unwrap();
+
+        let mut target = Settings {
+            appearance_style: Style::Christmas,
+            ..Settings::default()
+        };
+        portable.apply_to(&mut target);
+        assert_eq!(target.appearance_style, Style::Christmas);
+    }
+
     fn manifest(source: &[u8]) -> serde_json::Value {
         json!({"version": 1, "profiles": [{
             "profile_id": FIRST_ID, "name": "Fixture", "remote_url": null,
@@ -833,6 +1034,130 @@ mod tests {
 
     fn assert_rejected(bytes: Vec<u8>) {
         assert!(read_zip(Cursor::new(bytes)).is_err());
+    }
+
+    #[test]
+    fn backup_preflight_rejects_data_descriptors() {
+        let mut archive = Cursor::new(Vec::new());
+        write_zip(
+            &mut archive,
+            &PortableSnapshot {
+                profiles: Vec::new(),
+                settings: None,
+                global_override: None,
+            },
+        )
+        .unwrap();
+        read_zip(&mut archive).unwrap();
+
+        let (_, central) = entry_offsets(archive.get_ref(), MANIFEST);
+        archive.get_mut()[central + 8] |= 1 << 3;
+        assert!(preflight_zip(archive).is_err());
+    }
+
+    #[test]
+    fn backup_bounds_manifest_profiles_during_decode() {
+        let mut manifest = manifest(SOURCE.as_bytes());
+        let record = manifest["profiles"][0].clone();
+        manifest["profiles"] = json!(vec![record.clone(); MAX_ENTRIES - 1]);
+        let bytes = serde_json::to_vec(&manifest).unwrap();
+        let decoded: Manifest<'_> = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(decoded.profiles.len(), MAX_ENTRIES - 1);
+
+        manifest["profiles"].as_array_mut().unwrap().push(record);
+        let bytes = serde_json::to_vec(&manifest).unwrap();
+        assert!(serde_json::from_slice::<Manifest<'_>>(&bytes).is_err());
+    }
+
+    #[test]
+    fn backup_bounds_fake_ip_lists_during_decode() {
+        let settings = serde_json::to_value(PortableSettings::from(&Settings::default())).unwrap();
+        for (key, entries) in [
+            (
+                "fake_ip_exclusions",
+                (0..FAKE_IP_EXCLUSION_LIMIT)
+                    .map(|index| format!("domain{index}.example.invalid"))
+                    .collect::<Vec<_>>(),
+            ),
+            (
+                "fake_ip_disabled_defaults",
+                DEFAULT_FAKE_IP_EXCLUSIONS
+                    .iter()
+                    .map(|domain| (*domain).to_owned())
+                    .collect(),
+            ),
+        ] {
+            let mut settings = settings.clone();
+            settings[key] = json!(entries);
+            let bytes = serde_json::to_vec(&settings).unwrap();
+            let decoded: PortableSettings = serde_json::from_slice(&bytes).unwrap();
+            decoded.validate().unwrap();
+
+            settings[key]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(entries[0]));
+            let bytes = serde_json::to_vec(&settings).unwrap();
+            assert!(
+                serde_json::from_slice::<PortableSettings>(&bytes).is_err(),
+                "{key}"
+            );
+        }
+    }
+
+    fn read_rules_fixture(rules: &[u8]) -> Result<PortableSnapshot> {
+        let mut manifest = manifest(SOURCE.as_bytes());
+        manifest["profiles"][0]["rules_sha256"] = json!(hex(Sha256::digest(rules)));
+        let encoded = serde_json::to_vec(&manifest).unwrap();
+        read_zip(Cursor::new(fixture_zip(&[
+            (MANIFEST, &encoded),
+            ("profiles/0.yaml", SOURCE.as_bytes()),
+            ("rules/0.json", rules),
+        ])))
+    }
+
+    #[test]
+    fn backup_bounds_custom_rules_during_decode() {
+        let mut rules = ProfileRules {
+            custom: (0..CUSTOM_RULE_LIMIT)
+                .map(|index| CustomRule {
+                    id: Uuid::from_u128(index as u128).to_string(),
+                    rule: "DOMAIN,fixture.example.invalid,DIRECT".into(),
+                    enabled: true,
+                })
+                .collect(),
+            ..ProfileRules::default()
+        };
+        let snapshot = read_rules_fixture(&serde_json::to_vec(&rules).unwrap()).unwrap();
+        assert_eq!(snapshot.profiles[0].rules.as_ref(), Some(&rules));
+
+        rules.custom.push(CustomRule {
+            id: Uuid::from_u128(CUSTOM_RULE_LIMIT as u128).to_string(),
+            rule: "DOMAIN,extra.example.invalid,DIRECT".into(),
+            enabled: true,
+        });
+        let error = read_rules_fixture(&serde_json::to_vec(&rules).unwrap()).unwrap_err();
+        assert_eq!(error.to_string(), "备份订阅规则格式无效");
+    }
+
+    #[test]
+    fn backup_checks_rule_order_as_it_decodes() {
+        let order = [
+            "z".repeat(RULE_ORDER_ID_BYTES),
+            "a".to_owned(),
+            "existing-id".to_owned(),
+        ];
+        let valid = serde_json::to_vec(&json!({ "order": order })).unwrap();
+        let snapshot = read_rules_fixture(&valid).unwrap();
+        assert_eq!(snapshot.profiles[0].rules.as_ref().unwrap().order, order);
+
+        let duplicate = br#"{"order":["fixture","\u0066ixture"]}"#;
+        let overlong_id = "网".repeat(RULE_ORDER_ID_BYTES / '网'.len_utf8() + 1);
+        let overlong = serde_json::to_vec(&json!({ "order": [overlong_id] })).unwrap();
+        for invalid in [duplicate.as_slice(), &overlong] {
+            let error = read_rules_fixture(invalid).unwrap_err();
+            assert_eq!(error.to_string(), "备份订阅规则格式无效");
+        }
     }
 
     #[test]

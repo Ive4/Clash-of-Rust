@@ -32,6 +32,9 @@ pub const FORM_TYPES: [&str; 18] = [
     "MATCH",
 ];
 
+pub(crate) const CUSTOM_RULE_LIMIT: usize = 1000;
+pub(crate) const RULE_ORDER_ID_BYTES: usize = 80;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProfileRules {
@@ -54,8 +57,20 @@ impl ProfileRules {
         })
     }
     pub fn validate(&self) -> Result<()> {
-        if self.custom.len() > 1000 {
-            bail!("自定义规则不能超过 1000 条");
+        self.validate_custom_rules()?;
+        if self.order.iter().any(|id| id.len() > RULE_ORDER_ID_BYTES) {
+            bail!("规则排序标识无效");
+        }
+        let unique: BTreeSet<_> = self.order.iter().collect();
+        if unique.len() != self.order.len() {
+            bail!("规则排序不能包含重复项");
+        }
+        Ok(())
+    }
+
+    pub(crate) fn validate_custom_rules(&self) -> Result<()> {
+        if self.custom.len() > CUSTOM_RULE_LIMIT {
+            bail!("自定义规则不能超过 {CUSTOM_RULE_LIMIT} 条");
         }
         let mut ids = BTreeSet::new();
         for rule in &self.custom {
@@ -66,13 +81,6 @@ impl ProfileRules {
             // Disabled rules still need valid syntax; the core validates enabled
             // rules and referenced policies/providers before committing a draft.
             parts(&rule.rule)?;
-        }
-        if self.order.iter().any(|id| id.len() > 80) {
-            bail!("规则排序标识无效");
-        }
-        let unique: BTreeSet<_> = self.order.iter().collect();
-        if unique.len() != self.order.len() {
-            bail!("规则排序不能包含重复项");
         }
         Ok(())
     }
