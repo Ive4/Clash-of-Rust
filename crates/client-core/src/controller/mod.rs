@@ -774,6 +774,32 @@ impl Api {
         .await?;
         Ok(())
     }
+
+    pub async fn selector_choices(&self) -> Result<BTreeMap<Text, Text>> {
+        let proxies: Proxies = self.get("proxies").await?;
+        Ok(proxies
+            .proxies
+            .into_iter()
+            .filter(|(_, proxy)| proxy.kind == "Selector" && !proxy.now.is_empty())
+            .map(|(name, proxy)| (name, proxy.now))
+            .collect())
+    }
+
+    pub async fn restore_selector_choices(&self, choices: &BTreeMap<Text, Text>) -> Result<()> {
+        if choices.is_empty() {
+            return Ok(());
+        }
+        let live: Proxies = self.get("proxies").await?;
+        for (group, node) in choices {
+            if live.proxies.get(group).is_some_and(|proxy| {
+                proxy.kind == "Selector" && proxy.now != *node && proxy.all.contains(node)
+            }) {
+                self.select(group, node).await?;
+            }
+        }
+        Ok(())
+    }
+
     /// Reapply only the current runtime configuration after the host reconnects.
     /// The core flushes its interface cache and resets resolver connections on
     /// reload. Keep inbound listeners, fake-IP mappings and live user choices.
@@ -787,13 +813,7 @@ impl Api {
         let tun = config["tun"]["enable"]
             .as_bool()
             .context("网络恢复时未取得实际 TUN 状态")?;
-        let proxies: Proxies = self.get("proxies").await?;
-        let selectors: BTreeMap<_, _> = proxies
-            .proxies
-            .into_iter()
-            .filter(|(_, proxy)| proxy.kind == "Selector" && !proxy.now.is_empty())
-            .map(|(name, proxy)| (name, proxy.now))
-            .collect();
+        let selectors = self.selector_choices().await?;
         let mut payload: yaml_serde::Value = yaml_serde::from_str(payload)?;
         ensure!(payload.is_mapping(), "运行配置必须是 YAML 对象");
         payload["mode"] = yaml_serde::Value::from(mode);
@@ -815,12 +835,10 @@ impl Api {
         self.reload(&yaml_serde::to_string(&payload)?).await?;
         let actual: Value = self.get("configs").await?;
         ensure!(
-            actual["tun"]["enable"].as_bool() == Some(tun),
-            "网络刷新后 TUN 状态与原状态不一致"
+            actual["mode"].as_str() == Some(mode) && actual["tun"]["enable"].as_bool() == Some(tun),
+            "网络刷新后运行模式或 TUN 状态与原状态不一致"
         );
-        for (group, node) in selectors {
-            self.select(&group, &node).await?;
-        }
+        self.restore_selector_choices(&selectors).await?;
         Self::checked(
             self.request(Method::POST, self.url(&["cache", "dns", "flush"])?)
                 .send()
@@ -1456,10 +1474,14 @@ mod tests {
             ("200 OK", r#"{"mode":"global","tun":{"enable":true}}"#),
             (
                 "200 OK",
-                r#"{"proxies":{"group":{"type":"Selector","now":"node-b"},"auto":{"type":"URLTest","now":"node-a"}}}"#,
+                r#"{"proxies":{"group":{"type":"Selector","now":"node-b"},"removed":{"type":"Selector","now":"old"},"auto":{"type":"URLTest","now":"node-a"}}}"#,
             ),
             ("204 No Content", ""),
             ("200 OK", r#"{"mode":"global","tun":{"enable":true}}"#),
+            (
+                "200 OK",
+                r#"{"proxies":{"group":{"type":"Selector","now":"node-a","all":["node-a","node-b"]}}}"#,
+            ),
             ("204 No Content", ""),
             ("204 No Content", ""),
             ("204 No Content", ""),
@@ -1492,10 +1514,11 @@ rules: ['MATCH,group']\n";
             Some("node-b")
         );
         assert!(requests[3].starts_with("GET /configs "));
-        assert!(requests[4].starts_with("PUT /proxies/group "));
-        assert!(requests[4].ends_with(r#"{"name":"node-b"}"#));
-        assert!(requests[5].starts_with("POST /cache/dns/flush "));
-        assert!(requests[6].starts_with("DELETE /connections "));
+        assert!(requests[4].starts_with("GET /proxies "));
+        assert!(requests[5].starts_with("PUT /proxies/group "));
+        assert!(requests[5].ends_with(r#"{"name":"node-b"}"#));
+        assert!(requests[6].starts_with("POST /cache/dns/flush "));
+        assert!(requests[7].starts_with("DELETE /connections "));
         assert!(!requests.iter().any(|request| request.contains("fakeip")));
     }
 

@@ -1,6 +1,6 @@
 mod control;
 mod desktop_application;
-use desktop_application::{ProfilePayload, live_yaml};
+use desktop_application::{ProfilePayload, RuntimeReceipt, live_yaml};
 pub(crate) mod downloads;
 mod recovery;
 mod startup;
@@ -235,7 +235,7 @@ pub struct Engine {
     remote: Option<crate::control::Remote>,
     remote_running: bool,
     remote_desktop_documents: bool,
-    desktop_receipt: Mutex<Option<desktop_application::AppliedRules>>,
+    runtime_receipt: Mutex<Option<RuntimeReceipt>>,
     #[cfg(test)]
     test_desktop: Option<test_support::DesktopController>,
     pub(crate) control_server: Option<crate::control::Server>,
@@ -404,7 +404,7 @@ impl Engine {
             remote: None,
             remote_running: false,
             remote_desktop_documents: false,
-            desktop_receipt: Default::default(),
+            runtime_receipt: Default::default(),
             #[cfg(test)]
             test_desktop: None,
             control_server: None,
@@ -707,6 +707,8 @@ impl Engine {
         trace.stage("write_config");
         let path = self.store.runtime().join("config.yaml");
         atomic_write(&path, payload.as_bytes())?;
+        self.set_runtime_receipt(None);
+        let receipt = RuntimeReceipt::new(&payload, None);
         self.node_root.lock().expect("header route lock").take();
         drop(payload);
         drop(controller);
@@ -775,7 +777,7 @@ impl Engine {
                 .and_then(|result| result);
             trace.probe(probe, result.as_ref().err());
             if let Ok(version) = result {
-                self.set_desktop_receipt(None);
+                self.set_runtime_receipt(Some(receipt));
                 self.version = format!("Meow {version}");
                 append(&self.logs, "[客户端] Meow 已启动，控制接口可用");
                 return Ok(());
@@ -874,9 +876,12 @@ impl Engine {
         if self.running()
             && let Ok(config) = self.api.get::<Value>("configs").await
             && config["tun"]["enable"].as_bool() == Some(true)
+            && let Err(error) = self.tun(false).await
         {
-            self.tun(false).await.context("停止内核前关闭 TUN 失败")?;
+            ensure!(self.child.is_some(), "停止内核前关闭 TUN 失败：{error:#}");
+            self.record_failure("停止内核前控制器未能关闭 TUN，正在停止托管内核");
         }
+        self.set_runtime_receipt(None);
         self.external_logs_until = None;
         self.set_logs(false);
         if let Some(mut child) = self.child.take() {
@@ -1018,7 +1023,7 @@ impl Engine {
         mut cancellation: Option<tokio::sync::watch::Receiver<bool>>,
     ) -> Result<source_view::Page> {
         use source_view::View;
-        let (store, settings, builtin, applied, input, overrides, qualified) = {
+        let (store, settings, builtin, runtime_input, source_input, overrides, qualified) = {
             let engine = shared.lock().await;
             if let Some(remote) = engine.remote.clone() {
                 drop(engine);
@@ -1040,31 +1045,51 @@ impl Engine {
                 .find(|profile| profile.id == request.profile)
                 .context("订阅不存在")?;
             let runtime = matches!(request.view, View::Runtime);
-            let applied = runtime
+            let qualified = engine.desktop_qualified();
+            let runtime_input = if runtime
                 && engine.running()
-                && engine.settings.active_profile.as_deref() == Some(&profile.id);
-            let path = if applied {
-                engine.store.runtime().join("config.yaml")
+                && engine.settings.active_profile.as_deref() == Some(&profile.id)
+                && let Some(receipt) = engine.runtime_receipt()
+                && let Ok(input) =
+                    source_view::Input::open(&engine.store.runtime().join("config.yaml"), true)
+            {
+                let live = if qualified {
+                    engine
+                        .api
+                        .get::<Value>("configs")
+                        .await
+                        .ok()
+                        .and_then(|status| {
+                            Some((
+                                status["mode"].as_str()?.to_owned(),
+                                status["tun"]["enable"].as_bool()?,
+                            ))
+                        })
+                } else {
+                    None
+                };
+                (!qualified || live.is_some()).then_some((input, receipt, live))
             } else {
-                engine.store.profile_path(&request.profile)?
+                None
             };
-            let input = source_view::Input::open(&path, applied)?;
+            let source_input =
+                source_view::Input::open(&engine.store.profile_path(&request.profile)?, false);
             let store = engine.store.clone();
             let settings = engine.settings.clone();
             let builtin = profile.is_default();
             let overrides = overrides::GlobalOverride::applied(
                 &store,
-                !applied && runtime && settings.global_override_enabled,
+                runtime && settings.global_override_enabled,
                 builtin,
-            )?;
+            );
             (
                 store,
                 settings,
                 builtin,
-                applied,
-                input,
+                runtime_input,
+                source_input,
                 overrides,
-                engine.desktop_qualified(),
+                qualified,
             )
         };
         let acquire = SOURCE_SLOT.acquire();
@@ -1080,11 +1105,32 @@ impl Engine {
         tokio::task::spawn_blocking(move || {
             let _slot = slot;
             let cancelled = || cancellation.as_ref().is_some_and(|flag| *flag.borrow());
-            let large = input.is_large();
+            let large = runtime_input
+                .as_ref()
+                .is_some_and(|(input, _, _)| input.is_large())
+                || source_input
+                    .as_ref()
+                    .is_ok_and(source_view::Input::is_large);
             let result = (|| {
-                let source = input.read(cancelled)?;
+                if let Some((input, receipt, live)) = runtime_input {
+                    let source = input.read(cancelled)?;
+                    let yaml = source.as_str().context("已保存的 YAML 编码无效")?;
+                    if receipt.matches(yaml) {
+                        let live = live
+                            .map(|(mode, tun)| live_yaml(yaml, &mode, tun))
+                            .transpose()?;
+                        return source_view::build_page(
+                            live.as_deref().unwrap_or(yaml),
+                            &settings.secret,
+                            &request,
+                            true,
+                            cancelled,
+                        );
+                    }
+                }
+                let source = source_input?.read(cancelled)?;
                 let source = source.as_str().context("已保存的 YAML 编码无效")?;
-                let generated = if !applied && matches!(request.view, View::Runtime) {
+                let generated = if matches!(request.view, View::Runtime) {
                     ensure!(!cancelled(), "源码请求已取消");
                     Some(
                         Self::profile_payload_with_override(
@@ -1093,7 +1139,7 @@ impl Engine {
                             &settings,
                             &request.profile,
                             builtin,
-                            overrides.as_ref(),
+                            overrides?.as_ref(),
                             qualified,
                         )
                         .map_err(|_| anyhow::anyhow!("无法按已保存设置生成运行 YAML"))?
@@ -1107,7 +1153,7 @@ impl Engine {
                     generated.as_deref().unwrap_or(source),
                     &settings.secret,
                     &request,
-                    applied,
+                    false,
                     cancelled,
                 )
             })();
@@ -1445,16 +1491,16 @@ impl Engine {
             return Ok(None);
         }
         let config: Value = self.api.get("configs").await?;
-        let proxies: Proxies = self.api.get("proxies").await?;
         Ok(Some(RestartState {
             mode: config["mode"].as_str().unwrap_or("rule").into(),
             tun: config["tun"]["enable"].as_bool().unwrap_or(false),
-            system_proxy: platform::is_owned(&self.journal())?,
-            selectors: proxies
-                .proxies
+            system_proxy: crate::proxy::Backend::system_enabled(self)?,
+            selectors: self
+                .api
+                .selector_choices()
+                .await?
                 .into_iter()
-                .filter(|(_, p)| p.kind == "Selector" && !p.now.is_empty())
-                .map(|(name, p)| (name.to_string(), p.now.to_string()))
+                .map(|(group, node)| (group.to_string(), node.to_string()))
                 .collect(),
         }))
     }
@@ -1766,7 +1812,7 @@ impl Engine {
             };
             let disk = transaction.rollback();
             if running && (runtime.is_err() || disk.is_err()) {
-                self.set_desktop_receipt(None);
+                self.set_runtime_receipt(None);
             }
             if override_change.is_some() {
                 return Err(Recovery::after_attempt(disk.is_ok(), runtime.is_ok())
@@ -1783,8 +1829,11 @@ impl Engine {
                 ),
             }
         }
-        if let Some((_, _, current)) = live {
-            self.set_desktop_receipt(payload.receipt(&current.mode, current.tun.enable));
+        if let Some((_, next, current)) = live {
+            self.set_runtime_receipt(Some(RuntimeReceipt::new(
+                &next,
+                payload.receipt(&current.mode, current.tun.enable),
+            )));
         }
         if active {
             self.node_root.lock().expect("header route lock").take();
@@ -2095,11 +2144,7 @@ impl Engine {
         // disable recovers the protection and its *original* restoration record.
         transaction.prepare()?;
         self.protection_guard = None;
-        let previous_receipt = self
-            .desktop_receipt
-            .lock()
-            .expect("desktop rules receipt")
-            .clone();
+        let previous_receipt = self.runtime_receipt();
         let changed = async {
             if self.running() {
                 self.apply_protection_runtime(&next, &desired, protection.is_some())
@@ -2144,7 +2189,7 @@ impl Engine {
             }
             .await;
             let disk = transaction.rollback();
-            self.set_desktop_receipt(if runtime.is_ok() && disk.is_ok() {
+            self.set_runtime_receipt(if runtime.is_ok() && disk.is_ok() {
                 previous_receipt
             } else {
                 None
@@ -2156,7 +2201,10 @@ impl Engine {
                 disk.err().map_or("成功".into(), |e| e.to_string())
             )));
         }
-        self.set_desktop_receipt(payload.receipt(&desired.mode, tun));
+        self.set_runtime_receipt(
+            self.running()
+                .then(|| RuntimeReceipt::new(&next, payload.receipt(&desired.mode, tun))),
+        );
         self.settings = candidate;
         self.start_protection_guard();
         self.node_root.lock().expect("header route lock").take();
@@ -2181,21 +2229,24 @@ impl Engine {
         self.mac_protection_dns(false).await?;
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         let _ = protected;
-        self.proxy_mode(ProxyMode::Off).await?;
+        // The outer transaction owns rollback to the explicit previous YAML.
+        // The ordinary proxy transition could rearm TUN from self.settings.
+        if crate::proxy::Backend::tun_enabled(self).await? {
+            self.set_tun_state(false).await?;
+        }
+        crate::proxy::Backend::set_system(self, false)?;
         self.api.reload(payload).await?;
         self.healthy().await?;
+        // A successful PUT can keep the previous TUN state. Check this payload's
+        // intended mode before applying selectors or persisting protection.
+        self.check_application_ingress(&state.mode, state.tun)
+            .await?;
         for (group, node) in &state.selectors {
             self.api.select(group, node).await?;
         }
-        self.mode(&state.mode).await?;
-        self.proxy_mode(if state.tun {
-            ProxyMode::Tun
-        } else if state.system_proxy {
-            ProxyMode::System
-        } else {
-            ProxyMode::Off
-        })
-        .await?;
+        if state.system_proxy {
+            crate::proxy::Backend::set_system(self, true)?;
+        }
         #[cfg(target_os = "linux")]
         if protected && state.tun {
             self.check_protection_tun_routes().await?;
@@ -2738,7 +2789,7 @@ impl Engine {
             bail!("模式无效");
         }
         self.healthy().await?;
-        if self.has_qualified_bindings() {
+        if self.desktop_qualified() && mode == "rule" {
             let current: ConfigStatus = self.api.get("configs").await?;
             if self
                 .transition_application_ingress(&current, mode, current.tun.enable)
@@ -2822,7 +2873,7 @@ impl Engine {
         let previous = before["tun"]["enable"]
             .as_bool()
             .context("未取得实际 TUN 状态")?;
-        let reloaded = if previous != enabled && self.has_qualified_bindings() {
+        let reloaded = if enabled && !previous && self.desktop_qualified() {
             let current: ConfigStatus = serde_json::from_value(before)?;
             self.transition_application_ingress(&current, &current.mode, enabled)
                 .await?
@@ -3188,12 +3239,21 @@ impl crate::proxy::Backend for Engine {
         Ok(config["tun"]["enable"].as_bool().unwrap_or(false))
     }
     fn system_enabled(&self) -> Result<bool> {
+        #[cfg(test)]
+        if let Some(fixture) = &self.test_desktop {
+            return Ok(*fixture.system_proxy.lock().unwrap());
+        }
         platform::is_owned(&self.journal())
     }
     async fn set_tun(&self, enabled: bool) -> Result<()> {
         self.set_tun_state(enabled).await
     }
     fn set_system(&self, enabled: bool) -> Result<()> {
+        #[cfg(test)]
+        if let Some(fixture) = &self.test_desktop {
+            *fixture.system_proxy.lock().unwrap() = enabled;
+            return Ok(());
+        }
         if enabled {
             platform::restore(&self.journal())?;
             platform::enable(&self.journal(), self.settings.mixed_port)

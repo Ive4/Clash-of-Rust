@@ -130,10 +130,36 @@ impl Engine {
 
     async fn refresh_network(&mut self) -> Result<()> {
         let path = self.store.runtime().join("config.yaml");
-        let payload = read_runtime_config(&path)?;
-        let (payload, changed) = self.refresh_network_config(payload)?;
+        let live: ConfigStatus = self.api.get("configs").await?;
+        let saved = read_runtime_config(&path);
+        let confirmed = self
+            .runtime_receipt()
+            .zip(saved.as_ref().ok())
+            .filter(|(receipt, yaml)| receipt.matches(yaml));
+        let (payload, changed, rules) = if let Some((receipt, _)) = confirmed {
+            let (payload, changed) = self.refresh_network_config(saved?)?;
+            (payload, changed, receipt.rules())
+        } else {
+            let id = self
+                .settings
+                .active_profile
+                .as_deref()
+                .context("请选择订阅")?;
+            let raw = read_profile(&self.store.profile_path(id)?)?;
+            let candidate = self.profile_payload(&raw, &self.settings, id)?;
+            let next = live_yaml(
+                candidate.selected(&live.mode, live.tun.enable),
+                &live.mode,
+                live.tun.enable,
+            )?;
+            self.validate(&next).await?;
+            (next, true, candidate.receipt(&live.mode, live.tun.enable))
+        };
+        self.set_runtime_receipt(None);
         self.api.refresh_network(&payload).await?;
         self.healthy().await?;
+        self.check_application_ingress(&live.mode, live.tun.enable)
+            .await?;
         #[cfg(target_os = "linux")]
         {
             let config: Value = self.api.get("configs").await?;
@@ -145,6 +171,7 @@ impl Engine {
         if changed {
             atomic_write(&path, payload.as_bytes())?;
         }
+        self.set_runtime_receipt(Some(RuntimeReceipt::new(&payload, rules)));
         self.last_totals = None;
         self.node_root.lock().expect("header route lock").take();
         Ok(())

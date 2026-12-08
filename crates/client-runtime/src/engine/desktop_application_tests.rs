@@ -10,6 +10,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use yaml_serde::Value as Yaml;
 
 const RAW: &str = "proxies: [{name: Leaf, type: socks5, server: 192.0.2.1, port: 1080}]\nrules: ['MATCH,DIRECT']\nlocal-application-rules: [untrusted]\n";
+const SELECTOR_RAW: &str = "proxies: [{name: Leaf, type: socks5, server: 192.0.2.1, port: 1080}]\nproxy-groups: [{name: Choice, type: select, proxies: [DIRECT, Leaf]}]\nprofile: {store-selected: false}\nrules: ['MATCH,Choice']\n";
 
 fn reject(path: String) -> Rule {
     Rule {
@@ -49,11 +50,24 @@ fn fixture() -> (tempfile::TempDir, Engine, String) {
 
 struct Controller {
     yaml: Yaml,
-    reject_next: bool,
+    rejected_reloads: usize,
+    drop_tun_on_reload: bool,
+    block_enable_patch: bool,
+    selector: Option<String>,
+    closed_connections: usize,
     reloads: usize,
 }
 
 async fn attach(engine: &mut Engine, id: &str) -> Arc<Mutex<Controller>> {
+    attach_with(engine, id, "rule", true).await
+}
+
+async fn attach_with(
+    engine: &mut Engine,
+    id: &str,
+    mode: &str,
+    tun: bool,
+) -> Arc<Mutex<Controller>> {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
         .await
         .unwrap();
@@ -62,6 +76,7 @@ async fn attach(engine: &mut Engine, id: &str) -> Arc<Mutex<Controller>> {
     engine.test_desktop = Some(test_support::DesktopController {
         qualified: true,
         running: true,
+        system_proxy: Mutex::new(false),
         validate: |yaml| {
             let config: Yaml = yaml_serde::from_str(yaml)?;
             ensure!(
@@ -71,13 +86,19 @@ async fn attach(engine: &mut Engine, id: &str) -> Arc<Mutex<Controller>> {
             Ok(())
         },
     });
-    let payload = engine.profile_payload(RAW, &engine.settings, id).unwrap();
-    let yaml = live_yaml(payload.selected("rule", true), "rule", true).unwrap();
+    let raw = read_profile(&engine.store.profile_path(id).unwrap()).unwrap();
+    let payload = engine.profile_payload(&raw, &engine.settings, id).unwrap();
+    let yaml = live_yaml(payload.selected(mode, tun), mode, tun).unwrap();
     std::fs::write(engine.store.runtime().join("config.yaml"), &yaml).unwrap();
+    engine.set_runtime_receipt(Some(RuntimeReceipt::new(&yaml, payload.receipt(mode, tun))));
     engine.store.save_settings(&engine.settings).unwrap();
     let state = Arc::new(Mutex::new(Controller {
         yaml: yaml_serde::from_str(&yaml).unwrap(),
-        reject_next: false,
+        rejected_reloads: 0,
+        drop_tun_on_reload: false,
+        block_enable_patch: false,
+        selector: raw.contains("name: Choice").then(|| "Leaf".into()),
+        closed_connections: 0,
         reloads: 0,
     }));
     let server = state.clone();
@@ -109,7 +130,19 @@ async fn attach(engine: &mut Engine, id: &str) -> Arc<Mutex<Controller>> {
                         .unwrap();
                     state.yaml = yaml_serde::from_slice(&decoded).unwrap();
                     state.reloads += 1;
-                    if std::mem::take(&mut state.reject_next) {
+                    if state.selector.is_some() {
+                        state.selector = Some("DIRECT".into());
+                    }
+                    if state.yaml["tun"]["enable"] == true
+                        && std::mem::take(&mut state.drop_tun_on_reload)
+                    {
+                        state.yaml["tun"]["enable"] = false.into();
+                        state.block_enable_patch = true;
+                    } else {
+                        state.block_enable_patch = false;
+                    }
+                    if state.rejected_reloads > 0 {
+                        state.rejected_reloads -= 1;
                         ("400 Bad Request", Value::Null)
                     } else {
                         ("200 OK", Value::Null)
@@ -119,7 +152,9 @@ async fn attach(engine: &mut Engine, id: &str) -> Arc<Mutex<Controller>> {
                     if let Some(mode) = body["mode"].as_str() {
                         state.yaml["mode"] = mode.into();
                     }
-                    if let Some(tun) = body["tun"]["enable"].as_bool() {
+                    if let Some(tun) = body["tun"]["enable"].as_bool()
+                        && (!tun || !state.block_enable_patch)
+                    {
                         state.yaml["tun"]["enable"] = tun.into();
                     }
                     ("200 OK", Value::Null)
@@ -129,14 +164,32 @@ async fn attach(engine: &mut Engine, id: &str) -> Arc<Mutex<Controller>> {
                         json!({"mode": state.yaml["mode"], "tun": state.yaml["tun"]}),
                     )
                 } else if request.starts_with("GET /proxies ") {
-                    ("200 OK", json!({"proxies":{}}))
+                    let proxies = state.selector.as_ref().map_or_else(
+                        || json!({}),
+                        |now| json!({"Choice":{"type":"Selector","now":now,"all":["DIRECT","Leaf"]}}),
+                    );
+                    ("200 OK", json!({"proxies":proxies}))
+                } else if request.starts_with("GET /proxies/Choice ") {
+                    (
+                        "200 OK",
+                        json!({"type":"Selector","now":state.selector,"all":["DIRECT","Leaf"]}),
+                    )
+                } else if request.starts_with("GET /proxies/Leaf ") {
+                    ("200 OK", json!({"type":"Socks5","name":"Leaf"}))
+                } else if request.starts_with("PUT /proxies/Choice ") {
+                    let body: Value = serde_json::from_slice(&body).unwrap();
+                    state.selector = Some(body["name"].as_str().unwrap().into());
+                    ("200 OK", Value::Null)
                 } else if request.starts_with("GET /dns/query?") {
                     (
                         "200 OK",
                         json!({"Status":0,"Answer":[{"type":1,"data":"192.0.2.1"}]}),
                     )
-                } else if request.starts_with("DELETE /connections ")
-                    || request.starts_with("GET /logs?")
+                } else if request.starts_with("DELETE /connections ") {
+                    state.closed_connections += 1;
+                    ("200 OK", Value::Null)
+                } else if request.starts_with("GET /logs?")
+                    || request.starts_with("POST /cache/dns/flush ")
                 {
                     ("200 OK", Value::Null)
                 } else if request.starts_with("GET /connections ") {
@@ -207,7 +260,7 @@ async fn desktop_application_rules_save_is_transactional() {
         assert_eq!(engine.store.read_settings().unwrap(), old);
         assert_eq!(controller.lock().unwrap().reloads, 0);
     }
-    controller.lock().unwrap().reject_next = true;
+    controller.lock().unwrap().rejected_reloads = 1;
     assert!(
         engine
             .save_desktop_application_rules(change.clone())
@@ -331,8 +384,9 @@ async fn desktop_application_rules_follow_engine_lifecycle() {
             .unwrap()
             .contains("local-application-rules:")
     );
+    let before_flags = controller.lock().unwrap().reloads;
     engine.select_mode("global").await.unwrap();
-    assert!(!has_table());
+    assert!(has_table());
     assert_eq!(
         engine
             .desktop_application_rules_document(&id)
@@ -344,7 +398,7 @@ async fn desktop_application_rules_follow_engine_lifecycle() {
     engine.select_mode("rule").await.unwrap();
     assert!(has_table());
     set_fixture_tun(&engine, false).await;
-    assert!(!has_table());
+    assert!(has_table());
     assert_eq!(
         engine
             .desktop_application_rules_document(&id)
@@ -355,6 +409,7 @@ async fn desktop_application_rules_follow_engine_lifecycle() {
     );
     set_fixture_tun(&engine, true).await;
     assert!(has_table());
+    assert_eq!(controller.lock().unwrap().reloads, before_flags);
     let other = uuid::Uuid::new_v4().to_string();
     engine
         .import_content(
@@ -547,12 +602,13 @@ async fn set_fixture_tun(engine: &Engine, enabled: bool) {
     #[cfg(not(windows))]
     {
         let current: ConfigStatus = engine.api.get("configs").await.unwrap();
-        assert!(
-            engine
-                .transition_application_ingress(&current, "rule", enabled)
-                .await
-                .unwrap()
-        );
+        if !engine
+            .transition_application_ingress(&current, "rule", enabled)
+            .await
+            .unwrap()
+        {
+            engine.api.patch_tun(enabled).await.unwrap();
+        }
     }
 }
 
@@ -586,4 +642,149 @@ async fn desktop_application_rules_runtime_source_uses_the_saved_or_applied_cand
         .await
         .unwrap();
     assert!(live.applied && live.text.contains("local-application-rules:"));
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn desktop_application_rules_protection_rejects_accepted_reload_without_tun() {
+    let (_root, mut engine, id) = fixture();
+    std::fs::write(engine.store.profile_path(&id).unwrap(), SELECTOR_RAW).unwrap();
+    let controller = attach(&mut engine, &id).await;
+    engine.windows_tun = true;
+    controller.lock().unwrap().drop_tun_on_reload = true;
+    let error = engine.claude_protection(true).await.unwrap_err();
+    assert!(format!("{error:#}").contains("内核未应用候选模式"));
+    assert!(engine.settings.claude_protection.is_none());
+    assert!(
+        engine
+            .store
+            .read_settings()
+            .unwrap()
+            .claude_protection
+            .is_none()
+    );
+    let state = controller.lock().unwrap();
+    assert_eq!(
+        state.reloads, 2,
+        "protected candidate and explicit rollback"
+    );
+    assert_eq!(state.yaml["tun"]["enable"], true);
+    assert!(state.yaml["local-application-rules"].is_sequence());
+    assert_eq!(state.closed_connections, 0);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn desktop_application_rules_exit_tun_without_reading_subscription() {
+    let (_root, mut engine, id) = fixture();
+    let controller = attach(&mut engine, &id).await;
+    let profile = engine.store.profile_path(&id).unwrap();
+    std::fs::remove_file(&profile).unwrap();
+    engine.select_proxy_mode(ProxyMode::System).await.unwrap();
+    assert!(crate::proxy::Backend::system_enabled(&engine).unwrap());
+    assert_eq!(controller.lock().unwrap().yaml["tun"]["enable"], false);
+    engine.select_proxy_mode(ProxyMode::Off).await.unwrap();
+    assert!(!crate::proxy::Backend::system_enabled(&engine).unwrap());
+    // Exercise shutdown separately with TUN still on and the same missing source.
+    controller.lock().unwrap().yaml["tun"]["enable"] = true.into();
+    engine.stop().await.unwrap();
+    let state = controller.lock().unwrap();
+    assert_eq!(state.yaml["tun"]["enable"], false);
+    assert_eq!(state.reloads, 0);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn desktop_application_rules_startup_restoration_preserves_live_selector() {
+    let (_root, mut engine, id) = fixture();
+    std::fs::write(engine.store.profile_path(&id).unwrap(), SELECTOR_RAW).unwrap();
+    let controller = attach_with(&mut engine, &id, "rule", false).await;
+    engine.windows_tun = true;
+    engine.restore_proxy_mode().await.unwrap();
+    let state = controller.lock().unwrap();
+    assert_eq!(state.reloads, 1);
+    assert!(state.yaml["local-application-rules"].is_sequence());
+    assert_eq!(state.yaml["tun"]["enable"], true);
+    assert_eq!(state.yaml["profile"]["store-selected"], false);
+    assert_eq!(state.selector.as_deref(), Some("Leaf"));
+    assert_eq!(state.closed_connections, 0);
+}
+
+#[tokio::test]
+async fn desktop_application_rules_follow_does_not_reload_on_mode_switch() {
+    let (_root, mut engine, id) = fixture();
+    let mut follow = reject("/missing/Browser".into());
+    follow.target.kind = TargetKind::Follow;
+    engine
+        .settings
+        .desktop_application_rules
+        .insert(id.clone(), Arc::new(vec![follow]));
+    let controller = attach_with(&mut engine, &id, "global", true).await;
+    engine.select_mode("rule").await.unwrap();
+    assert_eq!(controller.lock().unwrap().reloads, 0);
+    assert_eq!(controller.lock().unwrap().yaml["mode"], "rule");
+}
+
+// Linux recovery also checks native TUN route coverage. The Windows loopback
+// controller exercises recovery without host routes.
+#[cfg(windows)]
+#[tokio::test]
+async fn desktop_application_rules_source_waits_for_confirmed_recovery_after_rollback_failure() {
+    let (_root, mut engine, id) = fixture();
+    let controller = attach(&mut engine, &id).await;
+    let document = engine
+        .desktop_application_rules_document(&id)
+        .await
+        .unwrap();
+    let mut rules = document.rules;
+    rules[0].target.kind = TargetKind::Direct;
+    controller.lock().unwrap().rejected_reloads = 2;
+    assert!(
+        engine
+            .save_desktop_application_rules(Change {
+                profile: id.clone(),
+                expected_source_digest: document.source_digest,
+                expected_rules_revision: document.rules_revision.clone(),
+                rules,
+            })
+            .await
+            .is_err()
+    );
+    let request = source_view::Request {
+        profile: id.clone(),
+        view: source_view::View::Runtime,
+        show_credentials: false,
+        position: source_view::Position::From(0),
+        revision: None,
+    };
+    let shared = Arc::new(tokio::sync::Mutex::new(engine));
+    let uncertain = Engine::subscription_source(&shared, request.clone(), None)
+        .await
+        .unwrap();
+    assert!(
+        !uncertain.applied,
+        "failed rollback must invalidate applied YAML"
+    );
+    {
+        let mut engine = shared.lock().await;
+        let path = engine.store.runtime().join("config.yaml");
+        let stale = read_runtime_config(&path)
+            .unwrap()
+            .replace(",REJECT", ",DIRECT");
+        std::fs::write(path, stale).unwrap();
+        engine.recover_network().await.unwrap();
+        let recovered = engine
+            .desktop_application_rules_document(&id)
+            .await
+            .unwrap();
+        assert_eq!(
+            recovered.applied_rules_revision,
+            Some(document.rules_revision)
+        );
+    }
+    let confirmed = Engine::subscription_source(&shared, request, None)
+        .await
+        .unwrap();
+    assert!(confirmed.applied);
+    assert!(confirmed.text.contains(",REJECT"));
 }

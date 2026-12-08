@@ -3,7 +3,9 @@ use crate::control::{
     DesktopApplicationRulesChange, DesktopApplicationRulesDocument,
     DesktopApplicationRulesStatus as Status,
 };
+use clash_client_core::api::Text;
 use clash_client_core::desktop_application_rules::{self as rules, Rule};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -11,6 +13,29 @@ pub(super) struct AppliedRules {
     profile: String,
     source_digest: String,
     rules_revision: String,
+}
+
+#[derive(Clone)]
+pub(super) struct RuntimeReceipt {
+    digest: String,
+    rules: Option<AppliedRules>,
+}
+
+impl RuntimeReceipt {
+    pub(super) fn new(yaml: &str, rules: Option<AppliedRules>) -> Self {
+        Self {
+            digest: digest(yaml),
+            rules,
+        }
+    }
+
+    pub(super) fn matches(&self, yaml: &str) -> bool {
+        self.digest == digest(yaml)
+    }
+
+    pub(super) fn rules(&self) -> Option<AppliedRules> {
+        self.rules.clone()
+    }
 }
 
 pub(super) struct ProfilePayload {
@@ -137,8 +162,15 @@ fn revision(rules: &[Rule]) -> Result<String> {
 }
 
 impl Engine {
-    pub(super) fn set_desktop_receipt(&self, receipt: Option<AppliedRules>) {
-        *self.desktop_receipt.lock().expect("desktop rules receipt") = receipt;
+    pub(super) fn runtime_receipt(&self) -> Option<RuntimeReceipt> {
+        self.runtime_receipt
+            .lock()
+            .expect("runtime config receipt")
+            .clone()
+    }
+
+    pub(super) fn set_runtime_receipt(&self, receipt: Option<RuntimeReceipt>) {
+        *self.runtime_receipt.lock().expect("runtime config receipt") = receipt;
     }
 
     pub(super) fn desktop_qualified(&self) -> bool {
@@ -150,28 +182,18 @@ impl Engine {
         false
     }
 
-    pub(super) fn has_qualified_bindings(&self) -> bool {
-        self.desktop_qualified()
-            && self.settings.claude_protection.is_none()
-            && self
-                .settings
-                .active_profile
-                .as_ref()
-                .and_then(|id| self.settings.desktop_application_rules.get(id))
-                .is_some_and(|r| !r.is_empty())
-    }
-
-    /// Mode and proxy selection already own the settings transaction. Reload its
-    /// live config in the same mutation lane and undo a partial controller change.
+    /// Disarming is a flag change. Only arming can require a different rule table.
     pub(super) async fn transition_application_ingress(
         &self,
         current: &ConfigStatus,
         mode: &str,
         tun: bool,
     ) -> Result<bool> {
-        if !self.has_qualified_bindings()
+        if !self.desktop_qualified()
+            || self.settings.claude_protection.is_some()
+            || !tun
+            || !mode.eq_ignore_ascii_case("rule")
             || (current.mode.eq_ignore_ascii_case("rule") && current.tun.enable)
-                == (mode.eq_ignore_ascii_case("rule") && tun)
         {
             return Ok(false);
         }
@@ -180,34 +202,56 @@ impl Engine {
             .active_profile
             .as_deref()
             .context("未选择订阅")?;
+        let previous_receipt = self.runtime_receipt();
+        if previous_receipt
+            .as_ref()
+            .is_some_and(|receipt| receipt.rules.is_none())
+            && !self.settings.desktop_application_rules.contains_key(id)
+        {
+            return Ok(false);
+        }
         let (_, raw) = self.rule_source(id)?;
         let payload = self.profile_payload(&raw, &self.settings, id)?;
         let path = self.store.runtime().join("config.yaml");
-        let previous = live_yaml(
-            &read_runtime_config(&path)?,
-            &current.mode,
-            current.tun.enable,
-        )?;
-        let next = live_yaml(payload.selected(mode, tun), mode, tun)?;
+        let saved = read_runtime_config(&path)?;
+        let previous = live_yaml(&saved, &current.mode, current.tun.enable)?;
+        let selected = payload.selected(mode, tun);
+        let next_rules = payload.receipt(mode, tun);
+        if previous_receipt
+            .as_ref()
+            .is_some_and(|receipt| receipt.matches(&saved))
+            && same_application_table(&saved, selected)?
+        {
+            self.set_runtime_receipt(Some(RuntimeReceipt::new(&saved, next_rules)));
+            return Ok(false);
+        }
+        let next = live_yaml(selected, mode, tun)?;
         self.validate(&next).await?;
+        let selectors = self.api.selector_choices().await?;
         let changed = async {
-            self.reload_application_ingress(&next, mode, tun).await?;
+            self.reload_application_ingress(&next, mode, tun, &selectors)
+                .await?;
             atomic_write(&path, next.as_bytes())
         }
         .await;
         if let Err(error) = changed {
             let rollback = self
-                .reload_application_ingress(&previous, &current.mode, current.tun.enable)
+                .reload_application_ingress(
+                    &previous,
+                    &current.mode,
+                    current.tun.enable,
+                    &selectors,
+                )
                 .await;
             if let Err(restore) = rollback {
-                self.set_desktop_receipt(None);
+                self.set_runtime_receipt(None);
                 return Err(
                     error.context(format!("应用规则切换失败，运行配置恢复失败：{restore:#}"))
                 );
             }
             return Err(error.context("应用规则切换失败，已恢复原配置"));
         }
-        self.set_desktop_receipt(payload.receipt(mode, tun));
+        self.set_runtime_receipt(Some(RuntimeReceipt::new(&next, next_rules)));
         Ok(true)
     }
 
@@ -227,16 +271,26 @@ impl Engine {
         Ok(())
     }
 
-    async fn reload_application_ingress(&self, yaml: &str, mode: &str, tun: bool) -> Result<()> {
+    async fn reload_application_ingress(
+        &self,
+        yaml: &str,
+        mode: &str,
+        tun: bool,
+        selections: &BTreeMap<Text, Text>,
+    ) -> Result<()> {
         self.api.reload(yaml).await?;
         self.healthy().await?;
-        self.check_application_ingress(mode, tun).await
+        self.check_application_ingress(mode, tun).await?;
+        self.api.restore_selector_choices(selections).await
     }
 
     pub(super) async fn check_application_ingress(&self, mode: &str, tun: bool) -> Result<()> {
-        let status: ConfigStatus = self.api.get("configs").await?;
+        let status: Value = self.api.get("configs").await?;
         ensure!(
-            status.mode.eq_ignore_ascii_case(mode) && status.tun.enable == tun,
+            status["mode"]
+                .as_str()
+                .is_some_and(|live| live.eq_ignore_ascii_case(mode))
+                && status["tun"]["enable"].as_bool() == Some(tun),
             "内核未应用候选模式"
         );
         Ok(())
@@ -287,10 +341,8 @@ impl Engine {
             } else if rules.is_empty() {
                 Status::NoRules
             } else if !self
-                .desktop_receipt
-                .lock()
-                .expect("desktop rules receipt")
-                .as_ref()
+                .runtime_receipt()
+                .and_then(|receipt| receipt.rules)
                 .is_some_and(|r| {
                     r.profile == profile
                         && r.source_digest == source_digest
@@ -380,4 +432,10 @@ impl Engine {
         self.invalidate_views();
         Ok(())
     }
+}
+
+fn same_application_table(left: &str, right: &str) -> Result<bool> {
+    let left: yaml_serde::Value = yaml_serde::from_str(left)?;
+    let right: yaml_serde::Value = yaml_serde::from_str(right)?;
+    Ok(left["local-application-rules"] == right["local-application-rules"])
 }

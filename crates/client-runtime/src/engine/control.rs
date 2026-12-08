@@ -66,7 +66,7 @@ impl Engine {
             remote: Some(remote),
             remote_running: meta.running,
             remote_desktop_documents: meta.desktop_application_rules_document,
-            desktop_receipt: Default::default(),
+            runtime_receipt: Default::default(),
             #[cfg(test)]
             test_desktop: None,
             control_server: None,

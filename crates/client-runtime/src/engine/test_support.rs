@@ -41,7 +41,7 @@ pub(crate) fn fixture(store: Store) -> Engine {
         remote: None,
         remote_running: false,
         remote_desktop_documents: false,
-        desktop_receipt: Default::default(),
+        runtime_receipt: Default::default(),
         test_desktop: None,
         control_server: None,
         external_logs_until: None,
@@ -53,5 +53,6 @@ pub(crate) fn fixture(store: Store) -> Engine {
 pub(super) struct DesktopController {
     pub qualified: bool,
     pub running: bool,
+    pub system_proxy: Mutex<bool>,
     pub validate: fn(&str) -> Result<()>,
 }
