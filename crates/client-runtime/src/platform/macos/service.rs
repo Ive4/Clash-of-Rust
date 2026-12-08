@@ -95,10 +95,12 @@ struct Response {
     error: Option<String>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct ProxyLease {
     original: ProxyState,
     owned: ProxyState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    previous_pac: Option<ProxyState>,
     owner: u32,
 }
 
@@ -115,6 +117,7 @@ fn adopt_lease(
         *lease = Some(ProxyLease {
             original,
             owned,
+            previous_pac: None,
             owner,
         });
     }
@@ -150,7 +153,7 @@ fn save_lease(path: &Path, lease: &ProxyLease) -> Result<()> {
 
 fn restore_lease(path: &Path, lease: &mut Option<ProxyLease>) -> Result<()> {
     if let Some(owned) = lease {
-        super::native_proxy::restore(&owned.original, &owned.owned)?;
+        super::native_proxy::restore(&owned.original, &owned.owned, owned.previous_pac.as_ref())?;
         fs::remove_file(path)?;
         *lease = None;
     }
@@ -310,6 +313,10 @@ pub fn ensure_available(interactive: bool) -> Result<()> {
 pub fn write_proxy(state: &ProxyState) -> Result<()> {
     let interactive = !std::env::args_os().any(|argument| argument == "--background");
     ensure_available(interactive)?;
+    write_proxy_existing(state)
+}
+
+pub(super) fn write_proxy_existing(state: &ProxyState) -> Result<()> {
     exchange(&Request::Proxy {
         state: state.clone(),
         restore: false,
@@ -838,19 +845,37 @@ pub fn serve(uid: u32) -> Result<()> {
                             }
                             return Ok(());
                         }
-                        if lease.is_none() {
-                            lease = Some(ProxyLease {
+                        let owner = peer_pid(&stream)?;
+                        let mut next = match &lease {
+                            Some(lease) => lease.clone(),
+                            None => ProxyLease {
                                 original: super::native_proxy::read()?,
                                 owned: state.clone(),
-                                owner: peer_pid(&stream)?,
-                            });
+                                previous_pac: None,
+                                owner,
+                            },
+                        };
+                        let replacing = lease.is_some()
+                            && super::proxy_preferences::is_pac(&next.owned)
+                            && super::proxy_preferences::is_pac(&state);
+                        let prior = std::mem::replace(&mut next.owned, state.clone());
+                        let previous = if replacing {
+                            next.previous_pac.replace(prior)
+                        } else {
+                            None
+                        };
+                        next.owner = owner;
+                        save_lease(&journal, &next)?;
+                        lease = Some(next);
+                        if replacing {
+                            super::native_proxy::replace_pac(
+                                &state,
+                                lease.as_ref().unwrap().previous_pac.as_ref().unwrap(),
+                                previous.as_ref(),
+                            )?;
+                        } else {
+                            super::native_proxy::write(&state)?;
                         }
-                        if let Some(owned) = &mut lease {
-                            owned.owned = state.clone();
-                            owned.owner = peer_pid(&stream)?;
-                            save_lease(&journal, owned)?;
-                        }
-                        super::native_proxy::write(&state)?;
                         if lease.as_ref().is_some_and(|owned| owned.original == state) {
                             fs::remove_file(&journal).or_else(|error| {
                                 if error.kind() == std::io::ErrorKind::NotFound {

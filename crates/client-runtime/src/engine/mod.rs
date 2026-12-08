@@ -1,6 +1,8 @@
 mod control;
 pub(crate) mod downloads;
 mod pac;
+pub(crate) mod pac_subscription;
+pub use pac_subscription::{PacSource, PacStatus, refresh_pac, set_pac_source};
 mod recovery;
 pub mod rule_sets;
 mod startup;
@@ -214,7 +216,8 @@ pub struct Engine {
     subscription_failure_revision: u64,
     resources: PathBuf,
     child: Option<Child>,
-    pac_server: Mutex<Option<pac::Server>>,
+    pac_server: Mutex<pac::Servers>,
+    pac_state: pac_subscription::State,
     #[cfg(windows)]
     windows_tun: bool,
     #[cfg(target_os = "macos")]
@@ -368,6 +371,7 @@ impl Engine {
         }
         let api = Api::new(&settings)?;
         Ok(Self {
+            pac_state: pac_subscription::State::load(&store),
             store,
             settings,
             profiles,
@@ -381,7 +385,7 @@ impl Engine {
             subscription_failure: None,
             subscription_failure_revision: 0,
             child: None,
-            pac_server: Mutex::new(None),
+            pac_server: Mutex::default(),
             #[cfg(windows)]
             windows_tun: false,
             #[cfg(target_os = "macos")]
@@ -852,6 +856,7 @@ impl Engine {
         self.geo_updates.cancel();
         self.app_updates.cancel();
         self.subscription_updates.cancel();
+        self.pac_state.cancel();
         self.unreachable_recovery.cancel();
         self.apply_system_proxy(ProxyMode::Off)
             .context("恢复系统代理失败，暂不停止内核以避免断网")?;
@@ -2057,6 +2062,7 @@ impl Engine {
         self.geo_updates.cancel();
         self.app_updates.cancel();
         self.subscription_updates.cancel();
+        self.pac_state.cancel();
         let old = self.settings.clone();
         let previous = recovery.or(self.restart_state().await?);
         let candidate = Settings {
@@ -2816,34 +2822,60 @@ impl Engine {
     }
 
     fn owned_system_proxy(&self) -> Result<ProxyMode> {
-        let server = self.pac_server.lock().expect("PAC server lock");
-        let mode = platform::owned_proxy_mode(&self.journal())?;
-        if mode == ProxyMode::Pac && !server.as_ref().is_some_and(pac::Server::running) {
-            return Ok(ProxyMode::Off);
+        let journal = self.journal();
+        let mode = platform::owned_proxy_mode(&journal)?;
+        if mode == ProxyMode::Pac {
+            let server = self.pac_server.lock().expect("PAC server lock");
+            if !platform::owned_pac_url(&journal)?.is_some_and(|url| server.contains(&url)) {
+                return Ok(ProxyMode::Off);
+            }
         }
         Ok(mode)
     }
 
     fn apply_system_proxy(&self, mode: ProxyMode) -> Result<()> {
         ensure!(mode != ProxyMode::Tun, "无效的系统代理模式");
-        let mut server = self.pac_server.lock().expect("PAC server lock");
+        let mut servers = self.pac_server.lock().expect("PAC server lock");
         let journal = self.journal();
-        platform::restore(&journal)?;
-        server.take();
-        if mode == ProxyMode::Off {
-            return Ok(());
-        }
-        if mode == ProxyMode::Pac {
-            *server = Some(pac::Server::start(self.settings.mixed_port)?);
-        }
-        let result = match server.as_ref() {
-            Some(server) => platform::enable_pac(&journal, server.url()),
-            None => platform::enable(&journal, self.settings.mixed_port),
+        let candidate = if mode == ProxyMode::Pac {
+            let snapshot = self.pac_state.snapshot().clone();
+            let script = snapshot.script(self.settings.mixed_port)?;
+            let revision = pac_subscription::digest(script.as_bytes());
+            let current = platform::owned_pac_url(&journal)?;
+            if let Some(url) = &current
+                && servers.matches(url, &revision)
+            {
+                return Ok(());
+            }
+            let mut server = pac::Server::start(script, &revision)?;
+            server.set_snapshot(snapshot);
+            if let Some(url) = current
+                && servers.contains(&url)
+            {
+                servers.select(&url)?;
+                return servers.replace(
+                    server,
+                    |old, new| platform::replace_pac(&journal, old, new),
+                    || Ok(()),
+                );
+            }
+            Some(server)
+        } else {
+            None
         };
-        if result.is_err() && !journal.exists() {
-            server.take();
+        platform::restore(&journal)?;
+        *servers = pac::Servers::default();
+        match (mode, candidate) {
+            (ProxyMode::Off, _) => Ok(()),
+            (ProxyMode::Pac, Some(server)) => {
+                let result = platform::enable_pac(&journal, server.url());
+                if result.is_ok() || journal.exists() {
+                    servers.start(server);
+                }
+                result
+            }
+            _ => platform::enable(&journal, self.settings.mixed_port),
         }
-        result
     }
 
     async fn set_tun_state(&self, enabled: bool) -> Result<()> {

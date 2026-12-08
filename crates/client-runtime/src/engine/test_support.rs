@@ -21,7 +21,8 @@ pub(crate) fn fixture(store: Store) -> Engine {
         subscription_failure_revision: 0,
         resources: PathBuf::new(),
         child: None,
-        pac_server: Mutex::new(None),
+        pac_server: Mutex::default(),
+        pac_state: Default::default(),
         #[cfg(windows)]
         windows_tun: false,
         #[cfg(target_os = "macos")]

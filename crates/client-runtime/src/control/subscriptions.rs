@@ -25,6 +25,10 @@ pub(super) fn start(
             let Some(shared) = engine.upgrade() else {
                 break;
             };
+            crate::engine::pac_subscription::scheduled_refresh(&shared, shutdown.clone()).await;
+            if *shutdown.borrow() {
+                break;
+            }
             let pending = {
                 let owner = shared.lock().await;
                 let now = SystemTime::now()

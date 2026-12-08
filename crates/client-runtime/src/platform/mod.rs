@@ -1,7 +1,7 @@
 //! OS-specific integration stays behind this module. Linux GUI/core code is identical.
 use crate::config::atomic_write;
 use crate::proxy::ProxyMode;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -23,6 +23,14 @@ struct Journal {
     owned: ProxyState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pac_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    previous_pac: Option<PreviousPac>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PreviousPac {
+    url: String,
+    owned: ProxyState,
 }
 
 enum ProxyConfig<'a> {
@@ -362,6 +370,7 @@ fn enable_config(journal_path: &Path, config: ProxyConfig<'_>) -> Result<()> {
         original,
         owned,
         pac_url,
+        previous_pac: None,
     };
     // Persist restoration information before changing any OS setting.
     atomic_write(journal_path, &serde_json::to_vec_pretty(&journal)?)?;
@@ -433,15 +442,19 @@ fn owns(current: &ProxyState, owned: &ProxyState) -> Result<bool> {
 
 #[cfg(not(target_os = "macos"))]
 fn restoration(current: &ProxyState, journal: &Journal) -> Result<ProxyState> {
-    if !owns(current, &journal.owned)? {
+    let owned = if owns(current, &journal.owned)? {
+        &journal.owned
+    } else if let Some(previous) = &journal.previous_pac
+        && owns(current, &previous.owned)?
+    {
+        &previous.owned
+    } else {
         return Ok(ProxyState::new());
-    }
+    };
     Ok(journal
         .original
         .iter()
-        .filter(|(key, _)| {
-            journal.owned.contains_key(*key) && current.get(*key) == journal.owned.get(*key)
-        })
+        .filter(|(key, _)| owned.contains_key(*key) && current.get(*key) == owned.get(*key))
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect())
 }
@@ -454,7 +467,14 @@ pub fn restore(journal_path: &Path) -> Result<bool> {
     let journal: Journal =
         serde_json::from_slice(&std::fs::read(journal_path)?).context("代理恢复记录损坏")?;
     #[cfg(target_os = "macos")]
-    let restored = native::restore_write(&journal.original, &journal.owned)?;
+    let restored = native::restore_write(
+        &journal.original,
+        &journal.owned,
+        journal
+            .previous_pac
+            .as_ref()
+            .map(|previous| &previous.owned),
+    )?;
     #[cfg(not(target_os = "macos"))]
     let restored = {
         let patch = restoration(&read_proxy(journal.pac_url.is_some())?, &journal)?;
@@ -471,20 +491,148 @@ pub fn is_owned(journal_path: &Path) -> Result<bool> {
     Ok(owned_proxy_mode(journal_path)?.uses_system_proxy())
 }
 
-pub(crate) fn owned_proxy_mode(journal_path: &Path) -> Result<ProxyMode> {
-    if !journal_path.exists() {
-        return Ok(ProxyMode::Off);
+fn read_journal(path: &Path) -> Result<Option<Journal>> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(
+            serde_json::from_slice(&bytes).context("代理恢复记录损坏")?,
+        )),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
     }
-    let journal: Journal = serde_json::from_slice(&std::fs::read(journal_path)?)?;
-    Ok(
-        if !owns(&read_proxy(journal.pac_url.is_some())?, &journal.owned)? {
-            ProxyMode::Off
-        } else if journal.pac_url.is_some() {
+}
+
+fn matching_pac<'a>(
+    journal: &'a Journal,
+    current: &ProxyState,
+) -> Result<Option<(&'a str, &'a ProxyState)>> {
+    if let Some(url) = journal.pac_url.as_deref()
+        && owns(current, &journal.owned)?
+    {
+        return Ok(Some((url, &journal.owned)));
+    }
+    if let Some(previous) = &journal.previous_pac
+        && owns(current, &previous.owned)?
+    {
+        return Ok(Some((&previous.url, &previous.owned)));
+    }
+    Ok(None)
+}
+
+pub(crate) fn owned_pac_url(path: &Path) -> Result<Option<String>> {
+    let Some(journal) = read_journal(path)?.filter(|journal| journal.pac_url.is_some()) else {
+        return Ok(None);
+    };
+    Ok(matching_pac(&journal, &read_proxy(true)?)?.map(|(url, _)| url.to_owned()))
+}
+
+pub(crate) fn owned_proxy_mode(path: &Path) -> Result<ProxyMode> {
+    let Some(journal) = read_journal(path)? else {
+        return Ok(ProxyMode::Off);
+    };
+    if journal.pac_url.is_some() {
+        return Ok(if matching_pac(&journal, &read_proxy(true)?)?.is_some() {
             ProxyMode::Pac
         } else {
-            ProxyMode::System
+            ProxyMode::Off
+        });
+    }
+    Ok(if owns(&read_proxy(false)?, &journal.owned)? {
+        ProxyMode::System
+    } else {
+        ProxyMode::Off
+    })
+}
+
+pub(crate) fn replace_pac(path: &Path, old: &str, new: &str) -> Result<()> {
+    replace_pac_with(
+        path,
+        old,
+        new,
+        || read_proxy(true),
+        |current, owned, url| {
+            #[cfg(target_os = "macos")]
+            {
+                let managed = current
+                    .iter()
+                    .filter(|(id, _)| owned.contains_key(*id))
+                    .map(|(id, value)| (id.clone(), value.clone()))
+                    .collect();
+                native::desired_pac(&managed, url)
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = (current, owned);
+                Ok(native::desired_pac(url))
+            }
+        },
+        |state, old, next| {
+            #[cfg(target_os = "macos")]
+            return native::write_pac_replacement(state, old, next);
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = (old, next);
+                native::write(state)
+            }
         },
     )
+}
+
+/// Publish recovery information for both URLs before changing the native URL.
+/// The original proxy settings remain the original settings for the whole lease.
+fn replace_pac_with(
+    path: &Path,
+    old: &str,
+    new: &str,
+    read: impl Fn() -> Result<ProxyState>,
+    desired: impl FnOnce(&ProxyState, &ProxyState, &str) -> Result<ProxyState>,
+    write: impl Fn(&ProxyState, &ProxyState, &ProxyState) -> Result<()>,
+) -> Result<()> {
+    let journal = read_journal(path)?.context("PAC 代理恢复记录缺失")?;
+    let current = read()?;
+    let (url, owned) = matching_pac(&journal, &current)?.context("系统 PAC 已被其他程序修改")?;
+    ensure!(url == old, "当前系统 PAC 地址已变化");
+    let following = Journal {
+        owned: desired(&current, owned, new)?,
+        pac_url: Some(new.to_owned()),
+        previous_pac: Some(PreviousPac {
+            url: old.to_owned(),
+            owned: owned.clone(),
+        }),
+        original: journal.original.clone(),
+    };
+    atomic_write(path, &serde_json::to_vec_pretty(&following)?)?;
+
+    ensure!(owns(&read()?, owned)?, "系统 PAC 已被其他程序修改");
+    let applied = write(&following.owned, owned, &following.owned).and_then(|()| {
+        ensure!(owns(&read()?, &following.owned)?, "新版系统 PAC 地址未生效");
+        Ok(())
+    });
+    if let Err(error) = applied {
+        let restore = (|| {
+            let latest = read()?;
+            if owns(&latest, owned)? {
+                return Ok(());
+            }
+            #[cfg(target_os = "macos")]
+            let patch = native::pac_replacement_rollback(&latest, &current, &following.owned)?;
+            #[cfg(not(target_os = "macos"))]
+            let patch = if owns(&latest, &following.owned)? {
+                current
+            } else {
+                ProxyState::new()
+            };
+            if !patch.is_empty() {
+                write(&patch, owned, &following.owned)?;
+            }
+            ensure!(owns(&read()?, owned)?, "原系统 PAC 地址未完全恢复");
+            Ok(())
+        })();
+        return match restore {
+            Ok(()) => Err(error),
+            Err(restore) => Err(error.context(format!("恢复原 PAC 地址失败：{restore:#}"))),
+        };
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -494,8 +642,15 @@ pub fn adopt_owned_proxy(journal_path: &Path) -> Result<()> {
     }
     let journal: Journal = serde_json::from_slice(&std::fs::read(journal_path)?)?;
     let current = native::read()?;
-    if owns(&current, &journal.owned)? {
-        native::service::adopt_proxy(&journal.original, &journal.owned)?;
+    let matched = if journal.pac_url.is_some() {
+        matching_pac(&journal, &current)?.map(|(_, owned)| owned)
+    } else if owns(&current, &journal.owned)? {
+        Some(&journal.owned)
+    } else {
+        None
+    };
+    if let Some(owned) = matched {
+        native::service::adopt_proxy(&journal.original, owned)?;
     } else {
         // A restarted helper may already have recovered a stale GUI journal.
         // Still restore surviving owned services before discarding the journal.
@@ -522,6 +677,78 @@ mod tests {
     fn empty_journal_never_changes_os_settings() {
         let tmp = tempfile::tempdir().unwrap();
         assert!(!restore(&tmp.path().join("absent.json")).unwrap());
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn pac_native_switch_journal_preserves_original_after_partial_write_and_rollback() {
+        use std::cell::RefCell;
+        const OLD: &str = "http://127.0.0.1:10000/old/proxy.pac";
+        const NEW: &str = "http://127.0.0.1:10001/new/proxy.pac";
+        let text = |value: &str| Some(ProxyValue::Text(value.to_owned()));
+        let owned = |url: &str| {
+            ProxyState::from([
+                ("AutoConfigURL".into(), text(url)),
+                ("WinInetFlags".into(), Some(ProxyValue::Number(5))),
+                ("ProxyOverride".into(), text("original-bypass")),
+            ])
+        };
+        let original = ProxyState::from([
+            ("AutoConfigURL".into(), None),
+            ("WinInetFlags".into(), Some(ProxyValue::Number(3))),
+            ("ProxyOverride".into(), text("original-bypass")),
+        ]);
+        for restore_fails in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join("journal.json");
+            let journal = Journal {
+                original: original.clone(),
+                owned: owned(OLD),
+                pac_url: Some(OLD.into()),
+                previous_pac: None,
+            };
+            atomic_write(&path, &serde_json::to_vec(&journal).unwrap()).unwrap();
+            let mut prior = owned(OLD);
+            prior.insert("ProxyOverride".into(), text("user-bypass"));
+            let actual = RefCell::new(prior);
+            let error = replace_pac_with(
+                &path,
+                OLD,
+                NEW,
+                || Ok(actual.borrow().clone()),
+                |_, _, url| Ok(owned(url)),
+                |state, _, _| {
+                    let durable = read_journal(&path)?.unwrap();
+                    assert_eq!(durable.original, original);
+                    assert_eq!(durable.previous_pac.unwrap().url, OLD);
+                    if state["AutoConfigURL"] == text(NEW) {
+                        actual
+                            .borrow_mut()
+                            .insert("AutoConfigURL".into(), text(NEW));
+                        bail!("fixture write failed after setting the URL");
+                    }
+                    if restore_fails {
+                        bail!("fixture rollback failed");
+                    }
+                    actual.replace(state.clone());
+                    Ok(())
+                },
+            )
+            .unwrap_err();
+            assert!(format!("{error:#}").contains("fixture write failed"));
+            let durable = read_journal(&path).unwrap().unwrap();
+            let latest = actual.borrow();
+            let (effective, _) = matching_pac(&durable, &latest).unwrap().unwrap();
+            assert_eq!(effective, if restore_fails { NEW } else { OLD });
+            assert_eq!(latest["ProxyOverride"], text("user-bypass"));
+            let restored = restoration(&latest, &durable).unwrap();
+            assert_eq!(restored["AutoConfigURL"], None);
+            assert_eq!(restored["WinInetFlags"], Some(ProxyValue::Number(3)));
+            assert!(!restored.contains_key("ProxyOverride"));
+            let mut external = latest.clone();
+            external.insert("AutoConfigURL".into(), text("https://external.invalid/pac"));
+            assert!(restoration(&external, &durable).unwrap().is_empty());
+        }
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -577,6 +804,7 @@ mod tests {
                 original: original.clone(),
                 owned: owned.clone(),
                 pac_url: None,
+                previous_pac: None,
             };
             assert!(owns(&owned, &owned).unwrap());
             assert_eq!(restoration(&owned, &journal).unwrap(), original);

@@ -164,6 +164,28 @@ pub(crate) fn restoration(
     Ok(patch)
 }
 
+pub(super) fn is_pac(state: &ProxyState) -> bool {
+    !state.is_empty()
+        && state.values().all(|value| {
+            properties(value).is_ok_and(|value| {
+                value.contains_key(PAC_URL) && managed_fields(&value) == PAC_MANAGED
+            })
+        })
+}
+
+pub(super) fn restore_pac_alternates(
+    current: &ProxyState,
+    original: &ProxyState,
+    owned: &ProxyState,
+    previous: Option<&ProxyState>,
+) -> Result<ProxyState> {
+    let mut patch = restoration(current, original, owned)?;
+    if let Some(previous) = previous {
+        patch.extend(restoration(current, original, previous)?);
+    }
+    Ok(patch)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -174,6 +196,32 @@ mod tests {
     }
     fn value(state: &ProxyState, id: &str) -> Value {
         Value::Object(properties(&state[id]).unwrap())
+    }
+
+    #[test]
+    fn pac_native_switch_restores_services_on_either_recovery_url() {
+        let mut original = state(json!({"ExceptionsList": ["*.local"]}));
+        original.insert("lan".into(), None);
+        let old = desired_pac(&original, "http://127.0.0.1:10000/old/proxy.pac").unwrap();
+        let new = desired_pac(&original, "http://127.0.0.1:10001/new/proxy.pac").unwrap();
+        assert!(is_pac(&old) && is_pac(&new) && !is_pac(&original));
+        let mut current = old.clone();
+        let mut wifi = value(&new, "wifi");
+        wifi["ExceptionsList"] = json!(["edited.example"]);
+        current.insert("wifi".into(), Some(ProxyValue::Text(wifi.to_string())));
+        current.insert(
+            "new-vpn".into(),
+            Some(ProxyValue::Text(
+                json!({PAC_URL: "https://external.invalid/proxy.pac"}).to_string(),
+            )),
+        );
+        let restored = restore_pac_alternates(&current, &original, &new, Some(&old)).unwrap();
+        assert_eq!(
+            value(&restored, "wifi"),
+            json!({"ExceptionsList": ["edited.example"]})
+        );
+        assert_eq!(restored["lan"], None);
+        assert!(!restored.contains_key("new-vpn"));
     }
 
     #[test]

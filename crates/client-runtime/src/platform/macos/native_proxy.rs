@@ -102,10 +102,27 @@ pub(super) fn write_dns(state: &ProxyState) -> Result<()> {
 fn write_entity(entity: &str, state: &ProxyState) -> Result<()> {
     edit_entity(entity, |_| Ok(state.clone())).map(|_| ())
 }
-pub fn restore(original: &ProxyState, owned: &ProxyState) -> Result<bool> {
+pub fn restore(
+    original: &ProxyState,
+    owned: &ProxyState,
+    previous: Option<&ProxyState>,
+) -> Result<bool> {
     edit_entity("Proxies", |current| {
-        super::proxy_preferences::restoration(current, original, owned)
+        super::proxy_preferences::restore_pac_alternates(current, original, owned, previous)
     })
+}
+
+pub(super) fn replace_pac(
+    state: &ProxyState,
+    owned: &ProxyState,
+    previous: Option<&ProxyState>,
+) -> Result<()> {
+    edit_entity("Proxies", |current| {
+        let patch =
+            super::proxy_preferences::restore_pac_alternates(current, state, owned, previous)?;
+        Ok(patch)
+    })
+    .map(|_| ())
 }
 fn edit_entity(
     entity: &str,

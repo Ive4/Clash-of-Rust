@@ -1,0 +1,827 @@
+//! Download and publish a PAC ruleset through the desktop owner.
+use super::*;
+use clash_client_core::{network::client_builder, pac_rules::Rules};
+use reqwest::Url;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    future::Future,
+    io::Read,
+    time::{SystemTime, UNIX_EPOCH},
+};
+use tokio::sync::{Mutex as OwnerMutex, watch};
+
+const LIMIT: usize = 1024 * 1024;
+const INTERVAL: u64 = 6 * 60 * 60;
+const SOURCE_FILE: &str = "pac-source.json";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum PacSource {
+    #[default]
+    Builtin,
+    Subscription {
+        #[serde(serialize_with = "serialize_url", deserialize_with = "deserialize_url")]
+        url: Url,
+        #[serde(default = "auto_update_default")]
+        auto_update: bool,
+    },
+}
+
+fn serialize_url<S: serde::Serializer>(
+    url: &Url,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    serializer.serialize_str(url.as_str())
+}
+
+fn deserialize_url<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Url, D::Error> {
+    let text = String::deserialize(deserializer)?;
+    Url::parse(&text).map_err(serde::de::Error::custom)
+}
+
+fn auto_update_default() -> bool {
+    true
+}
+
+impl PacSource {
+    fn url(&self) -> Option<&Url> {
+        match self {
+            Self::Builtin => None,
+            Self::Subscription { url, .. } => Some(url),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PacStatus {
+    pub source: PacSource,
+    pub revision: Option<String>,
+    pub rules: usize,
+    pub exceptions: usize,
+    pub last_success_unix: Option<u64>,
+    pub last_error: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Manifest {
+    source: PacSource,
+    revision: Option<String>,
+    last_success_unix: Option<u64>,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct Snapshot {
+    pub(super) status: PacStatus,
+    pub(super) rules: Option<Arc<Rules>>,
+}
+
+impl Snapshot {
+    pub(super) fn script(&self, port: u16) -> Result<String> {
+        match &self.rules {
+            Some(rules) => rules.render(port),
+            None => pac::builtin_script(port),
+        }
+    }
+
+    fn subscription(source: PacSource, bytes: &[u8], now: Option<u64>) -> Result<Self> {
+        let rules = Rules::parse(bytes)?;
+        let (count, exceptions) = rules.counts();
+        Ok(Self {
+            status: PacStatus {
+                source,
+                revision: Some(digest(bytes)),
+                rules: count,
+                exceptions,
+                last_success_unix: now,
+                last_error: None,
+            },
+            rules: Some(Arc::new(rules)),
+        })
+    }
+
+    fn manifest(&self) -> Result<Vec<u8>> {
+        Ok(serde_json::to_vec_pretty(&Manifest {
+            source: self.status.source.clone(),
+            revision: self.status.revision.clone(),
+            last_success_unix: self.status.last_success_unix,
+        })?)
+    }
+
+    pub(super) fn load(store: &Store) -> Self {
+        let path = store.root.join(SOURCE_FILE);
+        if !path.exists() {
+            return Self::default();
+        }
+        match Self::read(store, &path) {
+            Ok(snapshot) => snapshot,
+            Err(_) => Self {
+                status: PacStatus {
+                    last_error: Some("无法读取 PAC 缓存，当前使用内置默认".into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        }
+    }
+
+    fn read(store: &Store, path: &std::path::Path) -> Result<Self> {
+        let meta: Manifest = serde_json::from_slice(&std::fs::read(path)?)?;
+        let Some(url) = meta.source.url() else {
+            return Ok(Self::default());
+        };
+        validate_url(url)?;
+        let revision = meta.revision.context("PAC 缓存版本缺失")?;
+        ensure!(
+            revision.len() == 64 && revision.bytes().all(|byte| byte.is_ascii_hexdigit()),
+            "PAC 缓存版本无效"
+        );
+        let mut bytes = Vec::new();
+        std::fs::File::open(cache_path(store, &revision))?
+            .take(LIMIT as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        ensure!(digest(&bytes) == revision, "PAC 缓存摘要不匹配");
+        Self::subscription(meta.source, &bytes, meta.last_success_unix)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct State {
+    snapshot: Snapshot,
+    updates: downloads::UpdateGate,
+    last_attempt: Option<u64>,
+}
+
+impl State {
+    pub(super) fn load(store: &Store) -> Self {
+        Self {
+            snapshot: Snapshot::load(store),
+            ..Default::default()
+        }
+    }
+
+    pub(super) fn snapshot(&self) -> &Snapshot {
+        &self.snapshot
+    }
+
+    pub(super) fn cancel(&self) {
+        self.updates.cancel();
+    }
+
+    fn due(&self, now: u64) -> bool {
+        matches!(
+            self.snapshot.status.source,
+            PacSource::Subscription {
+                auto_update: true,
+                ..
+            }
+        ) && self
+            .last_attempt
+            .or(self.snapshot.status.last_success_unix)
+            .is_none_or(|last| now.saturating_sub(last) >= INTERVAL)
+    }
+}
+
+pub(super) fn digest(bytes: &[u8]) -> String {
+    clash_client_core::file_hash::hex(Sha256::digest(bytes))
+}
+
+fn cache_path(store: &Store, revision: &str) -> PathBuf {
+    store
+        .root
+        .join("pac-cache")
+        .join(revision)
+        .join("pac-rules.txt")
+}
+
+fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn validate_url(url: &Url) -> Result<()> {
+    ensure!(
+        url.scheme() == "https"
+            && url.host_str().is_some()
+            && url.username().is_empty()
+            && url.password().is_none(),
+        "PAC 订阅需要无凭据的 HTTPS URL"
+    );
+    Ok(())
+}
+
+async fn download(url: Url, ports: Option<crate::network::DownloadPorts>) -> Result<Vec<u8>> {
+    download_routes(
+        url,
+        crate::network::available_routes(ports, "https"),
+        client_builder,
+    )
+    .await
+}
+
+async fn download_routes(
+    url: Url,
+    routes: Vec<crate::network::Route>,
+    client: impl Fn() -> reqwest::ClientBuilder,
+) -> Result<Vec<u8>> {
+    let mut last_error = anyhow::anyhow!("没有可用的 PAC 下载路由");
+    for route in routes {
+        let result = async {
+            let client = route
+                .apply(client())?
+                .https_only(true)
+                .referer(false)
+                .timeout(Duration::from_secs(20))
+                .build()?;
+            let mut response = client
+                .get(url.clone())
+                .send()
+                .await
+                .map_err(request_error)?;
+            request_bytes(&mut response).await
+        }
+        .await;
+        match result {
+            Ok(bytes) => return Ok(bytes),
+            Err(error) => last_error = error.context(route.label),
+        }
+    }
+    Err(last_error.context("PAC 订阅下载失败"))
+}
+
+fn request_error(error: reqwest::Error) -> anyhow::Error {
+    let reason = if error.is_timeout() {
+        "PAC 订阅连接超时"
+    } else if error.is_redirect() {
+        "PAC 订阅重定向失败，只允许 HTTPS"
+    } else if error.is_connect() {
+        "无法连接 PAC 订阅，请检查代理和 TLS 证书"
+    } else {
+        "PAC 订阅传输失败"
+    };
+    // Request errors can contain URLs with user-provided query tokens.
+    anyhow::anyhow!(reason)
+}
+
+async fn request_bytes(response: &mut reqwest::Response) -> Result<Vec<u8>> {
+    let status = response.status();
+    ensure!(status.is_success(), "PAC 订阅返回 HTTP {status}");
+    ensure!(
+        response
+            .content_length()
+            .is_none_or(|length| length <= LIMIT as u64),
+        "PAC 输入超过 1 MiB"
+    );
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(request_error)? {
+        ensure!(chunk.len() <= LIMIT - bytes.len(), "PAC 输入超过 1 MiB");
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+#[derive(PartialEq, Eq)]
+struct NetworkState {
+    running: bool,
+    preferred: ProxyMode,
+    owned_pac: Option<String>,
+    mixed_port: u16,
+}
+
+impl NetworkState {
+    fn capture(owner: &Engine) -> Result<Self> {
+        let servers = owner.pac_server.lock().expect("PAC server lock");
+        let owned_pac = if servers.has_servers() {
+            let owned = platform::owned_pac_url(&owner.journal())?;
+            ensure!(
+                owned.is_some() || !servers.has_retained(),
+                "PAC 原生代理恢复尚未完成，请重新选择代理模式"
+            );
+            owned
+        } else {
+            None
+        };
+        Ok(Self {
+            running: owner.running(),
+            preferred: owner.settings.proxy_mode,
+            owned_pac,
+            mixed_port: owner.settings.mixed_port,
+        })
+    }
+}
+
+impl Engine {
+    pub fn pac_status(&self) -> PacStatus {
+        self.effective_pac().status
+    }
+
+    pub(super) fn effective_pac(&self) -> Snapshot {
+        let mut snapshot = self.pac_state.snapshot.clone();
+        let servers = self.pac_server.lock().expect("PAC server lock");
+        if servers.has_retained()
+            && let Ok(Some(url)) = platform::owned_pac_url(&self.journal())
+            && let Some(effective) = servers.snapshot(&url)
+        {
+            let error = snapshot.status.last_error.take();
+            snapshot = effective.clone();
+            snapshot.status.last_error = error;
+        }
+        snapshot
+    }
+}
+
+pub async fn set_pac_source(
+    shared: &Arc<OwnerMutex<Engine>>,
+    source: PacSource,
+    expected: u64,
+) -> Result<PacStatus> {
+    change_with(shared, Some((source, expected)), None, None, download).await
+}
+
+pub async fn refresh_pac(shared: &Arc<OwnerMutex<Engine>>) -> Result<PacStatus> {
+    change_with(shared, None, None, None, download).await
+}
+
+pub(crate) async fn scheduled_refresh(
+    shared: &Arc<OwnerMutex<Engine>>,
+    shutdown: watch::Receiver<bool>,
+) {
+    let _ = change_with(shared, None, Some(now_unix()), Some(shutdown), download).await;
+}
+
+async fn change_with<F, Fut>(
+    shared: &Arc<OwnerMutex<Engine>>,
+    selection: Option<(PacSource, u64)>,
+    scheduled: Option<u64>,
+    mut disconnected: Option<watch::Receiver<bool>>,
+    acquire: F,
+) -> Result<PacStatus>
+where
+    F: FnOnce(Url, Option<crate::network::DownloadPorts>) -> Fut,
+    Fut: Future<Output = Result<Vec<u8>>>,
+{
+    let (mut job, source, previous, generation, network, routes, cached) = {
+        let mut owner = shared.lock().await;
+        let previous = owner.pac_state.snapshot.clone();
+        if disconnected.is_none() {
+            disconnected = owner.shutdown_signal();
+        }
+        if let Some(now) = scheduled
+            && !owner.pac_state.due(now)
+        {
+            return Ok(previous.status);
+        }
+        owner.settings.require_mutable()?;
+        ensure!(
+            !owner.is_remote() && !owner.exit_requested(),
+            "PAC 后台不可用"
+        );
+        let source = if let Some((source, expected)) = &selection {
+            ensure!(
+                owner.view_revision() == *expected,
+                "PAC 设置已变更，请刷新后重试"
+            );
+            if let Some(url) = source.url() {
+                validate_url(url)?;
+            }
+            owner.pac_state.cancel();
+            owner.pac_state.updates = Default::default();
+            source.clone()
+        } else {
+            ensure!(
+                previous.status.source.url().is_some(),
+                "当前使用内置 PAC，未配置订阅"
+            );
+            previous.status.source.clone()
+        };
+        let job = owner.pac_state.updates.begin("PAC 订阅正在更新，请稍候")?;
+        let network = NetworkState::capture(&owner)?;
+        let routes = network.running.then_some(owner.settings.download_ports());
+        let cached = selection.is_some() && source.url() == previous.status.source.url();
+        if selection.is_none() {
+            owner.pac_state.last_attempt = Some(scheduled.unwrap_or_else(now_unix));
+        }
+        (
+            job,
+            source,
+            previous,
+            owner.view_revision(),
+            network,
+            routes,
+            cached,
+        )
+    };
+    let prepared = match source.url().filter(|_| !cached) {
+        Some(url) => job
+            .download(acquire(url.clone(), routes), &mut disconnected)
+            .await
+            .and_then(|bytes| {
+                let snapshot = Snapshot::subscription(source, &bytes, Some(now_unix()))?;
+                Ok((snapshot, Some(bytes)))
+            }),
+        None if cached => {
+            let mut snapshot = previous.clone();
+            snapshot.status.source = source;
+            Ok((snapshot, None))
+        }
+        None => Ok((Snapshot::default(), None)),
+    };
+
+    let mut owner = shared.lock().await;
+    let check_current = |owner: &Engine| -> Result<()> {
+        job.ensure_current(&disconnected)?;
+        owner.settings.require_mutable()?;
+        ensure!(
+            !owner.exit_requested()
+                && owner.view_revision() == generation
+                && owner.pac_state.snapshot.status.source == previous.status.source
+                && network == NetworkState::capture(owner)?,
+            "PAC 下载期间网络或设置已变更，请重试"
+        );
+        Ok(())
+    };
+    check_current(&owner)?;
+    let result = match prepared {
+        Ok((snapshot, bytes)) => {
+            install(&mut owner, snapshot, bytes, &network, check_current).await
+        }
+        Err(error) => Err(error),
+    };
+    if let Err(error) = result {
+        owner.pac_state.snapshot.status.last_error = Some(format!("{error:#}"));
+        return Err(error);
+    }
+    Ok(owner.pac_status())
+}
+
+async fn install(
+    owner: &mut Engine,
+    mut snapshot: Snapshot,
+    bytes: Option<Vec<u8>>,
+    network: &NetworkState,
+    check_current: impl Fn(&Engine) -> Result<()>,
+) -> Result<()> {
+    snapshot.status.last_error = None;
+    let previous = owner.pac_state.snapshot.status.revision.as_deref();
+    let revision = snapshot.status.revision.as_deref();
+    let staged = match (revision, bytes) {
+        (Some(revision), Some(bytes)) => {
+            let path = cache_path(&owner.store, revision);
+            atomic_write(&path, &bytes)?;
+            (Some(revision) != previous).then_some(path)
+        }
+        _ => None,
+    };
+    let result = publish(owner, &snapshot, network, check_current).await;
+    if result.is_ok() {
+        if let Some(previous) = previous.filter(|previous| Some(*previous) != revision) {
+            remove_cache(&cache_path(&owner.store, previous));
+        }
+        if owner.pac_state.snapshot.status.source.url() != snapshot.status.source.url() {
+            owner.pac_state.last_attempt = None;
+        }
+        owner.pac_state.snapshot = snapshot;
+        owner.invalidate_views();
+    } else if let Some(path) = staged {
+        remove_cache(&path);
+    }
+    result
+}
+
+fn remove_cache(path: &std::path::Path) {
+    if std::fs::remove_file(path).is_ok()
+        && let Some(parent) = path.parent()
+    {
+        let _ = std::fs::remove_dir(parent);
+    }
+}
+
+async fn publish(
+    owner: &Engine,
+    snapshot: &Snapshot,
+    network: &NetworkState,
+    check_current: impl Fn(&Engine) -> Result<()>,
+) -> Result<()> {
+    let manifest = snapshot.manifest()?;
+    let publish = || atomic_write(&owner.store.root.join(SOURCE_FILE), &manifest);
+    let Some(old_url) = &network.owned_pac else {
+        check_current(owner)?;
+        return publish();
+    };
+    check_current(owner)?;
+    let script = snapshot.script(network.mixed_port)?;
+    let revision = digest(script.as_bytes());
+    {
+        let mut servers = owner.pac_server.lock().expect("PAC server lock");
+        ensure!(servers.contains(old_url), "当前 PAC 服务已不可用");
+        if servers.matches(old_url, &revision) {
+            let result = publish();
+            if result.is_ok() {
+                servers.commit_snapshot(old_url, snapshot.clone());
+            }
+            return result;
+        }
+    }
+    let mut candidate = pac::Server::start(script, &revision)?;
+    candidate.verify().await?;
+    candidate.set_snapshot(snapshot.clone());
+    check_current(owner)?;
+    let journal = owner.journal();
+    let mut servers = owner.pac_server.lock().expect("PAC server lock");
+    servers.select(old_url)?;
+    servers.replace(
+        candidate,
+        |old, new| platform::replace_pac(&journal, old, new),
+        publish,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::test_support::fixture;
+    use tokio::sync::oneshot;
+
+    const GOOD: &[u8] = b"[AutoProxy 0.2.9]\n||example.test\n@@||local.example.test";
+
+    fn source(path: &str, auto_update: bool) -> PacSource {
+        PacSource::Subscription {
+            url: Url::parse(&format!("https://fixture.invalid/{path}")).unwrap(),
+            auto_update,
+        }
+    }
+
+    async fn select(shared: &Arc<OwnerMutex<Engine>>, source: PacSource) -> PacStatus {
+        let generation = shared.lock().await.view_revision();
+        change_with(
+            shared,
+            Some((source, generation)),
+            None,
+            None,
+            |_, _| async { Ok(GOOD.to_vec()) },
+        )
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn pac_refresh_preserves_cache_on_error_and_stale_download() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::at(root.path().to_owned()).unwrap();
+        let shared = Arc::new(OwnerMutex::new(fixture(store.clone())));
+        let generation = shared.lock().await.view_revision();
+        assert!(
+            change_with(
+                &shared,
+                Some((source("not-available", true), generation)),
+                None,
+                None,
+                |_, _| async { anyhow::bail!("HTTP 503") }
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(shared.lock().await.pac_status().source, PacSource::Builtin);
+        assert!(!root.path().join(SOURCE_FILE).exists());
+
+        let before = select(&shared, source("first", true)).await;
+        let cache = cache_path(&store, before.revision.as_deref().unwrap());
+        assert_eq!(before.rules, 2);
+        assert_eq!(before.exceptions, 1);
+        assert_eq!(std::fs::read(&cache).unwrap(), GOOD);
+        assert!(
+            change_with(&shared, None, None, None, |_, _| async {
+                Ok(b"<html>bad format</html>".to_vec())
+            })
+            .await
+            .is_err()
+        );
+        let failed = shared.lock().await.pac_status();
+        assert_eq!(failed.revision, before.revision);
+        assert_eq!(failed.last_success_unix, before.last_success_unix);
+        assert_eq!(failed.source, before.source);
+        assert!(failed.last_error.is_some());
+        assert_eq!(Snapshot::load(&store).status, before);
+
+        for scenario in [
+            "different source",
+            "protection",
+            "port",
+            "stop",
+            "shutdown",
+            "old generation",
+        ] {
+            let (started, ready) = oneshot::channel();
+            let (finish, resume) = oneshot::channel();
+            let (shutdown, signal) = watch::channel(false);
+            let owner = shared.clone();
+            let stale = tokio::spawn(async move {
+                change_with(&owner, None, None, Some(signal), |_, _| async {
+                    started.send(()).unwrap();
+                    let _ = resume.await;
+                    Ok(b"[AutoProxy 0.2.9]\n||replacement.test".to_vec())
+                })
+                .await
+            });
+            ready.await.unwrap();
+            {
+                let mut owner = shared.try_lock().expect("PAC download held the owner lock");
+                match scenario {
+                    "protection" => {
+                        use crate::claude_check::protection::{Previous, Protection};
+                        owner.settings.claude_protection = Some(Arc::new(Protection::new(
+                            "fixture".into(),
+                            "fixture".into(),
+                            Previous {
+                                mode: "rule".into(),
+                                proxy_mode: ProxyMode::Pac,
+                                selectors: Default::default(),
+                            },
+                        )));
+                    }
+                    "port" => owner.settings.mixed_port += 1,
+                    "stop" => owner.stop().await.unwrap(),
+                    "shutdown" => {
+                        shutdown.send_replace(true);
+                    }
+                    "old generation" => owner.invalidate_views(),
+                    _ => {}
+                }
+            }
+            if scenario == "different source" {
+                select(&shared, source("different", true)).await;
+            }
+            let _ = finish.send(());
+            assert!(stale.await.unwrap().is_err(), "{scenario}");
+            let mut owner = shared.lock().await;
+            owner.settings.claude_protection = None;
+            assert_eq!(std::fs::read(&cache).unwrap(), GOOD);
+            assert_eq!(owner.pac_status().revision, before.revision, "{scenario}");
+            assert_eq!(owner.pac_status().source, source("different", true));
+        }
+    }
+
+    #[tokio::test]
+    async fn pac_refresh_schedules_one_attempt_per_interval_and_respects_opt_out() {
+        let root = tempfile::tempdir().unwrap();
+        let shared = Arc::new(OwnerMutex::new(fixture(
+            Store::at(root.path().to_owned()).unwrap(),
+        )));
+        let initial = select(&shared, source("timer", true)).await;
+        let due = initial.last_success_unix.unwrap() + INTERVAL;
+        let (started, ready) = oneshot::channel();
+        let (finish, resume) = oneshot::channel();
+        let owner = shared.clone();
+        let early = change_with(&shared, None, Some(due - 1), None, |_, _| async {
+            panic!("scheduled PAC refresh started early")
+        })
+        .await
+        .unwrap();
+        assert_eq!(early, initial);
+        let update = tokio::spawn(async move {
+            change_with(&owner, None, Some(due), None, |_, _| async {
+                started.send(()).unwrap();
+                resume.await.unwrap();
+                anyhow::bail!("HTTP 503")
+            })
+            .await
+        });
+        ready.await.unwrap();
+        assert!(
+            change_with(&shared, None, None, None, |_, _| async {
+                panic!("manual PAC refresh started during scheduled update")
+            })
+            .await
+            .is_err()
+        );
+        finish.send(()).unwrap();
+        assert!(update.await.unwrap().is_err());
+        let skipped = change_with(
+            &shared,
+            None,
+            Some(due + INTERVAL - 1),
+            None,
+            |_, _| async { panic!("PAC refresh retried a failed due window") },
+        )
+        .await
+        .unwrap();
+        assert_eq!(skipped.revision, initial.revision);
+        assert!(skipped.last_error.is_some());
+        let disabled = select(&shared, source("timer", false)).await;
+        assert_eq!(disabled.last_success_unix, initial.last_success_unix);
+        let after = change_with(&shared, None, Some(due + INTERVAL), None, |_, _| async {
+            panic!("PAC refresh ignored auto-update opt-out")
+        })
+        .await
+        .unwrap();
+        assert_eq!(after, disabled);
+    }
+
+    #[tokio::test]
+    async fn pac_refresh_reuses_url_for_identical_script_and_preserves_manifest() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::at(root.path().to_owned()).unwrap();
+        let shared = Arc::new(OwnerMutex::new(fixture(store.clone())));
+        let before = select(&shared, source("original", true)).await;
+        let mut owner = shared.lock().await;
+        let manifest = store.root.join(SOURCE_FILE);
+        let snapshot = owner.pac_state.snapshot().clone();
+        let port = owner.settings.mixed_port;
+        let script = snapshot.script(port).unwrap();
+        let revision = digest(script.as_bytes());
+        let server = pac::Server::start(script, &revision).unwrap();
+        let url = server.url().to_owned();
+        owner.pac_server.lock().unwrap().start(server);
+        let network = NetworkState {
+            running: true,
+            preferred: ProxyMode::Pac,
+            owned_pac: Some(url.clone()),
+            mixed_port: port,
+        };
+
+        let changed =
+            Snapshot::subscription(source("new", true), GOOD, before.last_success_unix).unwrap();
+        install(&mut owner, changed, Some(GOOD.to_vec()), &network, |_| {
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert_eq!(Snapshot::load(&store).status.source, source("new", true));
+        assert!(owner.pac_server.lock().unwrap().matches(&url, &revision));
+        assert!(!owner.pac_server.lock().unwrap().has_retained());
+        assert!(
+            !owner.journal().exists(),
+            "publishing an identical script must not call native replacement"
+        );
+
+        let durable = std::fs::read(&manifest).unwrap();
+        let saved = store.root.join("saved-pac-source.json");
+        std::fs::rename(&manifest, &saved).unwrap();
+        std::fs::create_dir(&manifest).unwrap();
+        let changed =
+            Snapshot::subscription(source("rejected", true), GOOD, before.last_success_unix)
+                .unwrap();
+        assert!(
+            install(&mut owner, changed, Some(GOOD.to_vec()), &network, |_| Ok(
+                ()
+            ))
+            .await
+            .is_err()
+        );
+        std::fs::remove_dir(&manifest).unwrap();
+        std::fs::rename(&saved, &manifest).unwrap();
+        assert_eq!(std::fs::read(&manifest).unwrap(), durable);
+        assert_eq!(Snapshot::load(&store).status.source, source("new", true));
+        assert_eq!(owner.pac_status().source, source("new", true));
+        assert!(owner.pac_server.lock().unwrap().matches(&url, &revision));
+    }
+
+    #[tokio::test]
+    async fn pac_refresh_uses_validated_https_and_limits_both_body_framings() {
+        let (Ok(origin), Ok(certificate)) = (
+            std::env::var("COR_PAC_HTTPS_FIXTURE_ORIGIN"),
+            std::env::var("COR_PAC_HTTPS_FIXTURE_CERT"),
+        ) else {
+            eprintln!("PAC HTTPS fixture unavailable");
+            return;
+        };
+        let origin = Url::parse(&origin).unwrap();
+        let certificate =
+            reqwest::Certificate::from_pem(&std::fs::read(certificate).unwrap()).unwrap();
+        let direct = || {
+            vec![crate::network::Route {
+                label: "fixture",
+                proxy: None,
+            }]
+        };
+        let client = || client_builder().tls_certs_merge([certificate.clone()]);
+        let raw = download_routes(origin.join("good").unwrap(), direct(), client)
+            .await
+            .unwrap();
+        let accepted = Snapshot::subscription(source("https", true), &raw, None).unwrap();
+        assert_eq!(accepted.status.rules, 2);
+        for path in ["declared", "chunked"] {
+            let error = download_routes(origin.join(path).unwrap(), direct(), client)
+                .await
+                .unwrap_err();
+            assert!(format!("{error:#}").contains("1 MiB"), "{path}: {error:#}");
+        }
+        let unavailable = download_routes(origin.join("unavailable").unwrap(), direct(), client)
+            .await
+            .unwrap_err();
+        assert!(format!("{unavailable:#}").contains("503"));
+        let downgrade = download_routes(origin.join("downgrade").unwrap(), direct(), client)
+            .await
+            .unwrap_err();
+        assert!(format!("{downgrade:#}").contains("只允许 HTTPS"));
+        assert!(
+            download_routes(origin.join("good").unwrap(), direct(), client_builder)
+                .await
+                .is_err()
+        );
+    }
+}
