@@ -332,8 +332,8 @@ fn search_separator_chunk(text: &str, chunk: &str, end: bool) -> Option<usize> {
 
     // Bit i represents a match of tokens 0..=i ending at the current character.
     // Shift the prior words, insert a new start, then mask against this character.
-    // Each mask stores only its nonzero words. Generations keep old words zero
-    // without clearing the whole bitset for every character.
+    // Only live words can advance or carry. Word zero can also start a new match.
+    // Visit words in order so a carry and the adjacent word can merge in place.
     let mut masks: [Vec<(usize, u32)>; 128] = std::array::from_fn(|_| Vec::new());
     for (index, token) in chunk.bytes().enumerate() {
         let (word, bit) = (index / 32, 1 << (index % 32));
@@ -347,11 +347,9 @@ fn search_separator_chunk(text: &str, chunk: &str, end: bool) -> Option<usize> {
         }
     }
     let last = chunk.len() - 1;
-    let mut previous = vec![(0, 0); last / 32 + 1];
-    let mut current = previous.clone();
-    let mut generation = 0;
+    let mut previous = Vec::new();
+    let mut current = Vec::new();
     for (offset, character) in text.char_indices() {
-        generation += 1;
         let literal = if character.is_ascii() && character != '^' {
             &masks[character as usize][..]
         } else {
@@ -362,17 +360,21 @@ fn search_separator_chunk(text: &str, chunk: &str, end: bool) -> Option<usize> {
         } else {
             &masks[usize::from(b'^')][..]
         };
-        for &(word, mask) in literal.iter().chain(separator) {
-            let carry = if word == 0 {
-                1
-            } else {
-                shift_word(&previous, word - 1, generation - 1) >> 31
-            };
-            let matched = ((shift_word(&previous, word, generation - 1) << 1) | carry) & mask;
-            current[word] = (generation, matched | shift_word(&current, word, generation));
+        let mask = |word| mask_word(literal, word) | mask_word(separator, word);
+        current.clear();
+        retain_word(&mut current, 0, mask(0) & 1);
+        for &(word, bits) in &previous {
+            retain_word(&mut current, word, (bits << 1) & mask(word));
+            if bits & (1u32 << 31) != 0 {
+                retain_word(&mut current, word + 1, mask(word + 1) & 1);
+            }
         }
         std::mem::swap(&mut previous, &mut current);
-        if !end && shift_word(&previous, last / 32, generation) & (1 << (last % 32)) != 0 {
+        if !end
+            && previous
+                .last()
+                .is_some_and(|&(word, bits)| word == last / 32 && bits & (1 << (last % 32)) != 0)
+        {
             return Some(offset + character.len_utf8());
         }
     }
@@ -381,18 +383,28 @@ fn search_separator_chunk(text: &str, chunk: &str, end: bool) -> Option<usize> {
         return Some(text.len());
     }
     let first = required_len - 1;
-    (first / 32..=last / 32)
-        .any(|word| {
-            let bits = shift_word(&previous, word, generation);
-            let skip = if word == first / 32 { first % 32 } else { 0 };
-            bits >> skip != 0
-        })
+    previous
+        .iter()
+        .any(|&(word, bits)| word > first / 32 || (word == first / 32 && bits >> (first % 32) != 0))
         .then_some(text.len())
 }
 
-fn shift_word(words: &[(usize, u32)], index: usize, generation: usize) -> u32 {
-    let (written, bits) = words[index];
-    if written == generation { bits } else { 0 }
+fn mask_word(mask: &[(usize, u32)], word: usize) -> u32 {
+    mask.binary_search_by_key(&word, |&(index, _)| index)
+        .map_or(0, |index| mask[index].1)
+}
+
+fn retain_word(words: &mut Vec<(usize, u32)>, word: usize, bits: u32) {
+    if bits == 0 {
+        return;
+    }
+    if let Some((previous_word, previous_bits)) = words.last_mut()
+        && *previous_word == word
+    {
+        *previous_bits |= bits;
+    } else {
+        words.push((word, bits));
+    }
 }
 
 fn match_separator_chunk(text: &str, chunk: &str) -> Option<usize> {
@@ -456,18 +468,11 @@ function corPacChunkEnd(text, offset, chunk, anchored, end) {
     }
     return corPacSearchSeparator(text, offset, chunk, literals, end);
 }
-function corPacWord(bits, written, word, generation) {
-    return written[word] === generation ? bits[word] : 0;
-}
-function corPacApplyMask(mask, previous, previousAt, current, currentAt, generation) {
-    if (!mask) return;
-    for (var i = 0; i < mask.length; i++) {
-        var word = mask[i][0];
-        var carry = word === 0 ? 1 : corPacWord(previous, previousAt, word - 1, generation - 1) >>> 31;
-        var shifted = (corPacWord(previous, previousAt, word, generation - 1) << 1) | carry;
-        current[word] = (shifted & mask[i][1]) | corPacWord(current, currentAt, word, generation);
-        currentAt[word] = generation;
-    }
+function corPacRetainWord(words, word, bits) {
+    if (!bits) return;
+    var last = words.length - 1;
+    if (words[last - 1] === word) words[last] |= bits;
+    else words.push(word, bits);
 }
 function corPacSearchSeparator(text, offset, chunk, literals, end) {
     var required = "";
@@ -482,34 +487,41 @@ function corPacSearchSeparator(text, offset, chunk, literals, end) {
     for (var j = 0; j < chunk.length; j++) {
         var token = chunk.charCodeAt(j), word = j >>> 5, bit = 1 << (j & 31);
         var mask = masks[token] || (masks[token] = []);
-        var entry = mask[mask.length - 1];
-        if (entry && entry[0] === word) entry[1] |= bit;
-        else mask.push([word, bit]);
+        mask[word] = (mask[word] || 0) | bit;
     }
-    var previous = [], previousAt = [], current = [], currentAt = [], generation = 0;
+    var previous = [], current = [], empty = [];
     var last = chunk.length - 1;
     while (offset < text.length) {
-        generation++;
         var character = text.charAt(offset), code = text.charCodeAt(offset);
-        if (code !== 94) corPacApplyMask(masks[code], previous, previousAt, current, currentAt, generation);
-        if (!/[a-z0-9_\-.%]/.test(character)) {
-            corPacApplyMask(masks[94], previous, previousAt, current, currentAt, generation);
+        var literal = code !== 94 && masks[code] || empty;
+        var separator = /[a-z0-9_\-.%]/.test(character) ? empty : masks[94];
+        current.length = 0;
+        corPacRetainWord(current, 0, (literal[0] | separator[0]) & 1);
+        for (var k = 0; k < previous.length; k += 2) {
+            var live = previous[k], bits = previous[k + 1];
+            corPacRetainWord(current, live, (bits << 1) & (literal[live] | separator[live]));
+            if (bits >>> 31) {
+                var carry = live + 1;
+                corPacRetainWord(current, carry, (literal[carry] | separator[carry]) & 1);
+            }
         }
-        var oldBits = previous, oldAt = previousAt;
+        var old = previous;
         previous = current;
-        previousAt = currentAt;
-        current = oldBits;
-        currentAt = oldAt;
+        current = old;
         offset += corPacStep(text, offset);
-        if (!end && (corPacWord(previous, previousAt, last >>> 5, generation) & (1 << (last & 31)))) {
+        var length = previous.length;
+        if (!end && previous[length - 2] === (last >>> 5) &&
+                (previous[length - 1] & (1 << (last & 31)))) {
             return offset;
         }
     }
     if (!needed) return text.length;
     var first = needed - 1, firstWord = first >>> 5;
-    for (var w = firstWord; w <= (last >>> 5); w++) {
-        var bits = corPacWord(previous, previousAt, w, generation);
-        if (bits >>> (w === firstWord ? first & 31 : 0)) return text.length;
+    for (var p = 0; p < previous.length; p += 2) {
+        var active = previous[p];
+        if (active > firstWord || (active === firstWord && (previous[p + 1] >>> (first & 31)))) {
+            return text.length;
+        }
     }
     return -1;
 }
@@ -791,6 +803,39 @@ needle.test
         if let Some(node) = env::var_os("COR_PAC_NODE") {
             run_node(&node, &rules, &cases)?;
             println!("Node checked 25 mixed-separator near misses and a positive match");
+        }
+        for &(url, host, expected) in &cases {
+            assert_eq!(rules.decide(url, host), expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn mixed_separator_long_patterns_skip_inactive_words() -> anyhow::Result<()> {
+        let mut list = format!("{HEADER}\n");
+        let repeated = "a^".repeat(4000);
+        let markers = (0..25)
+            .map(|index| format!("{index:02}"))
+            .collect::<Vec<_>>();
+        for marker in &markers {
+            list.push_str(&format!("*{repeated}{marker}*\n"));
+        }
+        let suffix = markers.join("/");
+        let inactive = format!("https://example.test/{}c/b/{suffix}", "b/".repeat(4085));
+        let short_lived = format!("https://example.test/{}c/b/{suffix}", "a/b/".repeat(2042));
+        let carry_then_fail = format!("{}b/", "a/".repeat(17)).repeat(227);
+        let carried = format!("https://example.test/{carry_then_fail}c/b/{suffix}");
+        let hit = format!("https://example.test/{}24", "a/".repeat(4000));
+        let cases = [
+            (inactive.as_str(), "example.test", Decision::Direct),
+            (short_lived.as_str(), "example.test", Decision::Direct),
+            (carried.as_str(), "example.test", Decision::Direct),
+            (hit.as_str(), "example.test", Decision::Proxy),
+        ];
+        let rules = Rules::parse(list.as_bytes())?;
+        if let Some(node) = env::var_os("COR_PAC_NODE") {
+            run_node(&node, &rules, &cases)?;
+            println!("Node checked inactive, short-lived, carried and complete mixed prefixes");
         }
         for &(url, host, expected) in &cases {
             assert_eq!(rules.decide(url, host), expected);
