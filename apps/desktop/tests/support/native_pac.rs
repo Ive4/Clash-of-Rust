@@ -18,10 +18,50 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use tokio::{io::AsyncWriteExt, sync::Mutex};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    net::TcpListener,
+    sync::Mutex,
+    time::timeout,
+};
 
 const INITIAL_RULES: &[u8] = b"[AutoProxy 0.2.9]\n||proxy.example.test\n|https://path.example.test/private/*\n@@||direct.proxy.example.test";
 const TIMEOUT: Duration = Duration::from_secs(5);
+
+fn pac_http_proxy(endpoint: &str) -> reqwest::Proxy {
+    reqwest::Proxy::all(format!("http://{endpoint}")).unwrap()
+}
+
+#[tokio::test]
+async fn pac_proxy_uses_connect_for_https_targets() {
+    let proxy = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let origin = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let target = origin.local_addr().unwrap();
+    let client = Client::builder()
+        .no_proxy()
+        .proxy(pac_http_proxy(&proxy.local_addr().unwrap().to_string()))
+        .timeout(TIMEOUT)
+        .build()
+        .unwrap();
+    let request =
+        tokio::spawn(async move { client.get(format!("https://{target}/")).send().await });
+
+    let request_line = timeout(TIMEOUT, async {
+        let (connection, _) = proxy.accept().await.unwrap();
+        let mut line = String::new();
+        BufReader::new(connection)
+            .read_line(&mut line)
+            .await
+            .unwrap();
+        line
+    })
+    .await
+    .expect("the selected PAC proxy did not receive the HTTPS request");
+
+    request.abort();
+    let _ = request.await;
+    assert_eq!(request_line, format!("CONNECT {target} HTTP/1.1\r\n"));
+}
 
 #[derive(Deserialize)]
 struct Fixture {
@@ -157,10 +197,7 @@ async fn check_egress(
             .tls_certs_only([certificate.clone()])
             .timeout(TIMEOUT);
         let (client, port) = if let Some(endpoint) = route.strip_prefix("PROXY ") {
-            (
-                client.proxy(reqwest::Proxy::http(format!("http://{endpoint}")).unwrap()),
-                mixed_port,
-            )
+            (client.proxy(pac_http_proxy(endpoint)), mixed_port)
         } else {
             assert_eq!(route, "DIRECT");
             (client, origin.port().unwrap())
