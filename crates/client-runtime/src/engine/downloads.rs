@@ -71,7 +71,7 @@ impl UpdateJob {
     }
 }
 
-async fn wait_for_disconnect(disconnected: &mut Option<watch::Receiver<bool>>) {
+pub(super) async fn wait_for_disconnect(disconnected: &mut Option<watch::Receiver<bool>>) {
     match disconnected {
         Some(receiver) => {
             if !*receiver.borrow() {

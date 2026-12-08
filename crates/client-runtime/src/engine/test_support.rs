@@ -41,6 +41,7 @@ pub(crate) fn fixture(store: Store) -> Engine {
         private_rule_sets: None,
         restore: Default::default(),
         extension_preview: None,
+        backup_transfers: Default::default(),
         protection_guard: None,
         _instance_lock: None,
         remote: None,

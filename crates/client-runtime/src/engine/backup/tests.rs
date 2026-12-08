@@ -28,11 +28,10 @@ async fn remote_backup_download_enters_preview_and_a_late_download_cannot_replac
             &earlier_owner,
             RestoreScope::ProfilesOnly,
             None,
-            move |path| async move {
+            move || async move {
                 started.send(()).unwrap();
                 blocked.await.unwrap();
-                tokio::fs::write(path, earlier).await?;
-                Ok(())
+                Ok(earlier)
             },
         )
         .await
@@ -42,10 +41,7 @@ async fn remote_backup_download_enters_preview_and_a_late_download_cannot_replac
         &shared,
         RestoreScope::ProfilesOnly,
         None,
-        move |path| async move {
-            tokio::fs::write(path, bytes).await?;
-            Ok(())
-        },
+        move || async move { Ok(bytes) },
     )
     .await
     .unwrap();
@@ -60,6 +56,117 @@ async fn remote_backup_download_enters_preview_and_a_late_download_cannot_replac
         .await
         .unwrap();
     assert!(!crate::profile_transaction::pending(&store.root).unwrap());
+}
+
+#[tokio::test]
+async fn remote_backup_preview_expires_when_controller_port_changes_during_download() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::at(root.path().join("state")).unwrap();
+    let engine = test_support::fixture(store.clone());
+    let shared = Arc::new(tokio::sync::Mutex::new(engine));
+    let snapshot = PortableSnapshot {
+        profiles: Vec::new(),
+        settings: None,
+        global_override: None,
+    };
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    crate::config::backup::write_zip(&mut bytes, &snapshot).unwrap();
+    let (started, waiting) = tokio::sync::oneshot::channel();
+    let (release, blocked) = tokio::sync::oneshot::channel();
+    let owner = shared.clone();
+    let preview = tokio::spawn(async move {
+        Engine::preview_remote_backup_from(
+            &owner,
+            RestoreScope::ProfilesOnly,
+            None,
+            move || async move {
+                started.send(()).unwrap();
+                blocked.await.unwrap();
+                Ok(bytes.into_inner())
+            },
+        )
+        .await
+    });
+    waiting.await.unwrap();
+    {
+        let mut engine = shared.lock().await;
+        // Starting the owner can reserve a new controller port and bump only the revision.
+        engine.settings.controller_port += 1;
+        engine.view_revision = engine.view_revision.wrapping_add(1);
+    }
+    release.send(()).unwrap();
+    assert!(preview.await.unwrap().is_err());
+    assert!(shared.lock().await.restore.pending.is_none());
+    assert!(!store.root.join("settings.json").exists());
+}
+
+#[tokio::test]
+async fn remote_backup_download_is_cancelled_when_updates_are_stopped() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::at(root.path().join("state")).unwrap();
+    let shared = Arc::new(tokio::sync::Mutex::new(test_support::fixture(
+        store.clone(),
+    )));
+    let (started, waiting) = tokio::sync::oneshot::channel();
+    let owner = shared.clone();
+    let preview = tokio::spawn(async move {
+        Engine::preview_remote_backup_from(
+            &owner,
+            RestoreScope::ProfilesOnly,
+            None,
+            move || async move {
+                started.send(()).unwrap();
+                std::future::pending().await
+            },
+        )
+        .await
+    });
+    waiting.await.unwrap();
+    shared.lock().await.cancel_pending_updates();
+    let result = tokio::time::timeout(std::time::Duration::from_secs(2), preview)
+        .await
+        .expect("stopping updates must cancel an ongoing backup download")
+        .unwrap();
+    assert!(result.is_err());
+    assert!(shared.lock().await.restore.pending.is_none());
+    assert!(!store.root.join("settings.json").exists());
+}
+
+#[tokio::test]
+async fn remote_backup_does_not_start_an_upload_after_cancellation_during_archive_preparation() {
+    use crate::config::Language;
+    use tokio::sync::watch;
+
+    let owner = watch::Sender::<()>::default();
+    let (_connection, disconnected) = watch::channel(false);
+    let mut cancellation = owner.subscribe();
+    owner.send_replace(());
+    let result: anyhow::Result<()> = super::await_backup_transfer(
+        Language::English,
+        &mut cancellation,
+        &mut Some(disconnected),
+        async { panic!("the upload request was polled after cancellation") },
+    )
+    .await;
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        "Remote backup transfer cancelled"
+    );
+
+    let (connection, disconnected) = watch::channel(false);
+    let mut cancellation = owner.subscribe();
+    connection.send_replace(true);
+    let result: anyhow::Result<()> = super::await_backup_transfer(
+        Language::English,
+        &mut cancellation,
+        &mut Some(disconnected),
+        async { panic!("the upload request was polled after the owner client disconnected") },
+    )
+    .await;
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        "Remote backup transfer cancelled"
+    );
 }
 
 #[tokio::test]

@@ -1,6 +1,7 @@
 {
   "backup_absolute_file": "Choose an absolute local backup file path",
   "backup_cancelled": "Backup preview cancelled",
+  "backup_transfer_cancelled": "Remote backup transfer cancelled",
   "backup_capture_failed": "Could not capture the current subscriptions and portable settings",
   "backup_destination_exists": "A file already exists at the selected backup path",
   "backup_expired": "The restore preview has expired. Open the backup again",

@@ -248,6 +248,7 @@ pub struct Engine {
     private_rule_sets: Option<rule_sets::PrivateRuleSets>,
     restore: backup::RestoreSession,
     extension_preview: Option<profile_extensions::PreparedProfileExtension>,
+    backup_transfers: tokio::sync::watch::Sender<()>,
     rule_shortcut_cache: Option<([u8; 32], crate::rule_manager::ShortcutStatus)>,
     protection_guard: Option<crate::claude_check::guard::Guard>,
     // Held for the entire application lifetime; prevents two clients racing on recovery.
@@ -426,6 +427,7 @@ impl Engine {
             private_rule_sets: None,
             restore: Default::default(),
             extension_preview: None,
+            backup_transfers: Default::default(),
             protection_guard: None,
             _instance_lock: Some(instance),
             remote: None,
@@ -927,6 +929,7 @@ impl Engine {
         self.app_updates.cancel();
         self.subscription_updates.cancel();
         self.pac_state.cancel();
+        self.backup_transfers.send_replace(());
         self.unreachable_recovery.cancel();
     }
 
@@ -2235,6 +2238,7 @@ impl Engine {
         self.app_updates.cancel();
         self.subscription_updates.cancel();
         self.pac_state.cancel();
+        self.backup_transfers.send_replace(());
         let old = self.settings.clone();
         let diagnostic_process = self.network_core();
         let previous = recovery.or(self.restart_state().await?);

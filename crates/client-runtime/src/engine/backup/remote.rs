@@ -2,7 +2,7 @@
 use super::open_backup_file;
 use crate::config::{
     Language,
-    backup::{MAX_ARCHIVE_BYTES, read_zip},
+    backup::{MAX_ARCHIVE_BYTES, PortableSnapshot, read_zip},
 };
 use age::secrecy::{ExposeSecret, SecretString};
 use anyhow::{Context, Result, bail, ensure};
@@ -126,6 +126,37 @@ pub async fn download(receipt: &BackupReceipt, target: &Path, auth: BackupAuth) 
     Remote::new()?.download(receipt, target, auth).await
 }
 
+pub(super) async fn read_upload_archive(
+    destination: &BackupDestination,
+    path: &Path,
+) -> Result<Vec<u8>> {
+    let limit = match destination {
+        BackupDestination::WebDav { .. } => ARCHIVE_LIMIT,
+        BackupDestination::GithubGist | BackupDestination::GiteeSnippet => SNIPPET_LIMIT * 3 / 4,
+    };
+    load_archive(path, limit).await
+}
+
+pub(super) async fn upload_archive(
+    destination: &BackupDestination,
+    archive: Vec<u8>,
+    auth: BackupAuth,
+) -> Result<BackupReceipt> {
+    Remote::new()?
+        .upload_archive(destination, archive, auth)
+        .await
+}
+
+pub(super) async fn download_archive(receipt: &BackupReceipt, auth: BackupAuth) -> Result<Vec<u8>> {
+    Remote::new()?.download_archive(receipt, auth).await
+}
+
+pub(super) async fn stage_download(target: PathBuf, archive: Vec<u8>) -> Result<PortableSnapshot> {
+    tokio::task::spawn_blocking(move || publish_archive(&target, &archive))
+        .await
+        .map_err(|_| anyhow::anyhow!(REMOTE_FORMAT))?
+}
+
 pub(super) fn localize_error(language: Language, error: anyhow::Error) -> anyhow::Error {
     if language == Language::SimplifiedChinese {
         return error;
@@ -215,10 +246,19 @@ impl Remote {
         source: &Path,
         auth: BackupAuth,
     ) -> Result<BackupReceipt> {
+        let archive = read_upload_archive(destination, source).await?;
+        self.upload_archive(destination, archive, auth).await
+    }
+
+    async fn upload_archive(
+        &self,
+        destination: &BackupDestination,
+        archive: Vec<u8>,
+        auth: BackupAuth,
+    ) -> Result<BackupReceipt> {
         let object_id = match (destination, auth) {
             (BackupDestination::WebDav { file }, BackupAuth::WebDav { username, password }) => {
                 self.validate_webdav(file, &username, &password)?;
-                let archive = load_archive(source, ARCHIVE_LIMIT).await?;
                 self.webdav(file.clone(), &username, &password, Some(archive))
                     .await?;
                 String::new()
@@ -228,7 +268,6 @@ impl Remote {
                 BackupAuth::Snippet { token, passphrase },
             ) => {
                 validate_snippet_auth(&token, &passphrase)?;
-                let archive = load_archive(source, SNIPPET_LIMIT * 3 / 4).await?;
                 let content = tokio::task::spawn_blocking(move || encrypt(archive, passphrase))
                     .await
                     .map_err(|_| anyhow::anyhow!(REMOTE_FORMAT))??;
@@ -266,14 +305,20 @@ impl Remote {
         auth: BackupAuth,
     ) -> Result<()> {
         ensure!(target.is_absolute(), "需要绝对的本地备份路径");
-        let archive = match (&receipt.destination, auth) {
+        let archive = self.download_archive(receipt, auth).await?;
+        stage_download(target.to_owned(), archive).await?;
+        Ok(())
+    }
+
+    async fn download_archive(&self, receipt: &BackupReceipt, auth: BackupAuth) -> Result<Vec<u8>> {
+        match (&receipt.destination, auth) {
             (BackupDestination::WebDav { file }, BackupAuth::WebDav { username, password }) => {
                 self.validate_webdav(file, &username, &password)?;
                 ensure!(receipt.object_id.is_empty(), REMOTE_FORMAT);
                 let response = self
                     .webdav(file.clone(), &username, &password, None)
                     .await?;
-                bounded_body(response, ARCHIVE_LIMIT).await?
+                bounded_body(response, ARCHIVE_LIMIT).await
             }
             (
                 destination @ (BackupDestination::GithubGist | BackupDestination::GiteeSnippet),
@@ -285,14 +330,10 @@ impl Remote {
                     .await?;
                 tokio::task::spawn_blocking(move || decrypt(content, passphrase))
                     .await
-                    .map_err(|_| anyhow::anyhow!(DECRYPT_ERROR))??
+                    .map_err(|_| anyhow::anyhow!(DECRYPT_ERROR))?
             }
             _ => bail!("远端类型与认证方式不匹配"),
-        };
-        let target = target.to_owned();
-        tokio::task::spawn_blocking(move || publish_archive(&target, &archive))
-            .await
-            .map_err(|_| anyhow::anyhow!(REMOTE_FORMAT))?
+        }
     }
 
     fn validate_webdav(&self, file: &Url, username: &str, password: &SecretString) -> Result<()> {
@@ -492,20 +533,19 @@ async fn load_archive(path: &Path, limit: usize) -> Result<Vec<u8>> {
             .read_to_end(&mut bytes)
             .map_err(|_| anyhow::anyhow!("无法读取本地备份"))?;
         ensure!(bytes.len() <= limit, REMOTE_FORMAT);
-        validate_archive(&bytes)?;
+        parse_archive(&bytes)?;
         Ok(bytes)
     })
     .await
     .map_err(|_| anyhow::anyhow!(REMOTE_FORMAT))?
 }
 
-fn validate_archive(bytes: &[u8]) -> Result<()> {
-    read_zip(Cursor::new(bytes)).map_err(|_| anyhow::anyhow!(REMOTE_FORMAT))?;
-    Ok(())
+fn parse_archive(bytes: &[u8]) -> Result<PortableSnapshot> {
+    read_zip(Cursor::new(bytes)).map_err(|_| anyhow::anyhow!(REMOTE_FORMAT))
 }
 
-fn publish_archive(path: &Path, bytes: &[u8]) -> Result<()> {
-    validate_archive(bytes)?;
+fn publish_archive(path: &Path, bytes: &[u8]) -> Result<PortableSnapshot> {
+    let snapshot = parse_archive(bytes)?;
     let parent = path.parent().context("需要本地备份目录")?;
     let mut staged =
         tempfile::NamedTempFile::new_in(parent).map_err(|_| anyhow::anyhow!("无法写入本地备份"))?;
@@ -516,7 +556,7 @@ fn publish_archive(path: &Path, bytes: &[u8]) -> Result<()> {
     staged
         .persist_noclobber(path)
         .map_err(|_| anyhow::anyhow!("本地备份路径已存在或无法写入"))?;
-    Ok(())
+    Ok(snapshot)
 }
 
 fn encrypt(archive: Vec<u8>, passphrase: SecretString) -> Result<String> {

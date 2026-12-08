@@ -1,6 +1,7 @@
 {
   "backup_absolute_file": "请选择本地备份文件的绝对路径",
   "backup_cancelled": "备份预览已取消",
+  "backup_transfer_cancelled": "远端备份传输已取消",
   "backup_capture_failed": "无法读取当前订阅与可移植设置",
   "backup_destination_exists": "所选备份路径已存在文件",
   "backup_expired": "恢复预览已失效，请重新打开备份",

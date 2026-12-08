@@ -34,7 +34,7 @@ pub struct RestorePreview {
 
 #[derive(Default)]
 pub(super) struct RestoreSession {
-    latest: Option<Uuid>,
+    latest: Option<(Uuid, u64)>,
     pending: Option<PreparedRestore>,
 }
 
@@ -141,6 +141,22 @@ async fn await_backup<T>(
     }
 }
 
+async fn await_backup_transfer<T>(
+    language: Language,
+    cancellation: &mut watch::Receiver<()>,
+    disconnected: &mut Option<watch::Receiver<bool>>,
+    operation: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    tokio::select! {
+        biased;
+        _ = cancellation.changed() => bail!(messages::backup_transfer_cancelled(language)),
+        _ = downloads::wait_for_disconnect(disconnected) => {
+            bail!(messages::backup_transfer_cancelled(language))
+        }
+        result = operation => result,
+    }
+}
+
 impl Engine {
     pub fn portable_snapshot(&self) -> Result<PortableSnapshot> {
         ensure!(!self.is_remote(), "backup capture requires the owner");
@@ -202,19 +218,29 @@ impl Engine {
         shared: &Arc<OwnerMutex<Self>>,
         destination: BackupDestination,
         auth: BackupAuth,
-        disconnected: Option<watch::Receiver<bool>>,
+        mut disconnected: Option<watch::Receiver<bool>>,
     ) -> Result<BackupReceipt> {
-        let language = shared.lock().await.settings.language.resolve_desktop();
+        let (language, mut cancellation) = {
+            let engine = shared.lock().await;
+            engine.settings.require_mutable()?;
+            (
+                engine.settings.language.resolve_desktop(),
+                engine.backup_transfers.subscribe(),
+            )
+        };
         let staging = backup_transfer_directory(language)?;
         let archive = staging.path().join("backup.zip");
         Self::create_backup_file(shared, archive.clone()).await?;
-        if disconnected.as_ref().is_some_and(|flag| *flag.borrow()) {
-            bail!(messages::backup_cancelled(language));
-        }
-        // Keep the staging directory alive while file I/O on the worker can hold open handles.
-        remote::upload(&destination, &archive, auth)
+        // Wait for the blocking file reads before the private temporary directory can be removed.
+        let archive = remote::read_upload_archive(&destination, &archive)
             .await
-            .map_err(|error| remote::localize_error(language, error))
+            .map_err(|error| remote::localize_error(language, error))?;
+        await_backup_transfer(language, &mut cancellation, &mut disconnected, async {
+            remote::upload_archive(&destination, archive, auth)
+                .await
+                .map_err(|error| remote::localize_error(language, error))
+        })
+        .await
     }
 
     pub async fn preview_remote_backup(
@@ -224,8 +250,8 @@ impl Engine {
         auth: BackupAuth,
         disconnected: Option<watch::Receiver<bool>>,
     ) -> Result<RestorePreview> {
-        Self::preview_remote_backup_from(shared, scope, disconnected, move |path| async move {
-            remote::download(&receipt, &path, auth).await
+        Self::preview_remote_backup_from(shared, scope, disconnected, move || async move {
+            remote::download_archive(&receipt, auth).await
         })
         .await
     }
@@ -233,30 +259,39 @@ impl Engine {
     async fn preview_remote_backup_from<F, Download>(
         shared: &Arc<OwnerMutex<Self>>,
         scope: RestoreScope,
-        disconnected: Option<watch::Receiver<bool>>,
+        mut disconnected: Option<watch::Receiver<bool>>,
         download: F,
     ) -> Result<RestorePreview>
     where
-        F: FnOnce(PathBuf) -> Download,
-        Download: Future<Output = Result<()>>,
+        F: FnOnce() -> Download,
+        Download: Future<Output = Result<Vec<u8>>>,
     {
-        let (ticket, language) = {
+        let (ticket, language, mut cancellation) = {
             let mut engine = shared.lock().await;
             (
                 engine.begin_restore()?,
                 engine.settings.language.resolve_desktop(),
+                engine.backup_transfers.subscribe(),
             )
         };
+        let archive =
+            await_backup_transfer(language, &mut cancellation, &mut disconnected, async {
+                download()
+                    .await
+                    .map_err(|error| remote::localize_error(language, error))
+            })
+            .await?;
         let staging = backup_transfer_directory(language)?;
-        let archive = staging.path().join("backup.zip");
-        download(archive.clone())
+        let snapshot = remote::stage_download(staging.path().join("backup.zip"), archive)
             .await
             .map_err(|error| remote::localize_error(language, error))?;
-        if disconnected.as_ref().is_some_and(|flag| *flag.borrow()) {
-            bail!(messages::backup_cancelled(language));
-        }
-        let snapshot = read_backup_archive(archive, language).await?;
-        Self::finish_backup_preview(shared, ticket, snapshot, scope, language, disconnected).await
+        await_backup_transfer(
+            language,
+            &mut cancellation,
+            &mut disconnected,
+            Self::finish_backup_preview(shared, ticket, snapshot, scope, language, None),
+        )
+        .await
     }
 
     async fn finish_backup_preview(
@@ -293,7 +328,7 @@ impl Engine {
         self.settings.require_mutable()?;
         let ticket = Uuid::new_v4();
         self.restore = RestoreSession {
-            latest: Some(ticket),
+            latest: Some((ticket, self.view_revision())),
             pending: None,
         };
         Ok(ticket)
@@ -306,7 +341,10 @@ impl Engine {
         scope: RestoreScope,
     ) -> Result<RestoreValidation> {
         self.settings.require_mutable()?;
-        ensure!(self.restore.latest == Some(ticket), expired());
+        ensure!(
+            self.restore.latest == Some((ticket, self.view_revision())),
+            expired()
+        );
         match fs::symlink_metadata(self.store.root.join("settings.json")) {
             Ok(metadata) if metadata.is_file() => {
                 self.require_current_override_settings()
@@ -384,7 +422,7 @@ impl Engine {
     fn accept_restore(&mut self, restore: PreparedRestore) -> Result<RestorePreview> {
         self.settings.require_mutable()?;
         ensure!(
-            self.restore.latest == Some(restore.preview.ticket)
+            self.restore.latest == Some((restore.preview.ticket, restore.preview.base_revision))
                 && self.view_revision() == restore.preview.base_revision
                 && self
                     .restore_base(&restore.affected_profiles)
