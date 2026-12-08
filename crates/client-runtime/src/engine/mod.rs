@@ -319,6 +319,8 @@ impl Engine {
                 "[客户端] 继续使用上次运行的系统代理，保留原设置恢复记录",
             );
             Ok(false)
+        } else if application_capture::rundown_pending() {
+            Ok(false)
         } else {
             platform::restore(&store.root.join("system-proxy.json"))
         } {
@@ -728,6 +730,10 @@ impl Engine {
         let payload = self.profile_payload(&raw, &self.settings, id)?;
         let rules_receipt = payload.receipt(&self.settings.run_mode, false);
         let payload = payload.selected(&self.settings.run_mode, false).to_owned();
+        #[cfg(windows)]
+        if let Some(launch) = self.windows_capture_launch.as_ref() {
+            launch.validate_config(&payload)?;
+        }
         drop(raw);
         trace.stage("validate_config");
         self.validate(&payload).await?;
@@ -853,6 +859,7 @@ impl Engine {
     }
 
     async fn start_saved_network(&mut self, trace: &mut startup::Trace) -> Result<()> {
+        self.retire_capture(None).await?;
         #[cfg(target_os = "macos")]
         let mut opened_mac_session = false;
         let started = async {
@@ -2229,12 +2236,19 @@ impl Engine {
                 application_capture: self.capture.selected(old.proxy_mode),
             }
         };
+        let mut capture_unavailable = false;
         let mut restored_capture = if self.running() && desired.application_capture {
             ensure!(
                 !desired.tun && !desired.system_proxy,
                 "Application capture requires an exclusive network entry"
             );
-            Some(self.prepare_saved_capture(&candidate).await?)
+            match self.prepare_saved_capture(&candidate).await {
+                Ok(capture) => Some(capture),
+                Err(_) => {
+                    capture_unavailable = true;
+                    None
+                }
+            }
         } else {
             None
         };
@@ -2379,6 +2393,11 @@ impl Engine {
             self.capture.invalidate();
         }
         self.capture.active = restored_capture;
+        if capture_unavailable {
+            self.record_failure(
+                "Application capture stopped because its saved scope could not be prepared",
+            );
+        }
         self.start_protection_guard();
         self.node_root.lock().expect("header route lock").take();
         append(
@@ -2607,7 +2626,7 @@ impl Engine {
                 if let Some(state) = &state
                     && let Err(restart) = self.resume(state).await
                 {
-                    if self.capture.retiring.is_none() {
+                    if !self.capture_cleanup_pending() {
                         platform::restore(&self.journal())?;
                     }
                     bail!("Geo 文件已恢复，但内核重新启动失败：{restart}");
@@ -3010,6 +3029,10 @@ impl Engine {
         if enabled {
             self.proxy_mode(ProxyMode::System).await
         } else {
+            ensure!(
+                !self.capture_cleanup_pending(),
+                "Application capture cleanup remains unconfirmed"
+            );
             platform::restore(&self.journal())?;
             Ok(())
         }
@@ -3039,8 +3062,8 @@ impl Engine {
             return remote.request(ControlCommand::Proxy { mode }).await;
         }
         ensure!(
-            mode == ProxyMode::Off
-                || (self.capture.active.is_none() && self.capture.retiring.is_none()),
+            !self.capture_cleanup_pending()
+                && (mode == ProxyMode::Off || self.capture.active.is_none()),
             "Application capture is active; use the proxy mode command to change it"
         );
         if mode == ProxyMode::Off && !self.running() {
@@ -3296,7 +3319,7 @@ impl Engine {
             self.set_logs(false);
             #[cfg(target_os = "macos")]
             self.mac_protection_dns(false).await?;
-            if self.capture.retiring.is_none() {
+            if !self.capture_cleanup_pending() {
                 platform::restore(&self.journal())?;
                 append(
                     &self.logs,
@@ -3499,7 +3522,7 @@ impl Drop for Engine {
         }
         // Best-effort recovery also covers initialization/runtime errors. A failed
         // restore leaves its journal for the next launch.
-        if self.capture.retiring.is_none() {
+        if !self.capture_cleanup_pending() {
             let _ = platform::restore(&self.journal());
         }
         #[cfg(target_os = "macos")]

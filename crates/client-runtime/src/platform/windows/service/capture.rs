@@ -13,7 +13,7 @@ use std::{
     fs::File,
     net::{Ipv4Addr, Ipv6Addr, SocketAddr},
     os::windows::io::{AsRawHandle, AsRawSocket},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
@@ -53,6 +53,14 @@ pub(super) struct Request {
     pub(super) scope: Scope,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Reserve {
+    pub(super) capture: Request,
+    pub(super) directory: PathBuf,
+    pub(super) config: PathBuf,
+}
+
 pub(super) struct Pending {
     pub(super) instance: String,
     runtime: tokio::runtime::Runtime,
@@ -61,6 +69,7 @@ pub(super) struct Pending {
 
 struct Prepared {
     authority: FlowAuthority,
+    policy_bytes: Vec<u8>,
     control: NamedPipeServer,
     flow: NamedPipeServer,
     flow_path: String,
@@ -81,6 +90,7 @@ struct Diagnostics {
     records: AtomicU64,
     endpoints: AtomicU64,
     identity: AtomicU64,
+    identity_forwarded: AtomicU64,
     filters_lost: AtomicBool,
 }
 
@@ -89,6 +99,8 @@ pub(super) struct Counts {
     pub(super) records: u64,
     pub(super) endpoints: u64,
     pub(super) identity: u64,
+    #[serde(default)]
+    pub(super) identity_forwarded: u64,
     #[serde(default)]
     pub(super) filters_lost: bool,
 }
@@ -109,6 +121,7 @@ impl Diagnostics {
             records: self.records.load(Ordering::Relaxed),
             endpoints: self.endpoints.load(Ordering::Relaxed),
             identity: self.identity.load(Ordering::Relaxed),
+            identity_forwarded: self.identity_forwarded.load(Ordering::Relaxed),
             filters_lost: self.filters_lost.load(Ordering::Relaxed),
         }
     }
@@ -147,6 +160,12 @@ impl Pending {
         let flow_path = format!("{base}.flow");
         let resources = {
             let _enter = runtime.enter();
+            let v4 = listener(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 0))?;
+            let v6 = listener(SocketAddr::new(Ipv6Addr::LOCALHOST.into(), 0))?;
+            let policy_bytes = policy.encode(
+                std::process::id(),
+                [v4.local_addr()?.port(), v6.local_addr()?.port()],
+            )?;
             Prepared {
                 authority: FlowAuthority {
                     generation: request.generation,
@@ -154,11 +173,12 @@ impl Pending {
                     policy,
                     diagnostics: Arc::new(Diagnostics::default()),
                 },
+                policy_bytes,
                 control: server(&format!("{base}.control"), &acl, true)?,
                 flow: server(&flow_path, &acl, true)?,
                 flow_path,
-                v4: listener(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 0))?,
-                v6: listener(SocketAddr::new(Ipv6Addr::LOCALHOST.into(), 0))?,
+                v4,
+                v6,
                 _core: core,
             }
         };
@@ -194,9 +214,11 @@ impl Worker {
         let join = std::thread::Builder::new()
             .name("windows-application-capture".into())
             .spawn(move || {
+                let rundown = super::rundown::Rundown::begin(generation)?;
                 let result =
                     runtime.block_on(serve(prepared, core_pid, task_command, task_ready.clone()));
                 drop(runtime);
+                rundown.closed()?;
                 // All native resources have unwound, including the dynamic
                 // BFE handle. A failed handle close exits the service first.
                 task_ready.store(CLOSED, Ordering::Release);
@@ -271,6 +293,7 @@ async fn serve(
     let acl = Descriptor::new("O:SYD:P(A;;GA;;;SY)")?;
     let Prepared {
         authority,
+        mut policy_bytes,
         mut control,
         flow: mut first_flow,
         flow_path,
@@ -278,7 +301,6 @@ async fn serve(
         v6,
         _core,
     } = prepared;
-    let ports = [v4.local_addr()?.port(), v6.local_addr()?.port()];
 
     timeout(HANDSHAKE, async {
         control.connect().await?;
@@ -308,7 +330,7 @@ async fn serve(
     }
 
     let mut active = JoinSet::new();
-    let mut filters = Filters::activate(&authority.policy, std::process::id(), ports, &acl)?;
+    let mut filters = Filters::activate(&mut policy_bytes, &acl)?;
     ensure!(
         filters.live(),
         "Windows capture rules did not survive activation"
@@ -437,9 +459,15 @@ fn launch(
         }
     };
     let image = verified_image(&redirect);
-    if authority.restricted && image.is_none() {
-        authority.diagnostics.rejected(RedirectFailure::Identity);
-        return Ok(());
+    if image.is_none() {
+        if authority.restricted {
+            authority.diagnostics.rejected(RedirectFailure::Identity);
+            return Ok(());
+        }
+        authority
+            .diagnostics
+            .identity_forwarded
+            .fetch_add(1, Ordering::Relaxed);
     }
     let socket = TcpStream::from_std(socket)?;
     let next = server(flow_path, acl, false)?;
@@ -577,6 +605,7 @@ mod tests {
                 records: 1,
                 endpoints: 0,
                 identity: 2,
+                identity_forwarded: 0,
                 filters_lost: false,
             }
         );

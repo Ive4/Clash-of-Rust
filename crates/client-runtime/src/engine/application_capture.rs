@@ -308,8 +308,22 @@ impl Capture {
 }
 
 impl Engine {
+    pub(super) fn capture_cleanup_pending(&self) -> bool {
+        self.capture.retiring.is_some() || rundown_pending()
+    }
+
     pub(super) async fn retire_capture(&mut self, owner: Option<Owned>) -> Result<()> {
         let Some(mut owner) = owner.or_else(|| self.capture.retiring.take()) else {
+            #[cfg(windows)]
+            if self.capture.active.is_none()
+                && let Some(generation) =
+                    crate::platform::windows_service::pending_capture_rundown()?
+            {
+                crate::platform::windows_service::capture_launch::verify_rundown(generation)
+                    .await
+                    .context("Application capture cleanup remains unconfirmed")?;
+                crate::proxy::Backend::set_system(self, false)?;
+            }
             return Ok(());
         };
         if let Err(error) = owner.deactivate().await {
@@ -513,7 +527,12 @@ impl Engine {
             self.validate(&payload.ordinary).await?;
             self.validate_staged_application_rules(&payload, settings.global_override_enabled)
                 .await?;
-            launch.reserve().await?;
+            launch
+                .reserve(
+                    &self.store.runtime(),
+                    payload.selected(&settings.run_mode, false),
+                )
+                .await?;
         }
         Ok(owner)
     }
@@ -585,4 +604,16 @@ impl Engine {
         self.capture.active = Some(candidate);
         Ok(())
     }
+}
+
+pub(super) fn rundown_pending() -> bool {
+    #[cfg(windows)]
+    {
+        !matches!(
+            crate::platform::windows_service::pending_capture_rundown(),
+            Ok(None)
+        )
+    }
+    #[cfg(not(windows))]
+    false
 }

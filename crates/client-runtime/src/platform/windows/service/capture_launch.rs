@@ -1,7 +1,10 @@
 use super::{Event, capture, helper_command};
 use anyhow::{Context, Result, ensure};
 use clash_client_core::application_scope::Scope;
+use sha2::{Digest, Sha256};
 use std::{
+    io::Write,
+    path::Path,
     process::Stdio,
     sync::{
         Arc, Mutex,
@@ -11,7 +14,7 @@ use std::{
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    process::{ChildStdin, ChildStdout, Command},
+    process::{Child, ChildStdin, ChildStdout, Command},
     time::{interval, timeout},
 };
 use uuid::Uuid;
@@ -27,6 +30,12 @@ pub(crate) struct CaptureLaunch {
 struct State {
     command: AtomicU8,
     receipt: Mutex<(u8, Instant)>,
+    keeper: Mutex<Option<Keeper>>,
+}
+
+struct Keeper {
+    _process: Child,
+    config_digest: [u8; 32],
 }
 
 impl CaptureLaunch {
@@ -40,6 +49,7 @@ impl CaptureLaunch {
             state: Arc::new(State {
                 command: AtomicU8::new(capture::PREPARING),
                 receipt: Mutex::new((capture::PREPARING, Instant::now())),
+                keeper: Mutex::new(None),
             }),
         }
     }
@@ -50,8 +60,20 @@ impl CaptureLaunch {
         Ok(command)
     }
 
-    pub(crate) async fn reserve(&self) -> Result<()> {
-        let mut wire = serde_json::to_vec(&self.request)?;
+    pub(crate) async fn reserve(&self, directory: &Path, yaml: &str) -> Result<()> {
+        let temp = directory.join("temp");
+        std::fs::create_dir_all(&temp)?;
+        let mut config = tempfile::Builder::new()
+            .prefix(&format!("capture-{}-", self.generation().simple()))
+            .suffix(".yaml")
+            .tempfile_in(temp)?;
+        config.write_all(yaml.as_bytes())?;
+        let config = config.into_temp_path();
+        let mut wire = serde_json::to_vec(&capture::Reserve {
+            capture: self.request.clone(),
+            directory: directory.into(),
+            config: config.to_path_buf(),
+        })?;
         wire.push(b'\n');
         ensure!(
             wire.len() <= 64 * 1024,
@@ -59,7 +81,7 @@ impl CaptureLaunch {
         );
         let mut process = helper_command("--windows-capture-reserve")?
             .stdin(Stdio::piped())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()?;
         timeout(Duration::from_secs(12), async {
@@ -68,15 +90,54 @@ impl CaptureLaunch {
                 .take()
                 .context("Windows capture reservation input unavailable")?;
             input.write_all(&wire).await?;
-            drop(input);
+            process.stdin = Some(input);
+            let output = process
+                .stdout
+                .take()
+                .context("Windows capture reservation output unavailable")?;
+            let line = BufReader::new(output)
+                .lines()
+                .next_line()
+                .await?
+                .context("Windows service rejected capture preparation")?;
+            let event: Event = serde_json::from_str(&line)?;
+            if let Some((generation, failure)) = event.capture_prepare_failure {
+                ensure!(
+                    generation == self.generation(),
+                    "Windows capture preparation generation changed"
+                );
+                anyhow::bail!("{}", failure.message());
+            }
             ensure!(
-                process.wait().await?.success(),
+                event.capture == Some((self.generation(), capture::RESERVED)),
                 "Windows service rejected capture preparation"
             );
-            Ok(())
+            *self
+                .state
+                .keeper
+                .lock()
+                .expect("capture reservation keeper") = Some(Keeper {
+                _process: process,
+                config_digest: Sha256::digest(yaml.as_bytes()).into(),
+            });
+            Ok::<_, anyhow::Error>(())
         })
         .await
         .context("Windows capture reservation timed out")?
+    }
+
+    pub(crate) fn validate_config(&self, yaml: &str) -> Result<()> {
+        let digest: [u8; 32] = Sha256::digest(yaml.as_bytes()).into();
+        ensure!(
+            self.state
+                .keeper
+                .lock()
+                .expect("capture reservation keeper")
+                .as_ref()
+                .is_some_and(|keeper| keeper.config_digest == digest),
+            "Windows capture's prepared configuration changed"
+        );
+        Ok(())
     }
 
     pub(crate) fn active(&self) -> bool {
@@ -102,10 +163,33 @@ impl CaptureLaunch {
 
     pub(crate) fn release(&self) {
         self.state.command.store(capture::CLOSED, Ordering::Release);
+        self.state
+            .keeper
+            .lock()
+            .expect("capture reservation keeper")
+            .take();
     }
 
     pub(crate) async fn closed(&self) -> Result<()> {
-        self.wait_for(capture::CLOSED).await
+        self.closed_with(verify_rundown).await
+    }
+
+    async fn closed_with(&self, prove: impl AsyncFnOnce(Uuid) -> Result<(Uuid, u8)>) -> Result<()> {
+        if self.wait_for(capture::CLOSED).await.is_ok() {
+            return Ok(());
+        }
+        let proof = prove(self.generation()).await;
+        let mut current = self.state.receipt.lock().expect("capture receipt");
+        if current.0 == capture::CLOSED {
+            return Ok(());
+        }
+        let receipt = proof?;
+        ensure!(
+            receipt == (self.generation(), capture::CLOSED),
+            "Windows capture rundown receipt does not match"
+        );
+        *current = (capture::CLOSED, Instant::now());
+        Ok(())
     }
 
     async fn wait_for(&self, expected: u8) -> Result<()> {
@@ -173,6 +257,12 @@ impl CaptureLaunch {
                                 generation, reported.records, reported.endpoints, reported.identity
                             ));
                         }
+                        if counts.identity_forwarded != reported.identity_forwarded {
+                            log(format!(
+                                "Windows capture {generation} forwarded {} flows without verified identity",
+                                reported.identity_forwarded
+                            ));
+                        }
                         counts = reported;
                     }
                     if let Some(line) = event.line {
@@ -211,13 +301,73 @@ impl CaptureLaunch {
             "Windows capture activated before its owner requested it"
         );
         *current = (state, Instant::now());
+        if state >= capture::PREPARED {
+            self.state
+                .keeper
+                .lock()
+                .expect("capture reservation keeper")
+                .take();
+        }
         Ok(())
     }
+}
+
+pub(crate) async fn verify_rundown(generation: Uuid) -> Result<(Uuid, u8)> {
+    let output = timeout(
+        Duration::from_secs(15),
+        helper_command("--windows-capture-rundown")?
+            .arg(generation.to_string())
+            .output(),
+    )
+    .await
+    .context("Windows capture rundown proof timed out")??;
+    ensure!(
+        output.status.success(),
+        "Windows capture rundown proof unavailable"
+    );
+    let event: Event = serde_json::from_slice(&output.stdout)?;
+    ensure!(
+        event.capture == Some((generation, capture::CLOSED)) && event.error.is_none(),
+        "Windows capture rundown receipt does not match"
+    );
+    Ok((generation, capture::CLOSED))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn application_capture_windows_terminal_loss_accepts_exact_rundown_proof() {
+        let generation = Uuid::new_v4();
+        let launch = CaptureLaunch::new(generation, Scope::default());
+        launch.release();
+        *launch.state.receipt.lock().unwrap() = (LOST, Instant::now());
+
+        assert!(
+            launch
+                .closed_with(async |_| anyhow::bail!("BFE has not settled"))
+                .await
+                .is_err()
+        );
+        assert!(
+            launch
+                .closed_with(async |_| Ok((Uuid::new_v4(), capture::CLOSED)))
+                .await
+                .is_err()
+        );
+        launch
+            .closed_with(async |requested| {
+                assert_eq!(requested, generation);
+                Ok((requested, capture::CLOSED))
+            })
+            .await
+            .unwrap();
+        launch
+            .closed_with(async |_| panic!("fallback after verified close"))
+            .await
+            .unwrap();
+    }
 
     #[tokio::test]
     async fn application_capture_windows_requires_matching_ready_and_close_receipts() {

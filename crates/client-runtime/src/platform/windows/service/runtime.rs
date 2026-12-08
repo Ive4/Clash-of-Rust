@@ -135,7 +135,11 @@ fn collect(
     Ok(())
 }
 
-pub fn snapshot(pipe: HANDLE, request: &Request) -> Result<Snapshot> {
+pub fn snapshot(
+    pipe: HANDLE,
+    request: &Request,
+    candidate: Option<uuid::Uuid>,
+) -> Result<Snapshot> {
     let root = security::installed_directory()?.join("runtime");
     std::fs::create_dir_all(&root)?;
     security::protect(&root, false)?;
@@ -155,12 +159,51 @@ pub fn snapshot(pipe: HANDLE, request: &Request) -> Result<Snapshot> {
     );
     let token = Handle::new(token)?;
     let original = request.directory.canonicalize()?;
-    ensure!(
-        original.is_dir() && request.config.canonicalize()? == original.join("config.yaml"),
-        "内核配置路径无效"
-    );
+    let config = request.config.canonicalize()?;
+    ensure!(original.is_dir(), "内核配置路径无效");
+    if let Some(generation) = candidate {
+        let prefix = format!("capture-{}-", generation.simple());
+        ensure!(
+            config.parent() == Some(original.join("temp").as_path())
+                && config
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| { name.starts_with(&prefix) && name.ends_with(".yaml") }),
+            "Invalid reserved Windows configuration path"
+        );
+    } else {
+        ensure!(config == original.join("config.yaml"), "内核配置路径无效");
+    }
     let mut files = Vec::new();
-    collect(&original, Path::new(""), &mut files, &mut 0, &mut 0)?;
+    let mut total = 0;
+    collect(&original, Path::new(""), &mut files, &mut total, &mut 0)?;
+    if candidate.is_some() {
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(config)?;
+        let metadata = file.metadata()?;
+        ensure!(
+            metadata.is_file()
+                && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+                && metadata.len() <= 32 * 1024 * 1024,
+            "Invalid reserved Windows configuration file"
+        );
+        files.retain(|(relative, _, size)| {
+            if relative == Path::new("config.yaml") {
+                total -= *size;
+                false
+            } else {
+                true
+            }
+        });
+        ensure!(
+            total + metadata.len() <= TOTAL_LIMIT && files.len() < 4096,
+            "Windows snapshot exceeds its limits"
+        );
+        files.push(("config.yaml".into(), file, metadata.len()));
+    }
     drop(impersonation);
     for (relative, source, size) in files {
         let destination = directory.path().join(relative);
@@ -178,6 +221,16 @@ pub fn snapshot(pipe: HANDLE, request: &Request) -> Result<Snapshot> {
     ensure!(bytes.len() <= 32 * 1024 * 1024, "内核配置过大");
     let mut config: yaml_serde::Mapping = yaml_serde::from_slice(&bytes)?;
     clash_client_core::config::ingress::privileged(&mut config)?;
+    if candidate.is_some() {
+        ensure!(
+            config
+                .get("tun")
+                .and_then(|tun| tun.get("enable"))
+                .and_then(yaml_serde::Value::as_bool)
+                == Some(false),
+            "Windows capture's prepared configuration requires TUN off"
+        );
+    }
     clash_client_core::config::ingress::provider_paths(&mut config, &original)?;
     std::fs::write(
         directory.path().join("config.yaml"),

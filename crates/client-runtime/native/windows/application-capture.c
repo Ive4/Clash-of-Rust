@@ -54,7 +54,7 @@ static UINT32 callout_v6;
 static KSPIN_LOCK diagnostic_lock;
 static UINT32 next_diagnostic;
 
-typedef enum COR_FAILURE { CorIdentity, CorSource, CorCapacity, CorFailureCount } COR_FAILURE;
+typedef enum COR_FAILURE { CorIdentity, CorSource, CorCapacity, CorAcquire, CorFailureCount } COR_FAILURE;
 static struct {
     UCHAR generation[16];
     UINT64 counts[CorFailureCount];
@@ -248,8 +248,10 @@ static void NTAPI classify(const FWPS_INCOMING_VALUES0 *values,
         (image->size & 1) == 0)
         image_size = (UINT16)image->size;
     port = v6 ? policy.port_v6 : policy.port_v4;
-    if (port == 0 || classify_context == NULL)
+    if (port == 0 || classify_context == NULL) {
+        report_failure(&policy, CorAcquire);
         goto reject;
+    }
 
     /* Use nonpaged storage at the classify IRQL. WFP owns this context only
      * after it is applied to a writable connect request. */
@@ -259,11 +261,13 @@ static void NTAPI classify(const FWPS_INCOMING_VALUES0 *values,
         goto reject;
     }
     if (!NT_SUCCESS(FwpsAcquireClassifyHandle0((void *)classify_context, 0, &handle))) {
+        report_failure(&policy, CorAcquire);
         ExFreePoolWithTag(context, COR_TAG);
         goto reject;
     }
     if (!NT_SUCCESS(FwpsAcquireWritableLayerDataPointer0(handle, filter->filterId, 0,
                                                         (void **)&request, out))) {
+        report_failure(&policy, CorAcquire);
         FwpsReleaseClassifyHandle0(handle);
         ExFreePoolWithTag(context, COR_TAG);
         goto reject;

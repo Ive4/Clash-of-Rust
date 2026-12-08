@@ -20,6 +20,8 @@ struct Native {
     receipt_override: Option<Receipt>,
     close_unconfirmed: bool,
     #[cfg(windows)]
+    identity_unavailable: bool,
+    #[cfg(windows)]
     deny_commit: Option<PathBuf>,
 }
 
@@ -38,6 +40,11 @@ impl Adapter for CaptureAdapter {
         ids: &'a BTreeSet<String>,
     ) -> BoxFuture<'a, Result<Applications>> {
         Box::pin(async {
+            #[cfg(windows)]
+            ensure!(
+                !self.0.lock().unwrap().identity_unavailable,
+                "fixture application identity permanently unavailable"
+            );
             Ok(Applications {
                 verified: ids
                     .iter()
@@ -907,13 +914,6 @@ async fn application_capture_protection_pauses_and_restores_the_original_scope()
             .is_err()
     );
 
-    native.lock().unwrap().deny_authorization = true;
-    let rejected = engine.claude_protection(false).await.unwrap_err();
-    assert!(format!("{rejected:#}").contains("authorization denied"));
-    assert!(crate::proxy::Backend::tun_enabled(&engine).await.unwrap());
-    assert!(engine.settings.claude_protection.is_some());
-    assert_eq!(state(&engine).status, CaptureStatus::Protected);
-
     engine.claude_protection(false).await.unwrap();
     let restored = state(&engine);
     assert_eq!(restored.snapshot.applied, original.applied);
@@ -930,4 +930,53 @@ async fn application_capture_protection_pauses_and_restores_the_original_scope()
     assert!(format!("{stale:#}").contains("refresh the scope"));
     assert!(!crate::proxy::Backend::tun_enabled(&engine).await.unwrap());
     assert_eq!(native.lock().unwrap().owned, 1);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn application_capture_windows_protection_can_exit_when_saved_scope_is_unavailable() {
+    use crate::claude_check::protection::{Previous, Protection};
+
+    let (_root, mut engine, id) = fixture();
+    attach_with(&mut engine, &id, "rule", false).await;
+    engine.windows_tun = true;
+    let native = native_adapter(&mut engine);
+    let chosen = scope(ScopeMode::Only, &["A"]);
+    let revision = state(&engine).snapshot.revision;
+    engine
+        .apply_application_capture(change(chosen.clone(), revision))
+        .await
+        .unwrap();
+    let protection = Protection::new(
+        id,
+        "node".into(),
+        Previous {
+            mode: "rule".into(),
+            proxy_mode: ProxyMode::Off,
+            selectors: vec![],
+        },
+    );
+    engine
+        .apply_claude_protection(Some(Arc::new(protection)), None)
+        .await
+        .unwrap();
+    assert!(crate::proxy::Backend::tun_enabled(&engine).await.unwrap());
+    native.lock().unwrap().identity_unavailable = true;
+    let attempts = native.lock().unwrap().prepared.len();
+
+    engine.claude_protection(false).await.unwrap();
+    let restored = state(&engine);
+    assert_eq!(restored.snapshot.saved, chosen);
+    assert!(restored.snapshot.applied.is_none());
+    assert_eq!(restored.status, CaptureStatus::Stopped);
+    assert!(
+        engine
+            .store
+            .read_settings()
+            .unwrap()
+            .claude_protection
+            .is_none()
+    );
+    assert!(!crate::proxy::Backend::tun_enabled(&engine).await.unwrap());
+    assert_eq!(native.lock().unwrap().prepared.len(), attempts);
 }

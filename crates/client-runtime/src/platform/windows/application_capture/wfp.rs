@@ -3,18 +3,26 @@ use anyhow::{Context, Result, ensure};
 use clash_client_core::application_scope::{Scope, ScopeMode};
 use std::{
     ffi::c_void,
+    fs::{File, OpenOptions},
     net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream},
-    os::windows::{ffi::OsStrExt, io::AsRawSocket},
+    os::windows::{
+        ffi::OsStrExt,
+        fs::{MetadataExt, OpenOptionsExt},
+        io::AsRawSocket,
+    },
     path::{Component, Path, Prefix},
     ptr::{null, null_mut},
 };
 use uuid::Uuid;
 use windows_sys::{
     Win32::{
-        Foundation::HANDLE,
+        Foundation::{FWP_E_CALLOUT_NOT_FOUND, HANDLE},
         NetworkManagement::WindowsFilteringPlatform as wfp,
         Networking::WinSock as winsock,
-        Storage::FileSystem::{GetBinaryTypeW, GetDriveTypeW},
+        Storage::FileSystem::{
+            FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+            FILE_READ_ATTRIBUTES, FILE_SHARE_READ, GetBinaryTypeW, GetDriveTypeW,
+        },
         System::Rpc::RPC_C_AUTHN_WINNT,
     },
     core::GUID,
@@ -104,8 +112,10 @@ pub(crate) fn local_app_id(path: &Path) -> Result<Vec<u8>> {
     verify_local_drive(path)?;
     let canonical = path.canonicalize()?;
     verify_local_drive(&canonical)?;
+    let _directories = pin_directories(&canonical)?;
+    let image = pin_path(&canonical, false)?;
     ensure!(
-        canonical.metadata()?.is_file(),
+        image.metadata()?.is_file(),
         "Windows capture path is not a file"
     );
     let wide: Vec<u16> = canonical.as_os_str().encode_wide().chain([0]).collect();
@@ -117,6 +127,44 @@ pub(crate) fn local_app_id(path: &Path) -> Result<Vec<u8>> {
         "Windows capture path is not an executable image"
     );
     app_id(&canonical)
+}
+
+fn pin_path(path: &Path, directory: bool) -> Result<File> {
+    let mut options = OpenOptions::new();
+    options.share_mode(FILE_SHARE_READ);
+    if directory {
+        options
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
+    } else {
+        options
+            .read(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path)?;
+    let metadata = file.metadata()?;
+    ensure!(
+        metadata.is_dir() == directory
+            && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
+        "Windows capture path changed or uses a reparse point"
+    );
+    Ok(file)
+}
+
+fn pin_directories(path: &Path) -> Result<Vec<File>> {
+    let parents: Vec<_> = path.ancestors().skip(1).take(129).collect();
+    ensure!(
+        parents.len() <= 128,
+        "Windows capture path exceeds the supported depth"
+    );
+    // Hold the canonical namespace from the root down during both path-based
+    // executable checks. Share only reads so a pending rename/reparse edit
+    // fails preparation instead of choosing a different executable.
+    parents
+        .into_iter()
+        .rev()
+        .map(|directory| pin_path(directory, true))
+        .collect()
 }
 
 fn status(code: u32) -> Result<()> {
@@ -177,7 +225,7 @@ impl Policy {
         })
     }
 
-    fn encode(&self, pid: u32, ports: [u16; 2]) -> Result<Vec<u8>> {
+    pub(crate) fn encode(&self, pid: u32, ports: [u16; 2]) -> Result<Vec<u8>> {
         ensure!(
             pid != 0 && !ports.contains(&0),
             "Missing Windows capture listener"
@@ -362,30 +410,21 @@ fn query<'a>(stream: &TcpStream, code: u32, output: &'a mut [u8]) -> Result<&'a 
 pub(crate) struct Filters {
     engine: HANDLE,
     keys: [GUID; 2],
+    owns_objects: bool,
 }
 
 impl Filters {
-    pub(crate) fn activate(
-        policy: &Policy,
-        pid: u32,
-        ports: [u16; 2],
-        acl: &Descriptor,
-    ) -> Result<Self> {
-        let mut bytes = policy.encode(pid, ports)?;
-        let label = [67u16, 79, 82, 32, 65, 76, 69, 0]; // COR ALE
-        let display = wfp::FWPM_DISPLAY_DATA0 {
-            name: label.as_ptr().cast_mut(),
-            ..Default::default()
-        };
+    fn open(display: wfp::FWPM_DISPLAY_DATA0, keys: [GUID; 2], flags: u32) -> Result<Self> {
         let session = wfp::FWPM_SESSION0 {
             displayData: display,
-            flags: wfp::FWPM_SESSION_FLAG_DYNAMIC,
+            flags,
             txnWaitTimeoutInMSec: 2_000,
             ..Default::default()
         };
         let mut owner = Self {
             engine: null_mut(),
-            keys: [fresh_key(), fresh_key()],
+            keys,
+            owns_objects: flags & wfp::FWPM_SESSION_FLAG_DYNAMIC != 0,
         };
         // SAFETY: This is a local authenticated session. The initialized
         // session and output slot remain valid through the synchronous call.
@@ -398,7 +437,44 @@ impl Filters {
                 &mut owner.engine,
             )
         })?;
-        ensure!(!owner.engine.is_null(), "BFE returned no dynamic session");
+        ensure!(!owner.engine.is_null(), "BFE returned no session");
+        Ok(owner)
+    }
+
+    pub(crate) fn prove_absent() -> Result<()> {
+        let mut probe = Self::open(wfp::FWPM_DISPLAY_DATA0::default(), [V4, V6], 0)?;
+        // SAFETY: This handle is owned by the proof. Both fixed management
+        // callouts are queried in one read transaction. BFE cannot delete
+        // either callout before deleting any filter that references it.
+        unsafe {
+            status(wfp::FwpmTransactionBegin0(
+                probe.engine,
+                wfp::FWPM_TXN_READ_ONLY,
+            ))?;
+            for key in &probe.keys {
+                let mut result = Allocation::<wfp::FWPM_CALLOUT0>(null_mut());
+                let code = wfp::FwpmCalloutGetByKey0(probe.engine, key, &raw mut result.0);
+                ensure!(
+                    code == FWP_E_CALLOUT_NOT_FOUND as u32 && result.0.is_null(),
+                    "Windows capture callout absence unconfirmed ({code:#010x})"
+                );
+            }
+            status(wfp::FwpmTransactionCommit0(probe.engine))?;
+        }
+        probe.close()
+    }
+
+    pub(crate) fn activate(bytes: &mut [u8], acl: &Descriptor) -> Result<Self> {
+        let label = [67u16, 79, 82, 32, 65, 76, 69, 0]; // COR ALE
+        let display = wfp::FWPM_DISPLAY_DATA0 {
+            name: label.as_ptr().cast_mut(),
+            ..Default::default()
+        };
+        let owner = Self::open(
+            display,
+            [fresh_key(), fresh_key()],
+            wfp::FWPM_SESSION_FLAG_DYNAMIC,
+        )?;
         // SAFETY: owner exclusively owns an active dynamic BFE session; no
         // request uses its handle concurrently. Drop aborts any failed batch.
         status(unsafe { wfp::FwpmTransactionBegin0(owner.engine, 0) })?;
@@ -519,19 +595,25 @@ impl Filters {
     }
 
     pub(crate) fn close(&mut self) -> Result<()> {
-        if !self.engine.is_null() {
+        close_owned(&mut self.engine, |engine| {
             // SAFETY: The handle belongs to this guard alone. Close also
             // aborts an outstanding transaction without deleting other owners.
-            status(unsafe { wfp::FwpmEngineClose0(self.engine) })?;
-            self.engine = null_mut();
-        }
-        Ok(())
+            status(unsafe { wfp::FwpmEngineClose0(engine) })
+        })
     }
+}
+
+fn close_owned(engine: &mut HANDLE, close: impl FnOnce(HANDLE) -> Result<()>) -> Result<()> {
+    if !engine.is_null() {
+        close(*engine)?;
+        *engine = null_mut();
+    }
+    Ok(())
 }
 
 impl Drop for Filters {
     fn drop(&mut self) {
-        if self.close().is_err() {
+        if self.close().is_err() && self.owns_objects {
             // BFE rundown must retire the still-owned session before another
             // service lease can be accepted. A bridge loss is not a close ACK.
             std::process::abort();
@@ -682,5 +764,43 @@ mod tests {
         assert_eq!(local_drive(Path::new(r"C:\Apps\例.exe")).unwrap(), b'C');
         assert_eq!(local_drive(Path::new(r"\\?\C:\Apps\例.exe")).unwrap(), b'C');
         assert!(local_app_id(&std::env::current_exe().unwrap()).is_ok());
+    }
+
+    #[test]
+    fn application_capture_windows_keeps_file_pinned_while_verifying_path() {
+        let root = tempfile::tempdir().unwrap();
+        let original = root.path().join("image.exe");
+        let moved = root.path().join("renamed.exe");
+        fs::write(&original, "stable image fixture").unwrap();
+        let image = pin_path(&original, false).unwrap();
+        assert!(fs::rename(&original, &moved).is_err());
+        drop(image);
+        fs::rename(&original, &moved).unwrap();
+    }
+
+    #[test]
+    fn application_capture_windows_failed_filter_close_retains_handle_for_retry() {
+        let expected = std::ptr::dangling_mut();
+        let mut handle: HANDLE = expected;
+        assert!(close_owned(&mut handle, |_| anyhow::bail!("fixture close failure")).is_err());
+        assert_eq!(handle, expected);
+        close_owned(&mut handle, |handle| {
+            assert_eq!(handle, expected);
+            Ok(())
+        })
+        .unwrap();
+        close_owned(&mut handle, |_| panic!("already closed")).unwrap();
+    }
+
+    #[test]
+    fn application_capture_windows_rejects_oversized_policy_before_opening_bfe() {
+        let policy = Policy {
+            generation: Uuid::new_v4(),
+            proof: Uuid::new_v4(),
+            mode: ScopeMode::Only,
+            bypass: Vec::new(),
+            apps: vec![vec![b'X'; MAX_IMAGE]; 5],
+        };
+        assert!(policy.encode(1, [30001, 30002]).is_err());
     }
 }
