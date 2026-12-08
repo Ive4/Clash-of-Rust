@@ -1621,3 +1621,42 @@ msgstr "Choose document"
 
 msgid "正在读取规则集…"
 msgstr "Reading rule set…"
+
+msgid "实时连接"
+msgstr "Live connections"
+
+msgid "最近结束"
+msgstr "Recently finished"
+
+msgid "失败连接"
+msgstr "Failed connections"
+
+msgid "DNS 缓存"
+msgstr "DNS cache"
+
+msgid "停用并清空诊断"
+msgstr "Disable and clear diagnostics"
+
+msgid "启用本次运行的诊断"
+msgstr "Enable diagnostics for this run"
+
+msgid "当前内核仅支持实时连接。"
+msgstr "This core only supports live connections."
+
+msgid "请求诊断暂不可用。"
+msgstr "Request diagnostics are unavailable."
+
+msgid "正在读取诊断记录…"
+msgstr "Reading diagnostic records…"
+
+msgid "没有匹配的 DNS 缓存结果"
+msgstr "No matching DNS cache results"
+
+msgid "没有匹配的诊断记录"
+msgstr "No matching diagnostic records"
+
+msgid "搜索缓存域名"
+msgstr "Search cached domains"
+
+msgid "搜索应用、域名、协议、规则、策略或出口"
+msgstr "Search apps, domains, protocols, rules, policies, or outbounds"

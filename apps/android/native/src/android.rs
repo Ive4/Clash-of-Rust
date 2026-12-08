@@ -9,6 +9,7 @@ use crate::{
     network_probe::NetworkProbe,
     profile_picker::{self, Outcome, ProfilePicker, Settlement},
     protection_presentation::{self, PendingVpnRestoration, VpnRestoration},
+    request_diagnostics,
     request_gate::RequestGate,
     settings_input, site_report,
     startup_events::{
@@ -342,6 +343,7 @@ struct Request {
     b: String,
     selected: String,
     connection_page: Option<ConnectionPageCursor>,
+    record_revision: Option<i32>,
     profile_ticket: Option<u64>,
 }
 struct ProtectionChange {
@@ -382,6 +384,8 @@ struct State {
     log_level: String,
     connection_sort: String,
     connection_detail: Option<Detail>,
+    diagnostics: request_diagnostics::Sample,
+    diagnostics_revision: i32,
     ip_results: Vec<core::ip_report::ResultSlot>,
     claude: claude_results::Results,
     claude_status: ClaudeStatus,
@@ -560,10 +564,24 @@ fn run(app: slint::android::AndroidApp) -> Result<()> {
     window
         .global::<MobileData>()
         .set_connection_detail_snapshots(true);
+    window
+        .global::<MobileData>()
+        .set_request_diagnostics_controls(true);
     window.global::<MobileData>().set_working(true);
     let (commands, receive) = mpsc::channel::<Request>(32);
     let yaml_requests = yaml_ui::bind(&window);
     let (show_detail, visible_detail) = watch::channel(None);
+    let (diagnostics_view, diagnostics_requests) =
+        watch::channel(request_diagnostics::Request::default());
+    window
+        .global::<MobileActions>()
+        .on_request_diagnostics_view(move |index, search, revision| {
+            diagnostics_view.send_replace(request_diagnostics::Request {
+                revision,
+                view: request_diagnostics::View::from_index(index),
+                search: search.into(),
+            });
+        });
     let dismiss_detail = show_detail.clone();
     window
         .global::<MobileActions>()
@@ -648,6 +666,9 @@ fn run(app: slint::android::AndroidApp) -> Result<()> {
                     } else {
                         None
                     },
+                    record_revision: (intent == MobileIntent::ConnectionDetail
+                        && ui.global::<MobileView>().get_connection_detail_recorded())
+                    .then(|| ui.global::<MobileView>().get_request_diagnostics_revision()),
                     profile_ticket,
                 });
             } else {
@@ -749,7 +770,7 @@ fn run(app: slint::android::AndroidApp) -> Result<()> {
                         run_loop(
                             startup,
                             session,
-                            SessionInputs { receive, native_events, visibility, visible_detail, yaml_requests },
+                            SessionInputs { receive, native_events, visibility, visible_detail, diagnostics_requests, yaml_requests },
                             weak,
                             profile_gate,
                             recovery,
@@ -793,6 +814,12 @@ enum Update {
         u64,
         Option<ConnectionSelection>,
         std::result::Result<Snapshot, String>,
+    ),
+    RequestDiagnostics(
+        u64,
+        request_diagnostics::Request,
+        Option<ConnectionSelection>,
+        request_diagnostics::Sample,
     ),
     Ip(u64, usize, core::ip_report::ResultSlot),
     IpDone(u64),
@@ -1150,6 +1177,7 @@ struct SessionInputs {
     native_events: NativeEventReceiver,
     visibility: watch::Receiver<bool>,
     visible_detail: watch::Receiver<Option<ConnectionSelection>>,
+    diagnostics_requests: watch::Receiver<request_diagnostics::Request>,
     yaml_requests: mpsc::Receiver<yaml_ui::Request>,
 }
 
@@ -1166,6 +1194,7 @@ async fn run_loop(
         mut native_events,
         mut visibility,
         mut visible_detail,
+        mut diagnostics_requests,
         mut yaml_requests,
     } = inputs;
     let OpenedSession {
@@ -1197,6 +1226,8 @@ async fn run_loop(
         log_level: "全部等级".into(),
         connection_sort: "下载速度 ↓".into(),
         connection_detail: None,
+        diagnostics: request_diagnostics::Sample::default(),
+        diagnostics_revision: 0,
         ip_results: vec![None; core::ip_check::services().len()],
         claude: Default::default(),
         claude_status: ClaudeStatus::NotChecked,
@@ -1283,6 +1314,8 @@ async fn run_loop(
     let mut claude_jobs = ClaudeJobs::default();
     let mut rollback_dns_job: Option<ProtectionJob> = None;
     let mut address_job: Option<tokio::task::JoinHandle<()>> = None;
+    let mut diagnostics_job: Option<tokio::task::JoinHandle<()>> = None;
+    let mut diagnostics_generation = 0u64;
     let mut log_job: Option<tokio::task::JoinHandle<()>> = None;
     let geo_gate = RequestGate::default();
     let mut geo_job: Option<tokio::task::JoinHandle<()>> = None;
@@ -1307,6 +1340,8 @@ async fn run_loop(
     loop {
         let mut immediate = false;
         let mut refresh_requested = false;
+        let mut diagnostics_requested = false;
+        let mut visibility_changed = false;
         let mut protection_dns_result = None;
         let mut protection_reservation_released = false;
         let mut profile_completed = None;
@@ -1337,6 +1372,13 @@ async fn run_loop(
                     if let Some(job) = subscription_job.take() { job.abort(); let _ = job.await; }
                 }
                 immediate = true;
+                if matches!(intent, MobileIntent::RequestDiagnostics | MobileIntent::RestartCore | MobileIntent::ClaudeProtection) {
+                    if let Some(job) = diagnostics_job.take() { job.abort(); }
+                    diagnostics_generation = diagnostics_generation.wrapping_add(1);
+                    state.diagnostics = request_diagnostics::Sample::default();
+                    if let Some(detail) = state.connection_detail.as_mut() { detail.clear_diagnostics(); }
+                    diagnostics_requested = true;
+                }
                 if matches!(intent, MobileIntent::Connect | MobileIntent::Disconnect
                     | MobileIntent::RestartCore | MobileIntent::Mode | MobileIntent::SelectNode
                     | MobileIntent::ActivateProfile | MobileIntent::UpdateProfile | MobileIntent::SaveProfile
@@ -1613,9 +1655,15 @@ async fn run_loop(
                         state.protection_status="正在确认当前代理节点…".into();
                         let api=state.session.api.clone();let settings=state.session.settings.clone();
                         let raw=state.session.raw();let send=updates.clone();
+                        let language = state.presentation_language;
                         let job = ProtectionJob::spawn(None, |ticket| async move {
                             let result=async {
                                 let raw=raw?;
+                                if !tokio::time::timeout(Duration::from_secs(3), request_diagnostics::suspend(&api))
+                                    .await.is_ok_and(|result| result.is_ok())
+                                {
+                                    anyhow::bail!("{}", crate::messages::connection_diagnostic_toggle_failed(language));
+                                }
                                 tokio::time::timeout(Duration::from_secs(20),
                                     clash_mobile_runtime::prepare_protection(&api,&settings,&raw))
                                     .await.context("确认保护节点超时")?
@@ -1701,8 +1749,14 @@ async fn run_loop(
                 }
             }
             Ok(()) = visibility.changed() => {
+                visibility_changed = true;
                 immediate = true;
                 refresh_requested = true;
+            }
+            Ok(()) = diagnostics_requests.changed() => {
+                if let Some(job) = diagnostics_job.take() { job.abort(); }
+                diagnostics_generation = diagnostics_generation.wrapping_add(1);
+                diagnostics_requested = true;
             }
             Ok(()) = visible_detail.changed() => {
                 connection_detail::discard_hidden(
@@ -1928,6 +1982,33 @@ async fn run_loop(
                             }
                         }
                     }
+                    Some(Update::RequestDiagnostics(generation, request, selection, mut sample))
+                        if generation == diagnostics_generation =>
+                    {
+                        diagnostics_job = None;
+                        if diagnostics_visible(&state, *visibility.borrow())
+                            && !visibility.has_changed().unwrap_or(true)
+                            && request == *diagnostics_requests.borrow()
+                        {
+                            if let Some(detail) = state.connection_detail.as_mut() {
+                                if state.diagnostics.status != sample.status
+                                    || (detail.status() == DetailStatus::Recorded
+                                        && !sample.records.iter().any(|record| record.connection.id.as_ref() == detail.selection.id))
+                                {
+                                    detail.clear_diagnostics();
+                                }
+                                if let Some(selection) = selection
+                                    && Some(&selection) == visible_detail.borrow().as_ref()
+                                    && let Some(diagnostic) = sample.active.take()
+                                {
+                                    detail.set_diagnostic(&selection, diagnostic);
+                                }
+                            }
+                            state.diagnostics = sample;
+                            state.diagnostics_revision = request.revision;
+                            immediate = true;
+                        }
+                    }
                     Some(Update::Ip(generation,index,result)) if generation == state.generation => state.ip_results[index]=result,
                     Some(Update::IpDone(generation)) if generation == state.generation => { state.detecting=false; checks=None; }
                     Some(Update::ClaudeNetwork(generation,result)) if generation == state.claude_generation => {
@@ -2114,6 +2195,18 @@ async fn run_loop(
         if !recovery.ready() {
             state.page = recovery.page();
         }
+        if visibility_changed || visibility.has_changed().unwrap_or(false) {
+            if let Some(job) = diagnostics_job.take() {
+                job.abort();
+            }
+            diagnostics_generation = diagnostics_generation.wrapping_add(1);
+            state.diagnostics = request_diagnostics::Sample::default();
+            if let Some(detail) = state.connection_detail.as_mut() {
+                detail.clear_diagnostics();
+            }
+            diagnostics_requested = true;
+            immediate = true;
+        }
         let visible = *visibility.borrow_and_update();
         if state.visible != visible {
             state.visible = visible;
@@ -2295,6 +2388,38 @@ async fn run_loop(
                 }));
             }
         }
+        if !diagnostics_visible(&state, state.visible) {
+            if let Some(job) = diagnostics_job.take() {
+                job.abort();
+                diagnostics_generation = diagnostics_generation.wrapping_add(1);
+            }
+            if state.diagnostics.status != request_diagnostics::Status::Checking {
+                state.diagnostics = request_diagnostics::Sample::default();
+                if let Some(detail) = state.connection_detail.as_mut() {
+                    detail.clear_diagnostics();
+                }
+                immediate = true;
+            }
+        } else if (refresh_requested || diagnostics_requested) && diagnostics_job.is_none() {
+            let generation = diagnostics_generation;
+            let request = diagnostics_requests.borrow().clone();
+            let selection = state
+                .connection_detail
+                .as_ref()
+                .and_then(|detail| detail.selection_for_refresh(state.page))
+                .filter(|selection| Some(selection) == visible_detail.borrow().as_ref());
+            let api = state.session.api.clone();
+            let send = updates.clone();
+            diagnostics_job = Some(tokio::spawn(async move {
+                let active = selection.as_ref().map(|selection| selection.id.as_str());
+                let sample = request_diagnostics::read(&api, &request, active).await;
+                let _ = send
+                    .send(Update::RequestDiagnostics(
+                        generation, request, selection, sample,
+                    ))
+                    .await;
+            }));
+        }
         state.overview.tick(
             clash_mobile_runtime::overview::Input {
                 context: clash_mobile_runtime::overview::Context {
@@ -2462,6 +2587,7 @@ async fn run_loop(
         let incident_acknowledgement = updates.clone();
         let recovery = recovery.clone();
         let clear_startup_notice = std::mem::take(&mut recovered);
+        let frame_visibility = visibility.clone();
         slint::invoke_from_event_loop(move || {
             if let Some(ui) = weak.upgrade() {
                 if let Some(ticket) = profile_completed {
@@ -2476,7 +2602,9 @@ async fn run_loop(
                     view.set_notice("".into());
                 }
                 let page = view.page;
-                apply(&ui, view);
+                let diagnostics_current = *frame_visibility.borrow()
+                    && frame_visibility.has_changed().is_ok_and(|changed| !changed);
+                apply(&ui, view, diagnostics_current);
                 ui.global::<YamlDocument>().set_available(true);
                 if ui.get_current_page() == page {
                     recovery.publish(page);
@@ -2515,6 +2643,9 @@ async fn run_loop(
         job.abort();
     }
     if let Some(job) = address_job {
+        job.abort();
+    }
+    if let Some(job) = diagnostics_job {
         job.abort();
     }
     if let Some(job) = geo_job {
@@ -2591,6 +2722,14 @@ fn can_run_active_probe(state: &State) -> bool {
         state.protection_change.is_some() || state.session.platform["vpn_held"] == true,
         &state.saved_protection_recovery,
     )
+}
+
+fn diagnostics_visible(state: &State, visible: bool) -> bool {
+    visible
+        && state.page == CONNECTIONS_PAGE
+        && state.session.running
+        && state.session.settings.claude_protection.is_none()
+        && can_run_active_probe(state)
 }
 
 fn restore_saved_protection(state: &mut State) -> bool {
@@ -3288,6 +3427,7 @@ async fn handle(state: &mut State, request: Request, updates: &mpsc::Sender<Upda
         b,
         selected,
         connection_page,
+        record_revision,
         profile_ticket: _,
     } = request;
     if intent == MobileIntent::Navigate {
@@ -3646,10 +3786,48 @@ async fn handle(state: &mut State, request: Request, updates: &mpsc::Sender<Upda
             }
         }
         MobileIntent::ConnectionDetail => {
-            state.connection_detail = Some(Detail::new(ConnectionSelection {
+            let selection = ConnectionSelection {
                 id: a,
                 request: b.parse()?,
-            }));
+            };
+            let detail = if let Some(revision) = record_revision {
+                let record = (revision == state.diagnostics_revision
+                    && state.page == CONNECTIONS_PAGE
+                    && matches!(
+                        state.diagnostics.status,
+                        request_diagnostics::Status::Enabled(_)
+                    ))
+                .then(|| {
+                    state
+                        .diagnostics
+                        .records
+                        .iter()
+                        .find(|record| record.connection.id.as_ref() == selection.id)
+                })
+                .flatten();
+                Detail::from_record(selection, record)
+            } else {
+                Detail::new(selection)
+            };
+            state.connection_detail = Some(detail);
+        }
+        MobileIntent::RequestDiagnostics => {
+            ensure!(
+                session.running,
+                "{}",
+                language.text("请先启动内核", "Start the core first")
+            );
+            let enabled: bool = a.parse()?;
+            ensure!(
+                tokio::time::timeout(
+                    Duration::from_secs(3),
+                    request_diagnostics::set_enabled(&session.api, enabled)
+                )
+                .await
+                .is_ok_and(|result| result.is_ok()),
+                "{}",
+                crate::messages::connection_diagnostic_toggle_failed(language),
+            );
         }
         MobileIntent::Copy => {
             let key = a.clone();
@@ -4240,6 +4418,7 @@ struct Projection {
     rule_set_result: Option<rule_sets::ReadResult>,
     logs: Vec<(String, String)>,
     connection_detail: Option<ConnectionDetailProjection>,
+    diagnostics: (i32, RequestDiagnosticsStatus, Vec<RequestDiagnosticsRow>),
     rates: (String, String),
     platform: Value,
     rule_profile: String,
@@ -4467,6 +4646,28 @@ fn project(state: &mut State, appearance: config::appearance::Appearance) -> Pro
                 status: detail.status(),
                 rows: detail.values(language).unwrap_or_default(),
             });
+    let diagnostics_status = match state.diagnostics.status {
+        request_diagnostics::Status::Checking => RequestDiagnosticsStatus::Checking,
+        request_diagnostics::Status::Unavailable => RequestDiagnosticsStatus::Unavailable,
+        request_diagnostics::Status::Unsupported => RequestDiagnosticsStatus::Unsupported,
+        request_diagnostics::Status::Disabled => RequestDiagnosticsStatus::Disabled,
+        request_diagnostics::Status::Enabled(_) => RequestDiagnosticsStatus::Enabled,
+    };
+    let diagnostics = (
+        state.diagnostics_revision,
+        diagnostics_status,
+        state
+            .diagnostics
+            .rows(language)
+            .into_iter()
+            .map(|row| RequestDiagnosticsRow {
+                id: row.id.into(),
+                title: row.title.into(),
+                detail: row.detail.into(),
+                meta: row.meta.into(),
+            })
+            .collect(),
+    );
     let report = core::ip_report::Report::from_results(&state.ip_results);
     let categories = report
         .categories
@@ -4924,10 +5125,11 @@ fn project(state: &mut State, appearance: config::appearance::Appearance) -> Pro
             Vec::new()
         },
         connection_detail,
+        diagnostics,
     }
 }
 
-fn apply(ui: &AndroidWindow, p: Projection) {
+fn apply(ui: &AndroidWindow, p: Projection, diagnostics_current: bool) {
     if ui.get_current_page() != p.page {
         return;
     }
@@ -5484,7 +5686,22 @@ fn apply(ui: &AndroidWindow, p: Projection) {
         data.get_rule_policies(),
         rows(p.policies.into_iter().map(Into::into).collect()),
     ));
+    let current_diagnostics_view = request_diagnostics::ui::should_publish(ui, p.diagnostics.0);
+    let diagnostic_rows_current = current_diagnostics_view && diagnostics_current;
+    if current_diagnostics_view
+        && (diagnostics_current || p.diagnostics.1 == RequestDiagnosticsStatus::Checking)
+    {
+        data.set_request_diagnostics_status(p.diagnostics.1);
+        data.set_request_diagnostics_rows(stable(
+            data.get_request_diagnostics_rows(),
+            rows(p.diagnostics.2),
+        ));
+        data.set_request_diagnostics_rows_ready(
+            p.diagnostics.1 != RequestDiagnosticsStatus::Checking,
+        );
+    }
     if let Some(detail) = p.connection_detail
+        && (diagnostic_rows_current || p.diagnostics.1 != RequestDiagnosticsStatus::Enabled)
         && ui.get_current_detail() == 5
         && detail.selection.matches(
             ui.get_selected_id().as_str(),
@@ -5496,6 +5713,7 @@ fn apply(ui: &AndroidWindow, p: Projection) {
             DetailStatus::Loading => ConnectionDetailStatus::Loading,
             DetailStatus::Available => ConnectionDetailStatus::Available,
             DetailStatus::Ended => ConnectionDetailStatus::Ended,
+            DetailStatus::Recorded => ConnectionDetailStatus::Recorded,
         };
         let next = rows(
             detail

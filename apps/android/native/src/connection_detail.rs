@@ -1,5 +1,6 @@
+use crate::messages;
 use clash_mobile_runtime::core::{
-    api::Connection,
+    api::{Connection, ConnectionDiagnostic, ConnectionDns, ConnectionOutcome, RecordedConnection},
     config::Language,
     connection::{detail_values_in, hostname},
 };
@@ -74,6 +75,7 @@ pub(crate) enum Status {
     Loading,
     Available,
     Ended,
+    Recorded,
 }
 
 enum Observation {
@@ -81,6 +83,7 @@ enum Observation {
     Loading,
     Available(Box<Connection>),
     Ended,
+    Recorded(Box<RecordedConnection>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,6 +102,7 @@ pub(crate) struct Detail {
     observation: Observation,
     address: Option<Address>,
     address_generation: u64,
+    diagnostic: Option<Option<ConnectionDiagnostic>>,
 }
 
 impl Detail {
@@ -108,7 +112,16 @@ impl Detail {
             observation: Observation::Loading,
             address: None,
             address_generation: 0,
+            diagnostic: None,
         }
+    }
+
+    pub(crate) fn from_record(selection: Selection, record: Option<&RecordedConnection>) -> Self {
+        let mut detail = Self::new(selection);
+        detail.observation = record.map_or(Observation::Ended, |record| {
+            Observation::Recorded(Box::new(record.clone()))
+        });
+        detail
     }
 
     pub(crate) fn status(&self) -> Status {
@@ -117,15 +130,18 @@ impl Detail {
             Observation::Loading => Status::Loading,
             Observation::Available(_) => Status::Available,
             Observation::Ended => Status::Ended,
+            Observation::Recorded(_) => Status::Recorded,
         }
     }
 
     pub(crate) fn selection_for_refresh(&self, page: i32) -> Option<Selection> {
-        (page == CONNECTIONS_PAGE && self.status() != Status::Ended).then(|| self.selection.clone())
+        (page == CONNECTIONS_PAGE && !matches!(self.status(), Status::Ended | Status::Recorded))
+            .then(|| self.selection.clone())
     }
 
     pub(crate) fn confirm(&mut self, selection: &Selection, connections: &[Connection]) -> bool {
-        if self.selection != *selection || self.status() == Status::Ended {
+        if self.selection != *selection || matches!(self.status(), Status::Ended | Status::Recorded)
+        {
             return false;
         }
         self.observation = connections
@@ -147,9 +163,30 @@ impl Detail {
     }
 
     pub(crate) fn core_stopped(&mut self) {
+        self.clear_diagnostics();
         if self.status() != Status::Ended {
             self.observation = Observation::Unavailable;
             self.address = None;
+        }
+    }
+
+    #[cfg(any(target_os = "android", test))]
+    pub(crate) fn set_diagnostic(
+        &mut self,
+        selection: &Selection,
+        diagnostic: Option<ConnectionDiagnostic>,
+    ) {
+        if self.selection == *selection
+            && !matches!(self.status(), Status::Recorded | Status::Ended)
+        {
+            self.diagnostic = Some(diagnostic);
+        }
+    }
+
+    pub(crate) fn clear_diagnostics(&mut self) {
+        self.diagnostic = None;
+        if self.status() == Status::Recorded {
+            self.observation = Observation::Ended;
         }
     }
 
@@ -223,6 +260,16 @@ impl Detail {
     }
 
     pub(crate) fn values(&self, language: Language) -> Option<Vec<(&'static str, String)>> {
+        if let Observation::Recorded(record) = &self.observation {
+            let mut values = detail_values_in(&record.connection, "", language);
+            values.extend(diagnostic_values(record.diagnostic.as_ref(), language));
+            let elapsed = record.elapsed().map_or_else(
+                || messages::connection_diagnostic_unknown(language).into(),
+                |elapsed| format!("{} ms", elapsed.as_millis()),
+            );
+            values.push((messages::connection_diagnostic_elapsed(language), elapsed));
+            return Some(values);
+        }
         let Observation::Available(connection) = &self.observation else {
             return None;
         };
@@ -231,8 +278,68 @@ impl Detail {
             .as_ref()
             .filter(|address| self.address_host() == Some(address.request.host.as_str()))
             .map_or("", |address| address.value.as_str());
-        Some(detail_values_in(connection, resolved, language))
+        let mut values = detail_values_in(connection, resolved, language);
+        if let Some(diagnostic) = &self.diagnostic {
+            values.extend(diagnostic_values(diagnostic.as_ref(), language));
+        }
+        Some(values)
     }
+}
+
+pub(crate) fn outcome_label(outcome: ConnectionOutcome, language: Language) -> &'static str {
+    match outcome {
+        ConnectionOutcome::Routing => messages::connection_diagnostic_routing(language),
+        ConnectionOutcome::Dialing => messages::connection_diagnostic_dialing(language),
+        ConnectionOutcome::Connected => messages::connection_diagnostic_connected(language),
+        ConnectionOutcome::Rejected => messages::connection_diagnostic_rejected(language),
+        ConnectionOutcome::RouteFailed => messages::connection_diagnostic_route_failed(language),
+        ConnectionOutcome::DialFailed => messages::connection_diagnostic_dial_failed(language),
+        ConnectionOutcome::RelayFailed => messages::connection_diagnostic_relay_failed(language),
+        ConnectionOutcome::Cancelled => messages::connection_diagnostic_cancelled(language),
+    }
+}
+
+fn diagnostic_values(
+    diagnostic: Option<&ConnectionDiagnostic>,
+    language: Language,
+) -> [(&'static str, String); 4] {
+    let unknown = messages::connection_diagnostic_unknown(language);
+    let policy = diagnostic.and_then(|value| value.policy.as_deref());
+    let outbound = diagnostic.and_then(|value| value.outbound.as_deref());
+    let dns = match diagnostic.and_then(|value| value.dns.as_ref()) {
+        Some(ConnectionDns::Resolved { answers }) if !answers.is_empty() => answers
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Some(ConnectionDns::Resolved { .. } | ConnectionDns::NoAnswer) => {
+            messages::connection_diagnostic_no_dns_answer(language).into()
+        }
+        Some(ConnectionDns::Failed) => messages::connection_diagnostic_dns_failed(language).into(),
+        None => unknown.into(),
+    };
+    let outcome = diagnostic.map_or(unknown, |value| outcome_label(value.outcome, language));
+    [
+        (
+            messages::connection_diagnostic_result(language),
+            outcome.into(),
+        ),
+        (
+            messages::connection_diagnostic_policy(language),
+            policy
+                .filter(|value| !value.is_empty())
+                .unwrap_or(unknown)
+                .into(),
+        ),
+        (
+            messages::connection_diagnostic_outbound(language),
+            outbound
+                .filter(|value| !value.is_empty())
+                .unwrap_or(unknown)
+                .into(),
+        ),
+        (messages::connection_diagnostic_dns(language), dns),
+    ]
 }
 
 #[cfg(any(target_os = "android", all(test, feature = "mobile-ui-tests")))]
@@ -279,6 +386,81 @@ mod tests {
             },
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn finished_details_report_only_the_recorded_outbound_and_dns() {
+        let current = selection("flow", 3);
+        let mut connection = connection("flow", "request.test");
+        connection.start = "2026-12-08T12:00:00Z".into();
+        connection.chains = vec!["last-chain-member".into(), "route-group".into()];
+        let mut record = RecordedConnection {
+            seq: 1,
+            connection,
+            diagnostic: Some(ConnectionDiagnostic {
+                outcome: ConnectionOutcome::DialFailed,
+                policy: Some("selected-group".into()),
+                outbound: Some("dialed-node".into()),
+                dns: Some(ConnectionDns::Resolved {
+                    answers: vec!["192.0.2.2".parse().unwrap()],
+                }),
+            }),
+            end: Some("2026-12-08T12:00:00.125Z".into()),
+        };
+        let detail = Detail::from_record(current.clone(), Some(&record));
+        assert_eq!(detail.status(), Status::Recorded);
+        let values = detail.values(Language::English).unwrap();
+        assert!(values.contains(&("Matched policy", "selected-group".into())));
+        assert!(values.contains(&("Actual outbound", "dialed-node".into())));
+        assert!(values.contains(&("Connection DNS", "192.0.2.2".into())));
+        assert!(values.contains(&("Result", "Dial failed".into())));
+        assert!(values.contains(&("Elapsed", "125 ms".into())));
+        assert!(!detail.needs_address());
+        assert!(detail.selection_for_refresh(CONNECTIONS_PAGE).is_none());
+
+        let diagnostic = record.diagnostic.as_mut().unwrap();
+        diagnostic.outbound = None;
+        diagnostic.dns = None;
+        let mut detail = Detail::from_record(current, Some(&record));
+        let values = detail.values(Language::English).unwrap();
+        assert!(values.contains(&("Actual outbound", "Unknown".into())));
+        assert!(values.contains(&("Connection DNS", "Unknown".into())));
+        detail.clear_diagnostics();
+        assert_eq!(detail.status(), Status::Ended);
+        assert!(detail.values(Language::English).is_none());
+    }
+
+    #[test]
+    fn diagnostics_for_a_previous_live_detail_do_not_change_the_current_detail() {
+        let current = selection("flow", 4);
+        let mut detail = Detail::new(current.clone());
+        detail.confirm(&current, &[connection("flow", "request.test")]);
+        let previous = selection("flow", 3);
+        let diagnostic = ConnectionDiagnostic {
+            outcome: ConnectionOutcome::Connected,
+            policy: Some("policy".into()),
+            outbound: Some("node".into()),
+            dns: None,
+        };
+        detail.set_diagnostic(&previous, Some(diagnostic.clone()));
+        assert!(
+            !detail
+                .values(Language::English)
+                .unwrap()
+                .iter()
+                .any(|(label, _)| *label == "Actual outbound")
+        );
+        detail.set_diagnostic(&current, Some(diagnostic));
+        assert!(
+            detail
+                .values(Language::English)
+                .unwrap()
+                .contains(&("Actual outbound", "node".into()))
+        );
+        detail.clear_diagnostics();
+        assert_eq!(detail.status(), Status::Available);
+        detail.wait_for_close_confirmation("flow");
+        assert_eq!(detail.status(), Status::Loading);
     }
 
     #[test]

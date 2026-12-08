@@ -13,18 +13,28 @@ export enum MobileIntent {
     site-start, site-cancel, site-category, site-filter, site-retest, site-probe, site-detail, claude-start, claude-browser-retry, claude-cancel, claude-protection, export-report,
     appearance, appearance-style, theme-choice, accent, text-scale, language, dns-override, ipv6, udp, save-ports, interval, subscription-interval, update-interval, update-geo, check-update, install-update, cancel-update, open-release, update-prereleases, fake-ip, fake-ip-add, fake-ip-remove, fake-ip-restore-defaults, open-guide,
     hide-seasonal-greeting, open-website, import-theme, remove-theme, export-theme-prompt,
+    request-diagnostics,
 }
 export global MobileActions {
     callback request(MobileIntent, string, string);
     callback dismiss-connection-detail(string, int);
+    callback request-diagnostics-view(int, string, int);
 }
 
-export enum ConnectionDetailStatus { unavailable, loading, available, ended }
+export enum ConnectionDetailStatus { unavailable, loading, available, ended, recorded }
 export struct ConnectionDetailSnapshot {
     id: string,
     request: int,
     status: ConnectionDetailStatus,
     rows: [DetailItem],
+}
+
+export enum RequestDiagnosticsStatus { checking, unavailable, unsupported, disabled, enabled }
+export struct RequestDiagnosticsRow {
+    id: string,
+    title: string,
+    detail: string,
+    meta: string,
 }
 
 export struct SelectOption {
@@ -83,6 +93,10 @@ export global MobileData {
     in-out property <[DetailItem]> connection-details;
     in-out property <bool> connection-detail-snapshots;
     in-out property <ConnectionDetailSnapshot> connection-detail;
+    in-out property <bool> request-diagnostics-controls;
+    in-out property <RequestDiagnosticsStatus> request-diagnostics-status;
+    in-out property <[RequestDiagnosticsRow]> request-diagnostics-rows;
+    in-out property <bool> request-diagnostics-rows-ready;
     in-out property <[RuleItem]> rules;
     in-out property <[SelectOption]> rule-profiles;
     in-out property <string> rule-profile;
@@ -164,6 +178,10 @@ export global MobileView {
     out property <bool> modal: self.detail == 4 || self.detail == 8 || self.detail == 11 || self.detail == 12 || self.detail == 13 || YamlDocument.confirm-close;
     in-out property <string> selected-id;
     in-out property <int> connection-detail-request;
+    in-out property <bool> connection-detail-recorded;
+    in-out property <int> request-diagnostics-view;
+    in-out property <int> request-diagnostics-revision;
+    in-out property <string> request-diagnostics-query;
     in-out property <string> query;
     in-out property <int> node-sort: 2;
     in-out property <string> connection-sort: "下载速度 ↓";
@@ -240,13 +258,20 @@ export global MobileView {
         } else {
             if self.detail == 3 { MobileActions.request(MobileIntent.profile-close, "", ""); }
             self.dismiss-connection-detail();
-            if self.page != destination { self.network-open = false; self.query = ""; }
+            if self.page != destination {
+                self.network-open = false; self.query = "";
+                if MobileData.request-diagnostics-controls { self.select-request-diagnostics-view(0); }
+            }
             self.page = destination; self.detail = 0; self.rule-selected = false; self.rule-drag-id = ""; self.rule-drag-target = "";
         }
     }
     callback open-connection(string);
-    open-connection(id) => {
+    open-connection(id) => { self.show-connection-detail(id, false); }
+    callback open-recorded-connection(string);
+    open-recorded-connection(id) => { self.show-connection-detail(id, true); }
+    function show-connection-detail(id: string, recorded: bool) {
         self.selected-id = id;
+        self.connection-detail-recorded = recorded;
         self.connection-detail-request += 1;
         MobileActions.request(MobileIntent.connection-detail, id, "" + self.connection-detail-request);
         self.detail = 5;
@@ -255,7 +280,21 @@ export global MobileView {
         if self.detail != 5 { return; }
         MobileActions.dismiss-connection-detail(self.selected-id, self.connection-detail-request);
         self.selected-id = "";
+        self.connection-detail-recorded = false;
         MobileData.connection-detail = { id: "", request: 0, status: ConnectionDetailStatus.unavailable, rows: [] };
+    }
+    callback refresh-request-diagnostics-view();
+    refresh-request-diagnostics-view => {
+        self.request-diagnostics-revision += 1;
+        MobileData.request-diagnostics-rows = [];
+        MobileData.request-diagnostics-rows-ready = false;
+        MobileActions.request-diagnostics-view(self.request-diagnostics-view, self.request-diagnostics-query, self.request-diagnostics-revision);
+    }
+    callback select-request-diagnostics-view(int);
+    select-request-diagnostics-view(index) => {
+        self.request-diagnostics-view = index;
+        self.request-diagnostics-query = "";
+        self.refresh-request-diagnostics-view();
     }
     callback back();
     back => {

@@ -1,6 +1,7 @@
 use crate::test_ui::{
-    AndroidData, AndroidWindow, MobileActions, MobileData, MobileIntent, MobileView, SelectOption,
-    Theme, UiGeometry, YamlDocument,
+    AndroidData, AndroidWindow, ConnectionDetailSnapshot, ConnectionDetailStatus, DetailItem,
+    MobileActions, MobileData, MobileIntent, MobileView, RequestDiagnosticsRow,
+    RequestDiagnosticsStatus, SelectOption, Theme, UiGeometry, YamlDocument,
 };
 use slint::{
     ComponentHandle, LogicalPosition, Model, PhysicalSize, Rgb8Pixel,
@@ -18,6 +19,97 @@ use std::{
 
 const WIDTH: u32 = 393;
 const HEIGHT: u32 = 852;
+
+#[test]
+fn connection_diagnostics_only_apply_to_the_current_view_and_recorded_details_cannot_close() {
+    use crate::request_diagnostics::ui::should_publish;
+
+    let controls = AndroidControls::new(3);
+    let ui = &controls.window;
+    let data = ui.global::<MobileData>();
+    let view = ui.global::<MobileView>();
+    assert!(!data.get_request_diagnostics_controls());
+    data.set_core_running(true);
+    data.set_request_diagnostics_controls(true);
+    data.set_connection_detail_snapshots(true);
+    data.set_request_diagnostics_status(RequestDiagnosticsStatus::Enabled);
+    view.invoke_select_request_diagnostics_view(1);
+    let recent = view.get_request_diagnostics_revision();
+    assert!(should_publish(ui, recent));
+    view.invoke_select_request_diagnostics_view(2);
+    assert!(!should_publish(ui, recent));
+    assert_eq!(data.get_request_diagnostics_rows().row_count(), 0);
+    let failed = view.get_request_diagnostics_revision();
+    assert!(should_publish(ui, failed));
+    view.invoke_navigate(0);
+    assert!(!should_publish(ui, failed));
+    view.invoke_navigate(3);
+    controls.render();
+    assert!(!should_publish(ui, failed));
+
+    let rows = slint::ModelRc::new(slint::VecModel::from(vec![DetailItem {
+        label: "Actual outbound".into(),
+        value: "fixture-node".into(),
+    }]));
+    view.invoke_select_request_diagnostics_view(1);
+    data.set_request_diagnostics_rows(slint::ModelRc::new(slint::VecModel::from(vec![
+        RequestDiagnosticsRow {
+            id: "finished".into(),
+            title: "fixture.test".into(),
+            detail: "Dial failed".into(),
+            meta: "fixture-node".into(),
+        },
+    ])));
+    controls.render();
+    controls.click("request-diagnostics-row:finished", None);
+    assert_eq!(ui.get_current_detail(), 5);
+    assert!(view.get_connection_detail_recorded());
+    data.set_connection_detail(ConnectionDetailSnapshot {
+        id: "finished".into(),
+        request: view.get_connection_detail_request(),
+        status: ConnectionDetailStatus::Recorded,
+        rows: rows.clone(),
+    });
+    controls.render();
+    assert!(
+        controls
+            .targets
+            .borrow()
+            .contains_key("connection-detail-copy")
+    );
+    assert!(
+        !controls
+            .targets
+            .borrow()
+            .contains_key("connection-detail-disconnect")
+    );
+    view.invoke_back();
+    controls.render();
+    controls.click("request-diagnostics-disable", None);
+    assert_eq!(view.get_request_diagnostics_view(), 0);
+    assert_eq!(data.get_request_diagnostics_rows().row_count(), 0);
+    assert!(controls.requests.borrow().contains(&(
+        MobileIntent::RequestDiagnostics,
+        "false".into(),
+        String::new()
+    )));
+
+    data.set_request_diagnostics_status(RequestDiagnosticsStatus::Unsupported);
+    view.invoke_open_connection("live".into());
+    data.set_connection_detail(ConnectionDetailSnapshot {
+        id: "live".into(),
+        request: view.get_connection_detail_request(),
+        status: ConnectionDetailStatus::Available,
+        rows,
+    });
+    controls.render();
+    controls.click("connection-detail-disconnect", None);
+    assert!(controls.requests.borrow().contains(&(
+        MobileIntent::CloseConnection,
+        "live".into(),
+        String::new()
+    )));
+}
 
 struct Headless {
     adapter: Rc<MinimalSoftwareWindow>,

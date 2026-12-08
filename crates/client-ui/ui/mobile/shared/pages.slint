@@ -15,7 +15,7 @@ import { MobileNetworkInfo, MobileServices } from "overview.slint";
 import { MobileReportBlocks } from "reports.slint";
 import { HomeConnections } from "../../components/home-section.slint";
 import { NodeItem, ProfileItem, CategoryItem, ConnectionItem, RuleItem, LogItem } from "../../models.slint";
-import { MobileData, MobileView, MobileActions, MobileIntent } from "state.slint";
+import { MobileData, MobileView, MobileActions, MobileIntent, RequestDiagnosticsRow, RequestDiagnosticsStatus } from "state.slint";
 import { YamlDocument } from "../../components/yaml-document.slint";
 import { MText, MSmall, MHeading, MParagraph, MCard, MButton, MPagination, MRow, MDivider, MSwitch, MField, MSelect, MTag, MNav, MScroll, ListView, ListHeader, MProgress, MCopyButton, MDragHandle, MToolHeading } from "controls.slint";
 
@@ -425,9 +425,60 @@ export component MobileSubscriptions inherits PageSurface {
         }
     } }
 }
+component RequestDiagnosticsControls inherits VerticalLayout {
+    spacing: MobileTypography.small-gap;
+    property <bool> changeable: MobileData.core-running && !MobileData.working
+        && !MobileData.protected && !MobileData.protection-pending;
+    property <bool> recording: MobileData.request-diagnostics-status == RequestDiagnosticsStatus.enabled;
+    if root.recording: GridLayout {
+        spacing: MobileTypography.small-gap;
+        property <bool> narrow: root.width < 300px || Theme.text-scale > 1.25;
+        MSelect {
+            col: 0; row: 0;
+            geometry-key: "request-diagnostics-view";
+            keyed-options: [
+                { id: "0", label: @tr("实时连接") },
+                { id: "1", label: @tr("最近结束") },
+                { id: "2", label: @tr("失败连接") },
+                { id: "3", label: @tr("DNS 缓存") },
+            ];
+            value: "" + MobileView.request-diagnostics-view;
+            value-label: self.keyed-options[MobileView.request-diagnostics-view].label;
+            selected(index, value) => { MobileView.select-request-diagnostics-view(index); }
+        }
+        MButton {
+            col: parent.narrow ? 0 : 1; row: parent.narrow ? 1 : 0;
+            text: @tr("停用并清空诊断"); enabled: root.changeable;
+            geometry-key: "request-diagnostics-disable";
+            clicked => {
+                MobileView.select-request-diagnostics-view(0);
+                MobileActions.request(MobileIntent.request-diagnostics, "false", "");
+            }
+        }
+    }
+    if MobileData.request-diagnostics-status == RequestDiagnosticsStatus.disabled: MButton {
+        text: @tr("启用本次运行的诊断"); enabled: root.changeable;
+        geometry-key: "request-diagnostics-enable";
+        clicked => {
+            MobileView.select-request-diagnostics-view(0);
+            MobileActions.request(MobileIntent.request-diagnostics, "true", "");
+        }
+    }
+    if MobileData.request-diagnostics-status == RequestDiagnosticsStatus.unsupported: MSmall {
+        text: @tr("当前内核仅支持实时连接。"); wrap: word-wrap;
+    }
+    if MobileData.request-diagnostics-status == RequestDiagnosticsStatus.unavailable: MSmall {
+        text: @tr("请求诊断暂不可用。"); wrap: word-wrap;
+    }
+    if !root.recording && MobileView.request-diagnostics-view != 0: MButton {
+        text: @tr("实时连接"); clicked => { MobileView.select-request-diagnostics-view(0); }
+    }
+}
+
 component ConnectionsToolbar inherits VerticalLayout {
     alignment: start; spacing: MobileTypography.small-gap; vertical-stretch: 0;
     padding: 12px;
+    if MobileData.request-diagnostics-controls && MobileData.core-running && !MobileData.protected && !MobileData.protection-pending: RequestDiagnosticsControls { }
     MField {
         GeometryTarget { key: "connections-search"; bounds: [parent.absolute-position.x, parent.absolute-position.y, parent.width, parent.height]; }
         placeholder: @tr("搜索域名、IP、规则或线路"); text <=> MobileView.query; edited(value) => { MobileActions.request(MobileIntent.query, "connections", value); }
@@ -579,7 +630,7 @@ component ConnectionsFooter inherits HorizontalLayout {
         turn(direction) => { root.page-requested(direction); }
     }
 }
-export component MobileConnections inherits PageSurface {
+component LiveConnections inherits PageSurface {
     property <bool> scrolling-footer: root.height < 420px || Theme.text-scale > 1.25 || MobileView.keyboard-inset > 0px;
     property <int> last-list-index: max(1, MobileData.connections.length) + (root.scrolling-footer ? 1 : 0);
     pager := PageTurn {
@@ -617,6 +668,76 @@ export component MobileConnections inherits PageSurface {
         }
         if !root.scrolling-footer: ConnectionsFooter { page-requested(direction) => { pager.request(direction, "", 0px); } }
     }
+}
+
+component RequestDiagnosticsItem inherits Rectangle {
+    in property <RequestDiagnosticsRow> item;
+    height: content.preferred-height + 20px;
+    background: MobileView.detail == 5 && root.item.id != "" && MobileView.selected-id == root.item.id ? Theme.accent-wash : Theme.surface;
+    GeometryTarget {
+        key: root.item.id == "" ? "" : "request-diagnostics-row:" + root.item.id;
+        bounds: [root.absolute-position.x, root.absolute-position.y, root.width, root.height];
+    }
+    if root.item.id != "": TouchArea {
+        enabled: !MobileView.modal && !MobileView.notice-modal;
+        mouse-cursor: pointer;
+        accessible-role: button; accessible-label: @tr("查看连接详情：{}", root.item.title);
+        accessible-action-default => { MobileView.open-recorded-connection(root.item.id); }
+        clicked => { MobileView.open-recorded-connection(root.item.id); }
+    }
+    content := VerticalLayout {
+        x: 12px; y: 10px; width: parent.width - 24px; height: self.preferred-height;
+        spacing: MobileTypography.small-gap;
+        MParagraph { text: root.item.title; font-weight: 500; }
+        MSmall { text: root.item.detail; wrap: word-wrap; }
+        MSmall { text: root.item.meta; wrap: word-wrap; }
+    }
+    MDivider { y: parent.height - 1px; width: parent.width; }
+}
+
+component RequestDiagnosticsList inherits Panel {
+    clip: true;
+    property <bool> dns: MobileView.request-diagnostics-view == 3;
+    list := ListView {
+        x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px;
+        content-key: MobileView.request-diagnostics-view + "/" + MobileView.request-diagnostics-query;
+        for index in max(1, MobileData.request-diagnostics-rows.length) + 1: Rectangle {
+            height: index == 0 ? header.header-height : content.preferred-height;
+            content := VerticalLayout {
+                width: parent.width; alignment: start;
+                if index > 0 && index <= MobileData.request-diagnostics-rows.length: RequestDiagnosticsItem {
+                    item: MobileData.request-diagnostics-rows[index - 1];
+                }
+                if index == 1 && MobileData.request-diagnostics-rows.length == 0
+                    && MobileData.request-diagnostics-status == RequestDiagnosticsStatus.enabled: MSmall {
+                    text: !MobileData.request-diagnostics-rows-ready ? @tr("正在读取诊断记录…")
+                        : root.dns ? @tr("没有匹配的 DNS 缓存结果") : @tr("没有匹配的诊断记录");
+                    height: 64px; horizontal-alignment: center;
+                }
+            }
+        }
+    }
+    header := ListHeader {
+        x: 1px; y: 1px; width: list.visible-width;
+        list-height: list.visible-height; list-content-height: list.content-height; content-y <=> list.content-y;
+        VerticalLayout {
+            alignment: start; spacing: MobileTypography.small-gap; padding: 12px;
+            RequestDiagnosticsControls { }
+            MField {
+                placeholder: root.dns ? @tr("搜索缓存域名") : @tr("搜索应用、域名、协议、规则、策略或出口");
+                text <=> MobileView.request-diagnostics-query;
+                edited(value) => { MobileView.refresh-request-diagnostics-view(); }
+            }
+        }
+    }
+}
+
+export component MobileConnections inherits PageSurface {
+    property <bool> show-diagnostics: MobileData.request-diagnostics-controls && MobileData.core-running
+        && !MobileData.protected && !MobileData.protection-pending && MobileView.request-diagnostics-view != 0
+        && (MobileData.request-diagnostics-status == RequestDiagnosticsStatus.enabled || MobileData.request-diagnostics-status == RequestDiagnosticsStatus.unavailable);
+    if root.show-diagnostics: RequestDiagnosticsList { width: parent.width; height: parent.height; }
+    if !root.show-diagnostics: LiveConnections { width: parent.width; height: parent.height; }
 }
 
 component RuleSetPanel inherits VerticalLayout {

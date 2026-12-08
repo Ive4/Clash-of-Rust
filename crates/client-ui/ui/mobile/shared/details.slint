@@ -17,9 +17,9 @@ export component MobileConnectionDetails inherits VerticalLayout {
     property <bool> narrow: root.width < 460px * Theme.text-scale;
     property <ConnectionDetailStatus> status:
         root.selected-id != "" && root.snapshot.id == root.selected-id && root.snapshot.request == root.request
-        && (root.snapshot.status != ConnectionDetailStatus.available || root.snapshot.rows.length > 0)
+        && ((root.snapshot.status != ConnectionDetailStatus.available && root.snapshot.status != ConnectionDetailStatus.recorded) || root.snapshot.rows.length > 0)
             ? root.snapshot.status : ConnectionDetailStatus.unavailable;
-    property <bool> available: root.status == ConnectionDetailStatus.available;
+    property <bool> available: root.status == ConnectionDetailStatus.available || root.status == ConnectionDetailStatus.recorded;
     spacing: MobileTypography.gap;
 
     MScroll {
@@ -103,7 +103,7 @@ export component MobileDetails inherits PageSurface {
     if MobileView.detail == 5: MobileConnectionDetails {
         width: parent.width; height: parent.height;
         selected-id: MobileView.selected-id; request: MobileView.connection-detail-request;
-        close-supported: MobileData.connection-detail-snapshots;
+        close-supported: MobileData.connection-detail-snapshots && !MobileView.connection-detail-recorded;
         snapshot: MobileData.connection-detail-snapshots ? MobileData.connection-detail
             : { id: root.legacy-identity.value, request: self.request,
                 status: root.legacy-matches ? ConnectionDetailStatus.available : ConnectionDetailStatus.unavailable,
