@@ -2,6 +2,28 @@
 use crate::{config::Language, messages};
 use std::path::PathBuf;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Purpose {
+    Configuration,
+    Theme,
+    Executable,
+}
+
+impl Purpose {
+    #[cfg(target_os = "macos")]
+    pub fn prompt(self, language: Language) -> Option<String> {
+        (!matches!(self, Self::Configuration)).then(|| self.title(language).into())
+    }
+
+    fn title(self, language: Language) -> &'static str {
+        match self {
+            Self::Configuration => messages::file_dialog_title(language),
+            Self::Theme => language.text("选择主题包", "Select theme package"),
+            Self::Executable => messages::file_dialog_executable(language),
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 pub type Session = tokio::sync::oneshot::Receiver<Result<Option<PathBuf>, String>>;
 
@@ -11,16 +33,20 @@ pub fn closed_message(language: Language) -> &'static str {
 }
 
 #[cfg(target_os = "macos")]
-pub fn begin(language: Language, theme: bool) -> Result<Session, String> {
+pub fn begin(
+    language: Language,
+    prompt: Option<&str>,
+    browse_packages: bool,
+) -> Result<Session, String> {
     use objc2::Message;
     use objc2_app_kit::{NSApplication, NSModalResponseOK, NSOpenPanel};
     use objc2_foundation::{MainThreadMarker, NSString};
     let mtm = MainThreadMarker::new().ok_or(messages::file_dialog_main_thread(language))?;
     let panel = NSOpenPanel::openPanel(mtm);
-    if theme {
-        panel.setMessage(Some(&NSString::from_str(title(language, true))));
-    }
+    let prompt = prompt.map(NSString::from_str);
+    panel.setMessage(prompt.as_deref());
     panel.setCanChooseDirectories(false);
+    panel.setTreatsFilePackagesAsDirectories(browse_packages);
     panel.setCanChooseFiles(true);
     panel.setAllowsMultipleSelection(false);
     let app = NSApplication::sharedApplication(mtm);
@@ -55,13 +81,13 @@ pub fn begin(language: Language, theme: bool) -> Result<Session, String> {
 }
 
 #[cfg(windows)]
-pub async fn choose(language: Language, theme: bool) -> Result<Option<PathBuf>, String> {
-    tokio::task::spawn_blocking(move || windows_choose(language, theme))
+pub async fn choose(language: Language, purpose: Purpose) -> Result<Option<PathBuf>, String> {
+    tokio::task::spawn_blocking(move || windows_choose(language, purpose))
         .await
         .map_err(|e| e.to_string())?
 }
 #[cfg(windows)]
-fn windows_choose(language: Language, theme: bool) -> Result<Option<PathBuf>, String> {
+fn windows_choose(language: Language, purpose: Purpose) -> Result<Option<PathBuf>, String> {
     use windows::Win32::{
         System::Com::{
             CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
@@ -89,7 +115,8 @@ fn windows_choose(language: Language, theme: bool) -> Result<Option<PathBuf>, St
         let _com = Com;
         let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)
             .map_err(|e| e.to_string())?;
-        let title: Vec<u16> = title(language, theme)
+        let title: Vec<u16> = purpose
+            .title(language)
             .encode_utf16()
             .chain(std::iter::once(0))
             .collect();
@@ -116,8 +143,8 @@ fn windows_choose(language: Language, theme: bool) -> Result<Option<PathBuf>, St
 }
 
 #[cfg(target_os = "linux")]
-pub async fn choose(language: Language, theme: bool) -> Result<Option<PathBuf>, String> {
-    async fn open(language: Language, theme: bool) -> anyhow::Result<Option<PathBuf>> {
+pub async fn choose(language: Language, purpose: Purpose) -> Result<Option<PathBuf>, String> {
+    async fn open(language: Language, purpose: Purpose) -> anyhow::Result<Option<PathBuf>> {
         use futures_util::StreamExt;
         use zbus::{OwnedObjectPath, OwnedVariant, Proxy, Variant};
         let connection = zbus::Connection::session().await?;
@@ -151,7 +178,7 @@ pub async fn choose(language: Language, theme: bool) -> Result<Option<PathBuf>, 
             ("directory", Variant::from(false)),
         ]);
         let handle: OwnedObjectPath = chooser
-            .call("OpenFile", &("", title(language, theme), options))
+            .call("OpenFile", &("", purpose.title(language), options))
             .await?;
         anyhow::ensure!(
             handle.as_str() == path,
@@ -184,15 +211,7 @@ pub async fn choose(language: Language, theme: bool) -> Result<Option<PathBuf>, 
             .map_err(|_| anyhow::anyhow!(messages::file_dialog_requires_local_file(language)))?;
         Ok(Some(path))
     }
-    open(language, theme)
+    open(language, purpose)
         .await
         .map_err(|error| messages::file_dialog_failed(language, format_args!("{error:#}")))
-}
-
-fn title(language: Language, theme: bool) -> &'static str {
-    if theme {
-        language.text("选择主题包", "Select theme package")
-    } else {
-        messages::file_dialog_title(language)
-    }
 }

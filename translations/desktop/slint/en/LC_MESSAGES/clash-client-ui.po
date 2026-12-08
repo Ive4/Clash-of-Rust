@@ -1212,3 +1212,33 @@ msgstr "South Korea"
 
 msgid "香港"
 msgstr "Hong Kong"
+
+msgid "应用分流"
+msgstr "Application routing"
+
+msgid "刷新"
+msgstr "Refresh"
+
+msgid "已生效代次 {}"
+msgstr "Applied revision {}"
+
+msgid "规则匹配所选可执行文件的完整路径。独立联网的辅助程序请分别添加。"
+msgstr "Rules match the full path of each selected executable. Add helpers that connect independently as separate entries."
+
+msgid "搜索应用或路径"
+msgstr "Search applications or paths"
+
+msgid "选择可执行文件"
+msgstr "Choose executable"
+
+msgid "没有匹配的应用"
+msgstr "No matching applications"
+
+msgid "出口"
+msgstr "Outbound"
+
+msgid "出口失效时拦截"
+msgstr "Reject if the outbound is unavailable"
+
+msgid "撤销草稿修改"
+msgstr "Revert draft changes"

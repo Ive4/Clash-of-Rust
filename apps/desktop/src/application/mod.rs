@@ -1,6 +1,7 @@
 //! Application state and effects, independent of a GUI framework.
 mod commands;
 mod connection_lookup;
+mod desktop_application_rules;
 mod runtime;
 use commands::{Action, Reply, execute};
 mod bindings;
@@ -46,6 +47,7 @@ use clash_of_rust::{
     tray, update,
 };
 use claude as claude_view;
+use desktop_application_rules as application_rules_view;
 use futures_util::future::{AbortHandle, Abortable};
 use interaction as desktop_view;
 use rules as rules_view;
@@ -319,10 +321,16 @@ enum Message {
     AccentDialog(bool),
     PickFile(bool),
     PickTheme,
-    FilePicked(bool, Result<Option<std::path::PathBuf>, String>),
+    FilePicked(
+        desktop_view::Picker,
+        Result<Option<std::path::PathBuf>, String>,
+    ),
     ThemeInstalled(Result<String, String>),
     #[cfg(target_os = "macos")]
-    FilePickStarted(bool, FilePickSession),
+    FilePickStarted(desktop_view::Picker, FilePickSession),
+    ApplicationRules(application_rules_view::Event),
+    ApplicationRulesLoaded(u64, application_rules_view::ReadResult),
+    ApplicationRulesSaved(u64, application_rules_view::SaveResult),
     Claude(claude_view::Event),
     RestartCore,
     CoreReady(Result<CoreHandle, String>),
@@ -483,8 +491,7 @@ struct App {
     issue_events: VecDeque<serde_json::Value>,
     connection_lookup: connection_lookup::Lookup,
     picking_file: bool,
-    picking_profile: Option<String>,
-    picking_theme: bool,
+    application_rules: application_rules_view::State,
     theme_pack_revision: i32,
     system_dark: bool,
     engine: Option<Arc<Mutex<Engine>>>,
@@ -734,8 +741,7 @@ impl App {
             log_detail: None,
             connection_lookup: connection_lookup::Lookup::default(),
             picking_file: false,
-            picking_profile: None,
-            picking_theme: false,
+            application_rules: application_rules_view::State::default(),
             theme_pack_revision: 0,
             system_dark: settings.dark,
             rule_state: rules_view::State::default(),
@@ -1172,6 +1178,13 @@ impl App {
             | Message::ThemeInstalled(..) => {}
             #[cfg(target_os = "macos")]
             Message::FilePickStarted(..) => {}
+            Message::ApplicationRules(event) => return self.application_rules_event(event),
+            Message::ApplicationRulesLoaded(request, result) => {
+                self.finish_application_rules_read(request, result)
+            }
+            Message::ApplicationRulesSaved(generation, result) => {
+                return self.finish_application_rules_save(generation, result);
+            }
             Message::Claude(event) => return self.claude_event(event),
             #[cfg(target_os = "macos")]
             Message::MacTrayPumped(result) => match result {
@@ -1565,6 +1578,10 @@ impl App {
                 }
             }
             Message::Navigate(page) => {
+                if page != Page::Settings && self.application_rules.editor.is_some() {
+                    return self
+                        .leave_application_rules(application_rules_view::Leave::Navigate(page));
+                }
                 if self.page == Page::Tests && page != Page::Tests {
                     self.clear_network_test();
                 }
@@ -2433,6 +2450,7 @@ impl App {
                 return overview;
             }
             Message::Finished(reply) => {
+                let application_rules_context = self.application_rules_context();
                 self.claude.protection_pending = None;
                 let reply = *reply;
                 if reply.protection_changed {
@@ -2763,7 +2781,13 @@ impl App {
                 } else {
                     Task::none()
                 };
-                return Task::batch([update_task, next_task, protection_test]);
+                let application_rules =
+                    if application_rules_context != self.application_rules_context() {
+                        self.refresh_application_rules()
+                    } else {
+                        Task::none()
+                    };
+                return Task::batch([update_task, next_task, protection_test, application_rules]);
             }
             Message::NetworkTool(index) => {
                 if network_tools::Tool::at(index).is_ok() {
@@ -2852,6 +2876,9 @@ impl App {
                 return self.dispatch(Action::Refresh);
             }
             Message::Window((id, desktop_runtime::window::Event::CloseRequested)) => {
+                if self.application_rules.editor.is_some() {
+                    return self.leave_application_rules(application_rules_view::Leave::Window(id));
+                }
                 let can_reopen = self.tray.is_some();
                 #[cfg(target_os = "macos")]
                 let can_reopen = can_reopen || self.mac_reopen_ready;

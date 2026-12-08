@@ -11,6 +11,7 @@
   "file_dialog_requires_local_file": "Select a local file",
   "file_dialog_timeout": "The file picker timed out or the desktop session ended",
   "file_dialog_title": "Select subscription YAML file",
+  "file_dialog_executable": "Select an executable file",
   "file_dialog_unsuccessful": "The file picker failed",
   "tray_already_started": "The macOS menu bar icon already exists",
   "tray_close": "Quit",

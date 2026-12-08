@@ -806,6 +806,7 @@ impl App {
         } else {
             reconcile(&models.claude_results, Vec::new());
         }
+        self.present_application_rules(data);
         self.present_dialog(data);
     }
 
@@ -1310,6 +1311,9 @@ impl App {
             data.set_modal_title(messages::subscription_add_title(language).into());
             data.set_modal_accept(messages::button_import(language).into());
             data.set_modal_can_accept(!self.working && !self.profile_source.trim().is_empty());
+        } else if let Some(editor) = &self.application_rules.editor {
+            kind = 17;
+            self.present_application_rules_dialog(data, editor);
         } else if let Some(profile) = self
             .rule_state
             .pending_profile

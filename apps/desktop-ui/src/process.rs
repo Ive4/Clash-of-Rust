@@ -796,9 +796,17 @@ fn packet(bytes: &[u8]) {
                     data.set_focus_target(target.into());
                     data.set_focus_revision(data.get_focus_revision().wrapping_add(1));
                 }
-                WindowCommand::PickFile { id, theme } => {
-                    pick_file(id, theme, &front.window, &front.output)
-                }
+                WindowCommand::PickFile {
+                    id,
+                    prompt,
+                    browse_packages,
+                } => pick_file(
+                    id,
+                    prompt.as_deref(),
+                    browse_packages,
+                    &front.window,
+                    &front.output,
+                ),
             },
             HostPacket::Open { .. } => {
                 send(&front.output, UiEvent::Error("重复的界面初始化消息".into()))
@@ -807,13 +815,19 @@ fn packet(bytes: &[u8]) {
     });
 }
 #[cfg(target_os = "macos")]
-fn pick_file(id: u64, theme: bool, window: &AppWindow, output: &mpsc::Sender<UiEvent>) {
+fn pick_file(
+    id: u64,
+    prompt: Option<&str>,
+    browse_packages: bool,
+    window: &AppWindow,
+    output: &mpsc::Sender<UiEvent>,
+) {
     use clash_client_core::config::LanguagePreference;
     use clash_desktop_shell::file_dialog;
     let language = LanguagePreference::from_tag(window.global::<UiData>().get_language().as_str())
         .unwrap_or_default()
         .resolve_desktop();
-    match file_dialog::begin(language, theme) {
+    match file_dialog::begin(language, prompt, browse_packages) {
         Ok(receiver) => {
             let output = output.clone();
             std::thread::spawn(move || {
@@ -833,7 +847,7 @@ fn pick_file(id: u64, theme: bool, window: &AppWindow, output: &mpsc::Sender<UiE
     }
 }
 #[cfg(not(target_os = "macos"))]
-fn pick_file(id: u64, _: bool, _: &AppWindow, output: &mpsc::Sender<UiEvent>) {
+fn pick_file(id: u64, _: Option<&str>, _: bool, _: &AppWindow, output: &mpsc::Sender<UiEvent>) {
     send(
         output,
         UiEvent::FilePicked {

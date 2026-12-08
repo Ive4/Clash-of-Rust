@@ -90,7 +90,7 @@ impl<T: Clone> List<T> {
 }
 include!(concat!(env!("OUT_DIR"), "/contract.rs"));
 
-pub const PROTOCOL: u32 = 27;
+pub const PROTOCOL: u32 = 28;
 pub const LIMIT: usize = 8 * 1024 * 1024;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct Size {
@@ -132,7 +132,8 @@ pub enum WindowCommand {
     FocusInput(String),
     PickFile {
         id: u64,
-        theme: bool,
+        prompt: Option<String>,
+        browse_packages: bool,
     },
     Yaml {
         id: i32,
@@ -296,6 +297,15 @@ mod tests {
         models.attach(&data);
         data.set_edit_name("未保存订阅".into());
         data.set_rule_payload("google.com".into());
+        let application = ApplicationRuleItem {
+            path: r"C:\应用 A, Suite\browser.exe".into(),
+            name: "browser.exe".into(),
+            target_label: "组 · 线路".into(),
+            reject_missing: true,
+        };
+        data.set_application_rules_rows(vec![application.clone()].into());
+        data.set_application_rules_dirty(true);
+        data.set_application_rules_applied("confirmed-revision".into());
         data.set_focus_target("profile-name".into());
         data.set_focus_revision(7);
         data.set_fake_ip_exclusions(
@@ -344,6 +354,12 @@ mod tests {
         assert_eq!(accepted, 8);
         assert_eq!(decoded.edit_name, "未保存订阅");
         assert_eq!(decoded.rule_payload, "google.com");
+        assert_eq!(
+            decoded.application_rules_rows.row_data(0),
+            Some(application)
+        );
+        assert!(decoded.application_rules_dirty);
+        assert_eq!(decoded.application_rules_applied, "confirmed-revision");
         assert_eq!(decoded.focus_target, "profile-name");
         assert_eq!(decoded.focus_revision, 7);
         assert_eq!(decoded.site_exit_flag, "🇩🇪");
@@ -358,6 +374,36 @@ mod tests {
         assert_eq!(exclusion.domain, "localhost");
         assert_eq!(exclusion.source, "用户自定义、DNS 覆盖");
         assert_eq!(decoded.fake_ip_removed_defaults, 2);
+    }
+    #[test]
+    fn executable_picker_round_trip_preserves_native_prompt_and_selected_path() {
+        let command = HostPacket::Command(WindowCommand::PickFile {
+            id: 37,
+            prompt: Some("选择可执行文件".into()),
+            browse_packages: true,
+        });
+        let HostPacket::Command(WindowCommand::PickFile {
+            id,
+            prompt,
+            browse_packages,
+        }) = decode(&encode(&command).unwrap()).unwrap()
+        else {
+            panic!("wrong packet")
+        };
+        assert_eq!(id, 37);
+        assert_eq!(prompt.as_deref(), Some("选择可执行文件"));
+        assert!(browse_packages);
+
+        let path = std::path::PathBuf::from("/Applications/会话.app/Contents/MacOS/会话");
+        let event = UiEvent::FilePicked {
+            id,
+            result: Ok(Some(path.clone())),
+        };
+        let UiEvent::FilePicked { id, result } = decode(&encode(&event).unwrap()).unwrap() else {
+            panic!("wrong packet")
+        };
+        assert_eq!(id, 37);
+        assert_eq!(result.unwrap(), Some(path));
     }
     #[test]
     fn binary_codec_rejects_truncation_trailing_data_and_forged_allocations() {

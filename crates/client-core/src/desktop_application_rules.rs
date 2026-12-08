@@ -165,12 +165,15 @@ pub fn targets(raw: &str) -> Result<Vec<Target>> {
             } else {
                 String::new()
             };
-            choices.push(Target {
+            let target = Target {
                 kind,
                 name: name.into(),
                 fingerprint,
                 ..Default::default()
-            });
+            };
+            if validate_target(&target).is_ok() {
+                choices.push(target);
+            }
         }
     }
     Ok(choices)

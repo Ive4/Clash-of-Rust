@@ -7,6 +7,343 @@ use clash_client_ui::{
 use slint::{ComponentHandle, Model};
 
 #[test]
+fn desktop_application_rules_editor_opens_from_network_settings() {
+    ui_testing::initialize(950, 700);
+    let window = AppWindow::new().unwrap();
+    let data = window.global::<UiData>();
+    data.set_page(9);
+    data.set_ready(true);
+    let opened = std::rc::Rc::new(std::cell::Cell::new(false));
+    let clicked = opened.clone();
+    window
+        .global::<UiActions>()
+        .on_dispatch(move |intent, _, _| {
+            if intent == Intent::ApplicationRulesOpen {
+                clicked.set(true);
+            }
+        });
+    track_targets(&window);
+    window.show().unwrap();
+    motion_frame(&window, 300);
+    click_target(&window, "settings-section:1");
+    motion_frame(&window, 300);
+    click_target(&window, "desktop-application-rules-open");
+    assert!(opened.get());
+    window.hide().unwrap();
+}
+
+fn desktop_application_document(
+    status: clash_of_rust::control::DesktopApplicationRulesStatus,
+) -> clash_of_rust::control::DesktopApplicationRulesDocument {
+    clash_of_rust::control::DesktopApplicationRulesDocument {
+        profile: "fixture".into(),
+        source_digest: "source-1".into(),
+        rules_revision: "r1".into(),
+        applied_rules_revision: None,
+        rules: Vec::new(),
+        targets: clash_client_core::desktop_application_rules::targets(
+            "proxies: []\nrules: ['MATCH,DIRECT']\n",
+        )
+        .unwrap(),
+        status,
+    }
+}
+
+#[test]
+fn desktop_application_rules_editor_preserves_draft() {
+    use clash_of_rust::control::DesktopApplicationRulesStatus as Status;
+    use desktop_view::Picker;
+
+    ui_testing::initialize(950, 700);
+    let window = AppWindow::new().unwrap();
+    let data = window.global::<UiData>();
+    let models = RefCell::new(ViewModels::default());
+    models.borrow().attach(&data);
+    let mut fixture = fixture(Page::Settings);
+    fixture.presentation_language = Language::SimplifiedChinese;
+    let app = std::rc::Rc::new(RefCell::new(fixture));
+    let handler = app.clone();
+    window
+        .global::<UiActions>()
+        .on_dispatch(move |intent, a, b| {
+            let _ = handler.borrow_mut().ui_intent(intent, &a, &b);
+        });
+    let present = || app.borrow().present_slint(&data, &mut models.borrow_mut());
+    let act = |intent, a: &str, b: &str| {
+        window
+            .global::<UiActions>()
+            .invoke_dispatch(intent, a.into(), b.into());
+        present();
+    };
+    act(Intent::ApplicationRulesOpen, "", "");
+    let original = desktop_application_document(Status::TunRequired);
+    let reply = |message| {
+        let _ = app.borrow_mut().update(message);
+    };
+    reply(Message::ApplicationRulesLoaded(
+        1,
+        Ok(Some(original.clone())),
+    ));
+    present();
+    assert!(!data.get_modal_can_accept());
+
+    let generation = app.borrow().application_rules.generation;
+    let a = r"C:\Portable A\browser.exe";
+    let b = r"C:\Portable B\browser.exe";
+    for path in [Some(a), Some(b), Some(a), None] {
+        act(Intent::ApplicationRulesPick, "", "");
+        reply(Message::FilePicked(
+            Picker::Application(generation),
+            Ok(path.map(Into::into)),
+        ));
+    }
+    present();
+    let rows = data.get_application_rules_rows();
+    assert_eq!(rows.row_count(), 2);
+    assert_eq!(rows.row_data(0).unwrap().path, a);
+    assert_eq!(rows.row_data(1).unwrap().path, b);
+    assert_eq!(
+        rows.row_data(0).unwrap().name,
+        rows.row_data(1).unwrap().name
+    );
+    assert!(data.get_modal_can_accept());
+    act(Intent::ApplicationRulesSearch, "Portable B", "");
+    assert_eq!(data.get_application_rules_rows().row_count(), 1);
+    act(Intent::ApplicationRulesTarget, b, "1");
+    assert_eq!(
+        data.get_application_rules_rows()
+            .row_data(0)
+            .unwrap()
+            .target_label,
+        "直连"
+    );
+    act(Intent::ApplicationRulesSearch, "", "");
+    act(Intent::Confirm, "", "");
+    reply(Message::ApplicationRulesSaved(
+        generation,
+        Err("fixture reload failed".into()),
+    ));
+    present();
+    assert!(data.get_modal_error().contains("草稿已保留"));
+    assert_eq!(data.get_application_rules_rows().row_count(), 2);
+    assert!(!data.get_modal_can_accept());
+    reply(Message::ApplicationRulesLoaded(
+        2,
+        Ok(Some(original.clone())),
+    ));
+    present();
+    assert!(data.get_modal_can_accept());
+    act(Intent::Confirm, "", "");
+    reply(Message::ApplicationRulesSaved(
+        generation,
+        Err("应用规则已被另一客户端修改，请刷新后重试".into()),
+    ));
+    present();
+    assert!(data.get_modal_error().contains("别处更新"));
+    assert_eq!(data.get_application_rules_rows().row_count(), 2);
+    assert!(!data.get_modal_can_accept());
+    let mut refreshed = original;
+    refreshed.source_digest = "source-2".into();
+    reply(Message::ApplicationRulesLoaded(
+        3,
+        Ok(Some(refreshed.clone())),
+    ));
+    present();
+    act(Intent::CancelConfirm, "", "");
+    assert_eq!(data.get_modal(), 1);
+    act(Intent::CancelConfirm, "", "");
+    assert_eq!(data.get_application_rules_rows().row_count(), 2);
+    act(Intent::ApplicationRulesRevert, "", "");
+    reply(Message::ApplicationRulesLoaded(4, Ok(Some(refreshed))));
+    present();
+    assert_eq!(data.get_application_rules_rows().row_count(), 0);
+    assert!(!data.get_modal_can_accept());
+    act(Intent::CancelConfirm, "", "");
+    assert_eq!(data.get_modal(), 0);
+    act(Intent::ApplicationRulesOpen, "", "");
+    reply(Message::ApplicationRulesLoaded(
+        5,
+        Ok(Some(desktop_application_document(Status::Stopped))),
+    ));
+    reply(Message::FilePicked(
+        Picker::Application(generation),
+        Ok(Some(a.into())),
+    ));
+    present();
+    assert_eq!(data.get_application_rules_rows().row_count(), 0);
+    assert!(!data.get_modal_can_accept());
+}
+
+#[test]
+fn desktop_application_rules_editor_keeps_a_null_save_ack_unconfirmed() {
+    use clash_client_core::{application_rules::Target, desktop_application_rules::Rule};
+    use clash_of_rust::control::DesktopApplicationRulesStatus as Status;
+
+    ui_testing::initialize(950, 700);
+    let window = AppWindow::new().unwrap();
+    let data = window.global::<UiData>();
+    let mut models = ViewModels::default();
+    let mut app = fixture(Page::Settings);
+    app.snapshot.tun = true;
+    app.snapshot.mode = "rule".into();
+    let _ = app.ui_intent(Intent::ApplicationRulesOpen, "", "");
+    let mut doc = desktop_application_document(Status::NoRules);
+    let _ = app.update(Message::ApplicationRulesLoaded(1, Ok(Some(doc.clone()))));
+    let generation = app.application_rules.generation;
+    let path = r"C:\Portable A\browser.exe";
+    let _ = app.ui_intent(Intent::ApplicationRulesPick, "", "");
+    let _ = app.update(Message::FilePicked(
+        desktop_view::Picker::Application(generation),
+        Ok(Some(path.into())),
+    ));
+    let _ = app.ui_intent(Intent::Confirm, "", "");
+    doc.rules.push(Rule {
+        image_path: path.into(),
+        target: Target::default(),
+        reject_missing: true,
+    });
+    doc.status = Status::Applied;
+    doc.rules_revision = "r2".into();
+    doc.applied_rules_revision = Some("r2".into());
+    let _ = app.update(Message::ApplicationRulesSaved(
+        generation,
+        Ok((None, Some(doc))),
+    ));
+    app.present_slint(&data, &mut models);
+    assert!(data.get_application_rules_applied().is_empty());
+    assert!(data.get_application_rules_dirty());
+    assert!(!data.get_modal_can_accept());
+}
+
+#[test]
+fn desktop_application_rules_editor_explains_availability() {
+    use clash_client_core::{application_rules::Target, desktop_application_rules::Rule};
+    use clash_of_rust::control::{
+        DesktopApplicationRulesReceipt as Receipt, DesktopApplicationRulesStatus as Status,
+    };
+
+    ui_testing::initialize(950, 700);
+    let window = AppWindow::new().unwrap();
+    let data = window.global::<UiData>();
+    let mut models = ViewModels::default();
+    models.attach(&data);
+    let mut app = fixture(Page::Settings);
+    app.presentation_language = Language::English;
+    app.snapshot.mode = "rule".into();
+    let _ = app.ui_intent(Intent::ApplicationRulesOpen, "", "");
+    let _ = app.update(Message::ApplicationRulesLoaded(1, Ok(None)));
+    app.present_slint(&data, &mut models);
+    assert!(
+        data.get_modal_error()
+            .contains("Update the desktop background service")
+    );
+    assert!(!data.get_application_rules_writable());
+
+    let _ = app.ui_intent(Intent::ApplicationRulesRefresh, "", "");
+    let mut doc = desktop_application_document(Status::Unqualified);
+    let path = r"C:\Portable A\browser.exe";
+    doc.rules.push(Rule {
+        image_path: path.into(),
+        target: Target::default(),
+        reject_missing: true,
+    });
+    let _ = app.update(Message::ApplicationRulesLoaded(2, Ok(Some(doc.clone()))));
+    app.present_slint(&data, &mut models);
+    assert!(data.get_modal_description().contains("qualified"));
+    assert_eq!(data.get_application_rules_rows().row_count(), 1);
+    assert!(!data.get_application_rules_writable());
+
+    let _ = app.ui_intent(Intent::ApplicationRulesRefresh, "", "");
+    doc.status = Status::Protected;
+    let _ = app.update(Message::ApplicationRulesLoaded(3, Ok(Some(doc.clone()))));
+    app.present_slint(&data, &mut models);
+    assert!(data.get_modal_description().contains("Claude protection"));
+    assert!(!data.get_application_rules_writable());
+
+    app.snapshot.system_proxy = true;
+    let _ = app.ui_intent(Intent::ApplicationRulesRefresh, "", "");
+    doc.status = Status::TunRequired;
+    let _ = app.update(Message::ApplicationRulesLoaded(4, Ok(Some(doc.clone()))));
+    app.present_slint(&data, &mut models);
+    assert!(data.get_modal_description().contains("System proxy"));
+    assert!(data.get_application_rules_applied().is_empty());
+    assert!(data.get_application_rules_writable());
+    let _ = app.ui_intent(Intent::ApplicationRulesTarget, path, "1");
+    let _ = app.ui_intent(Intent::Confirm, "", "");
+    let generation = app.application_rules.generation;
+    doc.rules[0].target = doc.targets[1].clone();
+    doc.status = Status::Applied;
+    doc.rules_revision = "r2".into();
+    doc.applied_rules_revision = Some("r2".into());
+    let receipt = Receipt {
+        profile: doc.profile.clone(),
+        source_digest: doc.source_digest.clone(),
+        rules_revision: doc.rules_revision.clone(),
+        rules: doc.rules.clone(),
+    };
+    app.snapshot.system_proxy = false;
+    app.snapshot.tun = true;
+    let _ = app.update(Message::ApplicationRulesSaved(
+        generation.wrapping_sub(1),
+        Ok((Some(receipt.clone()), Some(doc.clone()))),
+    ));
+    app.present_slint(&data, &mut models);
+    assert!(data.get_application_rules_applied().is_empty());
+    let _ = app.update(Message::ApplicationRulesSaved(
+        generation,
+        Ok((Some(receipt.clone()), Some(doc.clone()))),
+    ));
+    app.present_slint(&data, &mut models);
+    assert!(
+        data.get_modal_description()
+            .contains("saved rules are active")
+    );
+    assert_eq!(data.get_application_rules_applied(), "r2");
+    assert!(!data.get_modal_can_accept());
+
+    let _ = app.ui_intent(Intent::ApplicationRulesTarget, path, "2");
+    let _ = app.ui_intent(Intent::Confirm, "", "");
+    let _ = app.update(Message::ApplicationRulesSaved(
+        generation,
+        Err("fixture change and rollback failed".into()),
+    ));
+    app.present_slint(&data, &mut models);
+    assert!(
+        data.get_application_rules_applied().is_empty(),
+        "a failed reload can invalidate the last applied receipt"
+    );
+    assert!(data.get_application_rules_dirty());
+    assert!(!data.get_modal_can_accept());
+    let mut unconfirmed = doc.clone();
+    unconfirmed.status = Status::RuntimeUnconfirmed;
+    unconfirmed.applied_rules_revision = None;
+    let _ = app.update(Message::ApplicationRulesLoaded(5, Ok(Some(unconfirmed))));
+    app.present_slint(&data, &mut models);
+    assert!(data.get_modal_description().contains("has not confirmed"));
+    assert!(data.get_modal_can_accept());
+    let _ = app.ui_intent(Intent::Confirm, "", "");
+    let mut other_document = doc;
+    other_document.source_digest = "source-2".into();
+    let _ = app.update(Message::ApplicationRulesSaved(
+        generation,
+        Ok((Some(receipt), Some(other_document.clone()))),
+    ));
+    app.present_slint(&data, &mut models);
+    assert!(data.get_application_rules_applied().is_empty());
+    assert!(
+        data.get_modal_error()
+            .contains("could not confirm this save")
+    );
+    assert!(data.get_application_rules_dirty());
+    assert!(!data.get_modal_can_accept());
+    let _ = app.ui_intent(Intent::ApplicationRulesRefresh, "", "");
+    let _ = app.update(Message::ApplicationRulesLoaded(6, Ok(Some(other_document))));
+    app.present_slint(&data, &mut models);
+    assert!(data.get_application_rules_applied().is_empty());
+    assert!(data.get_application_rules_dirty());
+}
+
+#[test]
 fn network_report_is_replaced_and_late_results_cannot_reappear_after_navigation() {
     let report = || network_tools::Report {
         schema: 1,

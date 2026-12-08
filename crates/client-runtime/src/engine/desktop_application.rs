@@ -1,6 +1,6 @@
 use super::*;
 use crate::control::{
-    DesktopApplicationRulesChange, DesktopApplicationRulesDocument,
+    DesktopApplicationRulesChange, DesktopApplicationRulesDocument, DesktopApplicationRulesReceipt,
     DesktopApplicationRulesStatus as Status,
 };
 use clash_client_core::api::Text;
@@ -368,15 +368,15 @@ impl Engine {
     pub async fn save_desktop_application_rules(
         &mut self,
         mut change: DesktopApplicationRulesChange,
-    ) -> Result<()> {
-        if self.remote.is_some() {
+    ) -> Result<Option<DesktopApplicationRulesReceipt>> {
+        if let Some(remote) = &self.remote {
             ensure!(
                 self.remote_desktop_documents,
                 "请更新桌面后台以管理应用规则"
             );
-            self.remote_mutate(ControlCommand::DesktopApplicationRules { change })
-                .await?;
-            return Ok(());
+            return remote
+                .request(ControlCommand::DesktopApplicationRules { change })
+                .await;
         }
         self.settings.require_mutable()?;
         ensure!(
@@ -407,6 +407,12 @@ impl Engine {
                 rule.image_path = canonical_image(&rule.image_path)?;
             }
         }
+        let receipt = DesktopApplicationRulesReceipt {
+            profile: id.clone(),
+            source_digest: change.expected_source_digest,
+            rules_revision: revision(&change.rules)?,
+            rules: change.rules.clone(),
+        };
         let mut settings = self.settings.clone();
         if change.rules.is_empty() {
             settings.desktop_application_rules.remove(id);
@@ -430,7 +436,7 @@ impl Engine {
         .await?;
         self.settings = settings;
         self.invalidate_views();
-        Ok(())
+        Ok(Some(receipt))
     }
 }
 

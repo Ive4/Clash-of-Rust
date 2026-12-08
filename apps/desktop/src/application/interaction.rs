@@ -35,9 +35,29 @@ pub(crate) enum Pending {
     CloseProfile,
     CloseImport,
     Rules(rules_view::Event),
+    ApplicationRules(application_rules_view::Leave),
     Exit,
     NotificationSettings,
     InstallUpdate(String),
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum Picker {
+    Import,
+    Profile(String),
+    Theme,
+    Application(u64),
+}
+
+impl Picker {
+    fn purpose(&self) -> clash_of_rust::file_dialog::Purpose {
+        use clash_of_rust::file_dialog::Purpose;
+        match self {
+            Self::Import | Self::Profile(_) => Purpose::Configuration,
+            Self::Theme => Purpose::Theme,
+            Self::Application(_) => Purpose::Executable,
+        }
+    }
 }
 
 pub(crate) struct Confirmation {
@@ -111,6 +131,7 @@ impl App {
             && !self.accent_open
             && self.connection_detail.is_none()
             && self.log_detail.is_none()
+            && self.application_rules.editor.is_none()
             && self.claude.guide.is_none()
             && !(self.page == Page::Rules && self.rule_state.modal_open())
             && self.site_detail.is_none()
@@ -184,9 +205,13 @@ impl App {
         )
     }
     pub(crate) fn request_exit(&mut self) -> Task<Message> {
+        if self.application_rules.saving() {
+            return Task::none();
+        }
         if (self.import_open && (!self.profile_name.is_empty() || !self.profile_source.is_empty()))
             || self.rule_state.dirty()
             || self.rule_state.editor_modified()
+            || self.application_rules.dirty()
             || self
                 .profile_editor
                 .as_ref()
@@ -206,6 +231,33 @@ impl App {
         }
         self.exit()
     }
+
+    pub(super) fn pick_file(&mut self, picker: Picker) -> Task<Message> {
+        if self.picking_file || self.exiting || self.working {
+            return Task::none();
+        }
+        self.picking_file = true;
+        let language = self.presentation_language;
+        #[cfg(target_os = "macos")]
+        {
+            let purpose = picker.purpose();
+            let prompt = purpose.prompt(language);
+            let browse_packages = purpose == clash_of_rust::file_dialog::Purpose::Executable;
+            runtime::native::call(move |host| match host.pick_file(prompt, browse_packages) {
+                Ok(receiver) => Message::FilePickStarted(
+                    picker,
+                    Arc::new(std::sync::Mutex::new(Some(receiver))),
+                ),
+                Err(error) => Message::FilePicked(picker, Err(error)),
+            })
+        }
+        #[cfg(not(target_os = "macos"))]
+        Task::perform(
+            clash_of_rust::file_dialog::choose(language, picker.purpose()),
+            move |result| Message::FilePicked(picker, result),
+        )
+    }
+
     pub(crate) fn desktop_message(&mut self, message: &Message) -> Option<Task<Message>> {
         let none = Task::none;
         Some(match message {
@@ -328,6 +380,7 @@ impl App {
                         none()
                     }
                     Some(Pending::Rules(event)) => self.update_rules(event),
+                    Some(Pending::ApplicationRules(leave)) => self.finish_application_rules(leave),
                     Some(Pending::Exit) => self.exit(),
                     Some(Pending::NotificationSettings) => Task::perform(
                         async {
@@ -427,45 +480,17 @@ impl App {
                     ))
                 }
             }
-            Message::PickFile(_) | Message::PickTheme => {
-                if self.picking_file || self.exiting || self.working {
-                    return Some(none());
-                }
-                if matches!(message, Message::PickTheme) && !self.theme_packages_available() {
-                    return Some(none());
-                }
-                self.picking_file = true;
-                self.picking_theme = matches!(message, Message::PickTheme);
-                let edit = matches!(message, Message::PickFile(true));
-                self.picking_profile = if edit {
-                    self.profile_editor.as_ref().map(|p| p.id.clone())
-                } else {
-                    None
-                };
-                #[cfg(target_os = "macos")]
-                let task = {
-                    let theme = self.picking_theme;
-                    runtime::native::call(move |host| match host.pick_file(theme) {
-                        Ok(receiver) => Message::FilePickStarted(
-                            edit,
-                            Arc::new(std::sync::Mutex::new(Some(receiver))),
-                        ),
-                        Err(error) => Message::FilePicked(edit, Err(error)),
-                    })
-                };
-                #[cfg(not(target_os = "macos"))]
-                let task = Task::perform(
-                    clash_of_rust::file_dialog::choose(
-                        self.presentation_language,
-                        self.picking_theme,
-                    ),
-                    move |r| Message::FilePicked(edit, r),
-                );
-                task
-            }
+            Message::PickFile(false) => self.pick_file(Picker::Import),
+            Message::PickFile(true) => self
+                .profile_editor
+                .as_ref()
+                .map(|p| p.id.clone())
+                .map_or_else(none, |id| self.pick_file(Picker::Profile(id))),
+            Message::PickTheme if self.theme_packages_available() => self.pick_file(Picker::Theme),
+            Message::PickTheme => none(),
             #[cfg(target_os = "macos")]
-            Message::FilePickStarted(edit, session) => {
-                let edit = *edit;
+            Message::FilePickStarted(picker, session) => {
+                let picker = picker.clone();
                 if let Some(receiver) = session.lock().unwrap().take() {
                     let language = self.presentation_language;
                     Task::perform(
@@ -474,46 +499,41 @@ impl App {
                                 Err(clash_of_rust::file_dialog::closed_message(language).into())
                             })
                         },
-                        move |result| Message::FilePicked(edit, result),
+                        move |result| Message::FilePicked(picker, result),
                     )
                 } else {
                     none()
                 }
             }
-            Message::FilePicked(edit, result) => {
+            Message::FilePicked(picker, result) => {
                 self.picking_file = false;
-                let target = self.picking_profile.take();
-                if std::mem::take(&mut self.picking_theme) {
-                    if let Ok(Some(path)) = result {
-                        return Some(self.install_theme(path.clone()));
-                    } else if let Err(error) = result {
-                        self.show_notice(error.clone(), true);
-                    }
+                if let Picker::Application(generation) = picker {
+                    self.application_file_picked(*generation, result);
                     return Some(none());
                 }
-                match result {
-                    Ok(Some(path)) => {
-                        if *edit {
-                            if let Some(p) = &mut self.profile_editor
-                                && target.as_deref() == Some(&p.id)
-                            {
-                                p.source = path.to_string_lossy().into();
-                            }
-                        } else {
-                            if self.profile_name.trim().is_empty() {
-                                self.profile_name = path
-                                    .file_stem()
-                                    .unwrap_or_default()
-                                    .to_string_lossy()
-                                    .into();
-                            }
-                            self.profile_source = path.to_string_lossy().into();
+                match (picker, result) {
+                    (Picker::Theme, Ok(Some(path))) => {
+                        return Some(self.install_theme(path.clone()));
+                    }
+                    (Picker::Profile(id), Ok(Some(path))) => {
+                        if let Some(profile) = &mut self.profile_editor
+                            && &profile.id == id
+                        {
+                            profile.source = path.to_string_lossy().into();
                         }
                     }
-                    Err(error) => {
-                        self.show_notice(error.clone(), true);
+                    (Picker::Import, Ok(Some(path))) => {
+                        if self.profile_name.trim().is_empty() {
+                            self.profile_name = path
+                                .file_stem()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .into();
+                        }
+                        self.profile_source = path.to_string_lossy().into();
                     }
-                    Ok(None) => {}
+                    (_, Err(error)) => self.show_notice(error.clone(), true),
+                    _ => {}
                 }
                 none()
             }
@@ -535,6 +555,7 @@ impl App {
                             && !self.import_open
                             && !self.accent_open
                             && self.connection_detail.is_none()
+                            && self.application_rules.editor.is_none()
                             && self.claude.guide.is_none()
                             && !(self.page == Page::Rules && self.rule_state.modal_open())
                         {
@@ -561,6 +582,8 @@ impl App {
                             none()
                         } else if self.profile_editor.is_some() {
                             self.desktop_message(&Message::CloseProfileEdit).unwrap()
+                        } else if self.application_rules.editor.is_some() {
+                            self.leave_application_rules(application_rules_view::Leave::Close)
                         } else if self.log_detail.is_some() {
                             self.log_detail = None;
                             none()

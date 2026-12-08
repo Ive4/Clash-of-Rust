@@ -258,7 +258,7 @@ pub(super) async fn execute(
             return json_payload(engine.desktop_application_rules_document(&profile).await?);
         }
         Command::DesktopApplicationRules { change } => {
-            engine.save_desktop_application_rules(change).await?
+            return json_payload(engine.save_desktop_application_rules(change).await?);
         }
         Command::RuleOverrides { overrides } => engine.save_rule_overrides(overrides).await?,
         Command::ConfigSet { key, value } => {

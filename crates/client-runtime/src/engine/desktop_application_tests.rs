@@ -298,7 +298,11 @@ async fn desktop_application_rules_save_is_transactional() {
     assert_eq!(engine.settings, old);
     assert_eq!(controller.lock().unwrap().yaml, old_runtime);
     assert_eq!(controller.lock().unwrap().reloads, 2);
-    engine.save_desktop_application_rules(change).await.unwrap();
+    let receipt = engine
+        .save_desktop_application_rules(change)
+        .await
+        .unwrap()
+        .unwrap();
     let doc = engine
         .desktop_application_rules_document(&id)
         .await
@@ -309,6 +313,10 @@ async fn desktop_application_rules_save_is_transactional() {
         Some(&doc.rules_revision)
     );
     assert_ne!(doc.rules_revision, initial.rules_revision);
+    assert_eq!(receipt.profile, doc.profile);
+    assert_eq!(receipt.source_digest, doc.source_digest);
+    assert_eq!(receipt.rules_revision, doc.rules_revision);
+    assert_eq!(receipt.rules, doc.rules);
     assert!(doc.rules[0].image_path.ends_with("Mixed Case,App.exe"));
     #[cfg(windows)]
     assert!(!doc.rules[0].image_path.starts_with(r"\\?\"));

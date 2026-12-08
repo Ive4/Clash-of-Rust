@@ -65,6 +65,14 @@ pub struct DesktopApplicationRulesChange {
     pub rules: Vec<clash_client_core::desktop_application_rules::Rule>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DesktopApplicationRulesReceipt {
+    pub profile: String,
+    pub source_digest: String,
+    pub rules_revision: String,
+    pub rules: Vec<clash_client_core::desktop_application_rules::Rule>,
+}
+
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DesktopApplicationRulesStatus {

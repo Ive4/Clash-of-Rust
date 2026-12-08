@@ -165,6 +165,28 @@ fn outbound_follows_target_identity() {
 }
 
 #[test]
+fn desktop_application_rules_catalog_offers_only_valid_target_names() {
+    let oversized = "界".repeat(171);
+    let source = format!(
+        "proxies:\n  - {{name: 'Usable node', type: socks5, server: first.example, port: 1080}}\n\
+         proxy-groups:\n  - {{name: \"Control\\tnamed\", type: select, proxies: [DIRECT]}}\n  - {{name: '{oversized}', type: select, proxies: [DIRECT]}}\n"
+    );
+    let desktop = super::targets(&source).unwrap();
+    let names: Vec<_> = desktop
+        .iter()
+        .filter(|target| !target.name.is_empty())
+        .map(|target| target.name.as_str())
+        .collect();
+    assert_eq!(names, ["Usable node"]);
+    assert!(
+        targets(&source)
+            .unwrap()
+            .iter()
+            .any(|target| target.name == oversized)
+    );
+}
+
+#[test]
 fn merged_outbound_names_cannot_rebind_or_shadow_desktop_targets() {
     let node = targets(SOURCE)
         .unwrap()

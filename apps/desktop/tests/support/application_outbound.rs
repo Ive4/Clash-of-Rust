@@ -272,6 +272,10 @@ pub async fn check() {
     let helper = copy_client(temporary.path(), "应用, Suite", "helper");
     let (application, application_task) = listen("application").await;
     let (fallback, fallback_task) = listen("fallback").await;
+    // The matrix uses numeric destinations. Reserve a local DNS endpoint so
+    // startup never reaches the core's public DNS defaults.
+    let dns = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let dns_address = dns.local_addr().unwrap();
 
     let store = Store::at(temporary.path().join("data")).unwrap();
     store
@@ -285,8 +289,14 @@ pub async fn check() {
         .unwrap();
     let mut engine = Engine::with_resources(store.clone(), test_resources()).unwrap();
     let profile = temporary.path().join("outbound.yaml");
+    let tun_routes = if cfg!(target_os = "linux") {
+        // Inside the isolated namespace, the normal readiness probes must enter TUN.
+        ""
+    } else {
+        "  route-address: ['203.0.113.0/24', '2001:db8:2::/64']\n"
+    };
     std::fs::write(&profile, format!(
-        "proxies:\n  - {{name: APP, type: socks5, server: 127.0.0.1, port: {}, udp: true}}\n  - {{name: FALLBACK, type: socks5, server: 127.0.0.1, port: {}, udp: true}}\nrules: ['MATCH,FALLBACK']\ntun:\n  stack: system\n  route-address: ['203.0.113.0/24', '2001:db8:2::/64']\n  dns-hijack: []\n",
+        "proxies:\n  - {{name: APP, type: socks5, server: 127.0.0.1, port: {}, udp: true}}\n  - {{name: FALLBACK, type: socks5, server: 127.0.0.1, port: {}, udp: true}}\nrules: ['MATCH,FALLBACK']\ndns: {{enable: true, enhanced-mode: redir-host, nameserver: ['{dns_address}'], default-nameserver: ['{dns_address}']}}\ntun:\n  stack: system\n{tun_routes}  dns-hijack: []\n",
         application.port(), fallback.port()
     )).unwrap();
     engine
@@ -301,8 +311,14 @@ pub async fn check() {
         .activate(engine.profiles.last().unwrap().id.clone())
         .await
         .unwrap();
-    engine.start().await.unwrap();
-    engine.select_proxy_mode(ProxyMode::Tun).await.unwrap();
+    if let Err(error) = engine.start().await {
+        let logs = engine.log_snapshot();
+        panic!("Outbound fixture core startup failed: {error:#}\nCore logs: {logs:#?}");
+    }
+    if let Err(error) = engine.select_proxy_mode(ProxyMode::Tun).await {
+        let logs = engine.log_snapshot();
+        panic!("Outbound fixture TUN startup failed: {error:#}\nCore logs: {logs:#?}");
+    }
     assert!(engine.poll(super::Scope::Home).await.unwrap().tun);
     let version: serde_json::Value = engine.api.get("version").await.unwrap();
     println!("Core version: {version}");
