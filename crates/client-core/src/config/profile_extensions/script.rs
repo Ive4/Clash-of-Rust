@@ -21,7 +21,7 @@ use uuid::Uuid;
 pub const MAX_SCRIPT_BYTES: usize = 1024 * 1024;
 const MAX_HEAP_BYTES: usize = 32 * 1024 * 1024;
 const MAX_STACK_BYTES: usize = 512 * 1024;
-const TIME_LIMIT: Duration = Duration::from_millis(100);
+pub const SCRIPT_EXECUTION_TIME: Duration = Duration::from_millis(100);
 const MAX_ORIGIN_BYTES: usize = 8 * 1024;
 const MAX_DRAFT_BYTES: usize = 6 * (MAX_SCRIPT_BYTES + MAX_ORIGIN_BYTES) + 1024;
 const EDITABLE_FIELDS: [&str; 3] = ["proxies", "proxy-groups", "rules"];
@@ -161,21 +161,18 @@ impl Store {
     }
 }
 
-/// Return an owned candidate. Native configuration preflight still runs after
+/// Return an owned candidate from inside a disposable worker process.
+/// The interpreter interrupt is cooperative. Native configuration preflight runs after
 /// the remaining profile, override, and host layers are applied.
 pub fn evaluate(script: &str, input: &Value) -> Result<Value> {
     check_source(script)?;
-    ensure!(input.is_object(), "订阅脚本的输入必须是配置对象");
-    check_json_input(input, 0)?;
-    let mut json = ProfileJson(Vec::new());
-    serde_json::to_writer(&mut json, input)
-        .map_err(|_| anyhow!("订阅脚本的输入超过配置大小限制"))?;
+    let json = encode_script_config(input)?;
 
     // Give the VM's native stack budget room even when the caller uses a small stack.
     let output = thread::scope(|scope| {
         thread::Builder::new()
             .stack_size(4 * MAX_STACK_BYTES)
-            .spawn_scoped(scope, || run(script, json.0))
+            .spawn_scoped(scope, || run(script, json))
             .context("无法启动订阅脚本")?
             .join()
             .map_err(|_| anyhow!("订阅脚本执行失败"))?
@@ -184,6 +181,26 @@ pub fn evaluate(script: &str, input: &Value) -> Result<Value> {
         Some(candidate) => validate_candidate(input, candidate),
         None => Ok(input.clone()),
     }
+}
+
+/// Encode a script input or candidate for the evaluator or its process transport.
+pub fn encode_script_config(value: &Value) -> Result<Vec<u8>> {
+    ensure!(value.is_object(), "订阅脚本需要配置对象");
+    check_json_limits(value, 0, "配置")?;
+    let mut json = ProfileJson(Vec::new());
+    serde_json::to_writer(&mut json, value).map_err(|_| anyhow!("订阅脚本的配置超过大小限制"))?;
+    Ok(json.0)
+}
+
+fn parse_script_output(bytes: &[u8]) -> Result<Value> {
+    ensure!(
+        bytes.len() <= PROFILE_LIMIT,
+        "订阅脚本的输出超过配置大小限制"
+    );
+    let value =
+        serde_json::from_slice(bytes).map_err(|_| anyhow!("订阅脚本返回了无法转换成 JSON 的值"))?;
+    check_json_limits(&value, 0, "输出")?;
+    Ok(value)
 }
 
 struct ProfileJson(Vec<u8>);
@@ -202,24 +219,27 @@ impl Write for ProfileJson {
     }
 }
 
-fn check_json_input(value: &Value, depth: usize) -> Result<()> {
-    ensure!(depth < 128, "订阅脚本的输入嵌套过深");
+fn check_json_limits(value: &Value, depth: usize, kind: &str) -> Result<()> {
+    ensure!(depth < 128, "订阅脚本的{kind}嵌套过深");
     match value {
         Value::Object(fields) => {
             for value in fields.values() {
-                check_json_input(value, depth + 1)?;
+                check_json_limits(value, depth + 1, kind)?;
             }
         }
         Value::Array(values) => {
             for value in values {
-                check_json_input(value, depth + 1)?;
+                check_json_limits(value, depth + 1, kind)?;
             }
         }
         Value::Number(number) => {
-            let number = number.as_f64().context("订阅脚本的输入数值无效")?;
+            let number = number
+                .as_f64()
+                .with_context(|| format!("订阅脚本的{kind}数值无效"))?;
             ensure!(
-                number.fract() != 0.0 || number.abs() <= 9_007_199_254_740_991.0,
-                "订阅脚本的输入包含 JavaScript 无法精确表示的整数"
+                number.is_finite()
+                    && (number.fract() != 0.0 || number.abs() <= 9_007_199_254_740_991.0),
+                "订阅脚本的{kind}包含 JavaScript 无法精确表示的整数"
             );
         }
         _ => {}
@@ -240,7 +260,7 @@ fn run(script: &str, input: Vec<u8>) -> Result<Option<Value>> {
         intrinsic::Promise,
     )>(&runtime)
     .map_err(|_| anyhow!("无法初始化订阅脚本运行环境"))?;
-    let deadline = Instant::now() + TIME_LIMIT;
+    let deadline = Instant::now() + SCRIPT_EXECUTION_TIME;
     runtime.set_interrupt_handler(Some(Box::new(move || Instant::now() >= deadline)));
 
     let result = context.with(|ctx| {
@@ -277,13 +297,7 @@ fn run(script: &str, input: Vec<u8>) -> Result<Option<Value>> {
         let output = output
             .to_cstring()
             .map_err(|_| anyhow!("订阅脚本返回了无法转换成 JSON 的值"))?;
-        ensure!(
-            output.len() <= PROFILE_LIMIT,
-            "订阅脚本的输出超过配置大小限制"
-        );
-        serde_json::from_slice(output.as_bytes())
-            .map(Some)
-            .map_err(|_| anyhow!("订阅脚本返回了无法转换成 JSON 的值"))
+        parse_script_output(output.as_bytes()).map(Some)
     });
     ensure!(Instant::now() < deadline, "订阅脚本超过 100 ms 执行限制");
     result
@@ -296,6 +310,7 @@ const SETUP: &str = r#"
             debug: quiet, log: quiet, info: quiet, warn: quiet, error: quiet
         });
         const { isArray } = Array;
+        const { isRawJSON } = JSON;
         const { getPrototypeOf, prototype } = Object;
         const { isFinite, isInteger, isSafeInteger } = Number;
         const invalid = new TypeError();
@@ -309,6 +324,7 @@ const SETUP: &str = r#"
                     break;
                 case 'object':
                     if (value === null || isArray(value)) return value;
+                    if (isRawJSON(value)) break;
                     const parent = getPrototypeOf(value);
                     if (parent === null || parent === prototype) return value;
                     break;
@@ -479,7 +495,7 @@ fn same_json_value(left: &Value, right: &Value) -> bool {
 }
 #[cfg(test)]
 mod tests {
-    use super::{MAX_SCRIPT_BYTES, evaluate};
+    use super::{MAX_SCRIPT_BYTES, evaluate, parse_script_output};
     use serde_json::{Value, json};
 
     fn profile() -> Value {
@@ -558,6 +574,25 @@ mod tests {
             assert!(evaluate(script, &input).is_err(), "{script}");
         }
         assert!(evaluate("function main(c) { return c; }", &json!(null)).is_err());
+    }
+
+    #[test]
+    fn raw_json_wrappers_are_not_profile_values() {
+        let input = profile();
+        for source in [
+            "function main(c) { c.proxies[0].extra = JSON.rawJSON('7'); return c; }",
+            "function main(c) { c.proxies[0].extra = JSON.rawJSON('9007199254740993'); return c; }",
+        ] {
+            assert!(evaluate(source, &input).is_err());
+        }
+    }
+
+    #[test]
+    fn parsed_script_output_still_has_numeric_and_nesting_limits() {
+        assert!(parse_script_output(br#"{"number":9007199254740991}"#).is_ok());
+        assert!(parse_script_output(br#"{"number":9007199254740993}"#).is_err());
+        let nested = format!(r#"{{"number":{}0{}}}"#, "[".repeat(128), "]".repeat(128));
+        assert!(parse_script_output(nested.as_bytes()).is_err());
     }
 
     #[test]

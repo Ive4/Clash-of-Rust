@@ -11,5 +11,8 @@ mod messages {
 }
 
 fn main() -> anyhow::Result<()> {
+    if let Some(result) = clash_client_runtime::profile_script_worker::helper_main() {
+        return result;
+    }
     application::run()
 }

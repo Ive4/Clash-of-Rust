@@ -11,7 +11,10 @@ use yaml_serde::{Mapping, Value};
 mod custom;
 mod script;
 pub use custom::{CustomProfile, ProviderRef, ProviderSource, compile_custom};
-pub use script::{MAX_SCRIPT_BYTES, ScriptApproval, ScriptDraft, evaluate};
+pub use script::{
+    MAX_SCRIPT_BYTES, SCRIPT_EXECUTION_TIME, ScriptApproval, ScriptDraft, encode_script_config,
+    evaluate,
+};
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]

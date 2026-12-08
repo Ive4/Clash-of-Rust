@@ -14,6 +14,12 @@ mod tui;
 mod users;
 
 fn main() {
+    if let Some(result) = clash_client_runtime::profile_script_worker::helper_main() {
+        if result.is_err() {
+            std::process::exit(1);
+        }
+        return;
+    }
     #[cfg(target_os = "linux")]
     if std::env::args_os()
         .skip(1)
