@@ -811,7 +811,7 @@ mod tests {
         let _ = app.update(Message::Finished(Box::new(Reply {
             view_revision: 0,
             request_diagnostics_enabled: false,
-            request_diagnostics_unconfirmed: None,
+            request_diagnostics_unconfirmed: false,
             remote: false,
             profile_import: false,
             profile_updated: false,

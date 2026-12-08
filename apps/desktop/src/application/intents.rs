@@ -243,7 +243,10 @@ impl App {
                     return Task::none();
                 }
                 self.invalidate_connection_view();
-                Message::Action(Action::RequestDiagnostics(boolean(a)))
+                Message::Action(Action::RequestDiagnostics {
+                    enabled: boolean(a),
+                    revision: self.view_revision,
+                })
             }
             Intent::CloseConnection
                 if self.page == Page::Connections

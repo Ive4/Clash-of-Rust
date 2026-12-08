@@ -41,6 +41,8 @@ pub struct Meta {
     pub view_revision: u64,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub request_diagnostics_enabled: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub request_diagnostics_unconfirmed: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub measurements: Vec<clash_client_core::api::MeasurementDiagnostic>,
     pub settings: Settings,
@@ -182,6 +184,11 @@ pub enum Command {
     },
     RequestDiagnosticsSet {
         enabled: bool,
+    },
+    // Older owners reject the separate tag instead of ignoring the revision.
+    RequestDiagnosticsSetForView {
+        enabled: bool,
+        revision: u64,
     },
     ConnectionHistory {
         query: clash_client_core::api::HistoryQuery,
@@ -344,6 +351,7 @@ impl Command {
             | Self::Proxy { .. }
             | Self::Protect { enabled: true }
             | Self::RequestDiagnosticsSet { .. }
+            | Self::RequestDiagnosticsSetForView { .. }
             | Self::ConnectionHistory { .. }
             | Self::ConnectionDiagnostic { .. }
             | Self::DnsCache { .. }

@@ -1499,7 +1499,7 @@ fn connection_sort_clicks_redraw_the_header_immediately_and_third_click_restores
             let _ = app.update(Message::Finished(Box::new(Reply {
                 view_revision: 0,
                 request_diagnostics_enabled: false,
-                request_diagnostics_unconfirmed: None,
+                request_diagnostics_unconfirmed: false,
                 remote: false,
                 profile_edit: false,
                 profile_import: false,
@@ -1620,6 +1620,7 @@ fn failed_request_renders_known_outbound_and_unknown_dns() {
         app.present_slint(&data, &mut models);
         assert_eq!(data.get_connection_records().row_count(), 1, "{filter}");
     }
+    data.set_ready(true);
     track_targets(&window);
     window.show().unwrap();
     motion_frame(&window, 250);
@@ -1643,6 +1644,134 @@ fn failed_request_renders_known_outbound_and_unknown_dns() {
     motion_frame(&window, 500);
     TARGETS.with(|targets| assert!(!targets.borrow().contains_key("dialog-close-connection")));
     window.hide().unwrap();
+}
+
+#[test]
+fn request_diagnostics_archived_detail_opens_through_tab_and_keyboard_activation() {
+    use slint::platform::{Key, WindowEvent};
+
+    ui_testing::initialize(950, 700);
+    for activation in [slint::SharedString::from(Key::Return), " ".into()] {
+        let mut app = fixture(Page::Connections);
+        let mut enabled = synchronized_reply(&app);
+        enabled.request_diagnostics_enabled = true;
+        let _ = app.update(Message::Finished(Box::new(enabled)));
+        let _ = app.ui_intent(Intent::ConnectionView, "failed", "");
+        let _ = app.update(Message::ConnectionRecordsLoaded(
+            app.connection_diagnostics.generation,
+            Ok(diagnostic_history_fixture()),
+        ));
+
+        let window = AppWindow::new().unwrap();
+        let events = pointer_events(&window);
+        let data = window.global::<UiData>();
+        let mut models = ViewModels::default();
+        models.attach(&data);
+        app.present_slint(&data, &mut models);
+        data.set_ready(true);
+        window.show().unwrap();
+        motion_frame(&window, 250);
+
+        let press = |text: slint::SharedString| {
+            window
+                .window()
+                .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+            window
+                .window()
+                .dispatch_event(WindowEvent::KeyReleased { text });
+        };
+        let detail = (0..40).find_map(|_| {
+            press(Key::Tab.into());
+            press(activation.clone());
+            events
+                .borrow_mut()
+                .drain(..)
+                .find(|(intent, _, _)| *intent == Intent::ConnectionDetail)
+        });
+        let (intent, id, argument) = detail.expect("Tab must reach the archived request row");
+        assert_eq!(id, "failed");
+        let _ = app.ui_intent(intent, &id, &argument);
+        app.present_slint(&data, &mut models);
+        assert!(data.get_connection_detail_recorded());
+        assert!(data.get_modal_copy().contains("failed.test"));
+        data.set_ready(true);
+        data.set_modal(1);
+        let _ = window.window().take_snapshot().unwrap();
+
+        press(activation);
+        assert!(
+            events
+                .borrow()
+                .iter()
+                .all(|(intent, _, _)| *intent != Intent::ConnectionDetail)
+        );
+        window.hide().unwrap();
+    }
+}
+
+#[test]
+fn request_diagnostics_confirmed_off_poll_restores_the_recording_control() {
+    ui_testing::initialize(950, 700);
+    let mut app = fixture(Page::Connections);
+    let window = AppWindow::new().unwrap();
+    let data = window.global::<UiData>();
+    let mut models = ViewModels::default();
+    models.attach(&data);
+
+    let mut unconfirmed = synchronized_reply(&app);
+    unconfirmed.request_diagnostics_unconfirmed = true;
+    let _ = app.update(Message::Finished(Box::new(unconfirmed)));
+    app.present_slint(&data, &mut models);
+    assert!(data.get_connection_recording_unconfirmed());
+    assert!(!data.get_connection_recording());
+
+    let mut confirmed_off = synchronized_reply(&app);
+    confirmed_off.view_revision = app.view_revision;
+    confirmed_off.request_diagnostics_enabled = false;
+    confirmed_off.request_diagnostics_unconfirmed = false;
+    let _ = app.update(Message::Finished(Box::new(confirmed_off)));
+    app.present_slint(&data, &mut models);
+    assert!(!data.get_connection_recording_unconfirmed());
+    assert!(!data.get_connection_recording());
+    assert!(data.get_connection_diagnostics_available());
+}
+
+// Constructing a local owner on macOS may recover a system DNS lease.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn request_diagnostics_queued_opt_in_is_discarded_after_core_revision_changes() {
+    ui_testing::initialize(950, 700);
+    let directory = tempfile::tempdir().unwrap();
+    let mut app = fixture(Page::Connections);
+    app.engine = Some(Arc::new(Mutex::new(inactive_engine(directory.path()))));
+    app.backend_remote = true;
+    app.view_revision = 21;
+    app.updates.started = true;
+    app.busy = true;
+    let window = AppWindow::new().unwrap();
+    let data = window.global::<UiData>();
+    let mut models = ViewModels::default();
+    models.attach(&data);
+
+    let _ = app.ui_intent(Intent::ConnectionRecording, "true", "");
+    app.present_slint(&data, &mut models);
+    assert!(!data.get_connection_diagnostics_available());
+
+    let replacement = synchronized_reply(&app);
+    let _ = app.update(Message::Finished(Box::new(replacement)));
+    app.present_slint(&data, &mut models);
+    assert!(!data.get_connection_recording());
+    assert!(
+        data.get_connection_diagnostics_available(),
+        "the replacement core awaits a new opt-in"
+    );
+
+    let _ = app.ui_intent(Intent::ConnectionRecording, "true", "");
+    app.present_slint(&data, &mut models);
+    assert!(
+        !data.get_connection_diagnostics_available(),
+        "a new opt-in starts normally"
+    );
 }
 
 #[test]
@@ -1723,6 +1852,43 @@ fn request_diagnostics_ignores_late_history_after_navigation_profile_change_and_
 }
 
 #[test]
+fn request_diagnostics_live_search_uses_app_and_protocol_while_recording() {
+    let mut app = fixture(Page::Connections);
+    app.snapshot.connections = serde_json::from_value(serde_json::json!({
+        "connections": [
+            {"id": "matching", "metadata": {"process": "fixture-browser", "network": "tcp"},
+             "rule": "DomainSuffix", "chains": ["fixture-outlet"]},
+            {"id": "other", "metadata": {"process": "fixture-browser", "network": "udp"},
+             "rule": "DomainSuffix", "chains": ["fixture-outlet"]}
+        ]
+    }))
+    .unwrap();
+    let _ = app.ui_intent(
+        Intent::Query,
+        "fixture-browser TCP DomainSuffix fixture-outlet",
+        "",
+    );
+    assert!(app.connection_rows().1.is_empty());
+
+    // An attached owner can confirm the setting separately from a connection poll.
+    let mut enabled = synchronized_reply(&app);
+    enabled.request_diagnostics_enabled = true;
+    enabled.snapshot = None;
+    let _ = app.update(Message::Finished(Box::new(enabled)));
+    let (total, rows) = app.connection_rows();
+    assert_eq!(total, 1);
+    assert_eq!(rows[0].id, "matching");
+
+    let mut unconfirmed = synchronized_reply(&app);
+    unconfirmed.view_revision = app.view_revision;
+    unconfirmed.request_diagnostics_enabled = false;
+    unconfirmed.request_diagnostics_unconfirmed = true;
+    unconfirmed.snapshot = None;
+    let _ = app.update(Message::Finished(Box::new(unconfirmed)));
+    assert!(app.connection_rows().1.is_empty());
+}
+
+#[test]
 fn request_diagnostics_host_dns_cache_is_available_with_recording_off() {
     let mut app = fixture(Page::Connections);
     let _ = app.ui_intent(Intent::ConnectionView, "dns", "");
@@ -1800,7 +1966,7 @@ fn connection_detail_exposes_all_fields_and_copies_the_same_values() {
     let _ = app.update(Message::Finished(Box::new(Reply {
         view_revision: 0,
         request_diagnostics_enabled: false,
-        request_diagnostics_unconfirmed: None,
+        request_diagnostics_unconfirmed: false,
         remote: false,
         profile_edit: false,
         profile_import: false,
@@ -2908,7 +3074,7 @@ fn appearance_remains_interactive_while_geo_owns_the_engine_and_late_reply_canno
     let _ = app.update(Message::Finished(Box::new(Reply {
         view_revision: 0,
         request_diagnostics_enabled: false,
-        request_diagnostics_unconfirmed: None,
+        request_diagnostics_unconfirmed: false,
         remote: false,
         profile_edit: false,
         profile_import: false,
@@ -3161,12 +3327,7 @@ fn setting_and_toolbar_intents_preserve_their_values_in_the_command_queue() {
             "node2",
             Action::Select("Proxy".into(), "node2".into()),
         ),
-        (
-            Intent::CloseConnection,
-            "123",
-            "",
-            Action::Close("123".into()),
-        ),
+        (Intent::CloseConnection, "1", "", Action::Close("1".into())),
         (Intent::CloseAll, "", "", Action::CloseAll),
         (Intent::ClearLogs, "", "", Action::ClearLogs),
         (Intent::ExportLogs, "", "", Action::ExportLogs),
@@ -3190,7 +3351,10 @@ fn setting_and_toolbar_intents_preserve_their_values_in_the_command_queue() {
         ),
     ];
     for (intent, a, b, expected) in cases {
-        let mut app = fixture(Page::Settings);
+        let mut app = fixture(match intent {
+            Intent::CloseConnection | Intent::CloseAll => Page::Connections,
+            _ => Page::Settings,
+        });
         app.busy = true;
         let _ = app.ui_intent(intent, a, b);
         assert_eq!(
@@ -5418,7 +5582,7 @@ fn synchronized_reply(app: &App) -> Reply {
     Reply {
         view_revision: app.view_revision.wrapping_add(1),
         request_diagnostics_enabled: app.connection_diagnostics.recording,
-        request_diagnostics_unconfirmed: None,
+        request_diagnostics_unconfirmed: app.connection_diagnostics.unconfirmed,
         remote: true,
         profile_edit: false,
         profile_import: false,
@@ -5867,13 +6031,15 @@ fn automatic_update_checks_are_not_starved_by_read_only_refreshes() {
     assert!(!app.notice_visible);
 }
 
-#[cfg(target_os = "linux")]
-#[test]
-fn automatic_update_checks_follow_the_host_tick_and_refresh_order() {
-    let directory = tempfile::tempdir().unwrap();
-    let resources = directory.path().join("resources");
+#[cfg(not(target_os = "macos"))]
+fn inactive_engine(directory: &std::path::Path) -> Engine {
+    let resources = directory.join("resources");
     std::fs::create_dir(&resources).unwrap();
-    std::fs::write(resources.join("meow"), b"fixture").unwrap();
+    std::fs::write(
+        resources.join(if cfg!(windows) { "meow.exe" } else { "meow" }),
+        b"fixture",
+    )
+    .unwrap();
     std::fs::write(
         resources.join("default.yaml"),
         b"proxies: []\nrules: [MATCH,DIRECT]\n",
@@ -5904,8 +6070,15 @@ fn automatic_update_checks_follow_the_host_tick_and_refresh_order() {
         serde_json::to_vec(&manifest).unwrap(),
     )
     .unwrap();
-    let store = Store::at(directory.path().join("data")).unwrap();
-    let engine = Engine::with_resources(store, resources).unwrap();
+    let store = Store::at(directory.join("data")).unwrap();
+    Engine::with_resources(store, resources).unwrap()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn automatic_update_checks_follow_the_host_tick_and_refresh_order() {
+    let directory = tempfile::tempdir().unwrap();
+    let engine = inactive_engine(directory.path());
     let mut app = fixture(Page::Settings);
     app.engine = Some(Arc::new(Mutex::new(engine)));
     app.visible = true;

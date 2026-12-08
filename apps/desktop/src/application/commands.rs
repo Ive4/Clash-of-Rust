@@ -47,7 +47,7 @@ pub(super) enum Action {
     Delay(String),
     Close(String),
     CloseAll,
-    RequestDiagnostics(bool),
+    RequestDiagnostics { enabled: bool, revision: u64 },
     ClearLogs,
     ExportLogs,
 }
@@ -96,7 +96,7 @@ impl Action {
 pub(super) struct Reply {
     pub(super) view_revision: u64,
     pub(super) request_diagnostics_enabled: bool,
-    pub(super) request_diagnostics_unconfirmed: Option<bool>,
+    pub(super) request_diagnostics_unconfirmed: bool,
     pub(super) remote: bool,
     pub(super) profile_edit: bool,
     pub(super) profile_import: bool,
@@ -228,7 +228,6 @@ pub(super) async fn execute(
         None
     };
     let mut engine = engine.lock().await;
-    let mut request_diagnostics_unconfirmed = None;
     if matches!(
         &action,
         Action::Start
@@ -572,12 +571,13 @@ pub(super) async fn execute(
                 engine.api.close_connections().await?;
                 Ok(messages::action_connections_closed(language).into())
             }
-            Action::RequestDiagnostics(enabled) => {
-                let result = engine.set_request_diagnostics(enabled).await;
+            Action::RequestDiagnostics { enabled, revision } => {
+                let result = engine
+                    .set_request_diagnostics_for_view(enabled, revision)
+                    .await;
                 let unsupported = result.as_ref().err().is_some_and(|error| {
                     error.to_string().starts_with("当前内核不支持请求诊断开关")
                 });
-                request_diagnostics_unconfirmed = Some(result.is_err() && !unsupported);
                 if unsupported {
                     anyhow::bail!(messages::connection_recording_unsupported(language));
                 }
@@ -668,7 +668,7 @@ pub(super) async fn execute(
     Reply {
         view_revision: engine.view_revision(),
         request_diagnostics_enabled: engine.request_diagnostics_enabled(),
-        request_diagnostics_unconfirmed,
+        request_diagnostics_unconfirmed: engine.request_diagnostics_unconfirmed(),
         remote: engine.is_remote(),
         profile_edit,
         profile_import,

@@ -245,15 +245,42 @@ export component ConnectionsPage inherits PageSurface {
                             }
                         }
                     }
-                    for record in UiData.connection-records: Rectangle {
+                    for record in UiData.connection-records: record-row := Rectangle {
+                        property <string> record-id: record.id;
+                        property <string> focused-id;
+                        property <bool> interactive: root.available-for-diagnostics && UiData.connection-recording
+                            && !ControlAccess.modal-blocked() && !ControlAccess.notice-blocked();
+                        changed record-id => { record-keys.clear-focus(); }
+                        function open-details() {
+                            if record-row.interactive { UiActions.dispatch(Intent.connection-detail, record-row.record-id, ""); }
+                        }
                         height: root.row-height;
                         background: UiData.connection-selected-id == record.id ? Theme.accent-wash : record-area.has-hover ? Theme.inset : Theme.surface;
+                        border-width: record-row.interactive && record-keys.has-focus ? 1px : 0px;
+                        border-color: Theme.ink;
                         accessible-role: button;
+                        accessible-enabled: record-row.interactive;
                         accessible-label: record.host + ", " + record.outcome;
-                        accessible-action-default => { UiActions.dispatch(Intent.connection-detail, record.id, ""); }
+                        accessible-action-default => { record-row.open-details(); }
                         GeometryTarget { key: "connection-record:" + record.id; bounds: [parent.absolute-position.x, parent.absolute-position.y, parent.width, parent.height]; }
                         Rectangle { y: parent.height - 1px; height: 1px; width: parent.width; background: Theme.subtle-line; }
-                        record-area := TouchArea { mouse-cursor: pointer; clicked => { UiActions.dispatch(Intent.connection-detail, record.id, ""); } }
+                        record-keys := FocusScope {
+                            enabled: record-row.interactive;
+                            focus-gained(reason) => { record-row.focused-id = record-row.record-id; }
+                            key-pressed(event) => {
+                                if record-row.interactive && record-row.focused-id == record-row.record-id
+                                    && (event.text == Key.Return || event.text == " ") {
+                                    record-row.open-details();
+                                    return accept;
+                                }
+                                return reject;
+                            }
+                        }
+                        record-area := TouchArea {
+                            enabled: record-row.interactive;
+                            mouse-cursor: pointer;
+                            clicked => { record-row.open-details(); }
+                        }
                         HorizontalLayout { cross-axis-alignment: center; padding-left: 12px; padding-right: 12px; spacing: 12px;
                             VerticalLayout { width: root.record-width * 0.34; spacing: 4px; Label { text: record.host; } Caption { text: record.detail; } }
                             VerticalLayout { width: root.record-width * 0.26; spacing: 4px; Label { text: record.outcome; } Caption { text: record.rule; } }

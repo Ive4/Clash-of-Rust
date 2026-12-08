@@ -61,6 +61,7 @@ pub(crate) fn meta(engine: &Engine, owner: Owner) -> Result<Meta> {
     Ok(Meta {
         view_revision: engine.view_revision(),
         request_diagnostics_enabled: engine.request_diagnostics_enabled(),
+        request_diagnostics_unconfirmed: engine.request_diagnostics_unconfirmed(),
         measurements: engine.api.measurement_diagnostics(),
         settings: engine.settings.clone(),
         profiles: engine.profiles.clone(),
@@ -250,6 +251,11 @@ pub(super) async fn execute(
         Command::Meta => return json_payload(meta(&engine, owner)?),
         Command::RequestDiagnosticsSet { enabled } => {
             engine.set_request_diagnostics(enabled).await?
+        }
+        Command::RequestDiagnosticsSetForView { enabled, revision } => {
+            engine
+                .set_request_diagnostics_for_view(enabled, revision)
+                .await?
         }
         Command::ConnectionHistory { .. }
         | Command::ConnectionDiagnostic { .. }

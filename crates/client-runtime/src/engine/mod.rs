@@ -614,7 +614,6 @@ impl Engine {
         if self.running() {
             bail!("内核已启动");
         }
-        self.reset_request_diagnostics();
         trace.stage("inspect_host_network");
         let routes = tokio::task::spawn_blocking(platform::network::recovery_snapshot)
             .await?
@@ -735,6 +734,7 @@ impl Engine {
                 .push(tokio::spawn(read_core_logs(stderr, logs)));
         }
         self.child = Some(child);
+        self.reset_request_diagnostics();
         self.private_rule_sets = private_rule_sets;
         trace.stage("check_controller");
         for _ in 0..30 {

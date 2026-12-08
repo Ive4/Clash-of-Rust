@@ -4,7 +4,7 @@ use uuid::Uuid;
 
 pub(super) struct Session {
     pub(super) enabled: bool,
-    uncertain: bool,
+    pub(super) uncertain: bool,
     generation: Mutex<Uuid>,
 }
 
@@ -19,9 +19,10 @@ impl Default for Session {
 }
 
 impl Session {
-    pub(super) fn for_remote(enabled: bool) -> Self {
+    pub(super) fn for_remote(enabled: bool, uncertain: bool) -> Self {
         Self {
             enabled,
+            uncertain,
             ..Self::default()
         }
     }
@@ -30,6 +31,10 @@ impl Session {
 impl Engine {
     pub fn request_diagnostics_enabled(&self) -> bool {
         self.running() && self.request_diagnostics.enabled && !self.request_diagnostics.uncertain
+    }
+
+    pub fn request_diagnostics_unconfirmed(&self) -> bool {
+        self.running() && self.request_diagnostics.uncertain
     }
 
     pub(super) fn advance_request_diagnostics_generation(&self) {
@@ -42,6 +47,7 @@ impl Engine {
 
     pub(super) fn reset_request_diagnostics(&mut self) {
         self.request_diagnostics = Session::default();
+        self.invalidate_views();
     }
 
     pub(crate) fn request_diagnostics_generation(&mut self) -> Result<(Uuid, u64)> {
@@ -70,6 +76,32 @@ impl Engine {
             self.set_request_diagnostics(false).await?;
         }
         Ok(restore)
+    }
+
+    pub async fn set_request_diagnostics_for_view(
+        &mut self,
+        enabled: bool,
+        revision: u64,
+    ) -> Result<()> {
+        if let Some(remote) = self.remote.clone() {
+            let result = remote
+                .request::<Value>(ControlCommand::RequestDiagnosticsSetForView {
+                    enabled,
+                    revision,
+                })
+                .await;
+            // Errors can still leave the owner with a newly confirmed state.
+            let refresh = remote
+                .request(ControlCommand::Meta)
+                .await
+                .and_then(|meta| self.apply_meta(meta));
+            return result.map(|_| ()).and(refresh);
+        }
+        ensure!(
+            self.view_revision() == revision,
+            "请求诊断状态已变更，请重新设置"
+        );
+        self.set_request_diagnostics(enabled).await
     }
 
     pub async fn set_request_diagnostics(&mut self, enabled: bool) -> Result<()> {

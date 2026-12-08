@@ -73,6 +73,7 @@ impl Engine {
             view_revision: meta.view_revision,
             request_diagnostics: request_diagnostics::Session::for_remote(
                 meta.request_diagnostics_enabled,
+                meta.request_diagnostics_unconfirmed,
             ),
             network_monitor: Default::default(),
         }))
@@ -88,6 +89,7 @@ impl Engine {
         self.geo_manifest = meta.geo;
         self.remote_running = meta.running;
         self.request_diagnostics.enabled = meta.request_diagnostics_enabled;
+        self.request_diagnostics.uncertain = meta.request_diagnostics_unconfirmed;
         self.view_revision = meta.view_revision;
         Ok(())
     }

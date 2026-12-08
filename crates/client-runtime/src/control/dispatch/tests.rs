@@ -349,11 +349,13 @@ async fn request_diagnostics_session_default_off_and_ignores_stale_epoch() {
     let (send_dns, allow_dns_reply) = tokio::sync::oneshot::channel();
     let new_epoch = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let legacy_history_endpoint = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let reject_enable = Arc::new(std::sync::atomic::AtomicU16::new(0));
     let lose_ack_and_readback = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let reject_disable = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let server = tokio::spawn({
         let new_epoch = new_epoch.clone();
         let legacy_history_endpoint = legacy_history_endpoint.clone();
+        let reject_enable = reject_enable.clone();
         let lose_ack_and_readback = lose_ack_and_readback.clone();
         let reject_disable = reject_disable.clone();
         async move {
@@ -399,7 +401,12 @@ async fn request_diagnostics_session_default_off_and_ignores_stale_epoch() {
                 } else if request.starts_with("PATCH /connections/history ") {
                     let payload: Value = serde_json::from_slice(&body).unwrap();
                     let requested = payload["enabled"].as_bool().unwrap();
-                    if lose_ack_and_readback.load(Relaxed) {
+                    let enable_status = reject_enable.load(Relaxed);
+                    if requested && enable_status == 403 {
+                        ("403 Forbidden", String::new())
+                    } else if requested && enable_status == 500 {
+                        ("500 Internal Server Error", String::new())
+                    } else if lose_ack_and_readback.load(Relaxed) {
                         enabled = requested;
                         failed_readback = true;
                         ("500 Internal Server Error", String::new())
@@ -447,6 +454,14 @@ async fn request_diagnostics_session_default_off_and_ignores_stale_epoch() {
     });
 
     let shared = Arc::new(Mutex::new(engine));
+    crate::control::serve(&shared, Owner::Daemon).await.unwrap();
+    let remote = crate::control::Remote::discover(&store, std::time::Duration::from_secs(2))
+        .unwrap()
+        .unwrap();
+    let attach = || {
+        let store = store.clone();
+        tokio::task::spawn_blocking(move || Engine::with_resources(store, PathBuf::new()))
+    };
     let query = |before, epoch| Command::ConnectionHistory {
         query: HistoryQuery { before, limit: 16 },
         epoch,
@@ -476,14 +491,34 @@ async fn request_diagnostics_session_default_off_and_ignores_stale_epoch() {
             .to_string()
             .contains("开启")
     );
+    let mut attached = attach().await.unwrap().unwrap();
+    for (status, reason) in [(403, "403"), (500, "未应用")] {
+        reject_enable.store(status, std::sync::atomic::Ordering::Relaxed);
+        let error = attached
+            .set_request_diagnostics_for_view(true, attached.view_revision())
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains(reason), "{error:#}");
+        assert!(!attached.request_diagnostics_enabled());
+        assert!(!attached.request_diagnostics_unconfirmed());
+    }
+    reject_enable.store(0, std::sync::atomic::Ordering::Relaxed);
+
     let revision = shared.lock().await.view_revision();
     lose_ack_and_readback.store(true, std::sync::atomic::Ordering::Relaxed);
-    let error = run(Command::RequestDiagnosticsSet { enabled: true })
+    let error = attached
+        .set_request_diagnostics_for_view(true, revision)
         .await
         .unwrap_err();
     assert!(error.to_string().contains("无法读回"));
+    assert!(attached.request_diagnostics_unconfirmed());
     assert_eq!(shared.lock().await.view_revision(), revision);
     assert!(!shared.lock().await.request_diagnostics_enabled());
+    let unknown: Value = remote.request(Command::Meta).await.unwrap();
+    assert_eq!(unknown["request_diagnostics_unconfirmed"], true);
+    assert!(unknown.get("request_diagnostics_enabled").is_none());
+    let mut attached = attach().await.unwrap().unwrap();
+    assert!(attached.request_diagnostics_unconfirmed());
     assert_eq!(
         run(query(None, None)).await.unwrap_err().to_string(),
         "请求诊断状态未知，请重新设置"
@@ -503,6 +538,29 @@ async fn request_diagnostics_session_default_off_and_ignores_stale_epoch() {
     run(Command::RequestDiagnosticsSet { enabled: false })
         .await
         .unwrap();
+    let confirmed_off: Value = remote
+        .request(Command::Snapshot {
+            scope: Scope::Other,
+            header: false,
+        })
+        .await
+        .unwrap();
+    assert!(
+        confirmed_off["meta"]
+            .get("request_diagnostics_unconfirmed")
+            .is_none()
+    );
+    assert!(
+        confirmed_off["meta"]
+            .get("request_diagnostics_enabled")
+            .is_none()
+    );
+    attached
+        .poll_with_header(Scope::Other, false)
+        .await
+        .unwrap();
+    assert!(!attached.request_diagnostics_unconfirmed());
+    assert!(!attached.request_diagnostics_enabled());
     let api = shared.lock().await.api.clone();
     let actual = api
         .connection_history(HistoryQuery {
@@ -569,5 +627,43 @@ async fn request_diagnostics_session_default_off_and_ignores_stale_epoch() {
     assert!(!shared.lock().await.request_diagnostics_enabled());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), baseline);
     assert!(!crate::engine::test_support::fixture(store).request_diagnostics_enabled());
+
+    let displayed_revision = shared.lock().await.view_revision();
+    {
+        let mut owner = shared.lock().await;
+        #[cfg(not(target_os = "macos"))]
+        owner.stop().await.unwrap();
+        #[cfg(target_os = "macos")]
+        crate::engine::test_support::stop_diagnostics_fixture_process(&mut owner).await;
+        let stopped = owner.view_revision();
+        for _ in 0..2 {
+            owner.poll_with_header(Scope::Other, false).await.unwrap();
+            assert_eq!(owner.view_revision(), stopped);
+        }
+        crate::engine::test_support::own_diagnostics_fixture_process(
+            &mut owner,
+            "control::dispatch::tests::diagnostics_fixture_idle_worker",
+        );
+        let stale = owner
+            .set_request_diagnostics_for_view(true, displayed_revision)
+            .await
+            .unwrap_err();
+        assert!(stale.to_string().contains("状态已变更"), "{stale:#}");
+    }
+    let stale = attached
+        .set_request_diagnostics_for_view(true, displayed_revision)
+        .await
+        .unwrap_err();
+    assert!(stale.to_string().contains("状态已变更"), "{stale:#}");
+    assert!(!shared.lock().await.request_diagnostics_enabled());
+    let actual = api
+        .connection_history(HistoryQuery {
+            before: None,
+            limit: 1,
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(actual.enabled, Some(false));
     server.abort();
 }

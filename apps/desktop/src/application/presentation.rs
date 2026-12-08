@@ -366,19 +366,22 @@ impl App {
         let mut cached = self.connection_order.borrow_mut();
         let indices = cached.get_or_insert_with(|| {
             let query = self.query.to_lowercase();
+            let recording = self.page == Page::Connections && self.connection_diagnostics.recording;
             let connections = &self.snapshot.connections.connections;
             let mut indices: Vec<_> = connections
                 .iter()
                 .enumerate()
                 .filter_map(|(index, connection)| {
-                    query
-                        .split_whitespace()
-                        .all(|word| {
+                    let matches = if recording {
+                        query.split_whitespace().all(|word| {
                             connection::matches_query(connection, word)
                                 || contains_query(&connection.metadata.process, word)
                                 || contains_query(connection.metadata.network.as_str(), word)
                         })
-                        .then_some(index)
+                    } else {
+                        connection::matches_query(connection, &query)
+                    };
+                    matches.then_some(index)
                 })
                 .collect();
             if self.connection_sort.field.is_some() {

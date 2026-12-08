@@ -930,6 +930,10 @@ impl App {
     }
 
     fn dispatch_scope(&mut self, action: Action, scope: Scope) -> Task<Message> {
+        if matches!(action, Action::RequestDiagnostics { revision, .. } if revision != self.view_revision)
+        {
+            return Task::none();
+        }
         if matches!(action, Action::Mode(_))
             && (self.settings.claude_protection.is_some()
                 || self.claude.protection_pending.is_some())
@@ -1017,7 +1021,7 @@ impl App {
             self.reset_network_results();
             self.invalidate_connection_view();
         }
-        if matches!(action, Action::RequestDiagnostics(_)) {
+        if matches!(action, Action::RequestDiagnostics { .. }) {
             self.invalidate_connection_view();
         }
         if matches!(
@@ -1316,8 +1320,9 @@ impl App {
                 if !self.ready_to_retry() {
                     return Task::none();
                 }
-                self.update_connection_session(false, false);
-                self.connection_diagnostics.unconfirmed = false;
+                self.queued_actions
+                    .retain(|action| !matches!(action, Action::RequestDiagnostics { .. }));
+                self.update_connection_session(false, false, false);
                 self.dismiss_notice();
                 self.restore_update_failure();
                 if self.engine.is_some() && !self.backend_remote {
@@ -2527,23 +2532,23 @@ impl App {
                 let external_change = self.view_revision != reply.view_revision;
                 let diagnostics_available =
                     reply.running && reply.settings.claude_protection.is_none();
+                let backend_changed = self.backend_remote != reply.remote;
+                let recording = diagnostics_available && reply.request_diagnostics_enabled;
+                let unconfirmed = diagnostics_available && reply.request_diagnostics_unconfirmed;
+                if external_change || backend_changed || !diagnostics_available {
+                    self.queued_actions
+                        .retain(|action| !matches!(action, Action::RequestDiagnostics { .. }));
+                }
                 if external_change
                     || protection_changed
                     || reply.profile_updated
                     || self.settings.active_profile != reply.settings.active_profile
                     || self.snapshot.running != reply.running
-                    || self.backend_remote != reply.remote
-                    || self.connection_diagnostics.recording != reply.request_diagnostics_enabled
+                    || backend_changed
+                    || self.connection_diagnostics.recording != recording
+                    || self.connection_diagnostics.unconfirmed != unconfirmed
                 {
-                    self.update_connection_session(
-                        reply.request_diagnostics_enabled,
-                        diagnostics_available,
-                    );
-                }
-                if !diagnostics_available || reply.request_diagnostics_enabled {
-                    self.connection_diagnostics.unconfirmed = false;
-                } else if let Some(unconfirmed) = reply.request_diagnostics_unconfirmed {
-                    self.connection_diagnostics.unconfirmed = unconfirmed;
+                    self.update_connection_session(recording, unconfirmed, diagnostics_available);
                 }
                 self.view_revision = reply.view_revision;
                 self.backend_remote = reply.remote;
@@ -3923,7 +3928,7 @@ mod async_state_tests {
         let _ = app.update(Message::Finished(Box::new(Reply {
             view_revision: 0,
             request_diagnostics_enabled: false,
-            request_diagnostics_unconfirmed: None,
+            request_diagnostics_unconfirmed: false,
             remote: false,
             profile_edit: false,
             profile_import: false,
@@ -3958,7 +3963,7 @@ mod async_state_tests {
         let _ = app.update(Message::Finished(Box::new(Reply {
             view_revision: 0,
             request_diagnostics_enabled: false,
-            request_diagnostics_unconfirmed: None,
+            request_diagnostics_unconfirmed: false,
             remote: false,
             profile_edit: false,
             profile_import: false,
@@ -3985,7 +3990,7 @@ mod async_state_tests {
         let _ = app.update(Message::Finished(Box::new(Reply {
             view_revision: 0,
             request_diagnostics_enabled: false,
-            request_diagnostics_unconfirmed: None,
+            request_diagnostics_unconfirmed: false,
             remote: false,
             profile_edit: false,
             profile_import: false,

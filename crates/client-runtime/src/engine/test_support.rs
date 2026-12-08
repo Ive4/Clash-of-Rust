@@ -64,3 +64,10 @@ pub(crate) fn own_diagnostics_fixture_process(engine: &mut Engine, test: &str) {
             .unwrap(),
     );
 }
+
+#[cfg(target_os = "macos")]
+pub(crate) async fn stop_diagnostics_fixture_process(engine: &mut Engine) {
+    // Stop the fixture without asking the privileged helper to restore system DNS.
+    engine.child.take().unwrap().kill().await.unwrap();
+    engine.reset_request_diagnostics();
+}

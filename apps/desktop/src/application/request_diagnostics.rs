@@ -205,9 +205,18 @@ impl App {
         self.refresh_connection_records()
     }
 
-    pub(super) fn update_connection_session(&mut self, recording: bool, available: bool) {
+    pub(super) fn update_connection_session(
+        &mut self,
+        recording: bool,
+        unconfirmed: bool,
+        available: bool,
+    ) {
         self.invalidate_connection_view();
+        if self.connection_diagnostics.recording != recording {
+            *self.connection_order.get_mut() = None;
+        }
         self.connection_diagnostics.recording = recording;
+        self.connection_diagnostics.unconfirmed = unconfirmed;
         if !available || (!recording && self.connection_diagnostics.view.is_history()) {
             self.connection_diagnostics.view = View::Live;
         }
@@ -242,7 +251,7 @@ impl App {
             && !self
                 .queued_actions
                 .iter()
-                .any(|action| matches!(action, Action::RequestDiagnostics(_)))
+                .any(|action| matches!(action, Action::RequestDiagnostics { .. }))
     }
 
     pub(super) fn refresh_connection_records(&mut self) -> Task<Message> {
