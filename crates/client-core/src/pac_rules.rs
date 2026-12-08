@@ -4,7 +4,6 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::Serialize;
 
 const MAX_INPUT: usize = 1024 * 1024;
-const MAX_PATTERN: usize = 1024;
 const HEADER: &str = "[AutoProxy 0.2.9]";
 const BLOGSPOT_EXPRESSION: &str = r"/^https?:\/\/[^\/]+blogspot\.(.*)/";
 const GOOGLE_EXPRESSION: &str =
@@ -125,7 +124,7 @@ impl Rule {
             GOOGLE_EXPRESSION => return Ok(Self::Google),
             _ => {}
         }
-        ensure!(body.len() <= MAX_PATTERN && !body.starts_with('/'));
+        ensure!(!body.starts_with('/'));
         let (domain_anchor, anchored, body) = if let Some(body) = body.strip_prefix("||") {
             (true, true, body)
         } else if let Some(body) = body.strip_prefix('|') {
@@ -201,23 +200,18 @@ impl Rule {
                 anchored,
                 end,
             } => pattern_matches(url, pattern, *anchored, *end),
-            Self::Blogspot => authority.is_some_and(|authority| {
-                authority.len() <= 253
-                    && authority.rfind("blogspot.").is_some_and(|index| index > 0)
-            }),
+            Self::Blogspot => authority
+                .and_then(authority_hostname)
+                .is_some_and(|hostname| hostname.rfind("blogspot.").is_some_and(|index| index > 0)),
             Self::Google => {
-                tail.is_empty()
+                path.is_empty()
                     && authority.is_some_and(|authority| {
-                        authority.len() <= 253
+                        authority_hostname(authority) == Some(authority)
                             && authority.strip_suffix(".xn--ngstr-lra8j.com").is_some_and(
                                 |prefix| {
-                                    !prefix.is_empty()
-                                        && prefix.bytes().all(|byte| {
-                                            byte.is_ascii_alphanumeric() || b".-".contains(&byte)
-                                        })
-                                        && ["2x3", "ni5", "j5o"]
-                                            .iter()
-                                            .any(|token| prefix.contains(token))
+                                    ["2x3", "ni5", "j5o"]
+                                        .iter()
+                                        .any(|token| prefix.contains(token))
                                 },
                             )
                     })
@@ -260,6 +254,26 @@ fn url_parts(url: &str) -> (Option<&str>, &str, &str) {
     (Some(authority), path, &after_scheme[tail_start..])
 }
 
+// The two fixed expression shapes target DNS names in the supplied HTTP(S) URL.
+fn authority_hostname(authority: &str) -> Option<&str> {
+    let address = authority.rsplit('@').next()?;
+    let hostname = if let Some((hostname, port)) = address.split_once(':') {
+        if port.is_empty() || !port.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        hostname
+    } else {
+        address
+    };
+    let hostname = hostname.strip_suffix('.').unwrap_or(hostname);
+    (!hostname.is_empty()
+        && hostname.len() <= 253
+        && hostname
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b".-".contains(&byte)))
+    .then_some(hostname)
+}
+
 fn domain_matches(host: &str, domain: &str) -> bool {
     if !domain.contains('*') {
         return host == domain
@@ -273,55 +287,70 @@ fn domain_matches(host: &str, domain: &str) -> bool {
             .any(|suffix| pattern_matches(suffix, domain, true, true))
 }
 
-/// Matches an ASCII pattern with a single retry point for the most recent wildcard.
-/// A separator consumes one character, or matches the end of the supplied text.
+// A wildcard can absorb any gap. The earliest match of each chunk leaves the
+// most text available for the next one. An end anchor applies to the last chunk.
 fn pattern_matches(text: &str, pattern: &str, anchored: bool, end: bool) -> bool {
-    if !pattern.contains(['*', '^']) {
-        return match (anchored, end) {
-            (true, true) => text == pattern,
-            (true, false) => text.starts_with(pattern),
-            (false, true) => text.ends_with(pattern),
-            (false, false) => text.contains(pattern),
+    let mut chunks = pattern.split('*').peekable();
+    let mut remaining = text;
+    let mut anchored = anchored;
+    while let Some(chunk) = chunks.next() {
+        let Some(offset) =
+            find_chunk_end(remaining, chunk, anchored, end && chunks.peek().is_none())
+        else {
+            return false;
         };
+        remaining = &remaining[offset..];
+        anchored = false;
     }
-    let pattern = pattern.as_bytes();
-    let mut offset = 0;
-    let mut index = 0;
-    let mut retry = (!anchored).then_some((0, 0));
-    loop {
-        match pattern.get(index) {
-            None if !end || offset == text.len() => return true,
-            Some(b'*') => {
-                index += 1;
-                retry = Some((offset, index));
-                continue;
-            }
-            Some(b'^') if offset == text.len() => {
-                index += 1;
-                continue;
-            }
-            Some(&token) => {
-                if let Some(character) = text[offset..].chars().next()
-                    && ((token == b'^' && !is_non_separator(character))
-                        || char::from(token) == character)
-                {
-                    offset += character.len_utf8();
-                    index += 1;
-                    continue;
-                }
-            }
-            None => {}
+    true
+}
+
+fn find_chunk_end(text: &str, chunk: &str, anchored: bool, end: bool) -> Option<usize> {
+    let Some((prefix, _)) = chunk.split_once('^') else {
+        if anchored {
+            return (text.starts_with(chunk) && (!end || text.len() == chunk.len()))
+                .then_some(chunk.len());
         }
-        let Some((next, restart)) = retry else {
-            return false;
-        };
-        let Some(character) = text[next..].chars().next() else {
-            return false;
-        };
-        offset = next + character.len_utf8();
-        index = restart;
-        retry = Some((offset, restart));
+        if end {
+            return text.ends_with(chunk).then_some(text.len());
+        }
+        return text.find(chunk).map(|start| start + chunk.len());
+    };
+
+    let match_at = |start| {
+        let candidate = text.get(start..)?;
+        let consumed = match_separator_chunk(candidate, chunk)?;
+        (!end || consumed == candidate.len()).then_some(start + consumed)
+    };
+    if anchored {
+        return match_at(0);
     }
+    // A long literal must occur, and its first separator must line up. Test only
+    // separator positions and the end of the text as possible chunk starts.
+    let required = chunk.split('^').max_by_key(|literal| literal.len())?;
+    if !text.contains(required) {
+        return None;
+    }
+    text.char_indices()
+        .filter_map(|(offset, character)| (!is_non_separator(character)).then_some(offset))
+        .chain(std::iter::once(text.len()))
+        .filter_map(|offset| offset.checked_sub(prefix.len()))
+        .find_map(match_at)
+}
+
+fn match_separator_chunk(text: &str, chunk: &str) -> Option<usize> {
+    let mut literals = chunk.split('^');
+    let mut remaining = text.strip_prefix(literals.next()?)?;
+    for literal in literals {
+        if let Some(character) = remaining.chars().next() {
+            if is_non_separator(character) {
+                return None;
+            }
+            remaining = &remaining[character.len_utf8()..];
+        }
+        remaining = remaining.strip_prefix(literal)?;
+    }
+    Some(text.len() - remaining.len())
 }
 
 fn is_non_separator(character: char) -> bool {
@@ -337,37 +366,64 @@ function corPacStep(text, offset) {
     var second = text.charCodeAt(offset + 1);
     return first >= 0xD800 && first <= 0xDBFF && second >= 0xDC00 && second <= 0xDFFF ? 2 : 1;
 }
-function corPacPattern(text, pattern, anchored, end) {
-    if (pattern.indexOf("*") < 0 && pattern.indexOf("^") < 0) {
-        if (anchored) return end ? text === pattern : text.indexOf(pattern) === 0;
-        if (end) return text.length >= pattern.length && text.slice(text.length - pattern.length) === pattern;
-        return text.indexOf(pattern) >= 0;
-    }
-    var offset = 0, index = 0, next = anchored ? -1 : 0, restart = 0;
-    while (true) {
-        var token = pattern.charAt(index);
-        if (!token && (!end || offset === text.length)) return true;
-        if (token === "*") {
-            index++;
-            next = offset;
-            restart = index;
-            continue;
-        }
-        if (token === "^" && offset === text.length) {
-            index++;
-            continue;
-        }
-        var character = text.charAt(offset);
-        if (token && character && (token === "^" ? !/[a-z0-9_\-.%]/.test(character) : token === character)) {
+function corPacSeparatorEnd(text, start, literals) {
+    var offset = start;
+    for (var i = 0; i < literals.length; i++) {
+        if (i > 0 && offset < text.length) {
+            if (/[a-z0-9_\-.%]/.test(text.charAt(offset))) return -1;
             offset += corPacStep(text, offset);
-            index++;
-            continue;
         }
-        if (next < 0 || next === text.length) return false;
-        next += corPacStep(text, next);
-        offset = next;
-        index = restart;
+        var literal = literals[i];
+        if (text.substr(offset, literal.length) !== literal) return -1;
+        offset += literal.length;
     }
+    return offset;
+}
+function corPacChunkEnd(text, offset, chunk, anchored, end) {
+    if (chunk.indexOf("^") < 0) {
+        if (anchored) {
+            return text.substr(offset, chunk.length) === chunk &&
+                (!end || offset + chunk.length === text.length) ? offset + chunk.length : -1;
+        }
+        if (end) {
+            var suffix = text.length - chunk.length;
+            return suffix >= offset && text.slice(suffix) === chunk ? text.length : -1;
+        }
+        var found = text.indexOf(chunk, offset);
+        return found < 0 ? -1 : found + chunk.length;
+    }
+    var literals = chunk.split("^");
+    if (anchored) {
+        var fixed = corPacSeparatorEnd(text, offset, literals);
+        return !end || fixed === text.length ? fixed : -1;
+    }
+    var required = "";
+    for (var i = 0; i < literals.length; i++) {
+        if (literals[i].length > required.length) required = literals[i];
+    }
+    if (text.indexOf(required, offset) < 0) return -1;
+    var separators = /[^a-z0-9_\-.%]/g;
+    separators.lastIndex = offset + literals[0].length;
+    while (true) {
+        var separator = separators.exec(text);
+        var position = separator ? separator.index : text.length;
+        var start = position - literals[0].length;
+        if (start >= offset) {
+            var consumed = corPacSeparatorEnd(text, start, literals);
+            if (consumed >= 0 && (!end || consumed === text.length)) return consumed;
+        }
+        if (!separator) return -1;
+        separators.lastIndex = position + corPacStep(text, position);
+    }
+}
+function corPacPattern(text, pattern, anchored, end) {
+    var chunks = pattern.split("*");
+    var offset = 0;
+    for (var i = 0; i < chunks.length; i++) {
+        offset = corPacChunkEnd(text, offset, chunks[i], anchored && i === 0, end && i === chunks.length - 1);
+        if (offset < 0) return false;
+    }
+    return true;
 }
 function corPacDomain(host, domain) {
     if (domain.indexOf("*") < 0) {
@@ -383,6 +439,18 @@ function corPacDomain(host, domain) {
         start = dot + 1;
     }
 }
+function corPacHostname(authority) {
+    if (authority === null) return null;
+    var address = authority.slice(authority.lastIndexOf("@") + 1);
+    var colon = address.indexOf(":");
+    if (colon >= 0) {
+        var port = address.slice(colon + 1);
+        if (!port || /[^0-9]/.test(port)) return null;
+        address = address.slice(0, colon);
+    }
+    var hostname = address.charAt(address.length - 1) === "." ? address.slice(0, -1) : address;
+    return hostname && hostname.length <= 253 && !/[^a-z0-9.-]/.test(hostname) ? hostname : null;
+}
 function corPacMatch(rule, url, host, authority, path, tail) {
     if (rule.kind === "url") return corPacPattern(url, rule.pattern, rule.anchored, rule.end);
     if (rule.kind === "domain") {
@@ -392,10 +460,11 @@ function corPacMatch(rule, url, host, authority, path, tail) {
         var text = !rule.tail || /^[\^:]/.test(rule.tail) ? tail : path;
         return corPacPattern(text, rule.tail, true, rule.end);
     }
-    if (authority === null || authority.length > 253) return false;
-    if (rule.kind === "blogspot") return authority.lastIndexOf("blogspot.") > 0;
-    return !tail && /^[a-z0-9.\-]+\.xn--ngstr-lra8j\.com$/.test(authority) &&
-        /2x3|ni5|j5o/.test(authority);
+    var hostname = corPacHostname(authority);
+    if (hostname === null) return false;
+    if (rule.kind === "blogspot") return hostname.lastIndexOf("blogspot.") > 0;
+    return !path && hostname === authority && /\.xn--ngstr-lra8j\.com$/.test(hostname) &&
+        /2x3|ni5|j5o/.test(hostname);
 }
 function FindProxyForURL(url, host) {
     host = corPacFold(host).replace(/\.$/, "");
@@ -575,8 +644,154 @@ needle.test
                 "{invalid}"
             );
         }
-        let oversized_pattern = format!("[AutoProxy 0.2.9]\n{}", "a".repeat(1024 * 32));
-        assert!(Rules::parse(oversized_pattern.as_bytes()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn long_wildcard_near_misses_finish_in_pac() -> anyhow::Result<()> {
+        let mut list = format!("{HEADER}\n");
+        for index in 0..25 {
+            list.push_str(&format!("*{}{index:02}*\n", "a".repeat(998)));
+        }
+        let rules = Rules::parse(list.as_bytes())?;
+        let miss = format!("https://example.test/{}", "a".repeat(8192));
+        let hit = format!("{miss}24");
+        let cases = [
+            (miss.as_str(), "example.test", Decision::Direct),
+            (hit.as_str(), "example.test", Decision::Proxy),
+        ];
+        for &(url, host, expected) in &cases {
+            assert_eq!(rules.decide(url, host), expected);
+        }
+        if let Some(node) = env::var_os("COR_PAC_NODE") {
+            run_node(&node, &rules, &cases)?;
+            println!("Node checked 25 long near-miss rules and a positive match");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn patterns_can_exceed_one_kibibyte() -> anyhow::Result<()> {
+        let path = "a".repeat(4096);
+        let list = format!(
+            "{HEADER}\n||example.test/{path}^*end|\n|https://mixed.test/*middle^end|\n|https://mixed.test/*finish^|\n"
+        );
+        let rules = Rules::parse(list.as_bytes())?;
+        let hit = format!("https://sub.example.test/{path}/part/end");
+        let wrong_separator = format!("https://sub.example.test/{path}_part/end");
+        let wrong_boundary = format!("https://fakeexample.test/{path}/part/end");
+        let wrong_end = format!("{hit}ing");
+        let cases = [
+            (hit.as_str(), "sub.example.test", Decision::Proxy),
+            (
+                wrong_separator.as_str(),
+                "sub.example.test",
+                Decision::Direct,
+            ),
+            (
+                wrong_boundary.as_str(),
+                "fakeexample.test",
+                Decision::Direct,
+            ),
+            (wrong_end.as_str(), "sub.example.test", Decision::Direct),
+            (
+                "https://mixed.test/middle.end/middle/end",
+                "mixed.test",
+                Decision::Proxy,
+            ),
+            (
+                "https://mixed.test/middle💡end",
+                "mixed.test",
+                Decision::Proxy,
+            ),
+            (
+                "https://mixed.test/middle%20end",
+                "mixed.test",
+                Decision::Direct,
+            ),
+            ("https://mixed.test/finish", "mixed.test", Decision::Proxy),
+            ("https://mixed.test/finish/", "mixed.test", Decision::Proxy),
+            (
+                "https://mixed.test/finish__",
+                "mixed.test",
+                Decision::Direct,
+            ),
+        ];
+        for &(url, host, expected) in &cases {
+            assert_eq!(rules.decide(url, host), expected);
+        }
+        if let Some(node) = env::var_os("COR_PAC_NODE") {
+            run_node(&node, &rules, &cases)?;
+            println!(
+                "Node checked {} long-pattern and separator cases",
+                cases.len()
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn frozen_expressions_use_the_actual_hostname() -> anyhow::Result<()> {
+        let rules = Rules::parse(FIXTURE.as_bytes())?;
+        let unicode_user = format!("http://{}blogspot.test@real.test/", "é".repeat(130));
+        let cases = [
+            (unicode_user.as_str(), "real.test", Decision::Direct),
+            (
+                "https://éablogspot.test/",
+                "éablogspot.test",
+                Decision::Direct,
+            ),
+            (
+                "http://ablogspot.test@real.test/",
+                "real.test",
+                Decision::Direct,
+            ),
+            (
+                "http://real.test?q=ablogspot.test",
+                "real.test",
+                Decision::Direct,
+            ),
+            (
+                "http://real.test#abcblogspot.test",
+                "real.test",
+                Decision::Direct,
+            ),
+            (
+                "http://real.test:81/path/ablogspot.test",
+                "real.test",
+                Decision::Direct,
+            ),
+            (
+                "https://user@ablogspot.test:81/",
+                "ablogspot.test",
+                Decision::Proxy,
+            ),
+            (
+                "https://user@ni5.xn--ngstr-lra8j.com",
+                "ni5.xn--ngstr-lra8j.com",
+                Decision::Proxy,
+            ),
+            (
+                "https://ni5.xn--ngstr-lra8j.com:81",
+                "ni5.xn--ngstr-lra8j.com",
+                Decision::Proxy,
+            ),
+            (
+                "https://ni5.xn--ngstr-lra8j.com?#",
+                "ni5.xn--ngstr-lra8j.com",
+                Decision::Proxy,
+            ),
+        ];
+        for &(url, host, expected) in &cases {
+            assert_eq!(rules.decide(url, host), expected, "{url}");
+        }
+        if let Some(node) = env::var_os("COR_PAC_NODE") {
+            run_node(&node, &rules, &cases)?;
+            println!(
+                "Node checked {} hostname and URL delimiter cases",
+                cases.len()
+            );
+        }
         Ok(())
     }
 
