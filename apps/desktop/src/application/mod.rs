@@ -40,7 +40,7 @@ use clash_of_rust::{
         parse_fake_ip_exclusions,
     },
     connection::{self, Field as ConnectionField, Sort as ConnectionSort},
-    engine::{Engine, ProxyMode, Scope, Snapshot},
+    engine::{CoreRecoveryStatus, Engine, ProxyMode, Scope, Snapshot},
     ip_check,
     ip_report::{self, CategoryFilter, RegionFilter, ResultSlot, Status, StatusFilter},
     network_tools, platform,
@@ -2689,23 +2689,37 @@ impl App {
                     self.claude.close();
                     self.claude.status = claude_view::Status::CoreStopped;
                 }
-                let core_failed =
-                    !reply.running && (reply.start_requested || self.snapshot.running);
-                if reply.running {
+                let recovery = reply
+                    .snapshot
+                    .as_ref()
+                    .and_then(|snapshot| snapshot.core_recovery.as_ref());
+                let core_failed = match recovery {
+                    Some(CoreRecoveryStatus::Retrying) => false,
+                    Some(CoreRecoveryStatus::Failed(error)) => {
+                        self.core_failure.as_ref() != Some(error)
+                    }
+                    None => {
+                        !reply.running
+                            && (reply.start_requested
+                                || (self.snapshot.running && reply.notice.is_err()))
+                    }
+                };
+                if reply.running && recovery.is_none() {
                     if self.core_failure.is_some() && self.notice_critical {
                         self.dismiss_notice();
                         self.restore_update_failure();
                     }
                     self.core_failure = None;
                 } else if core_failed {
-                    self.core_failure = Some(
-                        reply
+                    self.core_failure = Some(match recovery {
+                        Some(CoreRecoveryStatus::Failed(error)) => error.clone(),
+                        _ => reply
                             .notice
                             .as_ref()
                             .err()
                             .cloned()
                             .unwrap_or_else(|| "内核已退出，请查看日志或重试启动。".into()),
-                    );
+                    });
                 }
                 self.snapshot.running = reply.running;
                 if reply.snapshot.is_none() && self.settings.claude_protection.is_some() {

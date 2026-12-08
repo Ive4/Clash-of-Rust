@@ -605,11 +605,15 @@ pub(super) async fn execute(
     } else {
         scope
     };
+    let was_running = engine.running();
     let snapshot = match engine.poll_with_header(poll_scope, header).await {
         Ok(snapshot) => Some(snapshot),
-        Err(e) => {
-            if notice.as_ref().is_ok_and(|s| s.is_empty()) {
-                notice = Err(format!("{e:#}"));
+        Err(error) => {
+            let error = format!("{error:#}");
+            if was_running && !engine.running() && notice.is_ok() {
+                notice = Err(error);
+            } else {
+                engine.record_failure(&error);
             }
             None
         }

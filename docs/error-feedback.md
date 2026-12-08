@@ -46,7 +46,7 @@ TUI 读取失败保留旧快照并明确标为参考数据，实际读回恢复�
 
 | 场景 | 等级或呈现 | 来源与边界 |
 | --- | --- | --- |
-| 内核/共享后台初始化、启动、重试失败或意外退出 | 严重错误 | 桌面 `CoreReady` / `Finished`；Android 初始启动、原生状态观察及重启入口。 |
+| 内核/共享后台初始化或启动失败、确认不可用、自动恢复失败 | 严重错误 | 桌面 `CoreReady` / `Finished`。意外退出由后台尝试恢复，重试耗尽后显示严重提示。正常停止更新运行状态。Android 沿用初始启动、原生状态观察及重启入口。 |
 | 代理/TUN、端口、DNS、IPv6、UDP 修改失败且原状态可用 | 可恢复错误 | 共享业务拒绝或回滚结果；若内核实际停止则升级。 |
 | 退出时系统代理/DNS恢复或所有者停止失败 | 严重错误 | 桌面 `ExitFinished`；不能强行退出并报告已恢复网络。 |
 | Android VPN 无法建立 | 严重错误 | `TunnelService`；重建失败但旧连接与保护均保留时为可恢复错误。 |
@@ -65,7 +65,7 @@ TUI 读取失败保留旧快照并明确标为参考数据，实际读回恢复�
 | Claude 检测会话、浏览器打开、采样导入或报告导出失败 | 可恢复错误＋检测页状态 | 保留已有报告；与保护接管状态分开。 |
 | 文件选择、外链、报告/诊断导出失败 | 可恢复错误 | 原错误追加跟进；正常关闭系统选择器不制造故障。 |
 | 连接关闭、日志清空/导出、系统集成查询失败 | 可恢复错误 | 保留实际失败，不用“已完成”覆盖。 |
-| 刷新/观察暂时失败、无数据或权限不足 | 未知状态及诊断；交互请求失败可恢复 | 未知不等于内核退出；不依据一个缺失采样制造严重错误。 |
+| 刷新或观察暂时失败、无数据或权限不足 | 未知状态及诊断 | 桌面后台采样失败写入日志，保留上次成功的数据。用户主动操作的失败按实际结果反馈。确认后台或内核已经不可用时使用严重错误。 |
 | 外部 TUN 或确认流量绕过当前接管 | 持续网络警告 | 归属/权限未确认不单独报警，不关闭其他用户的 TUN。 |
 
 桌面通用命令结果见 [commands.rs](../apps/desktop/src/application/commands.rs)；表单、文件及诊断见 [interaction.rs](../apps/desktop/src/application/interaction.rs)；检测结果见 [claude.rs](../apps/desktop/src/application/claude.rs)。Android 的 [Rust 事件循环](../apps/android/native/src/android.rs)、[VPN 服务](../apps/android/app/src/main/java/org/clashofrust/android/TunnelService.java)与[系统通知](../apps/android/app/src/main/java/org/clashofrust/android/IncidentNotifications.java)分别决定宿主、VPN和系统提醒等级。

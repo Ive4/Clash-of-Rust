@@ -87,7 +87,17 @@ pub(super) fn start(
             let Some(shared) = engine.upgrade() else {
                 break;
             };
-            let Some(pid) = shared.lock().await.network_core() else {
+            let pid = {
+                let mut owner = shared.lock().await;
+                if *shutdown.borrow() {
+                    break;
+                }
+                if let Err(error) = owner.maintain_core().await {
+                    owner.record_failure(&format!("检查内核退出状态失败：{error:#}"));
+                }
+                owner.network_core()
+            };
+            let Some(pid) = pid else {
                 reported = false;
                 continue;
             };

@@ -15,6 +15,13 @@ pub enum Scope {
     Other,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CoreRecoveryStatus {
+    Retrying,
+    Failed(String),
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Snapshot {
     pub version: String,
@@ -37,6 +44,8 @@ pub struct Snapshot {
     pub download_rate: u64,
     pub logs: Vec<Arc<str>>,
     pub running: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub core_recovery: Option<CoreRecoveryStatus>,
     pub claude_guard: Option<crate::claude_check::guard::Snapshot>,
     #[serde(default)]
     pub protection_status: crate::protection::status::Status,
