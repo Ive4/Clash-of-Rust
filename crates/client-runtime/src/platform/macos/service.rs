@@ -213,7 +213,7 @@ fn restore_lease(path: &Path, lease: &mut Option<ProxyLease>) -> Result<()> {
 
 fn accepts_protocol(request: &Request, protocol: u32) -> bool {
     protocol == PROTOCOL
-        || (matches!(protocol, 2..=9)
+        || ((2..PROTOCOL).contains(&protocol)
             && matches!(
                 request,
                 Request::Proxy { restore: true, .. } | Request::Dns { enabled: false, .. }

@@ -229,17 +229,30 @@ def review_operation(terminal, gallery, path):
     gallery.capture(terminal, '操作', path+' · 校验或执行确认',
                     note='必填项为空时展示校验拒绝；本帧不代表执行成功。')
     if '执行 cor '+path not in terminal.text():
+        rule_set_id = '11111111-1111-4111-8111-111111111111'
         examples = {
             'profile import': {'--name': '演示订阅'},
             'profile edit': {'--name': '演示订阅'},
             'node test': {'NODE': '演示节点'},
             'connection close': {'ID': 'preview-id'},
+            'pac set': {'URL': 'https://example.test/pac-rules'},
+            'pac test': {'TARGET': 'https://example.test/'},
             'logs export': {'--output': '/tmp/cor-preview-only.json'},
             'update download': {'--output': '/tmp/cor-preview-only.json'},
             'rule add': {"'TYPE,VALUE,POLICY'": 'DOMAIN-SUFFIX,example.test,DIRECT'},
             'rule edit': {"'TYPE,VALUE,POLICY'": 'DOMAIN-SUFFIX,example.test,DIRECT'},
             'rule move': {'POSITION': '1'},
             'rule enable': {'on|off': 'on'},
+            'rule-set import': {
+                'SOURCE': 'https://example.test/rules',
+                '--name': '演示规则集',
+                '--format': 'yaml',
+                '--behavior': 'domain',
+            },
+            'rule-set refresh': {'ID': rule_set_id},
+            'rule-set preview': {'ID': rule_set_id},
+            'rule-set bind': {'ID': rule_set_id, '--profile': 'preview-profile', '--target': 'DIRECT'},
+            'rule-set remove': {'ID': rule_set_id},
             'completion': {'SHELL': 'bash'},
         }.get(path, {})
         for _ in range(100):
