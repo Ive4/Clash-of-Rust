@@ -40,6 +40,7 @@ pub(crate) fn fixture(store: Store) -> Engine {
         rule_shortcut_cache: None,
         private_rule_sets: None,
         restore: Default::default(),
+        extension_preview: None,
         protection_guard: None,
         _instance_lock: None,
         remote: None,

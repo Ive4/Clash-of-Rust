@@ -24,7 +24,7 @@ const MAX_STACK_BYTES: usize = 512 * 1024;
 pub const SCRIPT_EXECUTION_TIME: Duration = Duration::from_millis(100);
 const MAX_ORIGIN_BYTES: usize = 8 * 1024;
 const MAX_DRAFT_BYTES: usize = 6 * (MAX_SCRIPT_BYTES + MAX_ORIGIN_BYTES) + 1024;
-const EDITABLE_FIELDS: [&str; 3] = ["proxies", "proxy-groups", "rules"];
+pub(super) const EDITABLE_FIELDS: [&str; 3] = ["proxies", "proxy-groups", "rules"];
 
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ScriptDraft {
@@ -37,6 +37,16 @@ pub struct ScriptDraft {
     )]
     pub origin: Option<Url>,
     pub content_sha256: String,
+}
+
+impl std::fmt::Debug for ScriptDraft {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ScriptDraft")
+            .field("id", &self.id)
+            .field("content_sha256", &self.content_sha256)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -89,7 +99,7 @@ impl ScriptDraft {
 }
 
 impl ScriptApproval {
-    fn snapshot_name(&self) -> Result<String> {
+    pub(super) fn snapshot_name(&self) -> Result<String> {
         ensure!(
             self.content_sha256.len() == 64
                 && self
@@ -334,7 +344,7 @@ const SETUP: &str = r#"
     })()
 "#;
 
-fn validate_candidate(input: &Value, mut candidate: Value) -> Result<Value> {
+pub(super) fn validate_candidate(input: &Value, mut candidate: Value) -> Result<Value> {
     let original = input.as_object().expect("validated input object");
     let output = candidate
         .as_object_mut()

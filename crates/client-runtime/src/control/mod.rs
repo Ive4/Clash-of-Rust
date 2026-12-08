@@ -9,6 +9,7 @@ mod mutations;
 pub(crate) mod network;
 mod subscriptions;
 mod transport;
+use crate::config::profile_extensions::{ProfileExtension, ScriptApproval, ScriptDraft};
 use crate::config::rule_sets::{Binding, RuleSetId, RuleSetImport};
 use crate::{
     assets::GeoManifest,
@@ -116,6 +117,34 @@ pub enum Command {
     },
     DeleteProfile {
         id: String,
+    },
+    ProfileExtensionShow {
+        profile_id: String,
+    },
+    ProfileExtensionPreview {
+        profile_id: String,
+        draft: ProfileExtension,
+        expected: u64,
+    },
+    ProfileExtensionApply {
+        profile_id: String,
+        draft: ProfileExtension,
+        expected: u64,
+        preview_sha256: String,
+    },
+    ProfileExtensionCancel {
+        preview_sha256: String,
+    },
+    ProfileScriptFetch {
+        url: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        script_id: Option<uuid::Uuid>,
+    },
+    ProfileScriptSave {
+        draft: ScriptDraft,
+    },
+    ProfileScriptRead {
+        approval: ScriptApproval,
     },
     BackupCreate {
         path: PathBuf,
@@ -292,6 +321,26 @@ pub async fn desktop_diagnostics_request<T: serde::de::DeserializeOwned + Send +
     desktop_json_request(shared, operation).await
 }
 
+pub async fn desktop_profile_extension_request<T: serde::de::DeserializeOwned + Send + 'static>(
+    shared: &std::sync::Arc<tokio::sync::Mutex<crate::engine::Engine>>,
+    operation: Command,
+) -> anyhow::Result<T> {
+    anyhow::ensure!(
+        matches!(
+            operation,
+            Command::ProfileExtensionShow { .. }
+                | Command::ProfileExtensionPreview { .. }
+                | Command::ProfileExtensionApply { .. }
+                | Command::ProfileExtensionCancel { .. }
+                | Command::ProfileScriptFetch { .. }
+                | Command::ProfileScriptSave { .. }
+                | Command::ProfileScriptRead { .. }
+        ),
+        "not a profile extension control operation"
+    );
+    desktop_json_request(shared, operation).await
+}
+
 async fn desktop_json_request<T: serde::de::DeserializeOwned + Send + 'static>(
     shared: &std::sync::Arc<tokio::sync::Mutex<crate::engine::Engine>>,
     operation: Command,
@@ -348,6 +397,9 @@ impl Command {
             | Self::RuleDocument { .. }
             | Self::GlobalOverrideDocument
             | Self::SubscriptionSource { .. }
+            | Self::ProfileExtensionShow { .. }
+            | Self::ProfileExtensionCancel { .. }
+            | Self::ProfileScriptRead { .. }
             | Self::TrayNodes
             | Self::Delay { .. }
             | Self::RecoverUnreachable
@@ -372,6 +424,10 @@ impl Command {
             | Self::EditProfile { .. }
             | Self::Activate { .. }
             | Self::DeleteProfile { .. }
+            | Self::ProfileExtensionPreview { .. }
+            | Self::ProfileExtensionApply { .. }
+            | Self::ProfileScriptFetch { .. }
+            | Self::ProfileScriptSave { .. }
             | Self::BackupCreate { .. }
             | Self::BackupPreview { .. }
             | Self::BackupApply { .. }

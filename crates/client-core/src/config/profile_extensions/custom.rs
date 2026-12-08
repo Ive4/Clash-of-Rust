@@ -134,7 +134,7 @@ pub fn compile_custom(
     Ok(yaml)
 }
 
-fn validate_sources(providers: &[ProviderRef]) -> Result<()> {
+pub(super) fn validate_sources(providers: &[ProviderRef]) -> Result<()> {
     ensure!(!providers.is_empty(), "自建配置至少需要一个节点来源");
     let mut ids = BTreeSet::new();
     let mut local = BTreeSet::new();

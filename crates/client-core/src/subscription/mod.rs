@@ -31,13 +31,26 @@ pub fn format_notice(error: &anyhow::Error) -> Option<String> {
 }
 
 pub async fn download_routes(url: &Url, routes: &[Route]) -> Result<DownloadedSubscription> {
+    download_routes_with_security(url, routes, false).await
+}
+
+pub async fn download_https_routes(url: &Url, routes: &[Route]) -> Result<DownloadedSubscription> {
+    anyhow::ensure!(url.scheme() == "https", "节点来源只允许 HTTPS");
+    download_routes_with_security(url, routes, true).await
+}
+
+async fn download_routes_with_security(
+    url: &Url,
+    routes: &[Route],
+    https_only: bool,
+) -> Result<DownloadedSubscription> {
     let mut errors = Vec::new();
     let mut format_error = None;
     for (index, route) in routes.iter().enumerate() {
         let has_fallback = index + 1 < routes.len();
         for attempt in 0..2 {
             let retry_slow = crate::download::monitor_slow(has_fallback, attempt);
-            match download_route(url, route, retry_slow).await {
+            match download_route(url, route, retry_slow, https_only).await {
                 Ok(subscription) => return Ok(subscription),
                 Err(error) => {
                     let reconnect = crate::download::retry_same_route(&error, attempt);
@@ -65,10 +78,13 @@ async fn download_route(
     url: &Url,
     route: &Route,
     retry_slow: bool,
+    https_only: bool,
 ) -> Result<DownloadedSubscription> {
     let client = route
         .apply(
             crate::network::client_builder()
+                .https_only(https_only)
+                .referer(!https_only)
                 .connect_timeout(Duration::from_secs(5))
                 .read_timeout(Duration::from_secs(15))
                 .timeout(Duration::from_secs(30)),

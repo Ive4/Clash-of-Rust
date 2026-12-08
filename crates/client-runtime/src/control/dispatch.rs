@@ -214,6 +214,29 @@ pub(super) async fn execute(
         return Ok(json!(imported).into());
     }
     match operation {
+        Command::ProfileExtensionPreview {
+            profile_id,
+            draft,
+            expected,
+        } => {
+            return json_payload(
+                Engine::preview_profile_extension(
+                    shared,
+                    profile_id,
+                    draft,
+                    expected,
+                    disconnected,
+                )
+                .await?,
+            );
+        }
+        Command::ProfileScriptFetch { url, script_id } => {
+            let url =
+                reqwest::Url::parse(&url).map_err(|_| anyhow::anyhow!("订阅脚本 URL 无效"))?;
+            return json_payload(
+                Engine::fetch_profile_script(shared, url, script_id, disconnected).await?,
+            );
+        }
         Command::BackupCreate { path } => {
             Engine::create_backup_file(shared, path).await?;
             return Ok(Value::Null.into());
@@ -257,6 +280,29 @@ pub(super) async fn execute(
         engine.invalidate_views();
     }
     match operation {
+        Command::ProfileExtensionShow { profile_id } => {
+            return json_payload(engine.profile_extension_document(&profile_id)?);
+        }
+        Command::ProfileExtensionCancel { preview_sha256 } => {
+            engine.cancel_profile_extension(&preview_sha256);
+        }
+        Command::ProfileExtensionApply {
+            profile_id,
+            draft,
+            expected,
+            preview_sha256,
+        } => {
+            engine
+                .apply_profile_extension(&profile_id, draft, expected, &preview_sha256)
+                .await?;
+        }
+        Command::ProfileScriptSave { draft } => engine.save_script_draft(draft)?,
+        Command::ProfileScriptRead { approval } => {
+            return json_payload(engine.read_approved_script(&approval)?);
+        }
+        Command::ProfileExtensionPreview { .. } | Command::ProfileScriptFetch { .. } => {
+            unreachable!()
+        }
         Command::PacStatus => return json_payload(engine.pac_status()),
         Command::PacPreview { input } => return json_payload(engine.preview_pac(&input)?),
         Command::PacSetSource { .. } | Command::PacRefresh => unreachable!(),
@@ -308,8 +354,16 @@ pub(super) async fn execute(
         }
         Command::Settings { settings, expected } => {
             anyhow::ensure!(
-                expected.is_none_or(|expected| serde_json::to_value(&engine.settings)
-                    .is_ok_and(|current| current == expected)),
+                expected.is_none_or(|expected| serde_json::to_value(&engine.settings).is_ok_and(
+                    |mut current| {
+                        if expected.get("profile_extensions").is_none()
+                            && let Some(current) = current.as_object_mut()
+                        {
+                            current.remove("profile_extensions");
+                        }
+                        current == expected
+                    }
+                )),
                 "设置已被另一客户端修改，请刷新后重试"
             );
             engine.save_settings(settings).await?;

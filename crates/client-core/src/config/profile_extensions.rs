@@ -8,13 +8,22 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use yaml_serde::{Mapping, Value};
 
+mod composition;
 mod custom;
 mod script;
+pub use composition::{
+    AppliedProfileExtension, ProfileExtension, profile_extension_diff,
+    validate_profile_extension_references,
+};
 pub use custom::{CustomProfile, ProviderRef, ProviderSource, compile_custom};
 pub use script::{
     MAX_SCRIPT_BYTES, SCRIPT_EXECUTION_TIME, ScriptApproval, ScriptDraft, encode_script_config,
     evaluate,
 };
+
+#[cfg(test)]
+#[path = "profile_extensions/composition_tests.rs"]
+mod composition_tests;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]

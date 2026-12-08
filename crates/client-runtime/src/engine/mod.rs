@@ -12,6 +12,7 @@ pub use pac_subscription::{
     localize_pac_error, refresh_pac, set_pac_source,
 };
 mod profile_extensions;
+pub use profile_extensions::{ProfileExtensionDocument, ProfileExtensionPreviewResult};
 mod recovery;
 pub mod rule_sets;
 mod startup;
@@ -243,6 +244,7 @@ pub struct Engine {
     node_root: Mutex<Option<String>>,
     private_rule_sets: Option<rule_sets::PrivateRuleSets>,
     restore: backup::RestoreSession,
+    extension_preview: Option<profile_extensions::PreparedProfileExtension>,
     rule_shortcut_cache: Option<([u8; 32], crate::rule_manager::ShortcutStatus)>,
     protection_guard: Option<crate::claude_check::guard::Guard>,
     // Held for the entire application lifetime; prevents two clients racing on recovery.
@@ -266,6 +268,7 @@ struct RestartState {
 enum ProfileCommitMode<'a> {
     Ordinary(Option<&'a overrides::Change>),
     BackupRestore,
+    Extension(Option<&'a profile_extensions::PreparedProfileExtension>),
 }
 
 impl Engine {
@@ -419,6 +422,7 @@ impl Engine {
             rule_shortcut_cache: None,
             private_rule_sets: None,
             restore: Default::default(),
+            extension_preview: None,
             protection_guard: None,
             _instance_lock: Some(instance),
             remote: None,
@@ -515,6 +519,14 @@ impl Engine {
         command
     }
     async fn validate(&self, payload: &str) -> Result<()> {
+        if self
+            .settings
+            .active_profile
+            .as_ref()
+            .is_some_and(|id| self.settings.profile_extensions.contains_key(id))
+        {
+            return self.validate_profile_extension_payload(payload).await;
+        }
         self.validate_in(payload, &self.store.runtime()).await
     }
 
@@ -1045,6 +1057,19 @@ impl Engine {
         overrides: Option<&overrides::GlobalOverride>,
         catalog: &crate::config::rule_sets::Catalog,
     ) -> Result<String> {
+        let source = store.profile_extension_source(id, raw, settings)?;
+        Self::compiled_profile_payload(store, &source, settings, id, builtin, overrides, catalog)
+    }
+
+    fn compiled_profile_payload(
+        store: &Store,
+        raw: &str,
+        settings: &Settings,
+        id: &str,
+        builtin: bool,
+        overrides: Option<&overrides::GlobalOverride>,
+        catalog: &crate::config::rule_sets::Catalog,
+    ) -> Result<String> {
         let view = catalog.view(id);
         let managed = !view.bindings.is_empty();
         let payload = crate::config::runtime_config_with_rule_sets(
@@ -1328,7 +1353,10 @@ impl Engine {
             .find(|p| p.id == id)
             .context("订阅不存在")?;
         let raw = read_profile(&self.store.profile_path(id)?)?;
-        Ok((profile.is_default(), raw))
+        let source = self
+            .store
+            .profile_extension_source(id, &raw, &self.settings)?;
+        Ok((profile.is_default(), source.into_owned()))
     }
 
     pub async fn save_profile_rules(
@@ -1428,6 +1456,10 @@ impl Engine {
     pub async fn save_settings(&mut self, mut settings: Settings) -> Result<()> {
         settings.normalize();
         settings.direct_download_port = self.settings.direct_download_port;
+        // Extension references may change only through their owner-issued preview.
+        settings
+            .profile_extensions
+            .clone_from(&self.settings.profile_extensions);
         if self.remote.is_some() {
             self.remote_mutate(ControlCommand::Settings {
                 settings: settings.clone(),
@@ -1750,7 +1782,10 @@ impl Engine {
         let imported_name = (automatic && new).then(|| name.clone());
         let id = existing.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         let path = self.store.profile_path(&id)?;
-        let payload = self.profile_payload(&raw, &self.settings, &id)?;
+        let mut settings = self.settings.clone();
+        self.refresh_profile_extension(&id, &raw, &mut settings)
+            .await?;
+        let payload = self.profile_payload(&raw, &settings, &id)?;
         let active = self.settings.active_profile.as_ref() == Some(&id);
         let profile = Profile {
             builtin: false,
@@ -1766,9 +1801,8 @@ impl Engine {
         } else {
             profiles.push(profile);
         }
-        let mut settings = self.settings.clone();
         if settings.active_profile.is_none() {
-            settings.active_profile = Some(id);
+            settings.active_profile = Some(id.clone());
         }
         let mut transaction = crate::profile_transaction::Transaction::new(&self.store.root)?;
         transaction.stage(&path, raw.as_bytes())?;
@@ -1781,12 +1815,13 @@ impl Engine {
             &serde_json::to_vec_pretty(&settings)?,
         )?;
         drop(raw);
-        self.commit_profile(
-            transaction,
-            &payload,
-            settings.active_profile.as_deref().filter(|_| active),
-        )
-        .await?;
+        let active = settings.active_profile.as_deref().filter(|_| active);
+        if settings.profile_extensions.contains_key(&id) {
+            self.commit_profile_extension(transaction, &payload, active, None)
+                .await?;
+        } else {
+            self.commit_profile(transaction, &payload, active).await?;
+        }
         self.profiles = profiles;
         self.settings = settings;
         self.subscription_failure = None;
@@ -1834,9 +1869,10 @@ impl Engine {
         next_catalog: &crate::config::rule_sets::Catalog,
     ) -> Result<()> {
         let backup = matches!(mode, ProfileCommitMode::BackupRestore);
+        let extension = matches!(mode, ProfileCommitMode::Extension(_));
         let override_change = match mode {
             ProfileCommitMode::Ordinary(change) => change,
-            ProfileCommitMode::BackupRestore => None,
+            ProfileCommitMode::BackupRestore | ProfileCommitMode::Extension(_) => None,
         };
         let private = backup || override_change.is_some() || self.settings.global_override_enabled;
         let running = active.is_some() && self.running();
@@ -1872,6 +1908,8 @@ impl Engine {
             )?;
             if backup {
                 self.validate_private_backup_payload(&next).await?;
+            } else if extension {
+                self.validate_profile_extension_payload(&next).await?;
             } else {
                 self.validate_candidate(&next, &self.store.runtime(), private)
                     .await?;
@@ -1881,6 +1919,8 @@ impl Engine {
         } else {
             if backup {
                 self.validate_private_backup_payload(payload).await?;
+            } else if extension {
+                self.validate_profile_extension_payload(payload).await?;
             } else {
                 self.validate_candidate(payload, &self.store.runtime(), private)
                     .await?;
@@ -1893,13 +1933,16 @@ impl Engine {
                 .await?
                 .verify(&change.revision, change.expected_enabled)?;
         }
-        let selections = if backup && running {
+        let selections = if (backup || extension) && running {
             self.backup_selections()
                 .await
                 .map_err(|error| Recovery::Restored.with_failure(ApplyStage::HealthCheck, &error))?
         } else {
             Vec::new()
         };
+        if let ProfileCommitMode::Extension(Some(preview)) = mode {
+            preview.require_current(self)?;
+        }
         transaction.prepare()?;
         let changed = async {
             if let Some(next) = &next {
@@ -1934,6 +1977,10 @@ impl Engine {
                 Ok(())
             };
             let disk = transaction.rollback();
+            if extension {
+                return Err(Recovery::after_attempt(disk.is_ok(), runtime.is_ok())
+                    .with_failure(stage, &anyhow::anyhow!("未能应用订阅扩展")));
+            }
             if backup || override_change.is_some() {
                 return Err(Recovery::after_attempt(disk.is_ok(), runtime.is_ok())
                     .with_failure(stage, &error));
@@ -1982,8 +2029,13 @@ impl Engine {
             &self.store.root.join("settings.json"),
             &serde_json::to_vec_pretty(&settings)?,
         )?;
-        self.commit_profile(transaction, &payload, settings.active_profile.as_deref())
-            .await?;
+        let active = settings.active_profile.as_deref();
+        if active.is_some_and(|id| settings.profile_extensions.contains_key(id)) {
+            self.commit_profile_extension(transaction, &payload, active, None)
+                .await?;
+        } else {
+            self.commit_profile(transaction, &payload, active).await?;
+        }
         self.settings = settings;
         self.clear_replaced_rule_set_deferral();
         Ok(())
@@ -2476,6 +2528,7 @@ impl Engine {
         let mut settings = self.settings.clone();
         settings.rule_profiles.remove(id);
         settings.application_rules.remove(id);
+        settings.profile_extensions.remove(id);
         let payload = if active {
             let default = self
                 .profiles

@@ -3,6 +3,83 @@ use crate::claude_check::protection::{Previous, Protection};
 use crate::config::Store;
 
 #[tokio::test]
+async fn profile_extension_wire_never_applies_an_unpreviewed_draft() {
+    use crate::config::profile_extensions::ProfileExtension;
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::at(root.path().into()).unwrap();
+    let shared = Arc::new(Mutex::new(crate::engine::test_support::fixture(
+        store.clone(),
+    )));
+    crate::control::serve(&shared, Owner::Daemon).await.unwrap();
+    let remote = crate::control::Remote::discover(&store, std::time::Duration::from_secs(2))
+        .unwrap()
+        .unwrap();
+    let error = remote
+        .request::<Value>(Command::ProfileExtensionApply {
+            profile_id: uuid::Uuid::new_v4().to_string(),
+            draft: ProfileExtension::default(),
+            expected: 0,
+            preview_sha256: "a".repeat(64),
+        })
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("重新预览"), "{error:#}");
+    assert!(!store.root.join("settings.json").exists());
+}
+
+#[tokio::test]
+async fn profile_extension_survives_a_settings_write_from_an_older_client() {
+    use crate::config::profile_extensions::{ProfileExtension, StandardExtension};
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::at(root.path().into()).unwrap();
+    let mut engine = crate::engine::test_support::fixture(store.clone());
+    let profile_id = uuid::Uuid::new_v4().to_string();
+    let stored = store
+        .persist_profile_extension(
+            &profile_id,
+            "proxies: []\n",
+            ProfileExtension {
+                standard: StandardExtension {
+                    include: Some("Node".into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            "proxies: []\n",
+            Default::default(),
+        )
+        .unwrap();
+    engine
+        .settings
+        .profile_extensions
+        .insert(profile_id.clone(), Arc::new(stored));
+    store.save_settings(&engine.settings).unwrap();
+    let mut request = engine.settings.clone();
+    request.profile_extensions.clear();
+    request.dark = !request.dark;
+    let mut expected = serde_json::to_value(&engine.settings).unwrap();
+    expected
+        .as_object_mut()
+        .unwrap()
+        .remove("profile_extensions");
+    let shared = Arc::new(Mutex::new(engine));
+    execute(
+        &shared,
+        Command::Settings {
+            settings: request.clone(),
+            expected: Some(expected),
+        },
+        Owner::Daemon,
+        None,
+    )
+    .await
+    .unwrap();
+    let persisted = store.read_settings().unwrap();
+    assert_eq!(persisted.dark, request.dark);
+    assert!(persisted.profile_extensions.contains_key(&profile_id));
+}
+
+#[tokio::test]
 async fn backup_wire_reports_expired_ticket() {
     let root = tempfile::tempdir().unwrap();
     let store = Store::at(root.path().join("state")).unwrap();

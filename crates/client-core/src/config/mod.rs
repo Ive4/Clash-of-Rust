@@ -236,6 +236,11 @@ pub struct Settings {
     pub global_override_enabled: bool,
     pub rule_profiles:
         std::collections::BTreeMap<String, std::sync::Arc<crate::rule_manager::ProfileRules>>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub profile_extensions: std::collections::BTreeMap<
+        String,
+        std::sync::Arc<profile_extensions::AppliedProfileExtension>,
+    >,
     pub application_rules:
         std::collections::BTreeMap<String, std::sync::Arc<Vec<crate::application_rules::Rule>>>,
 }
@@ -288,6 +293,7 @@ impl Default for Settings {
             rule_overrides: RuleOverrides::default(),
             global_override_enabled: false,
             rule_profiles: Default::default(),
+            profile_extensions: Default::default(),
             application_rules: Default::default(),
         }
     }
@@ -309,6 +315,9 @@ impl Settings {
         proposed.proxy_groups_paginated = self.proxy_groups_paginated;
         proposed.profiles_paginated = self.profiles_paginated;
         proposed.tui_node_sort = self.tui_node_sort;
+        proposed
+            .profile_extensions
+            .clone_from(&self.profile_extensions);
         *self == proposed
     }
 
