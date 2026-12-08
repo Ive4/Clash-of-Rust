@@ -38,6 +38,7 @@ def verify(directory, invoke, api, http):
         'rules: ["MATCH,Main"]\n'
         'dns: {enable: true, enhanced-mode: fake-ip, '
         'nameserver: ["https://192.0.2.254/dns-query#DIRECT"]}\n'
+        'sniffer: {skip-domain: [preserve-sniffer.fixture.test]}\n'
         'tun: {device: CorRootTest, dns-hijack: []}\n')
 
     def change(*arguments):
@@ -193,23 +194,30 @@ def verify(directory, invoke, api, http):
               f'protection, locked configuration and real TUN traffic; IPv6={expected_ipv6}', flush=True)
 
     invoke('proxy', 'off')
+    invoke('stop')
     invoke('profile', 'import', profile, '--name', 'ipv6-lifecycle')
     invoke('profile', 'use', 'ipv6-lifecycle')
     settings_path = directory/'data/settings.json'
     initial = json.loads(settings_path.read_text())
+    runtime_path = directory/'data/runtime/config.yaml'
+    source_path = directory/'data/profiles'/f'{initial["active_profile"]}.yaml'
+    source = source_path.read_bytes()
+    source_sniffer = b'preserve-sniffer.fixture.test'
     assert initial['ipv6'] is True, 'The default IPv6 preference must remain enabled'
     uplink_present = True
     try:
         uplink(False)
         uplink_present = False
-        invoke('stop')
         assert invoke('start')['running']
         invoke('proxy', 'tun')
         check(False, expect_unconfigured=True)
         invoke('stop')
         assert invoke('start')['running']
         check(False, expect_unconfigured=True)
+        assert source_sniffer in runtime_path.read_bytes()
         assert invoke('claude', 'protect', 'on', '--yes')['enabled']
+        protected_config = runtime_path.read_bytes()
+        assert source_sniffer not in protected_config and b'+.home.arpa' in protected_config
         check(False, expect_unconfigured=True)
         rejected = invoke('stop', success=False)
         assert '请先关闭 Claude 保护' in rejected, rejected
@@ -218,6 +226,9 @@ def verify(directory, invoke, api, http):
         protected_roundtrip(False)
         protected_restart(False)
         assert not invoke('claude', 'protect', 'off')['enabled']
+        assert source_sniffer in runtime_path.read_bytes()
+        assert source_path.read_bytes() == source
+        print('PASS: Claude protection applies and restores the configured sniffer policy', flush=True)
         previous = settings_path.read_bytes()
         previous_refreshes = refresh_count()
         uplink(True)
@@ -247,8 +258,10 @@ def verify(directory, invoke, api, http):
     finally:
         invoke('claude', 'protect', 'off')
         invoke('proxy', 'off')
+        invoke('stop')
         if not uplink_present:
             uplink(True)
         invoke('profile', 'use', 'root-network')
         invoke('profile', 'remove', 'ipv6-lifecycle', '--yes')
+        assert invoke('start')['running']
         invoke('proxy', 'tun')

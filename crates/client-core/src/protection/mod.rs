@@ -1282,17 +1282,25 @@ mod tests {
                 yaml_serde::to_value(["udp://192.168.1.1:53#DIRECT", "udp://[fd00::1]:53#DIRECT"])
                     .unwrap()
             );
-            let probe = if value["dns"]["fake-ip-filter-mode"] == "rule" {
-                "DOMAIN-SUFFIX,bash.ws,real-ip"
+            let probe = if mode == "blacklist" {
+                assert!(
+                    value["rule-providers"]["COR-FakeIP-Domains"]["payload"]
+                        .as_sequence()
+                        .unwrap()
+                        .contains(&Value::from("+.bash.ws"))
+                );
+                "rule-set:COR-FakeIP-Domains"
             } else {
                 "+.bash.ws"
             };
-            assert!(
-                value["dns"]["fake-ip-filter"]
-                    .as_sequence()
-                    .unwrap()
-                    .contains(&Value::from(probe))
-            );
+            let probe_rule = value["dns"]["response-rules"]
+                .as_sequence()
+                .unwrap()
+                .iter()
+                .find(|rule| rule["match"] == probe || rule["match"] == "*")
+                .expect("Meow has no response rule for the probe");
+            assert_eq!(probe_rule["match"], probe, "{mode}");
+            assert_eq!(probe_rule["action"], "forward", "{mode}");
             let mut restarted: Settings =
                 serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
             restarted.claude_protection = None;
