@@ -8,10 +8,13 @@ pub trait Backend {
     async fn tun_enabled(&self) -> Result<bool>;
     fn system_enabled(&self) -> Result<bool>;
     async fn set_tun(&self, enabled: bool) -> Result<()>;
+    async fn restore_tun(&self) -> Result<()> {
+        self.set_tun(true).await
+    }
     fn set_system(&self, enabled: bool) -> Result<()>;
 }
 
-async fn apply(backend: &impl Backend, mode: ProxyMode) -> Result<()> {
+async fn apply(backend: &impl Backend, mode: ProxyMode, restoring: bool) -> Result<()> {
     let tun = backend.tun_enabled().await?;
     if mode != ProxyMode::Tun && tun {
         backend.set_tun(false).await?;
@@ -20,6 +23,7 @@ async fn apply(backend: &impl Backend, mode: ProxyMode) -> Result<()> {
         backend.set_system(false)?;
     }
     match mode {
+        ProxyMode::Tun if !tun && restoring => backend.restore_tun().await?,
         ProxyMode::Tun if !tun => backend.set_tun(true).await?,
         ProxyMode::System if !backend.system_enabled()? => backend.set_system(true)?,
         _ => {}
@@ -37,10 +41,15 @@ pub async fn current(backend: &impl Backend) -> Result<ProxyMode> {
     })
 }
 
+/// Restore the previous network mode after a failed mutation or settings commit.
+pub async fn restore(backend: &impl Backend, previous: ProxyMode) -> Result<()> {
+    apply(backend, previous, true).await
+}
+
 pub async fn select(backend: &impl Backend, mode: ProxyMode) -> Result<()> {
     let previous = current(backend).await?;
-    if let Err(error) = apply(backend, mode).await {
-        return match apply(backend, previous).await {
+    if let Err(error) = apply(backend, mode, false).await {
+        return match restore(backend, previous).await {
             Ok(()) => Err(error.context("代理模式切换失败，已恢复原模式")),
             Err(rollback) => {
                 Err(error.context(format!("代理模式切换失败，恢复原模式也失败：{rollback:#}")))

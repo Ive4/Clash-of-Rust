@@ -10,6 +10,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use yaml_serde::Value as Yaml;
 
 const RAW: &str = "proxies: [{name: Leaf, type: socks5, server: 192.0.2.1, port: 1080}]\nrules: ['MATCH,DIRECT']\nlocal-application-rules: [untrusted]\n";
+#[cfg(windows)]
 const SELECTOR_RAW: &str = "proxies: [{name: Leaf, type: socks5, server: 192.0.2.1, port: 1080}]\nproxy-groups: [{name: Choice, type: select, proxies: [DIRECT, Leaf]}]\nprofile: {store-selected: false}\nrules: ['MATCH,Choice']\n";
 
 fn reject(path: String) -> Rule {
@@ -53,6 +54,7 @@ struct Controller {
     rejected_reloads: usize,
     drop_tun_on_reload: bool,
     block_enable_patch: bool,
+    block_disable_patch: bool,
     selector: Option<String>,
     closed_connections: usize,
     reloads: usize,
@@ -76,7 +78,7 @@ async fn attach_with(
     engine.test_desktop = Some(test_support::DesktopController {
         qualified: true,
         running: true,
-        system_proxy: Mutex::new(false),
+        system_proxy: Default::default(),
         validate: |yaml| {
             let config: Yaml = yaml_serde::from_str(yaml)?;
             ensure!(
@@ -97,6 +99,7 @@ async fn attach_with(
         rejected_reloads: 0,
         drop_tun_on_reload: false,
         block_enable_patch: false,
+        block_disable_patch: false,
         selector: raw.contains("name: Choice").then(|| "Leaf".into()),
         closed_connections: 0,
         reloads: 0,
@@ -153,7 +156,11 @@ async fn attach_with(
                         state.yaml["mode"] = mode.into();
                     }
                     if let Some(tun) = body["tun"]["enable"].as_bool()
-                        && (!tun || !state.block_enable_patch)
+                        && !(if tun {
+                            state.block_enable_patch
+                        } else {
+                            state.block_disable_patch
+                        })
                     {
                         state.yaml["tun"]["enable"] = tun.into();
                     }
@@ -787,4 +794,145 @@ async fn desktop_application_rules_source_waits_for_confirmed_recovery_after_rol
         .unwrap();
     assert!(confirmed.applied);
     assert!(confirmed.text.contains(",REJECT"));
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn desktop_application_rules_system_acquisition_failure_restores_retained_tun() {
+    check_system_switch_rollback(false).await;
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn desktop_application_rules_system_commit_failure_restores_retained_tun() {
+    check_system_switch_rollback(true).await;
+}
+
+#[cfg(windows)]
+async fn check_system_switch_rollback(fail_commit: bool) {
+    let (_root, mut engine, id) = fixture();
+    let controller = attach(&mut engine, &id).await;
+    let original = engine
+        .desktop_application_rules_document(&id)
+        .await
+        .unwrap();
+    assert_eq!(original.status, Status::Applied);
+    let source = engine.store.profile_path(&id).unwrap();
+    std::fs::remove_file(&source).unwrap();
+    let runtime = engine.store.runtime().join("config.yaml");
+    let saved_runtime = std::fs::read(&runtime).unwrap();
+    {
+        let mut proxy = engine
+            .test_desktop
+            .as_ref()
+            .unwrap()
+            .system_proxy
+            .lock()
+            .unwrap();
+        proxy.reject_next_enable = !fail_commit;
+        proxy.block_settings_commit = fail_commit;
+    }
+
+    let error = engine
+        .select_proxy_mode(ProxyMode::System)
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{error:#}").contains(if fail_commit {
+            "提交配置文件失败"
+        } else {
+            "fixture rejected system proxy acquisition"
+        }),
+        "unexpected failure: {error:#}"
+    );
+    assert_eq!(engine.settings.proxy_mode, ProxyMode::Tun);
+    assert_eq!(
+        engine.store.read_settings().unwrap().proxy_mode,
+        ProxyMode::Tun
+    );
+    assert!(!crate::proxy::Backend::system_enabled(&engine).unwrap());
+    assert_eq!(controller.lock().unwrap().yaml["tun"]["enable"], true);
+    assert_eq!(controller.lock().unwrap().reloads, 0);
+    assert_eq!(std::fs::read(runtime).unwrap(), saved_runtime);
+    std::fs::write(source, RAW).unwrap();
+    let restored = engine
+        .desktop_application_rules_document(&id)
+        .await
+        .unwrap();
+    assert_eq!(restored.status, Status::Applied);
+    assert_eq!(
+        restored.applied_rules_revision,
+        original.applied_rules_revision
+    );
+
+    std::fs::remove_file(engine.store.profile_path(&id).unwrap()).unwrap();
+    engine.select_proxy_mode(ProxyMode::Off).await.unwrap();
+    engine.windows_tun = true;
+    assert!(engine.select_proxy_mode(ProxyMode::Tun).await.is_err());
+    assert_eq!(controller.lock().unwrap().yaml["tun"]["enable"], false);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn desktop_application_rules_linux_stop_waits_for_graceful_child_when_disarm_fails() {
+    let (root, mut engine, id) = fixture();
+    let controller = attach(&mut engine, &id).await;
+    controller.lock().unwrap().block_disable_patch = true;
+    let marker = spawn_stop_fixture(&root, &mut engine, false).await;
+    engine.stop().await.unwrap();
+    assert!(engine.child.is_none());
+    assert_eq!(std::fs::read_to_string(marker).unwrap(), "TERM");
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn desktop_application_rules_linux_stop_retains_child_when_grace_does_not_finish() {
+    let (root, mut engine, id) = fixture();
+    let controller = attach(&mut engine, &id).await;
+    controller.lock().unwrap().block_disable_patch = true;
+    let marker = spawn_stop_fixture(&root, &mut engine, true).await;
+    let result = engine.stop().await;
+    let still_owned = engine
+        .child
+        .as_mut()
+        .is_some_and(|child| child.try_wait().unwrap().is_none());
+    if let Some(mut child) = engine.child.take() {
+        // This process is an ordinary shell fixture with no network state.
+        child.kill().await.unwrap();
+    }
+    assert!(result.is_err());
+    assert!(still_owned);
+    assert_eq!(std::fs::read_to_string(marker).unwrap(), "TERM");
+}
+
+#[cfg(target_os = "linux")]
+async fn spawn_stop_fixture(
+    root: &tempfile::TempDir,
+    engine: &mut Engine,
+    keep_running: bool,
+) -> PathBuf {
+    let ready = root.path().join("child-ready");
+    let marker = root.path().join("child-signal");
+    let mut command = Command::new("/bin/sh");
+    command
+        .args([
+            "-c",
+            r#"trap 'printf TERM > "$2"; if [ "$3" = exit ]; then exit 0; fi' TERM
+        : > "$1"
+        while :; do sleep 0.02; done"#,
+            "fixture",
+        ])
+        .arg(&ready)
+        .arg(&marker)
+        .arg(if keep_running { "stay" } else { "exit" })
+        .kill_on_drop(true);
+    engine.child = Some(command.spawn().unwrap());
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !ready.is_file() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    marker
 }

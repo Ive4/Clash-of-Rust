@@ -483,7 +483,7 @@ impl Engine {
                 }
             }
         }
-        command.kill_on_drop(!cfg!(target_os = "macos"));
+        command.kill_on_drop(!cfg!(any(target_os = "linux", target_os = "macos")));
         #[cfg(windows)]
         command.creation_flags(0x08000000);
         Ok(command)
@@ -870,17 +870,40 @@ impl Engine {
     }
 
     async fn stop_process(&mut self) -> Result<()> {
-        self.protection_guard = None;
         #[cfg(target_os = "macos")]
         self.mac_protection_dns(false).await?;
-        if self.running()
-            && let Ok(config) = self.api.get::<Value>("configs").await
-            && config["tun"]["enable"].as_bool() == Some(true)
-            && let Err(error) = self.tun(false).await
-        {
+        let disarm_error = if self.running() {
+            match self.api.get::<Value>("configs").await {
+                Ok(config) if config["tun"]["enable"].as_bool() == Some(true) => {
+                    self.tun(false).await.err()
+                }
+                #[cfg(target_os = "linux")]
+                Ok(config) if config["tun"]["enable"].as_bool().is_none() => {
+                    Some(anyhow::anyhow!("停止内核前未取得实际 TUN 状态"))
+                }
+                #[cfg(target_os = "linux")]
+                Err(error) => Some(error),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some(error) = disarm_error {
             ensure!(self.child.is_some(), "停止内核前关闭 TUN 失败：{error:#}");
+            #[cfg(target_os = "linux")]
+            {
+                // Meow removes policy rules and restores DNS on graceful exit.
+                // Keep ownership if the process has not confirmed that teardown.
+                let child = self.child.as_mut().unwrap();
+                stop_linux_core_gracefully(child).await.with_context(|| {
+                    format!("停止内核前关闭 TUN 失败：{error:#}；内核正常退出未确认")
+                })?;
+                drop(self.child.take());
+            }
+            #[cfg(not(target_os = "linux"))]
             self.record_failure("停止内核前控制器未能关闭 TUN，正在停止托管内核");
         }
+        self.protection_guard = None;
         self.set_runtime_receipt(None);
         self.external_logs_until = None;
         self.set_logs(false);
@@ -2549,7 +2572,7 @@ impl Engine {
         }
         .await;
         if let Err(error) = result {
-            let runtime = self.proxy_mode(previous).await;
+            let runtime = crate::proxy::restore(self, previous).await;
             let disk = transaction.rollback();
             return Err(error.context(format!(
                 "代理模式保存失败；运行状态恢复：{}；文件恢复：{}",
@@ -2853,6 +2876,10 @@ impl Engine {
     }
 
     async fn set_tun_state(&self, enabled: bool) -> Result<()> {
+        self.apply_tun_state(enabled, true).await
+    }
+
+    async fn apply_tun_state(&self, enabled: bool, prepare_application_rules: bool) -> Result<()> {
         #[cfg(target_os = "macos")]
         if !enabled {
             self.mac_protection_dns(false).await?;
@@ -2873,13 +2900,14 @@ impl Engine {
         let previous = before["tun"]["enable"]
             .as_bool()
             .context("未取得实际 TUN 状态")?;
-        let reloaded = if enabled && !previous && self.desktop_qualified() {
-            let current: ConfigStatus = serde_json::from_value(before)?;
-            self.transition_application_ingress(&current, &current.mode, enabled)
-                .await?
-        } else {
-            false
-        };
+        let reloaded =
+            if enabled && !previous && prepare_application_rules && self.desktop_qualified() {
+                let current: ConfigStatus = serde_json::from_value(before)?;
+                self.transition_application_ingress(&current, &current.mode, enabled)
+                    .await?
+            } else {
+                false
+            };
         if previous != enabled
             && !reloaded
             && let Err(error) = self.api.patch_tun(enabled).await
@@ -3241,18 +3269,30 @@ impl crate::proxy::Backend for Engine {
     fn system_enabled(&self) -> Result<bool> {
         #[cfg(test)]
         if let Some(fixture) = &self.test_desktop {
-            return Ok(*fixture.system_proxy.lock().unwrap());
+            return Ok(fixture.system_proxy.lock().unwrap().enabled);
         }
         platform::is_owned(&self.journal())
     }
     async fn set_tun(&self, enabled: bool) -> Result<()> {
         self.set_tun_state(enabled).await
     }
+    async fn restore_tun(&self) -> Result<()> {
+        // Leaving TUN changes only live flags. Its confirmed generation stays
+        // loaded even if the subscription changes during the failed switch.
+        ensure!(
+            !self.desktop_qualified() || self.runtime_receipt().is_some(),
+            "原运行配置未确认，无法恢复 TUN"
+        );
+        self.apply_tun_state(true, false).await
+    }
     fn set_system(&self, enabled: bool) -> Result<()> {
         #[cfg(test)]
         if let Some(fixture) = &self.test_desktop {
-            *fixture.system_proxy.lock().unwrap() = enabled;
-            return Ok(());
+            return fixture
+                .system_proxy
+                .lock()
+                .unwrap()
+                .set(enabled, &self.store);
         }
         if enabled {
             platform::restore(&self.journal())?;
@@ -3274,12 +3314,17 @@ impl Drop for Engine {
         let _ = platform::restore(&self.journal());
         #[cfg(target_os = "macos")]
         let _ = platform::macos::service::protection_dns(false);
+        #[cfg(target_os = "linux")]
+        if let Some(child) = &self.child {
+            let _ = signal_linux_core(child);
+        }
         if let Some(handle) = self.log_pump.take() {
             handle.abort();
         }
         for handle in &self.readers {
             handle.abort();
         }
+        #[cfg(not(target_os = "linux"))]
         if let Some(child) = &mut self.child {
             #[cfg(target_os = "macos")]
             if let Some(pid) = child.id() {
@@ -3287,10 +3332,35 @@ impl Drop for Engine {
                     libc::kill(pid as i32, libc::SIGTERM);
                 }
             }
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
             let _ = child.start_kill();
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+fn signal_linux_core(child: &Child) -> Result<()> {
+    if let Some(pid) = child.id() {
+        // SAFETY: the Engine owns this child. Its PID cannot be reused before
+        // the child is reaped, and ownership stays with the caller.
+        if unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) } != 0 {
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() != Some(libc::ESRCH) {
+                return Err(error).context("无法通知内核正常退出");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+async fn stop_linux_core_gracefully(child: &mut Child) -> Result<()> {
+    signal_linux_core(child)?;
+    let status = tokio::time::timeout(Duration::from_secs(3), child.wait())
+        .await
+        .context("等待内核完成 TUN 清理超时")??;
+    ensure!(status.success(), "内核未正常退出：{status}");
+    Ok(())
 }
 
 fn validation_error_detail(error: &str) -> &str {
