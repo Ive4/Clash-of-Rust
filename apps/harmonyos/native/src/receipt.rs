@@ -13,6 +13,7 @@ const MAX_RECEIPT: u64 = 512;
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum Phase {
+    Requested,
     Starting,
     Ready,
     Stopping,
@@ -39,30 +40,48 @@ pub(crate) struct Lease {
     _exclusive: File,
 }
 
+pub(crate) fn reserve(root: &Path, generation: &str) -> Result<()> {
+    let (dir, _exclusive) = lock_extension(root, generation)?;
+    let previous = read_record(&dir)?;
+    ensure!(
+        previous.as_ref().is_none_or(|record| {
+            record.phase == Phase::Stopped && record.generation != generation
+        }),
+        "The previous VPN request needs cleanup"
+    );
+    write_record(&dir, generation, Phase::Requested)?;
+    if let Some(previous) = previous {
+        let _ = fs::remove_file(live_path(&dir, &previous.generation));
+    }
+    Ok(())
+}
+
+pub(crate) fn retire(root: &Path, generation: &str, failed: bool) -> Result<()> {
+    let (dir, _exclusive) = lock_extension(root, generation)?;
+    let current = read_record(&dir)?
+        .filter(|record| record.generation == generation)
+        .context("VPN generation changed")?;
+    let phase = if failed {
+        Phase::Failed
+    } else {
+        Phase::Stopped
+    };
+    ensure!(
+        current.phase != Phase::Stopped || !failed,
+        "VPN cleanup already confirmed"
+    );
+    write_record(&dir, generation, phase)
+}
+
 impl Lease {
     pub(crate) fn begin(root: &Path, generation: &str) -> Result<Self> {
+        let (dir, exclusive) = lock_extension(root, generation)?;
         ensure!(
-            root.is_absolute() && valid_generation(generation),
-            "Invalid VPN generation"
+            read_record(&dir)?.is_some_and(|record| {
+                record.phase == Phase::Requested && record.generation == generation
+            }),
+            "The VPN start request is no longer current"
         );
-        let dir = root.join("vpn");
-        fs::create_dir_all(&dir)?;
-        let exclusive = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(dir.join("extension.lock"))?;
-        exclusive
-            .try_lock()
-            .context("VPN Extension is already active")?;
-        if let Some(previous) = read_record(&dir)? {
-            ensure!(
-                previous.generation != generation,
-                "VPN generation already used"
-            );
-            let _ = fs::remove_file(live_path(&dir, &previous.generation));
-        }
         let live = OpenOptions::new()
             .read(true)
             .write(true)
@@ -82,7 +101,7 @@ impl Lease {
             .as_ref()
             .expect("Lease has a live file")
             .try_lock()?;
-        lease.write(Phase::Starting)?;
+        write_record(&lease.dir, generation, Phase::Starting)?;
         Ok(lease)
     }
 
@@ -95,21 +114,13 @@ impl Lease {
             ),
             "Invalid VPN receipt transition"
         );
-        self.write(phase)?;
+        write_record(&self.dir, &self.receipt.generation, phase)?;
         self.receipt.phase = phase;
         Ok(())
     }
 
     pub(crate) fn phase(&self) -> Phase {
         self.receipt.phase
-    }
-
-    fn write(&self, phase: Phase) -> Result<()> {
-        let record = Receipt {
-            generation: self.receipt.generation.clone(),
-            phase,
-        };
-        atomic_write(&self.dir.join(RECEIPT), &serde_json::to_vec(&record)?)
     }
 }
 
@@ -122,26 +133,26 @@ impl Drop for Lease {
 
 pub(crate) fn read_receipt(root: &Path) -> Result<Option<Receipt>> {
     let dir = root.join("vpn");
-    let Some(record) = read_record(&dir)? else {
+    let Some(mut record) = read_record(&dir)? else {
         return Ok(None);
     };
-    if record.phase.terminal() {
+    if record.phase.terminal() || record.phase == Phase::Requested {
         return Ok(Some(record));
     }
-    let live = match OpenOptions::new()
+    let live = OpenOptions::new()
         .read(true)
         .write(true)
-        .open(live_path(&dir, &record.generation))
-    {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        .open(live_path(&dir, &record.generation));
+    match live {
+        Ok(file) => match file.try_lock() {
+            Ok(()) => record.phase = Phase::Failed,
+            Err(TryLockError::WouldBlock) => {}
+            Err(TryLockError::Error(error)) => return Err(error.into()),
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => record.phase = Phase::Failed,
         Err(error) => return Err(error.into()),
-    };
-    match live.try_lock() {
-        Ok(()) => Ok(None),
-        Err(TryLockError::WouldBlock) => Ok(Some(record)),
-        Err(TryLockError::Error(error)) => Err(error.into()),
     }
+    Ok(Some(record))
 }
 
 pub(crate) fn valid_generation(generation: &str) -> bool {
@@ -153,6 +164,31 @@ pub(crate) fn valid_generation(generation: &str) -> bool {
 
 fn live_path(dir: &Path, generation: &str) -> PathBuf {
     dir.join(format!("{generation}.lock"))
+}
+
+fn lock_extension(root: &Path, generation: &str) -> Result<(PathBuf, File)> {
+    ensure!(
+        root.is_absolute() && valid_generation(generation),
+        "Invalid VPN generation"
+    );
+    let dir = root.join("vpn");
+    fs::create_dir_all(&dir)?;
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join("extension.lock"))?;
+    lock.try_lock().context("VPN Extension is already active")?;
+    Ok((dir, lock))
+}
+
+fn write_record(dir: &Path, generation: &str, phase: Phase) -> Result<()> {
+    let record = Receipt {
+        generation: generation.into(),
+        phase,
+    };
+    atomic_write(&dir.join(RECEIPT), &serde_json::to_vec(&record)?)
 }
 
 fn read_record(dir: &Path) -> Result<Option<Receipt>> {

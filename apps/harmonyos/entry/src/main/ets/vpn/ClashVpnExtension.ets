@@ -69,7 +69,7 @@ export default class ClashVpnExtension extends VpnExtensionAbility {
     let begun = false;
     let failed = false;
     let vpn: vpnExtension.VpnConnection | undefined;
-    let createRequested = false;
+    let acquired = false;
     try {
       await native.vpnBegin(this.context.filesDir, generation);
       begun = true;
@@ -92,8 +92,8 @@ export default class ClashVpnExtension extends VpnExtensionAbility {
       if (this.destroyed) {
         return;
       }
-      createRequested = true;
       const fd = await vpn.create(tunnelConfig(ipv6));
+      acquired = true;
       // The native bridge takes the original even if creation completed after cancellation.
       await native.vpnAttach(generation, fd);
       while (!this.destroyed) {
@@ -112,7 +112,7 @@ export default class ClashVpnExtension extends VpnExtensionAbility {
         } catch {
           failed = true;
         }
-        if (createRequested && vpn !== undefined) {
+        if (acquired && vpn !== undefined) {
           try {
             await vpn.destroy();
           } catch {

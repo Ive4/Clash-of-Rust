@@ -1,7 +1,7 @@
 use crate::{
     core::{CoreAbi, NativeCore},
     profile::prepare_saved_for_core,
-    receipt::{Lease, Phase, read_receipt},
+    receipt::{self, Lease, Phase},
 };
 use anyhow::{Context, Result, ensure};
 use clash_client_core::config::atomic_write;
@@ -140,6 +140,26 @@ fn input<'a>(ptr: *const c_char) -> Result<&'a str> {
 #[unsafe(no_mangle)]
 extern "C" fn cor_harmony_vpn_available() -> c_int {
     c_int::from(Meow::available())
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn cor_harmony_vpn_reserve(root: *const c_char, generation: *const c_char) -> c_int {
+    ffi(|| {
+        receipt::reserve(Path::new(input(root)?), input(generation)?)?;
+        Ok(0)
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn cor_harmony_vpn_retire(
+    root: *const c_char,
+    generation: *const c_char,
+    failed: c_int,
+) -> c_int {
+    ffi(|| {
+        receipt::retire(Path::new(input(root)?), input(generation)?, failed != 0)?;
+        Ok(0)
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -300,7 +320,7 @@ extern "C" fn cor_harmony_vpn_receipt(
     ffi(|| {
         let root = Path::new(input(root)?);
         ensure!(root.is_absolute(), "Missing application files directory");
-        let value = read_receipt(root)?;
+        let value = receipt::read_receipt(root)?;
         let encoded = serde_json::to_vec(&value)?;
         ensure!(
             !output.is_null() && capacity > encoded.len(),

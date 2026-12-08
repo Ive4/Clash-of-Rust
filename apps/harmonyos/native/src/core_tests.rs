@@ -1,6 +1,6 @@
 use crate::core::{CoreAbi, NativeCore};
 use crate::profile::prepare_saved_for_core;
-use crate::receipt::{Lease, Phase, read_receipt};
+use crate::receipt::{Lease, Phase, read_receipt, reserve, retire};
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use std::{
@@ -182,6 +182,11 @@ fn harmony_core_receipt_requires_a_live_generation() {
     let root = tempfile::tempdir().unwrap();
     let first = "a".repeat(32);
     let next = "b".repeat(32);
+    assert!(Lease::begin(root.path(), &first).is_err());
+    reserve(root.path(), &first).unwrap();
+    let requested = read_receipt(root.path()).unwrap().unwrap();
+    assert_eq!(requested.generation, first);
+    assert_eq!(requested.phase, Phase::Requested);
     let mut lease = Lease::begin(root.path(), &first).unwrap();
     assert_eq!(lease.phase(), Phase::Starting);
     lease.publish(Phase::Ready).unwrap();
@@ -189,12 +194,20 @@ fn harmony_core_receipt_requires_a_live_generation() {
     assert_eq!(active.generation, first);
     assert_eq!(active.phase, Phase::Ready);
     assert!(Lease::begin(root.path(), &next).is_err());
+    assert!(reserve(root.path(), &next).is_err());
+    assert!(retire(root.path(), &first, true).is_err());
+    assert!(retire(root.path(), &first, false).is_err());
 
     // Simulate losing the extension process before it publishes a stopped receipt.
     drop(lease);
-    assert!(read_receipt(root.path()).unwrap().is_none());
+    let lost = read_receipt(root.path()).unwrap().unwrap();
+    assert_eq!(lost.generation, first);
+    assert_eq!(lost.phase, Phase::Failed);
     assert!(Lease::begin(root.path(), &first).is_err());
+    assert!(reserve(root.path(), &next).is_err());
+    retire(root.path(), &first, false).unwrap();
 
+    reserve(root.path(), &next).unwrap();
     let mut lease = Lease::begin(root.path(), &next).unwrap();
     lease.publish(Phase::Stopping).unwrap();
     assert!(lease.publish(Phase::Ready).is_err());
@@ -203,6 +216,26 @@ fn harmony_core_receipt_requires_a_live_generation() {
     let stopped = read_receipt(root.path()).unwrap().unwrap();
     assert_eq!(stopped.generation, next);
     assert_eq!(stopped.phase, Phase::Stopped);
+}
+
+#[test]
+fn harmony_core_retired_request_cannot_start_after_timeout() {
+    let root = tempfile::tempdir().unwrap();
+    let first = "a".repeat(32);
+    let next = "b".repeat(32);
+    reserve(root.path(), &first).unwrap();
+    retire(root.path(), &first, true).unwrap();
+    assert!(Lease::begin(root.path(), &first).is_err());
+    assert!(reserve(root.path(), &next).is_err());
+
+    retire(root.path(), &first, false).unwrap();
+    reserve(root.path(), &next).unwrap();
+    assert!(Lease::begin(root.path(), &first).is_err());
+    assert!(retire(root.path(), &first, false).is_err());
+    assert_eq!(
+        Lease::begin(root.path(), &next).unwrap().phase(),
+        Phase::Starting
+    );
 }
 
 #[test]

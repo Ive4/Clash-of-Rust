@@ -5,6 +5,8 @@ import profile from 'libcor_harmony.so';
 import { VpnPhase, canRequestVpn, createVpnGeneration, readVpnReceipt, requestVpnStart,
   requestVpnStop } from '../vpn/VpnRequest';
 
+const FIRST_RECEIPT_TIMEOUT_MS = 15000;
+
 @Entry
 @Component
 struct Index {
@@ -20,7 +22,8 @@ struct Index {
   @State private vpnStopError: boolean = false;
   @State private vpnActionPending: boolean = false;
   private generation: string | undefined;
-  private observedReceipt: boolean = false;
+  private firstReceiptDeadline: number | undefined;
+  private retiredGeneration: string | undefined;
   private stopAccepted: boolean = false;
   private pollPending: boolean = false;
   private pollTimer: number = -1;
@@ -106,10 +109,43 @@ struct Index {
 
   private clearGeneration(phase: VpnPhase): void {
     this.generation = undefined;
-    this.observedReceipt = false;
+    this.firstReceiptDeadline = undefined;
     this.stopAccepted = false;
     this.vpnStopError = false;
     this.vpnPhase = phase;
+  }
+
+  private async retireGeneration(generation: string): Promise<boolean> {
+    if (this.retiredGeneration !== generation) {
+      try {
+        // Retiring under the native lease also rejects a delayed onCreate.
+        await profile.vpnRetire(this.getContext().filesDir, generation, true);
+      } catch {
+        return false;
+      }
+      this.retiredGeneration = generation;
+    }
+    this.firstReceiptDeadline = undefined;
+    return true;
+  }
+
+  private async finishFailedGeneration(generation: string): Promise<boolean> {
+    if (!await this.retireGeneration(generation)) {
+      return false;
+    }
+    this.vpnPhase = VpnPhase.Failed;
+    try {
+      if (!this.stopAccepted) {
+        await requestVpnStop();
+        this.stopAccepted = true;
+      }
+      await profile.vpnRetire(this.getContext().filesDir, generation, false);
+      this.clearGeneration(VpnPhase.Failed);
+      return true;
+    } catch {
+      this.vpnStopError = true;
+      return false;
+    }
   }
 
   private async refreshVpn(): Promise<void> {
@@ -125,21 +161,44 @@ struct Index {
       }
       this.vpnStatusKnown = true;
       this.vpnReadError = false;
-      if (receipt !== undefined) {
-        const active = receipt.phase === VpnPhase.Starting || receipt.phase === VpnPhase.Ready ||
-          receipt.phase === VpnPhase.Stopping;
-        if (receipt.generation === this.generation || (this.generation === undefined && active)) {
-          if (active) {
-            this.generation = receipt.generation;
-            this.observedReceipt = true;
-            this.vpnPhase = this.stopAccepted ? VpnPhase.Stopping : receipt.phase;
-          } else {
-            this.clearGeneration(receipt.phase);
+      if (this.generation !== undefined && this.generation === this.retiredGeneration) {
+        return;
+      }
+      if (receipt !== undefined && receipt.generation !== this.retiredGeneration &&
+        (receipt.generation === this.generation || this.generation === undefined)) {
+        if (receipt.phase === VpnPhase.Stopped) {
+          if (receipt.generation === this.generation) {
+            this.clearGeneration(VpnPhase.Stopped);
+          }
+          return;
+        }
+        this.generation = receipt.generation;
+        if (receipt.phase === VpnPhase.Requested) {
+          this.firstReceiptDeadline ??= Date.now() + FIRST_RECEIPT_TIMEOUT_MS;
+          this.vpnPhase = this.stopAccepted ? VpnPhase.Stopping : VpnPhase.Starting;
+        } else {
+          this.firstReceiptDeadline = undefined;
+          this.vpnPhase = this.stopAccepted ? VpnPhase.Stopping : receipt.phase;
+          if (receipt.phase === VpnPhase.Failed) {
+            this.vpnActionPending = true;
+            try {
+              await this.finishFailedGeneration(receipt.generation);
+            } finally {
+              this.vpnActionPending = false;
+            }
           }
           return;
         }
       }
-      if (this.observedReceipt || this.stopAccepted) {
+      if (this.generation !== undefined && this.firstReceiptDeadline !== undefined &&
+        Date.now() >= this.firstReceiptDeadline) {
+        this.vpnActionPending = true;
+        try {
+          await this.finishFailedGeneration(this.generation);
+        } finally {
+          this.vpnActionPending = false;
+        }
+      } else if (this.generation !== undefined && this.firstReceiptDeadline === undefined) {
         this.clearGeneration(VpnPhase.Stopped);
       }
     } catch {
@@ -152,18 +211,35 @@ struct Index {
   }
 
   private async connectVpn(): Promise<void> {
-    if (this.vpnActionPending || this.generation !== undefined || !this.saved || this.busy ||
+    const previous = this.generation;
+    if (this.vpnActionPending || (previous !== undefined && previous !== this.retiredGeneration) ||
+      !this.saved || this.busy ||
       !this.vpnStatusKnown || this.vpnReadError) {
       return;
     }
     ++this.pollRevision;
     this.vpnActionPending = true;
+    let reserved: string | undefined;
     try {
+      if (previous !== undefined && !await this.finishFailedGeneration(previous)) {
+        return;
+      }
       const generation = createVpnGeneration();
+      await profile.vpnReserve(this.getContext().filesDir, generation);
+      reserved = generation;
       this.generation = generation;
       this.vpnPhase = VpnPhase.Starting;
       await requestVpnStart(generation);
+      this.firstReceiptDeadline = Date.now() + FIRST_RECEIPT_TIMEOUT_MS;
     } catch {
+      if (reserved !== undefined) {
+        try {
+          await profile.vpnRetire(this.getContext().filesDir, reserved, false);
+          this.retiredGeneration = reserved;
+        } catch {
+          // The Extension may already have entered its lease. Inspect the receipt next.
+        }
+      }
       this.clearGeneration(VpnPhase.Failed);
     } finally {
       this.vpnActionPending = false;
@@ -172,17 +248,29 @@ struct Index {
   }
 
   private async disconnectVpn(): Promise<void> {
-    if (this.vpnActionPending || this.generation === undefined || this.stopAccepted) {
+    const generation = this.generation;
+    if (this.vpnActionPending || generation === undefined || this.stopAccepted) {
       return;
     }
     ++this.pollRevision;
     this.vpnActionPending = true;
     this.vpnStopError = false;
     try {
+      if (this.firstReceiptDeadline !== undefined && await this.retireGeneration(generation)) {
+        this.vpnPhase = VpnPhase.Stopping;
+      }
       await requestVpnStop();
       this.stopAccepted = true;
-      this.vpnPhase = VpnPhase.Stopping;
+      if (generation === this.retiredGeneration) {
+        await profile.vpnRetire(this.getContext().filesDir, generation, false);
+        this.clearGeneration(VpnPhase.Stopped);
+      } else {
+        this.vpnPhase = VpnPhase.Stopping;
+      }
     } catch {
+      if (generation === this.retiredGeneration) {
+        this.vpnPhase = VpnPhase.Failed;
+      }
       this.vpnStopError = true;
     } finally {
       this.vpnActionPending = false;

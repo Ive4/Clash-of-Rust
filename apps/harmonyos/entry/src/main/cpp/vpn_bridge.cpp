@@ -11,6 +11,8 @@
 #include <utility>
 
 extern "C" int cor_harmony_vpn_available();
+extern "C" int cor_harmony_vpn_reserve(const char *root, const char *generation);
+extern "C" int cor_harmony_vpn_retire(const char *root, const char *generation, int failed);
 extern "C" int cor_harmony_vpn_begin(const char *root, const char *generation);
 extern "C" int cor_harmony_vpn_prepare(const char *generation, const char *token);
 extern "C" int cor_harmony_vpn_attach(const char *generation, int owned_fd);
@@ -63,7 +65,7 @@ const MeowSymbols &meow() {
     return api;
 }
 
-enum class Action { Begin, Prepare, Attach, Stop, Finish, Running, Receipt };
+enum class Action { Reserve, Retire, Begin, Prepare, Attach, Stop, Finish, Running, Receipt };
 
 struct VpnWork {
     Action action;
@@ -99,6 +101,8 @@ bool string_arg(napi_env env, napi_value value, char *out, size_t capacity) {
 void execute(napi_env, void *data) {
     auto &work = *static_cast<VpnWork *>(data);
     switch (work.action) {
+        case Action::Reserve: work.result = cor_harmony_vpn_reserve(work.first, work.second); break;
+        case Action::Retire: work.result = cor_harmony_vpn_retire(work.first, work.second, work.failed); break;
         case Action::Begin: work.result = cor_harmony_vpn_begin(work.first, work.second); break;
         case Action::Prepare: work.result = cor_harmony_vpn_prepare(work.first, work.second); break;
         case Action::Attach: work.result = cor_harmony_vpn_attach(work.first, std::exchange(work.fd, -1)); break;
@@ -142,11 +146,13 @@ void complete(napi_env env, napi_status status, void *data) {
 
 template<Action action>
 napi_value queue(napi_env env, napi_callback_info info) {
-    constexpr bool use_second = action == Action::Begin || action == Action::Prepare ||
-        action == Action::Attach || action == Action::Finish;
-    size_t count = 3;
-    napi_value args[3];
-    if (napi_get_cb_info(env, info, &count, args, nullptr, nullptr) != napi_ok || count < (use_second ? 2 : 1)) {
+    constexpr bool two_strings = action == Action::Begin || action == Action::Prepare ||
+        action == Action::Reserve || action == Action::Retire;
+    constexpr size_t expected = action == Action::Retire ? 3 :
+        (two_strings || action == Action::Attach || action == Action::Finish ? 2 : 1);
+    size_t count = 4;
+    napi_value args[4];
+    if (napi_get_cb_info(env, info, &count, args, nullptr, nullptr) != napi_ok || count < expected) {
         return fail(env);
     }
 
@@ -159,16 +165,16 @@ napi_value queue(napi_env env, napi_callback_info info) {
         }
         input.fd = static_cast<int>(fd);
     }
-    if (count != (use_second ? 2 : 1) || !string_arg(env, args[0], input.first, sizeof(input.first))) {
+    if (count != expected || !string_arg(env, args[0], input.first, sizeof(input.first))) {
         return fail(env);
     }
-    if constexpr (action == Action::Begin || action == Action::Prepare) {
+    if constexpr (two_strings) {
         if (!string_arg(env, args[1], input.second, sizeof(input.second))) {
             return fail(env);
         }
     }
-    if constexpr (action == Action::Finish) {
-        if (napi_get_value_bool(env, args[1], &input.failed) != napi_ok) {
+    if constexpr (action == Action::Finish || action == Action::Retire) {
+        if (napi_get_value_bool(env, args[expected - 1], &input.failed) != napi_ok) {
             return fail(env);
         }
     }
@@ -227,6 +233,8 @@ extern "C" void cor_harmony_meow_free(char *value) { meow().free_result(value); 
 void define_vpn_exports(napi_env env, napi_value exports) {
     const napi_property_descriptor properties[] = {
         {"vpnAvailable", nullptr, available, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"vpnReserve", nullptr, queue<Action::Reserve>, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"vpnRetire", nullptr, queue<Action::Retire>, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"vpnBegin", nullptr, queue<Action::Begin>, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"vpnPrepare", nullptr, queue<Action::Prepare>, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"vpnAttach", nullptr, queue<Action::Attach>, nullptr, nullptr, nullptr, napi_default, nullptr},

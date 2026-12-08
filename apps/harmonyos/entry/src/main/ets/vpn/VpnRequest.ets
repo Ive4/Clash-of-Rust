@@ -1,5 +1,5 @@
 import { Want } from '@kit.AbilityKit';
-import { deviceInfo } from '@kit.BasicServicesKit';
+import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
 import { vpnExtension } from '@kit.NetworkKit';
 import native from 'libcor_harmony.so';
@@ -8,8 +8,10 @@ const BUNDLE = 'org.clashofrust.harmonyos';
 const EXTENSION = 'ClashVpnExtension';
 const GENERATION = 'connectionGeneration';
 const GENERATION_FORMAT = /^[a-f0-9]{32}$/;
+const ABILITY_NOT_FOUND = 16000001;
 
 export enum VpnPhase {
+  Requested = 'requested',
   Starting = 'starting',
   Ready = 'ready',
   Stopping = 'stopping',
@@ -51,8 +53,14 @@ export function requestVpnStart(generation: string): Promise<void> {
   });
 }
 
-export function requestVpnStop(): Promise<void> {
-  return vpnExtension.stopVpnExtensionAbility({ bundleName: BUNDLE, abilityName: EXTENSION });
+export async function requestVpnStop(): Promise<void> {
+  try {
+    await vpnExtension.stopVpnExtensionAbility({ bundleName: BUNDLE, abilityName: EXTENSION });
+  } catch (error) {
+    if ((error as BusinessError).code !== ABILITY_NOT_FOUND) {
+      throw error;
+    }
+  }
 }
 
 export async function readVpnReceipt(filesDir: string): Promise<VpnReceipt | undefined> {
@@ -64,6 +72,7 @@ export async function readVpnReceipt(filesDir: string): Promise<VpnReceipt | und
     throw new Error('Invalid VPN receipt generation');
   }
   switch (receipt.phase) {
+    case VpnPhase.Requested:
     case VpnPhase.Starting:
     case VpnPhase.Ready:
     case VpnPhase.Stopping:

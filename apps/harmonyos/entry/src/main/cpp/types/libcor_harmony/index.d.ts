@@ -1,6 +1,8 @@
 export function importProfile(filesDir: string, fd: number): Promise<boolean>;
 export function savedProfile(filesDir: string): Promise<boolean>;
 export function vpnAvailable(): boolean;
+export function vpnReserve(filesDir: string, generation: string): Promise<void>;
+export function vpnRetire(filesDir: string, generation: string, failed: boolean): Promise<void>;
 export function vpnBegin(filesDir: string, generation: string): Promise<void>;
 export function vpnPrepare(generation: string, token: string): Promise<boolean>;
 /** Transfers the VpnConnection descriptor to the native Extension code. */
