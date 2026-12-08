@@ -1,4 +1,5 @@
 import { common } from '@kit.AbilityKit';
+import { systemDateTime } from '@kit.BasicServicesKit';
 import { fileIo, picker } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import profile from 'libcor_harmony.so';
@@ -6,6 +7,10 @@ import { VpnPhase, canRequestVpn, createVpnGeneration, readVpnReceipt, requestVp
   requestVpnStop } from '../vpn/VpnRequest';
 
 const FIRST_RECEIPT_TIMEOUT_MS = 15000;
+
+function uptimeMs(): number {
+  return systemDateTime.getUptime(systemDateTime.TimeType.STARTUP);
+}
 
 @Entry
 @Component
@@ -174,7 +179,7 @@ struct Index {
         }
         this.generation = receipt.generation;
         if (receipt.phase === VpnPhase.Requested) {
-          this.firstReceiptDeadline ??= Date.now() + FIRST_RECEIPT_TIMEOUT_MS;
+          this.firstReceiptDeadline ??= uptimeMs() + FIRST_RECEIPT_TIMEOUT_MS;
           this.vpnPhase = this.stopAccepted ? VpnPhase.Stopping : VpnPhase.Starting;
         } else {
           this.firstReceiptDeadline = undefined;
@@ -191,7 +196,7 @@ struct Index {
         }
       }
       if (this.generation !== undefined && this.firstReceiptDeadline !== undefined &&
-        Date.now() >= this.firstReceiptDeadline) {
+        uptimeMs() >= this.firstReceiptDeadline) {
         this.vpnActionPending = true;
         try {
           await this.finishFailedGeneration(this.generation);
@@ -230,7 +235,7 @@ struct Index {
       this.generation = generation;
       this.vpnPhase = VpnPhase.Starting;
       await requestVpnStart(generation);
-      this.firstReceiptDeadline = Date.now() + FIRST_RECEIPT_TIMEOUT_MS;
+      this.firstReceiptDeadline = uptimeMs() + FIRST_RECEIPT_TIMEOUT_MS;
     } catch {
       if (reserved !== undefined) {
         try {
