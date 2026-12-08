@@ -2134,6 +2134,7 @@ impl Engine {
         self.subscription_updates.cancel();
         self.pac_state.cancel();
         let old = self.settings.clone();
+        let diagnostic_process = self.network_core();
         let previous = recovery.or(self.restart_state().await?);
         let candidate = Settings {
             claude_protection: protection.clone(),
@@ -2279,7 +2280,10 @@ impl Engine {
                             .await?;
                     }
                 }
-                if restore_diagnostics {
+                if restore_diagnostics
+                    && diagnostic_process.is_some()
+                    && self.network_core() == diagnostic_process
+                {
                     self.set_request_diagnostics(true).await?;
                 }
                 Ok::<_, anyhow::Error>(())
