@@ -348,10 +348,12 @@ async fn request_diagnostics_session_default_off_and_ignores_stale_epoch() {
     let (request_sent, mut dns_started) = mpsc::channel(1);
     let (send_dns, allow_dns_reply) = tokio::sync::oneshot::channel();
     let new_epoch = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let legacy_history_endpoint = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let lose_ack_and_readback = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let reject_disable = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let server = tokio::spawn({
         let new_epoch = new_epoch.clone();
+        let legacy_history_endpoint = legacy_history_endpoint.clone();
         let lose_ack_and_readback = lose_ack_and_readback.clone();
         let reject_disable = reject_disable.clone();
         async move {
@@ -379,7 +381,10 @@ async fn request_diagnostics_session_default_off_and_ignores_stale_epoch() {
                 let mut body = vec![0; length];
                 stream.read_exact(&mut body).await.unwrap();
                 let (status, body) = if request.starts_with("GET /connections/history?") {
-                    if failed_readback {
+                    if legacy_history_endpoint.load(Relaxed) {
+                        assert!(request.starts_with("GET /connections/history?limit=1 HTTP/"));
+                        ("400 Bad Request", r#"{"message":"Body invalid"}"#.into())
+                    } else if failed_readback {
                         failed_readback = false;
                         ("503 Service Unavailable", String::new())
                     } else {
@@ -441,16 +446,29 @@ async fn request_diagnostics_session_default_off_and_ignores_stale_epoch() {
         }
     });
 
-    crate::engine::test_support::own_diagnostics_fixture_process(
-        &mut engine,
-        "control::dispatch::tests::diagnostics_fixture_idle_worker",
-    );
     let shared = Arc::new(Mutex::new(engine));
     let query = |before, epoch| Command::ConnectionHistory {
         query: HistoryQuery { before, limit: 16 },
         epoch,
     };
     let run = |operation| execute(&shared, operation, Owner::Daemon, None);
+    assert_eq!(
+        run(query(None, None)).await.unwrap_err().to_string(),
+        "请先启动内核"
+    );
+    {
+        let mut engine = shared.lock().await;
+        crate::engine::test_support::own_diagnostics_fixture_process(
+            &mut engine,
+            "control::dispatch::tests::diagnostics_fixture_idle_worker",
+        );
+    }
+    legacy_history_endpoint.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(matches!(
+        run(query(None, None)).await.unwrap(),
+        Payload::Json(Value::Null)
+    ));
+    legacy_history_endpoint.store(false, std::sync::atomic::Ordering::Relaxed);
     assert!(
         run(query(None, None))
             .await
@@ -466,6 +484,10 @@ async fn request_diagnostics_session_default_off_and_ignores_stale_epoch() {
     assert!(error.to_string().contains("无法读回"));
     assert_eq!(shared.lock().await.view_revision(), revision);
     assert!(!shared.lock().await.request_diagnostics_enabled());
+    assert_eq!(
+        run(query(None, None)).await.unwrap_err().to_string(),
+        "请求诊断状态未知，请重新设置"
+    );
     assert_eq!(std::fs::read_to_string(&path).unwrap(), baseline);
 
     lose_ack_and_readback.store(false, std::sync::atomic::Ordering::Relaxed);

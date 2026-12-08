@@ -174,6 +174,26 @@ fn diagnostic_error(
     unsupported: &'static str,
 ) -> anyhow::Error {
     let detail = error.to_string();
+    let unconfirmed = detail.strip_prefix("请求诊断状态无法读回：");
+    let timed_out = error.is::<tokio::time::error::Elapsed>()
+        || unconfirmed
+            .unwrap_or(&detail)
+            .split(": ")
+            .any(|part| matches!(part, "deadline has elapsed" | "operation timed out"));
+    if let Some(details) = unconfirmed {
+        let details = if language == Language::English {
+            details.replace("Meow API 返回 ", "Meow API HTTP ")
+        } else {
+            details.to_owned()
+        };
+        let error = anyhow::Error::msg(details)
+            .context(messages::request_diagnostics_unknown_state(language));
+        return if timed_out {
+            io::Error::new(io::ErrorKind::TimedOut, error).into()
+        } else {
+            error
+        };
+    }
     // The local control protocol transports Meow errors as display text.
     let status = detail
         .split(": ")
@@ -188,11 +208,7 @@ fn diagnostic_error(
         Some(404 | 405) => return anyhow::Error::msg(unsupported),
         _ => {}
     }
-    if error.is::<tokio::time::error::Elapsed>()
-        || detail
-            .split(": ")
-            .any(|part| matches!(part, "deadline has elapsed" | "operation timed out"))
-    {
+    if timed_out {
         return io::Error::new(
             io::ErrorKind::TimedOut,
             error.context(messages::request_diagnostics_timed_out(language)),

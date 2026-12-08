@@ -1,6 +1,7 @@
 use super::*;
 use crate::{config::read_profile, engine::Engine};
 use anyhow::Result;
+use clash_client_core::api::HistoryQuery;
 use serde_json::json;
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -483,21 +484,31 @@ async fn read_request_diagnostics(
     shared: &Arc<Mutex<Engine>>,
     operation: Command,
 ) -> Result<Payload> {
-    let (api, generation) = {
+    let (api, generation, enabled) = {
         let mut engine = shared.lock().await;
         operation.check_protection(&engine.settings)?;
-        if !engine.request_diagnostics_enabled() {
-            match operation {
-                Command::ConnectionHistory { .. } => anyhow::bail!("请先开启本次运行的请求诊断"),
-                Command::ConnectionDiagnostic { .. } => return Ok(Value::Null.into()),
-                _ => {}
-            }
+        let enabled = engine.request_diagnostics_enabled();
+        if !enabled && matches!(operation, Command::ConnectionDiagnostic { .. }) {
+            return Ok(Value::Null.into());
         }
-        (engine.api.clone(), engine.request_diagnostics_generation()?)
+        let generation = engine.request_diagnostics_generation()?;
+        (engine.api.clone(), generation, enabled)
     };
     let result = async {
         match operation {
             Command::ConnectionHistory { query, epoch } => {
+                if !enabled {
+                    // Probe support without returning any history while recording is off.
+                    let probe = HistoryQuery {
+                        before: None,
+                        limit: 1,
+                    };
+                    anyhow::ensure!(
+                        api.connection_history(probe).await?.is_none(),
+                        "请先开启本次运行的请求诊断"
+                    );
+                    return Ok(Value::Null.into());
+                }
                 let prefix = format!("{}:{}/", generation.0, generation.1);
                 if query.before.is_some() {
                     anyhow::ensure!(
