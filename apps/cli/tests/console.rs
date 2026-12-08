@@ -1853,6 +1853,12 @@ async fn connection_history_commands_distinguish_unsupported_auth_and_timeout() 
         json!({"result":null}),
     ]
     .into_iter();
+    let mut toggle_errors = [
+        "请求诊断状态无法读回：Meow API 返回 503 Service Unavailable: Meow API 返回 500 Internal Server Error",
+        "请求诊断状态无法读回：Meow 控制查询失败，已用新连接重试一次: deadline has elapsed: 控制查询重试超时: deadline has elapsed: Meow API 返回 500 Internal Server Error",
+        "请求诊断状态无法读回：Meow API 返回 503 Service Unavailable: Meow 返回的请求诊断开关状态不一致",
+    ]
+    .into_iter();
     let mut calls = 0;
     let server = mock_control_backend(root.path(), move |operation| {
         match operation["command"].as_str() {
@@ -1868,28 +1874,45 @@ async fn connection_history_commands_distinguish_unsupported_auth_and_timeout() 
                 }
                 replies.next().unwrap()
             }
-            Some("request-diagnostics-set") => json!({"result":null,
-                "error":"请求诊断状态无法读回：Meow API 返回 503 Service Unavailable: Meow API 返回 500 Internal Server Error"
+            Some("request-diagnostics-set") => json!({
+                "result":null, "error":toggle_errors.next().unwrap()
             }),
             _ => panic!("unexpected backend command: {operation}"),
         }
     })
     .await;
-    let output = diagnostics_command(root.path(), &["connection", "diagnostics", "on"])
-        .output()
-        .await
-        .unwrap();
-    let error = String::from_utf8(output.stderr).unwrap();
-    assert_eq!(output.status.code(), Some(1));
-    assert!(
-        error.contains("The request diagnostics state could not be confirmed"),
-        "{error}"
-    );
-    assert!(!error.contains("请求诊断状态无法读回"), "{error}");
-    assert!(
-        error.contains("HTTP 503") && error.contains("HTTP 500"),
-        "{error}"
-    );
+    for (code, details) in [
+        (1, ["HTTP 503", "HTTP 500"]),
+        (
+            124,
+            [
+                "retried on a new connection",
+                "The control query retry timed out",
+            ],
+        ),
+        (
+            1,
+            [
+                "HTTP 503",
+                "Meow returned a different request diagnostics setting",
+            ],
+        ),
+    ] {
+        let output = diagnostics_command(root.path(), &["connection", "diagnostics", "on"])
+            .output()
+            .await
+            .unwrap();
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(code), "{error}");
+        assert!(
+            error.contains("The request diagnostics state could not be confirmed"),
+            "{error}"
+        );
+        assert!(
+            details.iter().all(|detail| error.contains(*detail)),
+            "{error}"
+        );
+    }
     for (code, expected) in [
         (1, "does not support connection history"),
         (1, "authentication failed"),

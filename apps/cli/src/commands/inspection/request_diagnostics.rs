@@ -181,11 +181,11 @@ fn diagnostic_error(
             .split(": ")
             .any(|part| matches!(part, "deadline has elapsed" | "operation timed out"));
     if let Some(details) = unconfirmed {
-        let details = if language == Language::English {
-            details.replace("Meow API 返回 ", "Meow API HTTP ")
-        } else {
-            details.to_owned()
-        };
+        let details = details
+            .split(": ")
+            .map(|cause| clash_client_core::error_message::localize(cause, language))
+            .collect::<Vec<_>>()
+            .join(": ");
         let error = anyhow::Error::msg(details)
             .context(messages::request_diagnostics_unknown_state(language));
         return if timed_out {

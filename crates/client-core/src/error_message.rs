@@ -14,6 +14,13 @@ fn legacy_message(message: &str, language: Language) -> Option<&'static str> {
         "测试地址不支持嵌入用户名密码" => {
             messages::network_tool_url_credentials(language)
         }
+        "Meow 控制查询失败，已用新连接重试一次" => {
+            "The Meow control query failed and was retried on a new connection"
+        }
+        "控制查询重试超时" => "The control query retry timed out",
+        "Meow 返回的请求诊断开关状态不一致" => {
+            "Meow returned a different request diagnostics setting"
+        }
         crate::protection::READ_ONLY_NOTICE => {
             "Disable Claude protection first; network changes and updates are locked while protection is active"
         }
@@ -615,6 +622,7 @@ pub fn localize(message: &str, language: Language) -> Cow<'_, str> {
     for (prefix, summary) in [
         ("更新服务器返回 HTTP ", "The update server returned HTTP"),
         ("安装包下载返回 HTTP ", "Package download returned HTTP"),
+        ("Meow API 返回 ", "Meow API HTTP"),
     ] {
         if let Some(status) = message.strip_prefix(prefix).filter(|value| {
             let number = value.split_once(' ').map_or(*value, |(number, _)| number);
