@@ -13,7 +13,6 @@ import java.io.IOException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.atomic.AtomicLong;
 
 public final class ProfileScriptService extends Service {
     static { System.loadLibrary("clash_mobile"); }
@@ -24,7 +23,7 @@ public final class ProfileScriptService extends Service {
     static final String REQUEST_FD = "request";
     static final String REPLY_FD = "reply";
 
-    private final AtomicLong running = new AtomicLong();
+    private long running;
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final Messenger incoming = new Messenger(
         new Handler(Looper.getMainLooper(), this::handle));
@@ -36,7 +35,7 @@ public final class ProfileScriptService extends Service {
 
     @Override public void onDestroy() {
         executor.shutdownNow();
-        if (running.get() != 0) terminate();
+        terminateActive();
         super.onDestroy();
     }
 
@@ -44,14 +43,14 @@ public final class ProfileScriptService extends Service {
         if (message.sendingUid != getApplicationInfo().uid) return false;
         long generation = message.getData().getLong(GENERATION);
         if (message.what == CANCEL) {
-            if (generation > 0 && running.get() == generation) terminate();
+            cancelGeneration(generation);
             return true;
         }
         if (message.what != RUN) return false;
         ParcelFileDescriptor request = descriptor(message, REQUEST_FD);
         ParcelFileDescriptor reply = descriptor(message, REPLY_FD);
         if (request == null || reply == null || generation <= 0
-                || !running.compareAndSet(0, generation)) {
+                || !reserveGeneration(generation)) {
             close(request);
             close(reply);
             return true;
@@ -59,7 +58,7 @@ public final class ProfileScriptService extends Service {
         try {
             executor.execute(() -> run(request, reply, generation));
         } catch (RejectedExecutionException stopped) {
-            running.compareAndSet(generation, 0);
+            settleGeneration(generation);
             close(request);
             close(reply);
         }
@@ -67,19 +66,35 @@ public final class ProfileScriptService extends Service {
     }
 
     private void run(ParcelFileDescriptor request, ParcelFileDescriptor reply, long generation) {
-        try (ParcelFileDescriptor.AutoCloseInputStream source =
-                 new ParcelFileDescriptor.AutoCloseInputStream(request);
-             ParcelFileDescriptor.AutoCloseOutputStream result =
-                 new ParcelFileDescriptor.AutoCloseOutputStream(reply)) {
-            ProfileScriptWire.serve(source, result, generation, (script, config) ->
-                ProfileScriptWire.runBounded(ProfileScriptService::nativeEvaluate, script, config, this::terminate));
+        try {
+            ProfileScriptWire.serve(
+                new ParcelFileDescriptor.AutoCloseInputStream(request),
+                new ParcelFileDescriptor.AutoCloseOutputStream(reply), generation, (script, config) ->
+                    ProfileScriptWire.runBounded(ProfileScriptService::nativeEvaluate, script, config, this::terminate),
+                () -> settleGeneration(generation));
         } catch (IOException closed) {
             // Unbinding, malformed data, and a dead caller all close this one-shot exchange.
         } catch (InterruptedException stopped) {
             Thread.currentThread().interrupt();
-        } finally {
-            running.compareAndSet(generation, 0);
         }
+    }
+
+    private synchronized boolean reserveGeneration(long generation) {
+        if (running != 0) return false;
+        running = generation;
+        return true;
+    }
+
+    private synchronized void settleGeneration(long generation) {
+        if (running == generation) running = 0;
+    }
+
+    private synchronized void cancelGeneration(long generation) {
+        if (generation > 0 && running == generation) terminate();
+    }
+
+    private synchronized void terminateActive() {
+        if (running != 0) terminate();
     }
 
     private void terminate() {

@@ -15,6 +15,7 @@ import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
 import android.system.StructPollfd;
+import java.io.Closeable;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.FileDescriptor;
@@ -31,6 +32,8 @@ final class ProfileScriptWorker {
     private static final int ATOMIC_PIPE_BYTES = 512;
     private static final long TRANSFER_NANOS = TimeUnit.SECONDS.toNanos(5);
     private static final Semaphore REQUEST_SLOT = new Semaphore(1, true);
+    // Accessed only while holding REQUEST_SLOT.
+    private static PendingReply pending;
 
     private ProfileScriptWorker() {}
 
@@ -47,14 +50,25 @@ final class ProfileScriptWorker {
         if (!REQUEST_SLOT.tryAcquire(TRANSFER_NANOS, TimeUnit.NANOSECONDS)) {
             throw new IOException("Profile script worker is busy");
         }
-        try (Pipe upload = new Pipe(); Pipe download = new Pipe();
-             Binding binding = new Binding(context.getApplicationContext())) {
+        try {
+            if (!settlePending()) throw new IOException("Previous profile script worker is still stopping");
+            return evaluateNext(context.getApplicationContext(), source, config);
+        } finally {
+            REQUEST_SLOT.release();
+        }
+    }
+
+    private static byte[] evaluateNext(Context context, byte[] source, byte[] config)
+            throws IOException, InterruptedException {
+        try (Pipe upload = new Pipe(); Pipe download = new Pipe(); Binding binding = new Binding(context)) {
             long generation = ThreadLocalRandom.current().nextLong(1, Long.MAX_VALUE);
             long transferDeadline = System.nanoTime() + TRANSFER_NANOS;
             Messenger service = binding.await(transferDeadline);
+            boolean submitted = false;
             boolean completed = false;
             try {
                 sendRequest(service, generation, upload.reader, download.writer);
+                submitted = true;
                 upload.closeReader();
                 download.closeWriter();
                 Endpoint outgoing = new Endpoint(upload.writer.getFileDescriptor(), OsConstants.POLLOUT);
@@ -77,14 +91,49 @@ final class ProfileScriptWorker {
 
                 incoming.deadline = System.nanoTime() + TRANSFER_NANOS;
                 byte[] candidate = ProfileScriptWire.readResult(reply);
-                if (reply.read() != -1) throw new IOException("Invalid profile script response");
                 completed = true;
+                if (candidate == null) {
+                    throw new IOException("Profile script did not return a valid configuration");
+                }
                 return candidate;
             } finally {
-                if (!completed) cancel(service, generation);
+                if (submitted && !completed) retire(service, generation, upload, download);
             }
-        } finally {
-            REQUEST_SLOT.release();
+        }
+    }
+
+    private static void retire(Messenger service, long generation, Pipe upload, Pipe download) {
+        cancel(service, generation);
+        closeQuietly(upload);
+        closeQuietly(download.takeWriter());
+        pending = new PendingReply(service.getBinder(), download.takeReader());
+        settlePending();
+    }
+
+    private static boolean settlePending() {
+        if (pending == null) return true;
+        Endpoint reader = new Endpoint(pending.reader.getFileDescriptor(), OsConstants.POLLIN);
+        reader.deadline = System.nanoTime() + TRANSFER_NANOS;
+        if (!ProfileScriptWire.awaitReplyClose(reader.input(), pending.binder::isBinderAlive)) {
+            return false;
+        }
+        closeQuietly(pending.reader);
+        pending = null;
+        return true;
+    }
+
+    private static void closeQuietly(Closeable resource) {
+        if (resource == null) return;
+        try { resource.close(); } catch (IOException alreadyClosed) {}
+    }
+
+    private static final class PendingReply {
+        final IBinder binder;
+        final ParcelFileDescriptor reader;
+
+        PendingReply(IBinder binder, ParcelFileDescriptor reader) {
+            this.binder = binder;
+            this.reader = reader;
         }
     }
 
@@ -154,7 +203,7 @@ final class ProfileScriptWorker {
         }
     }
 
-    private static final class Pipe implements AutoCloseable {
+    private static final class Pipe implements Closeable {
         private ParcelFileDescriptor reader;
         private ParcelFileDescriptor writer;
 
@@ -164,18 +213,26 @@ final class ProfileScriptWorker {
             writer = ends[1];
         }
 
-        void closeReader() throws IOException {
-            if (reader == null) return;
+        ParcelFileDescriptor takeReader() {
             ParcelFileDescriptor endpoint = reader;
             reader = null;
-            endpoint.close();
+            return endpoint;
+        }
+
+        ParcelFileDescriptor takeWriter() {
+            ParcelFileDescriptor endpoint = writer;
+            writer = null;
+            return endpoint;
+        }
+
+        void closeReader() throws IOException {
+            ParcelFileDescriptor endpoint = takeReader();
+            if (endpoint != null) endpoint.close();
         }
 
         void closeWriter() throws IOException {
-            if (writer == null) return;
-            ParcelFileDescriptor endpoint = writer;
-            writer = null;
-            endpoint.close();
+            ParcelFileDescriptor endpoint = takeWriter();
+            if (endpoint != null) endpoint.close();
         }
 
         @Override public void close() throws IOException {

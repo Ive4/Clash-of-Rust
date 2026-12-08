@@ -4,10 +4,12 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.io.OutputStream;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 
 final class ProfileScriptWire {
     static final int MAX_SOURCE_BYTES = 1024 * 1024;
@@ -52,14 +54,54 @@ final class ProfileScriptWire {
     }
 
     static byte[] readResult(DataInputStream input) throws IOException {
-        if (input.readUnsignedByte() != CANDIDATE) {
-            throw new IOException("Profile script did not return a valid configuration");
+        int status = input.readUnsignedByte();
+        byte[] candidate;
+        if (status == CANDIDATE) {
+            candidate = readFrame(input, MAX_CONFIG_BYTES);
+        } else if (status == REJECTED) {
+            candidate = null;
+        } else {
+            throw new IOException("Invalid profile script response");
         }
-        return readFrame(input, MAX_CONFIG_BYTES);
+        if (input.read() != -1) throw new IOException("Invalid profile script response");
+        return candidate;
     }
 
-    static void serve(InputStream input, OutputStream output, long generation, Evaluation evaluation)
-            throws IOException, InterruptedException {
+    // The caller supplies a deadline-bound reader. Preserve interrupts until the old request settles.
+    static boolean awaitReplyClose(InputStream input, BooleanSupplier workerAlive) {
+        boolean interrupted = Thread.interrupted();
+        try {
+            byte[] discard = new byte[8192];
+            while (workerAlive.getAsBoolean()) {
+                try {
+                    if (input.read(discard) == -1) return true;
+                } catch (InterruptedIOException retry) {
+                    interrupted = true;
+                    Thread.interrupted();
+                } catch (IOException unsettled) {
+                    return !workerAlive.getAsBoolean();
+                }
+            }
+            return true;
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
+        }
+    }
+
+    static void serve(InputStream input, OutputStream output, long generation, Evaluation evaluation,
+                      Runnable settled) throws IOException, InterruptedException {
+        // EOF is the owner's receipt. Retire this generation before closing the reply writer.
+        try (OutputStream reply = output) {
+            try (InputStream request = input) {
+                exchange(request, reply, generation, evaluation);
+            } finally {
+                settled.run();
+            }
+        }
+    }
+
+    private static void exchange(InputStream input, OutputStream output, long generation,
+                                 Evaluation evaluation) throws IOException, InterruptedException {
         DataInputStream request = new DataInputStream(input);
         DataOutputStream reply = new DataOutputStream(output);
         expectSignal(request, REQUEST, generation);
@@ -112,7 +154,23 @@ final class ProfileScriptWire {
             return result;
         } finally {
             finished.countDown();
-            watchdog.join();
+            joinWatchdog(watchdog);
+        }
+    }
+
+    private static void joinWatchdog(Thread watchdog) {
+        boolean interrupted = Thread.interrupted();
+        try {
+            for (;;) {
+                try {
+                    watchdog.join();
+                    return;
+                } catch (InterruptedException retry) {
+                    interrupted = true;
+                }
+            }
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
         }
     }
 
