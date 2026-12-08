@@ -325,7 +325,7 @@ impl Engine {
             Err(e) => append(&logs, format!("[客户端] 代理恢复失败：{e}")),
         }
         let mut settings = settings?;
-        let capture = application_capture::Capture::load(&store)?;
+        let capture = application_capture::Capture::load(&store);
         #[cfg(target_os = "macos")]
         platform::macos::service::recover_startup_protection_dns()
             .context("恢复上次运行的系统 DNS 失败")?;
@@ -879,7 +879,7 @@ impl Engine {
         self.app_updates.cancel();
         self.subscription_updates.cancel();
         self.unreachable_recovery.cancel();
-        self.capture.active = None;
+        self.capture.release();
         platform::restore(&self.journal()).context("恢复系统代理失败，暂不停止内核以避免断网")?;
         if let Some(status) = self.stop_process().await? {
             bail!("内核未正常退出：{status}");
@@ -890,7 +890,7 @@ impl Engine {
     // A reaped abnormal exit is safe for file replacement and restart. Errors
     // leave teardown unconfirmed and must abort those operations.
     async fn stop_process(&mut self) -> Result<Option<std::process::ExitStatus>> {
-        self.capture.active = None;
+        self.capture.release();
         #[cfg(target_os = "macos")]
         self.mac_protection_dns(false).await?;
         let disarm_error = if self.running() {
@@ -1958,7 +1958,7 @@ impl Engine {
             self.start_protection_guard();
         }
         if state.application_capture {
-            self.restore_application_capture(false).await?;
+            self.restore_application_capture().await?;
         }
         Ok(())
     }
@@ -2237,19 +2237,17 @@ impl Engine {
                         .await?;
                     if desired.application_capture {
                         let result = async {
-                            let mut candidate = self.prepare_saved_capture(true).await?;
-                            if let Some(candidate) = &mut candidate {
-                                ensure!(
-                                    !desired.tun && !desired.system_proxy,
-                                    "Application capture requires an exclusive network entry"
-                                );
-                                self.activate_application_capture(candidate).await?;
-                            }
+                            ensure!(
+                                !desired.tun && !desired.system_proxy,
+                                "Application capture requires an exclusive network entry"
+                            );
+                            let mut candidate = self.prepare_saved_capture().await?;
+                            self.activate_application_capture(&mut candidate).await?;
                             Ok::<_, anyhow::Error>(candidate)
                         }
                         .await;
                         match result {
-                            Ok(candidate) => restored_capture = candidate,
+                            Ok(candidate) => restored_capture = Some(candidate),
                             Err(error) => capture_error = Some(error),
                         }
                     }
@@ -2281,9 +2279,8 @@ impl Engine {
                             .await?;
                     }
                 }
-                if let Some(mut capture) = previous_capture {
-                    self.activate_application_capture(&mut capture).await?;
-                    self.capture.active = Some(capture);
+                if let Some(capture) = previous_capture {
+                    self.restore_previous_application_capture(capture).await?;
                 }
                 Ok::<_, anyhow::Error>(())
             }
@@ -2306,6 +2303,9 @@ impl Engine {
                 .then(|| RuntimeReceipt::new(&next, payload.receipt(&desired.mode, tun))),
         );
         self.settings = candidate;
+        if self.capture.selected(old.proxy_mode) {
+            self.capture.invalidate();
+        }
         self.capture.active = restored_capture;
         if let Some(error) = capture_error {
             self.record_failure(&format!(
@@ -2750,11 +2750,8 @@ impl Engine {
         self.proxy_mode(self.settings.proxy_mode)
             .await
             .context(NetworkStage("apply_proxy_mode", "应用代理模式失败"))?;
-        if self.capture.selected(self.settings.proxy_mode) {
-            let interactive = !std::env::args_os().any(|arg| arg == "--background");
-            if let Err(error) = self.restore_application_capture(interactive).await {
-                self.record_failure(&format!("Application capture could not resume: {error:#}"));
-            }
+        if let Err(error) = self.restore_application_capture().await {
+            self.record_failure(&format!("Application capture could not resume: {error:#}"));
         }
         Ok(())
     }

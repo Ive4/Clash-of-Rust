@@ -16,6 +16,8 @@ struct Native {
     fail_activation: bool,
     wrong_receipt: bool,
     fail_restore: bool,
+    prepared: Vec<(Receipt, bool)>,
+    receipt_override: Option<Receipt>,
     #[cfg(windows)]
     deny_commit: Option<PathBuf>,
 }
@@ -49,10 +51,11 @@ impl Adapter for CaptureAdapter {
     fn prepare(
         &self,
         expected: Receipt,
-        _interactive: bool,
+        interactive: bool,
     ) -> BoxFuture<'_, Result<Box<dyn Session>>> {
         Box::pin(async move {
             let mut native = self.0.lock().unwrap();
+            native.prepared.push((expected.clone(), interactive));
             ensure!(
                 !std::mem::take(&mut native.deny_authorization),
                 "authorization denied"
@@ -62,7 +65,7 @@ impl Adapter for CaptureAdapter {
                 native: self.0.clone(),
                 expected,
                 armed: false,
-                started: false,
+                interactive,
                 #[cfg(windows)]
                 settings_guard: None,
             }) as Box<dyn Session>)
@@ -74,7 +77,7 @@ struct CaptureSession {
     native: Arc<Mutex<Native>>,
     expected: Receipt,
     armed: bool,
-    started: bool,
+    interactive: bool,
     #[cfg(windows)]
     settings_guard: Option<std::fs::File>,
 }
@@ -84,12 +87,13 @@ impl Session for CaptureSession {
         Box::pin(async {
             let mut native = self.native.lock().unwrap();
             assert!(native.active.is_none(), "capture entries overlap");
-            let restoring = self.started;
-            self.started = true;
             self.armed = true;
-            let mut receipt = self.expected.clone();
+            let mut receipt = native
+                .receipt_override
+                .take()
+                .unwrap_or_else(|| self.expected.clone());
             if std::mem::take(&mut native.wrong_receipt) {
-                receipt.revision += 1;
+                receipt.generation = uuid::Uuid::new_v4();
             }
             native.active = Some(receipt);
             #[cfg(windows)]
@@ -104,10 +108,10 @@ impl Session for CaptureSession {
                 );
             }
             ensure!(
-                !std::mem::take(if restoring {
-                    &mut native.fail_restore
-                } else {
+                !std::mem::take(if self.interactive {
                     &mut native.fail_activation
+                } else {
+                    &mut native.fail_restore
                 }),
                 "fixture failed after installing the capture entry"
             );
@@ -159,6 +163,244 @@ fn native_adapter(engine: &mut Engine) -> Arc<Mutex<Native>> {
     let native = Arc::new(Mutex::new(Native::default()));
     engine.capture.adapter = Some(Box::new(CaptureAdapter(native.clone())));
     native
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn application_capture_failed_activation_and_restart_use_fresh_leases() {
+    let (_root, mut engine, id) = fixture();
+    attach_with(&mut engine, &id, "rule", false).await;
+    let native = native_adapter(&mut engine);
+    let chosen = scope(ScopeMode::Only, &["A"]);
+    let revision = state(&engine).snapshot.revision;
+
+    for _ in 0..2 {
+        native.lock().unwrap().fail_activation = true;
+        assert!(
+            engine
+                .apply_application_capture(change(chosen.clone(), revision))
+                .await
+                .is_err()
+        );
+    }
+    {
+        let mut native = native.lock().unwrap();
+        native.receipt_override = Some(native.prepared[0].0.clone());
+    }
+    let stale = engine
+        .apply_application_capture(change(chosen.clone(), revision))
+        .await
+        .unwrap_err();
+    assert!(format!("{stale:#}").contains("receipt did not match"));
+    let active = engine
+        .apply_application_capture(change(chosen.clone(), revision))
+        .await
+        .unwrap();
+    {
+        let leases = native.lock().unwrap().prepared.clone();
+        assert_eq!(leases.len(), 4);
+        assert_eq!(
+            leases
+                .iter()
+                .map(|(lease, _)| lease.generation)
+                .collect::<BTreeSet<_>>()
+                .len(),
+            leases.len()
+        );
+        assert!(leases.iter().all(|(_, interactive)| *interactive));
+    }
+    let prior_lease = native.lock().unwrap().active.clone().unwrap();
+    engine.stop().await.unwrap();
+    assert!(native.lock().unwrap().active.is_none());
+    engine.restore_proxy_mode().await.unwrap();
+    let restored_lease = native.lock().unwrap().active.clone();
+    assert_ne!(restored_lease.as_ref(), Some(&prior_lease));
+    assert!(
+        engine
+            .apply_application_capture(change(chosen, active.revision))
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn application_capture_startup_rechecks_without_prompting() {
+    let (_root, mut engine, id) = fixture();
+    let native = native_adapter(&mut engine);
+    let revision = state(&engine).snapshot.revision;
+    let pending = engine
+        .apply_application_capture(change(scope(ScopeMode::Only, &["A"]), revision))
+        .await
+        .unwrap();
+    assert!(pending.applied.is_none());
+    attach_with(&mut engine, &id, "rule", false).await;
+    native.lock().unwrap().deny_authorization = true;
+    engine.restore_proxy_mode().await.unwrap();
+    assert!(engine.running());
+    let stopped = state(&engine);
+    assert!(stopped.selected);
+    assert_eq!(stopped.snapshot.saved, pending.saved);
+    assert_eq!(stopped.status, CaptureStatus::Stopped);
+    assert_eq!(stopped.applied_revision, None);
+    let explicit = engine
+        .apply_application_capture(change(pending.saved, stopped.snapshot.revision))
+        .await
+        .unwrap();
+    assert!(explicit.applied.is_some());
+    let (active, prepared) = {
+        let native = native.lock().unwrap();
+        (native.active.clone(), native.prepared.clone())
+    };
+    assert!(active.is_some());
+    assert_eq!(prepared.len(), 2);
+    assert!(
+        !prepared[0].1,
+        "automatic startup must not request authorization"
+    );
+    assert!(prepared[1].1, "explicit apply may request authorization");
+}
+
+#[cfg(windows)]
+fn startup_resources(root: &std::path::Path) -> PathBuf {
+    let resources = root.join("fixture-bundle");
+    std::fs::create_dir(&resources).unwrap();
+    std::fs::write(
+        resources.join(crate::assets::CORE_EXECUTABLE),
+        b"not executed",
+    )
+    .unwrap();
+    std::fs::write(
+        resources.join("default.yaml"),
+        "proxies: []\nrules: ['MATCH,DIRECT']\n",
+    )
+    .unwrap();
+    let files = crate::assets::GEO_FILES
+        .iter()
+        .map(|name| {
+            let file = resources.join(name);
+            std::fs::write(&file, b"fixture").unwrap();
+            let (sha256, size) = crate::assets::hash_file(&file).unwrap();
+            crate::assets::GeoFile {
+                name: (*name).into(),
+                source: "fixture".into(),
+                sha256,
+                size,
+            }
+        })
+        .collect();
+    let geo = crate::assets::GeoManifest {
+        version: "fixture".into(),
+        updated: 1,
+        installed_at: None,
+        files,
+    };
+    std::fs::write(
+        resources.join(crate::assets::MANIFEST),
+        serde_json::to_vec(&geo).unwrap(),
+    )
+    .unwrap();
+    resources
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn application_capture_startup_preserves_malformed_and_unreadable_preferences() {
+    for reason in [
+        "capture_preferences_invalid",
+        "capture_preferences_unreadable",
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let resources = startup_resources(root.path());
+        let store = Store::at(root.path().join("data")).unwrap();
+        let expected = Settings {
+            proxy_mode: ProxyMode::System,
+            ..Settings::default()
+        };
+        store.save_settings(&expected).unwrap();
+        let sidecar = store.root.join("application-capture.json");
+        let source = if reason == "capture_preferences_invalid" {
+            sidecar
+        } else {
+            std::fs::create_dir(&sidecar).unwrap();
+            sidecar.join("preserve")
+        };
+        std::fs::write(&source, b"original damaged data").unwrap();
+        let mut owner = Engine::with_resources(store.clone(), resources).unwrap();
+        assert_eq!(owner.settings.proxy_mode, ProxyMode::System);
+        let native = native_adapter(&mut owner);
+        let capture = state(&owner);
+        assert_eq!(capture.status, CaptureStatus::Unavailable);
+        assert_eq!(capture.capability.reason.as_deref(), Some(reason));
+        assert!(!capture.selected);
+        assert!(
+            owner
+                .apply_application_capture(change(
+                    scope(ScopeMode::All, &[]),
+                    capture.snapshot.revision
+                ))
+                .await
+                .is_err()
+        );
+        owner.select_proxy_mode(ProxyMode::Off).await.unwrap();
+        assert_eq!(store.read_settings().unwrap().proxy_mode, ProxyMode::Off);
+        assert!(native.lock().unwrap().prepared.is_empty());
+        assert_eq!(std::fs::read(source).unwrap(), b"original damaged data");
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn application_capture_new_owner_recovers_an_interrupted_two_file_commit() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+
+    let root = tempfile::tempdir().unwrap();
+    let resources = startup_resources(root.path());
+    let store = Store::at(root.path().join("data")).unwrap();
+    let mut owner = Engine::with_resources(store.clone(), resources.clone()).unwrap();
+    native_adapter(&mut owner);
+    let before = state(&owner).snapshot.revision;
+    let chosen = scope(ScopeMode::Only, &["A"]);
+    let receipt = owner
+        .apply_application_capture(change(chosen.clone(), before))
+        .await
+        .unwrap();
+    let settings = Settings {
+        proxy_mode: ProxyMode::System,
+        ..owner.settings.clone()
+    };
+    let sidecar = store.root.join("application-capture.json");
+    let original = std::fs::read(&sidecar).unwrap();
+    let mut transaction = owner
+        .stage_network_settings(&settings, owner.capture.deselect().as_ref())
+        .unwrap();
+    let denied_replacement = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(&sidecar)
+        .unwrap();
+    assert!(transaction.commit().is_err());
+    assert_eq!(store.read_settings().unwrap().proxy_mode, ProxyMode::System);
+    assert_eq!(std::fs::read(&sidecar).unwrap(), original);
+    assert!(crate::profile_transaction::pending(&store.root).unwrap());
+    drop(transaction);
+    drop(denied_replacement);
+    drop(owner);
+
+    let mut reopened = Engine::with_resources(store.clone(), resources).unwrap();
+    assert!(!crate::profile_transaction::pending(&store.root).unwrap());
+    assert_eq!(reopened.settings.proxy_mode, ProxyMode::Off);
+    assert_eq!(store.read_settings().unwrap().proxy_mode, ProxyMode::Off);
+    assert_eq!(std::fs::read(sidecar).unwrap(), original);
+    assert!(state(&reopened).selected);
+    assert_eq!(state(&reopened).snapshot.saved, chosen);
+    assert_eq!(state(&reopened).snapshot.applied, None);
+    native_adapter(&mut reopened);
+    let error = reopened
+        .apply_application_capture(change(scope(ScopeMode::All, &[]), receipt.revision))
+        .await
+        .unwrap_err();
+    assert!(format!("{error:#}").contains("refresh the scope"));
 }
 
 #[tokio::test]
@@ -269,7 +511,7 @@ async fn application_capture_switch_rolls_back_on_rejection() {
     );
     let stopped = state(&engine);
     assert_eq!(stopped.snapshot.saved, applied.saved);
-    assert_eq!(stopped.snapshot.revision, applied.revision);
+    assert_ne!(stopped.snapshot.revision, applied.revision);
     assert_eq!(stopped.snapshot.applied, None);
     assert_eq!(stopped.applied_revision, None);
     assert_eq!(stopped.status, CaptureStatus::Stopped);
@@ -277,12 +519,12 @@ async fn application_capture_switch_rolls_back_on_rejection() {
     assert_eq!(native.lock().unwrap().owned, 0);
 
     let verified = engine
-        .apply_application_capture(change(next.clone(), applied.revision))
+        .apply_application_capture(change(next.clone(), stopped.snapshot.revision))
         .await
         .unwrap();
     assert_eq!(verified.saved, next);
     assert_eq!(verified.applied, Some(scope(ScopeMode::Exclude, &["B"])));
-    assert_eq!(verified.revision, applied.revision + 1);
+    assert_eq!(verified.revision, stopped.snapshot.revision + 1);
     assert_eq!(state(&engine).applied_revision, Some(verified.revision));
 }
 
@@ -451,7 +693,7 @@ async fn application_capture_owner_fences_other_windows_and_crashed_sessions() {
     drop(owner);
     let mut reopened = test_support::fixture(store.clone());
     reopened.settings = store.read_settings().unwrap();
-    reopened.capture = crate::engine::application_capture::Capture::load(&store).unwrap();
+    reopened.capture = crate::engine::application_capture::Capture::load(&store);
     let reopened_native = native_adapter(&mut reopened);
     assert_eq!(state(&reopened).snapshot.saved, accepted.saved);
     assert_eq!(state(&reopened).snapshot.applied, None);
@@ -475,7 +717,11 @@ async fn application_capture_owner_fences_other_windows_and_crashed_sessions() {
     attach_with(&mut reopened, &id, "rule", false).await;
     reopened.restore_proxy_mode().await.unwrap();
     assert_eq!(state(&reopened).snapshot.applied, Some(pending.saved));
-    assert_eq!(state(&reopened).applied_revision, Some(pending.revision));
+    assert_ne!(state(&reopened).snapshot.revision, pending.revision);
+    assert_eq!(
+        state(&reopened).applied_revision,
+        Some(state(&reopened).snapshot.revision)
+    );
     assert_eq!(reopened_native.lock().unwrap().owned, 1);
     drop(reopened);
     assert_eq!(reopened_native.lock().unwrap().owned, 0);
@@ -487,10 +733,10 @@ async fn application_capture_owner_fences_other_windows_and_crashed_sessions() {
     store.save_settings(&legacy).unwrap();
     let mut switched = test_support::fixture(store.clone());
     switched.settings = legacy;
-    switched.capture = crate::engine::application_capture::Capture::load(&store).unwrap();
+    switched.capture = crate::engine::application_capture::Capture::load(&store);
     assert!(!state(&switched).selected);
     switched.select_proxy_mode(ProxyMode::Off).await.unwrap();
-    switched.capture = crate::engine::application_capture::Capture::load(&store).unwrap();
+    switched.capture = crate::engine::application_capture::Capture::load(&store);
     assert!(!state(&switched).selected);
     assert_eq!(
         state(&switched).snapshot.saved,
@@ -513,6 +759,7 @@ async fn application_capture_protection_pauses_and_restores_the_original_scope()
         .apply_application_capture(change(chosen.clone(), revision))
         .await
         .unwrap();
+    let original_lease = native.lock().unwrap().active.clone().unwrap();
     let protection = Protection::new(
         id,
         "node".into(),
@@ -539,8 +786,19 @@ async fn application_capture_protection_pauses_and_restores_the_original_scope()
     );
 
     engine.claude_protection(false).await.unwrap();
-    assert_eq!(state(&engine).snapshot, original);
-    assert_eq!(state(&engine).applied_revision, Some(original.revision));
+    let restored = state(&engine);
+    assert_eq!(restored.snapshot.applied, original.applied);
+    assert_ne!(restored.snapshot.revision, original.revision);
+    assert_eq!(restored.applied_revision, Some(restored.snapshot.revision));
+    let resumed_lease = native.lock().unwrap().active.clone();
+    assert_ne!(resumed_lease.as_ref(), Some(&original_lease));
+    let restored_interactively = native.lock().unwrap().prepared.last().unwrap().1;
+    assert!(!restored_interactively);
+    let stale = engine
+        .apply_application_capture(change(chosen, original.revision))
+        .await
+        .unwrap_err();
+    assert!(format!("{stale:#}").contains("refresh the scope"));
     assert!(!crate::proxy::Backend::tun_enabled(&engine).await.unwrap());
     assert_eq!(native.lock().unwrap().owned, 1);
 }

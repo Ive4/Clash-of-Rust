@@ -22,7 +22,7 @@ pub(super) struct Preference {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Receipt {
     pub(super) scope: Scope,
-    pub(super) revision: u64,
+    pub(super) generation: uuid::Uuid,
 }
 
 #[derive(Default)]
@@ -32,6 +32,7 @@ pub(super) struct Applications {
 }
 
 // Preparation may authorize and reserve resources. It must not arm any entry.
+// The generation is unique to the attempt and binds native replies to it.
 pub(super) trait Adapter: Send + Sync {
     fn capability(&self) -> CaptureCapability;
     fn applications<'a>(&'a self, ids: &'a BTreeSet<String>)
@@ -43,8 +44,9 @@ pub(super) trait Adapter: Send + Sync {
     ) -> BoxFuture<'_, Result<Box<dyn Session>>>;
 }
 
-// Only the owner holds a session. Drop releases even partially installed
-// resources. A suspended session may be rearmed with its original receipt.
+// Only the owner holds a session. It can be activated once. Drop releases
+// partially installed resources, and the native adapter must also arrange
+// cleanup when owner death prevents Drop.
 pub(super) trait Session: Send + Sync {
     fn activate(&mut self) -> BoxFuture<'_, Result<()>>;
     fn deactivate(&mut self) -> Result<()>;
@@ -54,13 +56,16 @@ pub(super) trait Session: Send + Sync {
 pub(super) struct Owned {
     expected: Receipt,
     session: Box<dyn Session>,
+    attempted: bool,
 }
 
 impl Owned {
-    pub(super) async fn activate(&mut self) -> Result<()> {
-        if self.confirmed() {
-            return Ok(());
-        }
+    async fn activate(&mut self) -> Result<()> {
+        ensure!(
+            !self.attempted,
+            "Application capture generation already used"
+        );
+        self.attempted = true;
         self.session.activate().await?;
         ensure!(
             self.confirmed(),
@@ -85,6 +90,7 @@ impl Owned {
 
 pub(super) struct Capture {
     saved: Preference,
+    preference_failure: Option<&'static str>,
     revision: u64,
     pub(super) adapter: Option<Box<dyn Adapter>>,
     pub(super) active: Option<Owned>,
@@ -95,6 +101,7 @@ impl Default for Capture {
     fn default() -> Self {
         Self {
             saved: Preference::default(),
+            preference_failure: None,
             // Replacing an owner invalidates earlier controllers, including
             // sessions which have never written a preference. Keep JSON
             // revisions exactly representable by JavaScript numbers.
@@ -107,22 +114,20 @@ impl Default for Capture {
 }
 
 impl Capture {
-    pub(super) fn load(store: &Store) -> Result<Self> {
+    pub(super) fn load(store: &Store) -> Self {
         let mut capture = Self::default();
         match fs::read(store.root.join(PREFERENCES)) {
-            Ok(bytes) => {
-                capture.saved = serde_json::from_slice(&bytes)
-                    .context("Failed to read application capture preferences")?
-            }
+            Ok(bytes) => match serde_json::from_slice(&bytes) {
+                Ok(saved) => capture.saved = saved,
+                Err(_) => capture.preference_failure = Some("capture_preferences_invalid"),
+            },
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(error).context("Failed to read application capture preferences");
-            }
+            Err(_) => capture.preference_failure = Some("capture_preferences_unreadable"),
         }
         if capture.revision == capture.saved.revision {
             capture.revision += 1;
         }
-        Ok(capture)
+        capture
     }
 
     pub(super) fn saved_selection(&self) -> bool {
@@ -156,7 +161,19 @@ impl Capture {
         self.revision += 1;
     }
 
+    pub(super) fn release(&mut self) {
+        if self.active.take().is_some() {
+            self.invalidate();
+        }
+    }
+
     fn capability(&self) -> CaptureCapability {
+        if let Some(reason) = self.preference_failure {
+            return CaptureCapability {
+                modes: Vec::new(),
+                reason: Some(reason.into()),
+            };
+        }
         self.adapter.as_ref().map_or_else(
             || CaptureCapability {
                 modes: Vec::new(),
@@ -169,13 +186,10 @@ impl Capture {
     fn state(&self, running: bool, protected: bool, legacy: ProxyMode) -> CaptureState {
         let capability = self.capability();
         let selected = self.selected(legacy);
-        let active = self.active.as_ref().filter(|active| {
-            running
-                && !protected
-                && selected
-                && active.expected.revision == self.revision
-                && active.confirmed()
-        });
+        let active = self
+            .active
+            .as_ref()
+            .filter(|active| running && !protected && selected && active.confirmed());
         let status = if protected {
             CaptureStatus::Protected
         } else if active.is_some() {
@@ -192,7 +206,7 @@ impl Capture {
                 revision: self.revision,
             },
             selected,
-            applied_revision: active.map(|active| active.expected.revision),
+            applied_revision: active.map(|_| self.revision),
             status,
             capability,
         }
@@ -223,7 +237,11 @@ impl Capture {
         saved.for_apply(&apps.verified, &apps.confirmed_absent)
     }
 
-    async fn prepare(&self, expected: Receipt, interactive: bool) -> Result<Owned> {
+    async fn prepare(&self, scope: Scope, interactive: bool) -> Result<Owned> {
+        let expected = Receipt {
+            scope,
+            generation: uuid::Uuid::new_v4(),
+        };
         let session = self
             .adapter(expected.scope.mode)?
             .prepare(expected.clone(), interactive)
@@ -232,7 +250,11 @@ impl Capture {
             session.receipt().is_none(),
             "Application capture prepared an active session"
         );
-        Ok(Owned { expected, session })
+        Ok(Owned {
+            expected,
+            session,
+            attempted: false,
+        })
     }
 }
 
@@ -257,8 +279,7 @@ impl Engine {
             .as_mut()
             .is_some_and(|child| !matches!(child.try_wait(), Ok(None)));
         if core_exited || !self.running() || !active.confirmed() {
-            self.capture.active = None;
-            self.capture.invalidate();
+            self.capture.release();
         }
     }
 
@@ -291,17 +312,7 @@ impl Engine {
         };
         let next = self.capture.next(saved, true);
         let mut candidate = if self.running() {
-            Some(
-                self.capture
-                    .prepare(
-                        Receipt {
-                            scope,
-                            revision: next.revision,
-                        },
-                        true,
-                    )
-                    .await?,
-            )
+            Some(self.capture.prepare(scope, true).await?)
         } else {
             None
         };
@@ -369,31 +380,40 @@ impl Engine {
         previous: Option<Owned>,
         legacy: ProxyMode,
     ) -> Result<()> {
-        if let Some(mut previous) = previous {
-            self.activate_application_capture(&mut previous).await?;
-            self.capture.active = Some(previous);
+        if let Some(previous) = previous {
+            self.restore_previous_application_capture(previous).await?;
         } else if self.running() {
             crate::proxy::restore(self, legacy).await?;
         }
         Ok(())
     }
 
-    pub(super) async fn prepare_saved_capture(&self, interactive: bool) -> Result<Option<Owned>> {
-        if !self.capture.selected(self.settings.proxy_mode) || !self.running() {
-            return Ok(None);
+    pub(super) async fn restore_previous_application_capture(
+        &mut self,
+        previous: Owned,
+    ) -> Result<()> {
+        let scope = previous.expected.scope.clone();
+        drop(previous);
+        let recovered = async {
+            ensure!(
+                self.capture.resolve(&scope).await? == scope,
+                "Previously applied application identities changed during recovery"
+            );
+            let mut fresh = self.capture.prepare(scope, false).await?;
+            self.activate_application_capture(&mut fresh).await?;
+            self.capture.active = Some(fresh);
+            Ok(())
         }
+        .await;
+        if recovered.is_err() {
+            self.capture.invalidate();
+        }
+        recovered
+    }
+
+    pub(super) async fn prepare_saved_capture(&self) -> Result<Owned> {
         let scope = self.capture.resolve(&self.capture.saved.scope).await?;
-        Ok(Some(
-            self.capture
-                .prepare(
-                    Receipt {
-                        scope,
-                        revision: self.capture.revision,
-                    },
-                    interactive,
-                )
-                .await?,
-        ))
+        self.capture.prepare(scope, false).await
     }
 
     pub(super) async fn activate_application_capture(&self, candidate: &mut Owned) -> Result<()> {
@@ -407,15 +427,18 @@ impl Engine {
         candidate.activate().await
     }
 
-    pub(super) async fn restore_application_capture(&mut self, interactive: bool) -> Result<()> {
+    pub(super) async fn restore_application_capture(&mut self) -> Result<()> {
         self.reap_application_capture();
-        if self.capture.active.is_some() {
+        if self.capture.active.is_some()
+            || !self.capture.selected(self.settings.proxy_mode)
+            || !self.running()
+        {
             return Ok(());
         }
-        if let Some(mut candidate) = self.prepare_saved_capture(interactive).await? {
-            self.activate_application_capture(&mut candidate).await?;
-            self.capture.active = Some(candidate);
-        }
+        self.capture.invalidate();
+        let mut candidate = self.prepare_saved_capture().await?;
+        self.activate_application_capture(&mut candidate).await?;
+        self.capture.active = Some(candidate);
         Ok(())
     }
 }
