@@ -14,6 +14,7 @@ use crate::{
     config::{Profile, Settings},
     engine::{ProxyMode, Scope},
 };
+use clash_client_core::application_scope::{Scope as ApplicationScope, ScopeMode};
 #[cfg(all(test, any(windows, target_os = "macos")))]
 pub(crate) use dispatch::prepare_update_handoff;
 pub use gui::{GuiSession, gui_exit_requested, gui_pid, request_gui_exit};
@@ -38,6 +39,8 @@ pub enum Owner {
 pub struct Meta {
     #[serde(default)]
     pub desktop_application_rules_document: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub application_capture: Option<CaptureState>,
     #[serde(default)]
     pub view_revision: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -49,6 +52,43 @@ pub struct Meta {
     pub version: String,
     pub owner: Owner,
     pub executable: PathBuf,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CaptureChange {
+    pub scope: ApplicationScope,
+    pub expected_revision: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaptureSnapshot {
+    pub saved: ApplicationScope,
+    pub applied: Option<ApplicationScope>,
+    pub revision: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaptureCapability {
+    pub modes: Vec<ScopeMode>,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptureStatus {
+    Unavailable,
+    Stopped,
+    Protected,
+    Applied,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaptureState {
+    pub snapshot: CaptureSnapshot,
+    pub selected: bool,
+    pub applied_revision: Option<u64>,
+    pub status: CaptureStatus,
+    pub capability: CaptureCapability,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -169,6 +209,9 @@ pub enum Command {
     DesktopApplicationRulesDocument {
         profile: String,
     },
+    ApplicationCapture {
+        change: CaptureChange,
+    },
     DesktopApplicationRules {
         change: DesktopApplicationRulesChange,
     },
@@ -282,6 +325,7 @@ impl Command {
             | Self::Activate { .. }
             | Self::DeleteProfile { .. }
             | Self::DesktopApplicationRules { .. }
+            | Self::ApplicationCapture { .. }
             | Self::SaveRules { .. }
             | Self::SaveGlobalOverride { .. }
             | Self::CheckGlobalOverride { .. }
@@ -600,6 +644,12 @@ mod tests {
             },
             Command::Proxy {
                 mode: ProxyMode::Off,
+            },
+            Command::ApplicationCapture {
+                change: CaptureChange {
+                    scope: ApplicationScope::default(),
+                    expected_revision: 1,
+                },
             },
             Command::Protect { enabled: true },
             Command::Close { id: None },

@@ -229,3 +229,56 @@ async fn desktop_application_rules_wire_defaults_and_general_settings_conflicts(
         &[rule]
     );
 }
+
+#[tokio::test]
+async fn application_capture_daemon_exposes_a_backward_compatible_snapshot() {
+    #[derive(serde::Deserialize)]
+    struct LegacyMeta {
+        desktop_application_rules_document: bool,
+        view_revision: u64,
+        settings: StoreSettings,
+        profiles: Vec<crate::config::Profile>,
+        geo: crate::assets::GeoManifest,
+        running: bool,
+        version: String,
+        owner: Owner,
+        executable: std::path::PathBuf,
+    }
+    #[derive(serde::Deserialize)]
+    struct StoreSettings {
+        proxy_mode: ProxyMode,
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let store = crate::config::Store::at(root.path().into()).unwrap();
+    let engine = Arc::new(Mutex::new(crate::engine::test_support::fixture(store)));
+    let request = serde_json::from_str(r#"{"command":"meta"}"#).unwrap();
+    let reply = execute(&engine, request, Owner::Daemon, None)
+        .await
+        .unwrap();
+    let Payload::Json(reply) = reply else {
+        panic!("expected a JSON control reply");
+    };
+    assert_eq!(reply["settings"]["proxy_mode"], "off");
+    assert_eq!(
+        reply["application_capture"]["snapshot"]["saved"]["mode"],
+        "all"
+    );
+    assert!(reply["application_capture"]["snapshot"]["applied"].is_null());
+    assert_eq!(reply["application_capture"]["status"], "unavailable");
+    let previous: LegacyMeta = serde_json::from_value(reply.clone()).unwrap();
+    assert!(previous.desktop_application_rules_document);
+    assert_eq!(previous.view_revision, 0);
+    assert_eq!(previous.settings.proxy_mode, ProxyMode::Off);
+    assert!(previous.profiles.is_empty());
+    assert_eq!(previous.geo.version, "fixture");
+    assert!(!previous.running);
+    assert!(!previous.version.is_empty());
+    assert_eq!(previous.owner, Owner::Daemon);
+    assert!(previous.executable.is_absolute());
+
+    let mut reply = reply;
+    reply.as_object_mut().unwrap().remove("application_capture");
+    let restored: Meta = serde_json::from_value(reply).unwrap();
+    assert!(restored.application_capture.is_none());
+}

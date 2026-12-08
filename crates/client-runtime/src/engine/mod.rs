@@ -1,3 +1,4 @@
+mod application_capture;
 mod control;
 mod desktop_application;
 use desktop_application::{ProfilePayload, RuntimeReceipt, live_yaml};
@@ -236,6 +237,7 @@ pub struct Engine {
     remote_running: bool,
     remote_desktop_documents: bool,
     runtime_receipt: Mutex<Option<RuntimeReceipt>>,
+    capture: application_capture::Capture,
     #[cfg(test)]
     test_desktop: Option<test_support::DesktopController>,
     pub(crate) control_server: Option<crate::control::Server>,
@@ -250,6 +252,8 @@ struct RestartState {
     tun: bool,
     system_proxy: bool,
     selectors: Vec<(String, String)>,
+    #[serde(default)]
+    application_capture: bool,
 }
 
 impl Engine {
@@ -321,6 +325,7 @@ impl Engine {
             Err(e) => append(&logs, format!("[客户端] 代理恢复失败：{e}")),
         }
         let mut settings = settings?;
+        let capture = application_capture::Capture::load(&store)?;
         #[cfg(target_os = "macos")]
         platform::macos::service::recover_startup_protection_dns()
             .context("恢复上次运行的系统 DNS 失败")?;
@@ -405,6 +410,7 @@ impl Engine {
             remote_running: false,
             remote_desktop_documents: false,
             runtime_receipt: Default::default(),
+            capture,
             #[cfg(test)]
             test_desktop: None,
             control_server: None,
@@ -873,6 +879,7 @@ impl Engine {
         self.app_updates.cancel();
         self.subscription_updates.cancel();
         self.unreachable_recovery.cancel();
+        self.capture.active = None;
         platform::restore(&self.journal()).context("恢复系统代理失败，暂不停止内核以避免断网")?;
         if let Some(status) = self.stop_process().await? {
             bail!("内核未正常退出：{status}");
@@ -883,6 +890,7 @@ impl Engine {
     // A reaped abnormal exit is safe for file replacement and restart. Errors
     // leave teardown unconfirmed and must abort those operations.
     async fn stop_process(&mut self) -> Result<Option<std::process::ExitStatus>> {
+        self.capture.active = None;
         #[cfg(target_os = "macos")]
         self.mac_protection_dns(false).await?;
         let disarm_error = if self.running() {
@@ -1458,6 +1466,10 @@ impl Engine {
         settings.validate()?;
         self.settings.require_settings_change(&settings)?;
         ensure!(
+            !self.capture.saved_selection() || settings.proxy_mode == self.settings.proxy_mode,
+            "Application capture is selected; use the proxy mode command to change it"
+        );
+        ensure!(
             settings.claude_protection == self.settings.claude_protection,
             "请使用 Claude 保护开关"
         );
@@ -1545,6 +1557,9 @@ impl Engine {
             mode: config["mode"].as_str().unwrap_or("rule").into(),
             tun: config["tun"]["enable"].as_bool().unwrap_or(false),
             system_proxy: crate::proxy::Backend::system_enabled(self)?,
+            application_capture: self
+                .application_capture_state()
+                .is_some_and(|state| state.snapshot.applied.is_some()),
             selectors: self
                 .api
                 .selector_choices()
@@ -1942,6 +1957,9 @@ impl Engine {
         if state.tun {
             self.start_protection_guard();
         }
+        if state.application_capture {
+            self.restore_application_capture(false).await?;
+        }
         Ok(())
     }
 
@@ -2141,6 +2159,7 @@ impl Engine {
                 tun: true,
                 system_proxy: false,
                 selectors,
+                application_capture: false,
             }
         } else {
             let saved = &old
@@ -2153,6 +2172,7 @@ impl Engine {
                 tun: saved.proxy_mode == ProxyMode::Tun,
                 system_proxy: saved.proxy_mode == ProxyMode::System,
                 selectors: saved.selectors.clone(),
+                application_capture: self.capture.selected(old.proxy_mode),
             }
         };
         let tun = self.running() && desired.tun;
@@ -2196,7 +2216,13 @@ impl Engine {
         transaction.prepare()?;
         self.protection_guard = None;
         let previous_receipt = self.runtime_receipt();
+        let mut previous_capture = self.capture.active.take();
+        let mut restored_capture = None;
+        let mut capture_error = None;
         let changed = async {
+            if let Some(previous_capture) = &mut previous_capture {
+                previous_capture.deactivate()?;
+            }
             if self.running() {
                 self.apply_protection_runtime(&next, &desired, protection.is_some())
                     .await?;
@@ -2209,6 +2235,24 @@ impl Engine {
                     self.api
                         .restore_automatic_groups(&saved.locked_groups, &saved.fixed_groups)
                         .await?;
+                    if desired.application_capture {
+                        let result = async {
+                            let mut candidate = self.prepare_saved_capture(true).await?;
+                            if let Some(candidate) = &mut candidate {
+                                ensure!(
+                                    !desired.tun && !desired.system_proxy,
+                                    "Application capture requires an exclusive network entry"
+                                );
+                                self.activate_application_capture(candidate).await?;
+                            }
+                            Ok::<_, anyhow::Error>(candidate)
+                        }
+                        .await;
+                        match result {
+                            Ok(candidate) => restored_capture = candidate,
+                            Err(error) => capture_error = Some(error),
+                        }
+                    }
                 }
             } else {
                 #[cfg(target_os = "macos")]
@@ -2220,6 +2264,7 @@ impl Engine {
         }
         .await;
         if let Err(error) = changed {
+            drop(restored_capture);
             let runtime = async {
                 if let Some(previous) = &previous {
                     self.apply_protection_runtime(
@@ -2235,6 +2280,10 @@ impl Engine {
                             .restore_automatic_groups(&saved.locked_groups, &saved.fixed_groups)
                             .await?;
                     }
+                }
+                if let Some(mut capture) = previous_capture {
+                    self.activate_application_capture(&mut capture).await?;
+                    self.capture.active = Some(capture);
                 }
                 Ok::<_, anyhow::Error>(())
             }
@@ -2257,6 +2306,12 @@ impl Engine {
                 .then(|| RuntimeReceipt::new(&next, payload.receipt(&desired.mode, tun))),
         );
         self.settings = candidate;
+        self.capture.active = restored_capture;
+        if let Some(error) = capture_error {
+            self.record_failure(&format!(
+                "Application capture could not resume after protection: {error:#}"
+            ));
+        }
         self.start_protection_guard();
         self.node_root.lock().expect("header route lock").take();
         append(
@@ -2447,6 +2502,9 @@ impl Engine {
                 mode: config["mode"].as_str().unwrap_or("rule").into(),
                 tun: config["tun"]["enable"].as_bool().unwrap_or(false),
                 system_proxy: platform::is_owned(&self.journal())?,
+                application_capture: self
+                    .application_capture_state()
+                    .is_some_and(|state| state.snapshot.applied.is_some()),
                 selectors: proxies
                     .proxies
                     .into_iter()
@@ -2500,14 +2558,7 @@ impl Engine {
         &self,
         settings: &Settings,
     ) -> Result<crate::profile_transaction::Transaction> {
-        settings.validate()?;
-        let mut transaction = crate::profile_transaction::Transaction::new(&self.store.root)?;
-        transaction.stage(
-            &self.store.root.join("settings.json"),
-            &serde_json::to_vec_pretty(settings)?,
-        )?;
-        transaction.prepare()?;
-        Ok(transaction)
+        self.stage_network_settings(settings, None)
     }
 
     pub async fn select_node(&self, group: &str, node: &str) -> Result<()> {
@@ -2587,26 +2638,43 @@ impl Engine {
         if mode == ProxyMode::Tun {
             self.prepare_mac_tun(true).await?;
         }
-        let previous = crate::proxy::current(self).await?;
+        self.reap_application_capture();
+        let previous = if self.running() {
+            crate::proxy::current(self).await?
+        } else {
+            ProxyMode::Off
+        };
         let settings = Settings {
             proxy_mode: mode,
             ..self.settings.clone()
         };
-        let mut transaction = self.stage_mode_settings(&settings)?;
+        let preference = self.capture.deselect();
+        let mut transaction = self.stage_network_settings(&settings, preference.as_ref())?;
+        let mut previous_capture = self.capture.active.take();
         let result = async {
+            if let Some(previous) = &mut previous_capture {
+                previous.deactivate()?;
+            }
             self.proxy_mode(mode).await?;
             transaction.commit()?;
             Ok::<_, anyhow::Error>(())
         }
         .await;
         if let Err(error) = result {
-            let runtime = crate::proxy::restore(self, previous).await;
+            let runtime = self
+                .restore_capture_or_proxy(previous_capture, previous)
+                .await;
             let disk = transaction.rollback();
             return Err(error.context(format!(
                 "代理模式保存失败；运行状态恢复：{}；文件恢复：{}",
                 runtime.err().map_or("成功".into(), |e| e.to_string()),
                 disk.err().map_or("成功".into(), |e| e.to_string())
             )));
+        }
+        if let Some(preference) = preference {
+            self.capture.accept(preference);
+        } else if self.settings.proxy_mode != mode {
+            self.capture.invalidate();
         }
         self.settings = settings;
         Ok(())
@@ -2682,6 +2750,12 @@ impl Engine {
         self.proxy_mode(self.settings.proxy_mode)
             .await
             .context(NetworkStage("apply_proxy_mode", "应用代理模式失败"))?;
+        if self.capture.selected(self.settings.proxy_mode) {
+            let interactive = !std::env::args_os().any(|arg| arg == "--background");
+            if let Err(error) = self.restore_application_capture(interactive).await {
+                self.record_failure(&format!("Application capture could not resume: {error:#}"));
+            }
+        }
         Ok(())
     }
 
@@ -2895,6 +2969,10 @@ impl Engine {
         if let Some(remote) = &self.remote {
             return remote.request(ControlCommand::Proxy { mode }).await;
         }
+        ensure!(
+            mode == ProxyMode::Off || self.capture.active.is_none(),
+            "Application capture is active; use the proxy mode command to change it"
+        );
         if mode == ProxyMode::Off && !self.running() {
             platform::restore(&self.journal())?;
             return Ok(());
@@ -3130,6 +3208,7 @@ impl Engine {
         if self.is_remote() {
             return self.remote_poll(scope, header).await;
         }
+        self.reap_application_capture();
         let mut snapshot = Snapshot {
             subscription_failure: self.subscription_failure.clone(),
             ..Snapshot::default()
@@ -3334,6 +3413,7 @@ impl crate::proxy::Backend for Engine {
 
 impl Drop for Engine {
     fn drop(&mut self) {
+        self.capture.active = None;
         if self.is_remote() || self._instance_lock.is_none() {
             return;
         }

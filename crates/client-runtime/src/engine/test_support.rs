@@ -42,6 +42,7 @@ pub(crate) fn fixture(store: Store) -> Engine {
         remote_running: false,
         remote_desktop_documents: false,
         runtime_receipt: Default::default(),
+        capture: Default::default(),
         test_desktop: None,
         control_server: None,
         external_logs_until: None,

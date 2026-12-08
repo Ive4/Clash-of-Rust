@@ -1,4 +1,6 @@
 use super::*;
+#[path = "application_capture_tests.rs"]
+mod capture_tests;
 use crate::control::{
     DesktopApplicationRulesChange as Change, DesktopApplicationRulesStatus as Status,
 };

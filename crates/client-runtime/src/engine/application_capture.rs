@@ -1,0 +1,421 @@
+// Native adapters remain unavailable until their platform qualification.
+use super::{Engine, ProxyMode, Settings, Store};
+use crate::control::{
+    CaptureCapability, CaptureChange, CaptureSnapshot, CaptureState, CaptureStatus,
+};
+use crate::profile_transaction::Transaction;
+use anyhow::{Context, Result, ensure};
+use clash_client_core::application_scope::{Scope, ScopeMode};
+use futures_util::future::BoxFuture;
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeSet, fs, io};
+
+const PREFERENCES: &str = "application-capture.json";
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub(super) struct Preference {
+    scope: Scope,
+    pub(super) selected: bool,
+    revision: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Receipt {
+    pub(super) scope: Scope,
+    pub(super) revision: u64,
+}
+
+#[derive(Default)]
+pub(super) struct Applications {
+    pub(super) verified: BTreeSet<String>,
+    pub(super) confirmed_absent: BTreeSet<String>,
+}
+
+// Preparation may authorize and reserve resources. It must not arm any entry.
+pub(super) trait Adapter: Send + Sync {
+    fn capability(&self) -> CaptureCapability;
+    fn applications<'a>(&'a self, ids: &'a BTreeSet<String>)
+    -> BoxFuture<'a, Result<Applications>>;
+    fn prepare(
+        &self,
+        request: Receipt,
+        interactive: bool,
+    ) -> BoxFuture<'_, Result<Box<dyn Session>>>;
+}
+
+// Only the owner holds a session. Drop releases even partially installed
+// resources. A suspended session may be rearmed with its original receipt.
+pub(super) trait Session: Send + Sync {
+    fn activate(&mut self) -> BoxFuture<'_, Result<()>>;
+    fn deactivate(&mut self) -> Result<()>;
+    fn receipt(&self) -> Option<Receipt>;
+}
+
+pub(super) struct Owned {
+    expected: Receipt,
+    session: Box<dyn Session>,
+}
+
+impl Owned {
+    pub(super) async fn activate(&mut self) -> Result<()> {
+        if self.confirmed() {
+            return Ok(());
+        }
+        self.session.activate().await?;
+        ensure!(
+            self.confirmed(),
+            "Application capture readiness receipt did not match"
+        );
+        Ok(())
+    }
+
+    pub(super) fn deactivate(&mut self) -> Result<()> {
+        self.session.deactivate()?;
+        ensure!(
+            self.session.receipt().is_none(),
+            "Application capture did not stop"
+        );
+        Ok(())
+    }
+
+    fn confirmed(&self) -> bool {
+        self.session.receipt().as_ref() == Some(&self.expected)
+    }
+}
+
+pub(super) struct Capture {
+    saved: Preference,
+    revision: u64,
+    pub(super) adapter: Option<Box<dyn Adapter>>,
+    pub(super) active: Option<Owned>,
+    pub(super) remote: Option<CaptureState>,
+}
+
+impl Default for Capture {
+    fn default() -> Self {
+        Self {
+            saved: Preference::default(),
+            // Replacing an owner invalidates earlier controllers, including
+            // sessions which have never written a preference. Keep JSON
+            // revisions exactly representable by JavaScript numbers.
+            revision: uuid::Uuid::new_v4().as_u128() as u64 & ((1 << 48) - 1),
+            adapter: None,
+            active: None,
+            remote: None,
+        }
+    }
+}
+
+impl Capture {
+    pub(super) fn load(store: &Store) -> Result<Self> {
+        let mut capture = Self::default();
+        match fs::read(store.root.join(PREFERENCES)) {
+            Ok(bytes) => {
+                capture.saved = serde_json::from_slice(&bytes)
+                    .context("Failed to read application capture preferences")?
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(error).context("Failed to read application capture preferences");
+            }
+        }
+        if capture.revision == capture.saved.revision {
+            capture.revision += 1;
+        }
+        Ok(capture)
+    }
+
+    pub(super) fn saved_selection(&self) -> bool {
+        self.saved.selected
+    }
+
+    pub(super) fn selected(&self, legacy: ProxyMode) -> bool {
+        // A legacy executable may have changed its mode while owning the directory.
+        self.saved_selection() && legacy == ProxyMode::Off
+    }
+
+    fn next(&self, scope: Scope, selected: bool) -> Preference {
+        Preference {
+            scope,
+            selected,
+            revision: self.revision + 1,
+        }
+    }
+
+    pub(super) fn deselect(&self) -> Option<Preference> {
+        self.saved_selection()
+            .then(|| self.next(self.saved.scope.clone(), false))
+    }
+
+    pub(super) fn accept(&mut self, preference: Preference) {
+        self.revision = preference.revision;
+        self.saved = preference;
+    }
+
+    pub(super) fn invalidate(&mut self) {
+        self.revision += 1;
+    }
+
+    fn capability(&self) -> CaptureCapability {
+        self.adapter.as_ref().map_or_else(
+            || CaptureCapability {
+                modes: Vec::new(),
+                reason: Some("native_adapter_unavailable".into()),
+            },
+            |adapter| adapter.capability(),
+        )
+    }
+
+    fn state(&self, running: bool, protected: bool, legacy: ProxyMode) -> CaptureState {
+        let capability = self.capability();
+        let selected = self.selected(legacy);
+        let active = self.active.as_ref().filter(|active| {
+            running
+                && !protected
+                && selected
+                && active.expected.revision == self.revision
+                && active.confirmed()
+        });
+        let status = if protected {
+            CaptureStatus::Protected
+        } else if active.is_some() {
+            CaptureStatus::Applied
+        } else if capability.modes.is_empty() {
+            CaptureStatus::Unavailable
+        } else {
+            CaptureStatus::Stopped
+        };
+        CaptureState {
+            snapshot: CaptureSnapshot {
+                saved: self.saved.scope.clone(),
+                applied: active.map(|active| active.expected.scope.clone()),
+                revision: self.revision,
+            },
+            selected,
+            applied_revision: active.map(|active| active.expected.revision),
+            status,
+            capability,
+        }
+    }
+
+    fn adapter(&self, mode: ScopeMode) -> Result<&dyn Adapter> {
+        let capability = self.capability();
+        ensure!(
+            capability.modes.contains(&mode),
+            "Application capture unavailable: {}",
+            capability
+                .reason
+                .as_deref()
+                .unwrap_or("scope_mode_unavailable")
+        );
+        self.adapter
+            .as_deref()
+            .context("Application capture adapter unavailable")
+    }
+
+    async fn resolve(&self, saved: &Scope) -> Result<Scope> {
+        let adapter = self.adapter(saved.mode)?;
+        let apps = if saved.mode == ScopeMode::All {
+            Applications::default()
+        } else {
+            adapter.applications(&saved.app_ids).await?
+        };
+        saved.for_apply(&apps.verified, &apps.confirmed_absent)
+    }
+
+    async fn prepare(&self, expected: Receipt, interactive: bool) -> Result<Owned> {
+        let session = self
+            .adapter(expected.scope.mode)?
+            .prepare(expected.clone(), interactive)
+            .await?;
+        ensure!(
+            session.receipt().is_none(),
+            "Application capture prepared an active session"
+        );
+        Ok(Owned { expected, session })
+    }
+}
+
+impl Engine {
+    pub fn application_capture_state(&self) -> Option<CaptureState> {
+        if self.is_remote() {
+            return self.capture.remote.clone();
+        }
+        Some(self.capture.state(
+            self.running(),
+            self.settings.claude_protection.is_some(),
+            self.settings.proxy_mode,
+        ))
+    }
+
+    pub(crate) fn reap_application_capture(&mut self) {
+        let Some(active) = &self.capture.active else {
+            return;
+        };
+        let core_exited = self
+            .child
+            .as_mut()
+            .is_some_and(|child| !matches!(child.try_wait(), Ok(None)));
+        if core_exited || !self.running() || !active.confirmed() {
+            self.capture.active = None;
+            self.capture.invalidate();
+        }
+    }
+
+    pub async fn apply_application_capture(
+        &mut self,
+        change: CaptureChange,
+    ) -> Result<CaptureSnapshot> {
+        if let Some(remote) = self.remote.clone() {
+            let result = remote
+                .request(crate::control::Command::ApplicationCapture { change })
+                .await;
+            if let Ok(meta) = remote.request(crate::control::Command::Meta).await {
+                self.apply_meta(meta)?;
+            } else {
+                self.capture.remote = None;
+            }
+            return result;
+        }
+        self.settings.require_mutable()?;
+        self.reap_application_capture();
+        ensure!(
+            change.expected_revision == self.capture.revision,
+            "Application capture changed; refresh the scope before applying it"
+        );
+        let scope = self.capture.resolve(&change.scope).await?;
+        let saved = if scope.mode == ScopeMode::All {
+            scope.clone()
+        } else {
+            change.scope
+        };
+        let next = self.capture.next(saved, true);
+        let mut candidate = if self.running() {
+            Some(
+                self.capture
+                    .prepare(
+                        Receipt {
+                            scope,
+                            revision: next.revision,
+                        },
+                        true,
+                    )
+                    .await?,
+            )
+        } else {
+            None
+        };
+        let legacy = if self.running() {
+            crate::proxy::current(self).await?
+        } else {
+            ProxyMode::Off
+        };
+        let settings = Settings {
+            proxy_mode: ProxyMode::Off,
+            ..self.settings.clone()
+        };
+        let mut transaction = self.stage_network_settings(&settings, Some(&next))?;
+        let mut previous = self.capture.active.take();
+        let result = async {
+            if let Some(previous) = &mut previous {
+                previous.deactivate()?;
+            }
+            if let Some(candidate) = &mut candidate {
+                self.activate_application_capture(candidate).await?;
+            }
+            transaction.commit()
+        }
+        .await;
+        if let Err(error) = result {
+            drop(candidate);
+            let disk = transaction.rollback();
+            let runtime = self.restore_capture_or_proxy(previous, legacy).await;
+            return Err(error.context(format!(
+                "Application capture change failed (runtime recovery: {runtime:?}, preferences recovery: {disk:?})"
+            )));
+        }
+        self.settings = settings;
+        self.capture.accept(next);
+        self.capture.active = candidate;
+        Ok(self
+            .capture
+            .state(self.running(), false, ProxyMode::Off)
+            .snapshot)
+    }
+
+    pub(super) fn stage_network_settings(
+        &self,
+        settings: &Settings,
+        preference: Option<&Preference>,
+    ) -> Result<Transaction> {
+        settings.validate()?;
+        let mut transaction = Transaction::new(&self.store.root)?;
+        transaction.stage(
+            &self.store.root.join("settings.json"),
+            &serde_json::to_vec_pretty(settings)?,
+        )?;
+        if let Some(preference) = preference {
+            transaction.stage(
+                &self.store.root.join(PREFERENCES),
+                &serde_json::to_vec_pretty(preference)?,
+            )?;
+        }
+        transaction.prepare()?;
+        Ok(transaction)
+    }
+
+    pub(super) async fn restore_capture_or_proxy(
+        &mut self,
+        previous: Option<Owned>,
+        legacy: ProxyMode,
+    ) -> Result<()> {
+        if let Some(mut previous) = previous {
+            self.activate_application_capture(&mut previous).await?;
+            self.capture.active = Some(previous);
+        } else if self.running() {
+            crate::proxy::restore(self, legacy).await?;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn prepare_saved_capture(&self, interactive: bool) -> Result<Option<Owned>> {
+        if !self.capture.selected(self.settings.proxy_mode) || !self.running() {
+            return Ok(None);
+        }
+        let scope = self.capture.resolve(&self.capture.saved.scope).await?;
+        Ok(Some(
+            self.capture
+                .prepare(
+                    Receipt {
+                        scope,
+                        revision: self.capture.revision,
+                    },
+                    interactive,
+                )
+                .await?,
+        ))
+    }
+
+    pub(super) async fn activate_application_capture(&self, candidate: &mut Owned) -> Result<()> {
+        self.proxy_mode(ProxyMode::Off).await?;
+        let config: serde_json::Value = self.api.get("configs").await?;
+        ensure!(
+            config["tun"]["enable"].as_bool() == Some(false)
+                && !crate::proxy::Backend::system_enabled(self)?,
+            "Application capture requires an exclusive network entry"
+        );
+        candidate.activate().await
+    }
+
+    pub(super) async fn restore_application_capture(&mut self, interactive: bool) -> Result<()> {
+        self.reap_application_capture();
+        if self.capture.active.is_some() {
+            return Ok(());
+        }
+        if let Some(mut candidate) = self.prepare_saved_capture(interactive).await? {
+            self.activate_application_capture(&mut candidate).await?;
+            self.capture.active = Some(candidate);
+        }
+        Ok(())
+    }
+}

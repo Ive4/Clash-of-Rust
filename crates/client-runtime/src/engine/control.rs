@@ -32,6 +32,8 @@ impl Engine {
         };
         let api = Api::new(&meta.settings)?;
         api.restore_measurement_diagnostics(meta.measurements);
+        let mut capture = application_capture::Capture::default();
+        capture.remote = meta.application_capture;
         Ok(Some(Self {
             store: store.clone(),
             settings: meta.settings,
@@ -67,6 +69,7 @@ impl Engine {
             remote_running: meta.running,
             remote_desktop_documents: meta.desktop_application_rules_document,
             runtime_receipt: Default::default(),
+            capture,
             #[cfg(test)]
             test_desktop: None,
             control_server: None,
@@ -86,6 +89,7 @@ impl Engine {
         self.geo_manifest = meta.geo;
         self.remote_running = meta.running;
         self.remote_desktop_documents = meta.desktop_application_rules_document;
+        self.capture.remote = meta.application_capture;
         self.view_revision = meta.view_revision;
         Ok(())
     }
@@ -120,6 +124,7 @@ impl Engine {
                 // independent owner exits, rather than retaining "running".
                 if self.store.instance_lock().is_ok() {
                     self.remote_running = false;
+                    self.capture.remote = None;
                 }
                 return Err(error);
             }
@@ -155,6 +160,7 @@ impl Engine {
                 return Err(error);
             }
             self.remote_running = false;
+            self.capture.remote = None;
             return Ok(());
         }
         self.stop().await

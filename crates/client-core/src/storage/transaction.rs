@@ -33,6 +33,7 @@ pub struct Transaction {
 fn allowed(path: &Path) -> bool {
     if [
         "settings.json",
+        "application-capture.json",
         "profiles.json",
         "merge.yaml",
         "runtime/config.yaml",
