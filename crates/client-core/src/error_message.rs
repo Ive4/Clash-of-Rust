@@ -15,11 +15,11 @@ fn legacy_message(message: &str, language: Language) -> Option<&'static str> {
             messages::network_tool_url_credentials(language)
         }
         "Meow 控制查询失败，已用新连接重试一次" => {
-            "The Meow control query failed and was retried on a new connection"
+            messages::meow_control_query_retried(language)
         }
-        "控制查询重试超时" => "The control query retry timed out",
+        "控制查询重试超时" => messages::meow_control_query_retry_timed_out(language),
         "Meow 返回的请求诊断开关状态不一致" => {
-            "Meow returned a different request diagnostics setting"
+            messages::meow_diagnostics_state_mismatch(language)
         }
         crate::protection::READ_ONLY_NOTICE => {
             "Disable Claude protection first; network changes and updates are locked while protection is active"
@@ -619,15 +619,20 @@ pub fn localize(message: &str, language: Language) -> Cow<'_, str> {
     {
         return messages::geo_release_asset_missing(language, asset).into();
     }
+    let http_status = |prefix| {
+        message.strip_prefix(prefix).filter(|value| {
+            let number = value.split_once(' ').map_or(*value, |(number, _)| number);
+            reqwest::StatusCode::from_bytes(number.as_bytes()).is_ok()
+        })
+    };
+    if let Some(status) = http_status("Meow API 返回 ") {
+        return messages::meow_api_http_status(language, status).into();
+    }
     for (prefix, summary) in [
         ("更新服务器返回 HTTP ", "The update server returned HTTP"),
         ("安装包下载返回 HTTP ", "Package download returned HTTP"),
-        ("Meow API 返回 ", "Meow API HTTP"),
     ] {
-        if let Some(status) = message.strip_prefix(prefix).filter(|value| {
-            let number = value.split_once(' ').map_or(*value, |(number, _)| number);
-            reqwest::StatusCode::from_bytes(number.as_bytes()).is_ok()
-        }) {
+        if let Some(status) = http_status(prefix) {
             return format!("{summary} {status}").into();
         }
     }
