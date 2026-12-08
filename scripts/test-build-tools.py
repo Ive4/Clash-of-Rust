@@ -103,6 +103,7 @@ class TunDnsFixtureTests(unittest.TestCase):
                     patch.object(pwd, 'getpwuid', return_value=SimpleNamespace(pw_uid=1000, pw_gid=1000)), \
                     patch.object(linux_tun_test, 'isolated_resolved', return_value=nullcontext()), \
                     patch.object(linux_tun_test, 'isolated_uplink', return_value=nullcontext()), \
+                    patch.object(proxy_benchmark, 'fixture', return_value=nullcontext({})), \
                     patch.object(linux_tun_test, 'run'):
                 linux_tun_test.main()
             fixture = subprocess.run([sys.executable, '-c',

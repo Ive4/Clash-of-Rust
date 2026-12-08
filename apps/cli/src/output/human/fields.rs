@@ -61,9 +61,7 @@ pub(super) fn scalar_in(key: &str, value: &Value, language: Language) -> String 
                 "enabled" | "protected" | "dns_override" | "ipv6" | "udp" | "tray_speed" | "dark",
                 false,
             ) => messages::output_value_off(language),
-            ("pending_activation", true) => {
-                language.text("待重启内核生效", "Restart the core to apply")
-            }
+            ("pending_activation", true) => messages::output_value_pending_restart(language),
             (_, true) => messages::output_value_yes(language),
             (_, false) => messages::output_value_no(language),
         }
@@ -210,13 +208,13 @@ fn string_value(key: &str, value: &str, language: Language) -> String {
 pub(super) fn label_in(key: &str, language: Language) -> &str {
     match key {
         "id" => "ID",
-        "format" => language.text("格式", "Format"),
-        "behavior" => language.text("行为", "Behavior"),
-        "references" => language.text("引用订阅", "Referencing profiles"),
-        "last_success_unix" => language.text("上次成功更新", "Last successful refresh"),
-        "pending_activation" => language.text("待生效", "Pending activation"),
-        "bytes" => language.text("字节数", "Bytes"),
-        "rule_count" => language.text("规则数", "Rule count"),
+        "format" => messages::output_label_format(language),
+        "behavior" => messages::output_label_behavior(language),
+        "references" => messages::output_label_references(language),
+        "last_success_unix" => messages::output_label_last_successful_refresh(language),
+        "pending_activation" => messages::output_label_pending_activation(language),
+        "bytes" => messages::output_label_bytes(language),
+        "rule_count" => messages::output_label_rule_count(language),
         "name" => messages::output_column_name(language),
         "type" => messages::output_column_type(language),
         "running" => messages::output_core(language),
