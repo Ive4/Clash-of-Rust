@@ -1,5 +1,5 @@
 use super::*;
-use clash_client_core::api::HistoryQuery;
+use clash_client_core::api::{HistoryPage, HistoryQuery};
 use uuid::Uuid;
 
 pub(super) struct Session {
@@ -101,7 +101,7 @@ impl Engine {
             }
             Err(error) => Err(error),
         };
-        if let Err(error) = response {
+        let (confirmed, failure) = if let Err(error) = response {
             // A lost acknowledgement can follow a successful patch. Read the
             // committed state without replaying the mutation or reloading routes.
             match self
@@ -112,10 +112,13 @@ impl Engine {
                 })
                 .await
             {
-                Ok(Some(page)) if page.enabled == Some(enabled) => {}
-                Ok(Some(page)) if page.enabled.is_some() => {
-                    self.request_diagnostics.uncertain = false;
-                    return Err(error.context("内核未应用请求诊断开关"));
+                Ok(Some(HistoryPage {
+                    enabled: Some(actual),
+                    ..
+                })) => {
+                    let failure =
+                        (actual != enabled).then(|| error.context("内核未应用请求诊断开关"));
+                    (actual, failure)
                 }
                 Ok(_) => return Err(error.context("当前内核不支持请求诊断开关")),
                 Err(readback) => {
@@ -123,11 +126,13 @@ impl Engine {
                     return Err(error.context(format!("请求诊断状态无法读回：{readback:#}")));
                 }
             }
-        }
-        self.request_diagnostics.enabled = enabled;
+        } else {
+            (enabled, None)
+        };
+        self.request_diagnostics.enabled = confirmed;
         self.request_diagnostics.uncertain = false;
         self.advance_request_diagnostics_generation();
         self.invalidate_views();
-        Ok(())
+        failure.map_or(Ok(()), Err)
     }
 }

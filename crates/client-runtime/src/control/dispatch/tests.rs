@@ -348,10 +348,12 @@ async fn request_diagnostics_session_default_off_and_ignores_stale_epoch() {
     let (request_sent, mut dns_started) = mpsc::channel(1);
     let (send_dns, allow_dns_reply) = tokio::sync::oneshot::channel();
     let new_epoch = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let fail_enable = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let lose_ack_and_readback = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let reject_disable = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let server = tokio::spawn({
         let new_epoch = new_epoch.clone();
-        let fail_enable = fail_enable.clone();
+        let lose_ack_and_readback = lose_ack_and_readback.clone();
+        let reject_disable = reject_disable.clone();
         async move {
             use std::sync::atomic::Ordering::Relaxed;
             let mut allow_dns_reply = Some(allow_dns_reply);
@@ -392,8 +394,11 @@ async fn request_diagnostics_session_default_off_and_ignores_stale_epoch() {
                 } else if request.starts_with("PATCH /connections/history ") {
                     let payload: Value = serde_json::from_slice(&body).unwrap();
                     let requested = payload["enabled"].as_bool().unwrap();
-                    if fail_enable.load(Relaxed) {
+                    if lose_ack_and_readback.load(Relaxed) {
+                        enabled = requested;
                         failed_readback = true;
+                        ("500 Internal Server Error", String::new())
+                    } else if !requested && reject_disable.load(Relaxed) {
                         ("500 Internal Server Error", String::new())
                     } else if requested && !lost_toggle {
                         // The core committed but the acknowledgement did not reach the client.
@@ -454,7 +459,7 @@ async fn request_diagnostics_session_default_off_and_ignores_stale_epoch() {
             .contains("开启")
     );
     let revision = shared.lock().await.view_revision();
-    fail_enable.store(true, std::sync::atomic::Ordering::Relaxed);
+    lose_ack_and_readback.store(true, std::sync::atomic::Ordering::Relaxed);
     let error = run(Command::RequestDiagnosticsSet { enabled: true })
         .await
         .unwrap_err();
@@ -463,7 +468,30 @@ async fn request_diagnostics_session_default_off_and_ignores_stale_epoch() {
     assert!(!shared.lock().await.request_diagnostics_enabled());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), baseline);
 
-    fail_enable.store(false, std::sync::atomic::Ordering::Relaxed);
+    lose_ack_and_readback.store(false, std::sync::atomic::Ordering::Relaxed);
+    reject_disable.store(true, std::sync::atomic::Ordering::Relaxed);
+    let error = run(Command::RequestDiagnosticsSet { enabled: false })
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("未应用"));
+    assert!(shared.lock().await.request_diagnostics_enabled());
+    assert_ne!(shared.lock().await.view_revision(), revision);
+
+    reject_disable.store(false, std::sync::atomic::Ordering::Relaxed);
+    run(Command::RequestDiagnosticsSet { enabled: false })
+        .await
+        .unwrap();
+    let api = shared.lock().await.api.clone();
+    let actual = api
+        .connection_history(HistoryQuery {
+            before: None,
+            limit: 1,
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(actual.enabled, Some(false));
+
     run(Command::RequestDiagnosticsSet { enabled: true })
         .await
         .unwrap();
