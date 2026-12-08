@@ -794,6 +794,10 @@ impl Engine {
     }
 
     async fn start_saved_network(&mut self, trace: &mut startup::Trace) -> Result<()> {
+        let had_live_pac = !matches!(
+            platform::pac_ownership(&self.journal()),
+            Ok(platform::PacOwnership::Off)
+        );
         #[cfg(target_os = "macos")]
         let mut opened_mac_session = false;
         let started = async {
@@ -834,7 +838,12 @@ impl Engine {
         started?;
         trace.stage("restore_network_mode");
         if let Err(error) = self.restore_proxy_mode().await {
-            let stopped = self.stop().await;
+            let stopped = if had_live_pac {
+                self.cancel_pending_updates();
+                self.stop_process().await
+            } else {
+                self.stop().await
+            };
             trace.cleanup(&stopped);
             #[cfg(target_os = "macos")]
             if stopped.is_ok() && opened_mac_session {
@@ -853,14 +862,18 @@ impl Engine {
             self.remote_mutate(ControlCommand::Stop).await?;
             return Ok(());
         }
+        self.cancel_pending_updates();
+        self.clear_system_proxy()
+            .context("恢复系统代理失败，暂不停止内核以避免断网")?;
+        self.stop_process().await
+    }
+
+    fn cancel_pending_updates(&self) {
         self.geo_updates.cancel();
         self.app_updates.cancel();
         self.subscription_updates.cancel();
         self.pac_state.cancel();
         self.unreachable_recovery.cancel();
-        self.clear_system_proxy()
-            .context("恢复系统代理失败，暂不停止内核以避免断网")?;
-        self.stop_process().await
     }
 
     async fn stop_process(&mut self) -> Result<()> {
@@ -1436,6 +1449,40 @@ impl Engine {
         }
         let old = self.settings.clone();
         let state = self.restart_state().await?;
+        let ownership = platform::pac_ownership(&self.journal())?;
+        ensure!(
+            ownership != platform::PacOwnership::Partial,
+            "当前有用户修改或混合的 PAC 设置，请检查系统代理"
+        );
+        if let platform::PacOwnership::Owned(url) = ownership {
+            let state = state
+                .as_ref()
+                .filter(|state| state.proxy_mode == ProxyMode::Pac)
+                .context("无法确认正在运行的 PAC 和内核状态，请检查系统代理")?;
+            ensure!(
+                self.pac_server
+                    .lock()
+                    .expect("PAC server lock")
+                    .contains(&url),
+                "当前 PAC 服务已不可用"
+            );
+            let prepared = self.prepare_pac(settings.mixed_port, false).await?;
+            ensure!(
+                prepared.ownership == platform::PacOwnership::Owned(url),
+                "准备端口期间系统 PAC 已变化，请重试"
+            );
+            drop(reservations);
+            return pac::restart_core_preserving_pac(
+                &mut PacPortRestart {
+                    engine: self,
+                    state,
+                    prepared: Some(prepared),
+                },
+                &old,
+                &settings,
+            )
+            .await;
+        }
         drop(reservations);
         if state.is_some() {
             self.stop().await?;
@@ -1879,10 +1926,7 @@ impl Engine {
 
     async fn resume(&mut self, state: &RestartState) -> Result<()> {
         self.start().await?;
-        self.mode(&state.mode).await?;
-        for (group, node) in &state.selectors {
-            self.api.select(group, node).await?;
-        }
+        self.resume_core_settings(state).await?;
         if state.proxy_mode == ProxyMode::Tun {
             self.tun(true).await?;
             #[cfg(target_os = "linux")]
@@ -1895,6 +1939,14 @@ impl Engine {
             self.start_protection_guard();
         } else if state.proxy_mode.uses_system_proxy() {
             self.proxy_mode(state.proxy_mode).await?;
+        }
+        Ok(())
+    }
+
+    async fn resume_core_settings(&self, state: &RestartState) -> Result<()> {
+        self.mode(&state.mode).await?;
+        for (group, node) in &state.selectors {
+            self.api.select(group, node).await?;
         }
         Ok(())
     }
@@ -2130,8 +2182,10 @@ impl Engine {
             // upgrade; repair it before restoring the user's original mode.
             if desired.proxy_mode == ProxyMode::Tun {
                 self.prepare_mac_tun(true).await?;
-            } else if desired.proxy_mode.uses_system_proxy() {
+            } else if desired.proxy_mode == ProxyMode::System {
                 self.prepare_mac_system(true).await?;
+            } else if desired.proxy_mode == ProxyMode::Pac {
+                self.prepare_pac(self.settings.mixed_port, true).await?;
             }
         }
         let path = self.store.runtime().join("config.yaml");
@@ -2501,7 +2555,7 @@ impl Engine {
             bail!("Claude 保护正在接管 TUN，请先在 A÷检测中关闭保护");
         }
         #[cfg(target_os = "macos")]
-        if mode.uses_system_proxy() {
+        if mode == ProxyMode::System {
             self.prepare_mac_system(true).await?;
         }
         #[cfg(windows)]
@@ -2522,13 +2576,17 @@ impl Engine {
             ..self.settings.clone()
         };
         let mut transaction = self.stage_mode_settings(&settings)?;
-        let result = async {
-            self.proxy_mode(mode).await?;
-            transaction.commit()?;
-            Ok::<_, anyhow::Error>(())
+        if let Err(error) = self
+            .proxy_mode_with_intent(mode, ProxyModeIntent::User)
+            .await
+        {
+            let disk = transaction.rollback();
+            return Err(error.context(format!(
+                "代理模式保存失败；文件恢复：{}",
+                disk.err().map_or("成功".into(), |e| e.to_string())
+            )));
         }
-        .await;
-        if let Err(error) = result {
+        if let Err(error) = transaction.commit() {
             let runtime = self.proxy_mode(previous).await;
             let disk = transaction.rollback();
             return Err(error.context(format!(
@@ -2580,7 +2638,7 @@ impl Engine {
             return Ok(());
         }
         #[cfg(target_os = "macos")]
-        if self.settings.proxy_mode.uses_system_proxy() {
+        if self.settings.proxy_mode == ProxyMode::System {
             let interactive = !std::env::args_os().any(|arg| arg == "--background");
             self.prepare_mac_system(interactive)
                 .await
@@ -2608,7 +2666,7 @@ impl Engine {
                 .await
                 .context(NetworkStage("prepare_tun", "准备 TUN 失败"))?;
         }
-        self.proxy_mode(self.settings.proxy_mode)
+        self.proxy_mode_with_intent(self.settings.proxy_mode, ProxyModeIntent::Startup)
             .await
             .context(NetworkStage("apply_proxy_mode", "应用代理模式失败"))?;
         Ok(())
@@ -2811,6 +2869,11 @@ impl Engine {
     }
 
     pub async fn proxy_mode(&self, mode: ProxyMode) -> Result<()> {
+        self.proxy_mode_with_intent(mode, ProxyModeIntent::Internal)
+            .await
+    }
+
+    async fn proxy_mode_with_intent(&self, mode: ProxyMode, intent: ProxyModeIntent) -> Result<()> {
         if let Some(remote) = &self.remote {
             return remote.request(ControlCommand::Proxy { mode }).await;
         }
@@ -2818,6 +2881,20 @@ impl Engine {
             return self.clear_system_proxy();
         }
         self.healthy().await?;
+        if mode == ProxyMode::Pac {
+            let login_started = std::env::args_os().any(|arg| arg == "--background");
+            let prepared = self
+                .prepare_pac(
+                    self.settings.mixed_port,
+                    intent.allows_authorization(login_started),
+                )
+                .await?;
+            let transition = PreparedPacTransition {
+                engine: self,
+                prepared: Mutex::new(Some(prepared)),
+            };
+            return crate::proxy::select(&transition, mode).await;
+        }
         crate::proxy::select(self, mode).await
     }
 
@@ -2843,39 +2920,90 @@ impl Engine {
 
     async fn apply_system_proxy(&self, mode: ProxyMode) -> Result<()> {
         match mode {
-            ProxyMode::Off => return self.clear_system_proxy(),
+            ProxyMode::Off => self.clear_system_proxy(),
             ProxyMode::System => {
                 self.clear_system_proxy()?;
-                return platform::enable(&self.journal(), self.settings.mixed_port);
+                platform::enable(&self.journal(), self.settings.mixed_port)
             }
             ProxyMode::Tun => bail!("无效的系统代理模式"),
-            ProxyMode::Pac => {}
+            ProxyMode::Pac => {
+                let prepared = self.prepare_pac(self.settings.mixed_port, false).await?;
+                self.install_prepared_pac(prepared)
+            }
         }
+    }
 
+    async fn prepare_pac(&self, port: u16, interactive: bool) -> Result<PreparedPac> {
         let journal = self.journal();
-        let current = platform::pac_ownership(&journal)?;
-        let snapshot = self.pac_state.snapshot().clone();
-        let script = snapshot.script(self.settings.mixed_port)?;
-        let revision = pac_subscription::digest(script.as_bytes());
-        if let platform::PacOwnership::Owned(url) = &current
-            && self
-                .pac_server
-                .lock()
-                .expect("PAC server lock")
-                .matches(url, &revision)
-        {
-            return Ok(());
-        }
-        let server = pac::Server::start_ready(script, &revision, snapshot).await?;
+        let ownership = platform::pac_ownership(&journal)?;
         ensure!(
-            platform::pac_ownership(&journal)? == current,
+            ownership != platform::PacOwnership::Partial,
+            "当前有用户修改或混合的 PAC 设置，请检查系统代理"
+        );
+        let snapshot = self.pac_state.snapshot().clone();
+        let script = snapshot.script(port)?;
+        let revision = pac_subscription::digest(script.as_bytes());
+        let unchanged = matches!(&ownership, platform::PacOwnership::Owned(url)
+            if self.pac_server.lock().expect("PAC server lock").matches(url, &revision));
+        let check_helper =
+            cfg!(target_os = "macos") && (interactive || ownership == platform::PacOwnership::Off);
+        let server = if !unchanged || check_helper {
+            Some(pac::Server::start_ready(script, &revision, snapshot).await?)
+        } else {
+            None
+        };
+        #[cfg(target_os = "macos")]
+        let ownership = if check_helper && !platform::is_elevated() {
+            let journal = journal.clone();
+            tokio::task::spawn_blocking(move || {
+                let installed = platform::macos::service::ensure_pac_available(interactive)?;
+                let after = platform::pac_ownership(&journal)?;
+                if let platform::PacOwnership::Owned(url) = &ownership {
+                    if installed
+                        && after == platform::PacOwnership::Off
+                        && platform::original_pac_fields_restored(&journal, url)?
+                    {
+                        return Ok(after);
+                    }
+                    ensure!(
+                        after == ownership,
+                        "网络助手更新期间系统 PAC 已变化，请重新选择 PAC 模式"
+                    );
+                    platform::adopt_exact_pac(&journal, url)?;
+                } else {
+                    ensure!(
+                        after == ownership,
+                        "网络助手更新期间系统 PAC 已变化，请重新选择 PAC 模式"
+                    );
+                }
+                Ok::<_, anyhow::Error>(after)
+            })
+            .await??
+        } else {
+            ownership
+        };
+        Ok(PreparedPac {
+            ownership,
+            revision,
+            server,
+        })
+    }
+
+    fn install_prepared_pac(&self, prepared: PreparedPac) -> Result<()> {
+        let journal = self.journal();
+        ensure!(
+            platform::pac_ownership(&journal)? == prepared.ownership,
             "系统 PAC 已被其他程序修改，请重试"
         );
         let mut servers = self.pac_server.lock().expect("PAC server lock");
-        if let platform::PacOwnership::Owned(url) = current
-            && servers.contains(&url)
+        if let platform::PacOwnership::Owned(url) = &prepared.ownership
+            && servers.contains(url)
         {
-            servers.select(&url)?;
+            if servers.matches(url, &prepared.revision) {
+                return Ok(());
+            }
+            let server = prepared.server.context("候选 PAC 服务未就绪")?;
+            servers.select(url)?;
             return servers.replace(
                 server,
                 |old, new| platform::replace_pac(&journal, old, new),
@@ -2883,11 +3011,14 @@ impl Engine {
             );
         }
 
+        let server = prepared.server.context("候选 PAC 服务未就绪")?;
         platform::restore(&journal)?;
-        *servers = pac::Servers::default();
         let result = platform::enable_pac(&journal, server.url());
-        if result.is_ok() || journal.exists() {
+        if result.is_ok() {
+            *servers = pac::Servers::default();
             servers.start(server);
+        } else if journal.exists() {
+            servers.retain(server);
         }
         result
     }
@@ -3265,6 +3396,102 @@ impl Engine {
                 .and_then(|route| route.last().cloned());
         }
         Ok(snapshot)
+    }
+}
+
+enum ProxyModeIntent {
+    User,
+    Startup,
+    Internal,
+}
+
+impl ProxyModeIntent {
+    fn allows_authorization(self, login_started: bool) -> bool {
+        match self {
+            Self::User => true,
+            Self::Startup => !login_started,
+            Self::Internal => false,
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn pac_reselection_uses_explicit_authorization_in_a_login_started_gui() {
+    assert!(ProxyModeIntent::User.allows_authorization(true));
+    assert!(!ProxyModeIntent::Startup.allows_authorization(true));
+    assert!(!ProxyModeIntent::Internal.allows_authorization(true));
+}
+
+struct PacPortRestart<'a> {
+    engine: &'a mut Engine,
+    state: &'a RestartState,
+    prepared: Option<PreparedPac>,
+}
+
+impl pac::CoreRestart for PacPortRestart<'_> {
+    async fn stop_core(&mut self) -> Result<()> {
+        self.engine.cancel_pending_updates();
+        self.engine.stop_process().await
+    }
+
+    fn configure(&mut self, settings: &Settings) -> Result<()> {
+        self.engine.store.save_settings(settings)?;
+        self.engine.api = self.engine.api.reconfigured(settings)?;
+        self.engine.settings = settings.clone();
+        Ok(())
+    }
+
+    async fn start_core(&mut self) -> Result<()> {
+        let mut trace = startup::Trace::new(&self.engine.settings, false);
+        let result = self.engine.start_core(&mut trace).await;
+        self.engine.finish_startup(trace, &result).await;
+        result?;
+        self.engine.resume_core_settings(self.state).await
+    }
+
+    fn switch_pac(&mut self) -> Result<()> {
+        self.engine
+            .install_prepared_pac(self.prepared.take().context("候选 PAC 服务未就绪")?)
+    }
+}
+
+struct PreparedPac {
+    ownership: platform::PacOwnership,
+    revision: String,
+    server: Option<pac::Server>,
+}
+
+struct PreparedPacTransition<'a> {
+    engine: &'a Engine,
+    prepared: Mutex<Option<PreparedPac>>,
+}
+
+impl crate::proxy::Backend for PreparedPacTransition<'_> {
+    async fn tun_enabled(&self) -> Result<bool> {
+        crate::proxy::Backend::tun_enabled(self.engine).await
+    }
+
+    fn system_mode(&self) -> Result<ProxyMode> {
+        self.engine.owned_system_proxy()
+    }
+
+    async fn set_tun(&self, enabled: bool) -> Result<()> {
+        self.engine.set_tun_state(enabled).await
+    }
+
+    async fn set_system_mode(&self, mode: ProxyMode) -> Result<()> {
+        let prepared = self.prepared.lock().expect("prepared PAC lock").take();
+        if mode == ProxyMode::Pac
+            && let Some(prepared) = prepared
+        {
+            return self.engine.install_prepared_pac(prepared);
+        }
+        ensure!(
+            platform::pac_ownership(&self.engine.journal())? != platform::PacOwnership::Partial,
+            "保留部分生效的系统 PAC 和恢复记录"
+        );
+        self.engine.apply_system_proxy(mode).await
     }
 }
 

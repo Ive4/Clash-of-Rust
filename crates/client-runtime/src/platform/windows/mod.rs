@@ -555,7 +555,7 @@ pub fn description() -> &'static str {
 }
 
 mod proxy_pac;
-pub(super) use proxy_pac::{desired_pac, read_pac};
+pub(super) use proxy_pac::{desired_pac, has_enabled_pac_url, read_pac};
 
 pub fn read() -> Result<ProxyState> {
     let key = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(KEY, KEY_READ)?;

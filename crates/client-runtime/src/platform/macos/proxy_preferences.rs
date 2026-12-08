@@ -164,6 +164,43 @@ pub(crate) fn restoration(
     Ok(patch)
 }
 
+pub(crate) fn matches_original_pac_fields(
+    current: &ProxyState,
+    original: &ProxyState,
+    managed: &ProxyState,
+) -> Result<bool> {
+    let mut shared = false;
+    for service in managed.keys() {
+        if let (Some(actual), Some(before)) = (current.get(service), original.get(service)) {
+            shared = true;
+            let actual = properties(actual)?;
+            let before = properties(before)?;
+            if PAC_MANAGED
+                .iter()
+                .any(|field| !same_field(field, actual.get(*field), before.get(*field)))
+            {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(shared)
+}
+
+pub(crate) fn has_enabled_pac_url(state: &ProxyState, url: &str) -> Result<bool> {
+    for value in state.values() {
+        let value = properties(value)?;
+        if same_field(
+            "ProxyAutoConfigEnable",
+            value.get("ProxyAutoConfigEnable"),
+            Some(&Value::Bool(true)),
+        ) && value.get(PAC_URL).and_then(Value::as_str) == Some(url)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub(crate) fn project_managed(
     current: &ProxyState,
     owned: &ProxyState,
@@ -220,6 +257,30 @@ mod tests {
     }
     fn value(state: &ProxyState, id: &str) -> Value {
         Value::Object(properties(&state[id]).unwrap())
+    }
+
+    #[test]
+    fn pac_native_switch_helper_reactivation_requires_original_route_fields() {
+        let original = state(json!({"HTTPEnable": 1, "ExceptionsList": ["old.example"]}));
+        let owned = desired_pac(&original, "http://127.0.0.1:17890/app/proxy.pac").unwrap();
+        let mut actual = value(&original, "wifi");
+        actual["ExceptionsList"] = json!(["later.example"]);
+        assert!(matches_original_pac_fields(&state(actual.clone()), &original, &owned).unwrap());
+        actual["HTTPEnable"] = 0.into();
+        assert!(!matches_original_pac_fields(&state(actual), &original, &owned).unwrap());
+    }
+
+    #[test]
+    fn pac_native_switch_detects_live_url_after_user_enables_manual_proxy() {
+        let app = "http://127.0.0.1:7890/app/proxy.pac";
+        let owned = desired_pac(&state(json!({})), app).unwrap();
+        let mut actual = value(&owned, "wifi");
+        actual["HTTPEnable"] = 1.into();
+        assert!(!matches_managed(&state(actual.clone()), &owned).unwrap());
+        assert!(has_enabled_pac_url(&state(actual.clone()), app).unwrap());
+        assert!(!has_enabled_pac_url(&state(actual.clone()), "https://external.test/pac").unwrap());
+        actual["ProxyAutoConfigEnable"] = false.into();
+        assert!(!has_enabled_pac_url(&state(actual), app).unwrap());
     }
 
     #[test]

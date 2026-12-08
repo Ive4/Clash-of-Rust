@@ -483,6 +483,14 @@ pub fn restore(journal_path: &Path) -> Result<bool> {
         }
         !patch.is_empty()
     };
+    if journal.pac_url.is_some() {
+        let current = read_proxy(true)?;
+        ensure!(
+            matching_pac(&journal, &current)?.is_none()
+                && !has_live_pac_url(&journal, &current, None)?,
+            "系统仍引用本机 PAC 地址，请先检查系统代理设置"
+        );
+    }
     std::fs::remove_file(journal_path)?;
     Ok(restored)
 }
@@ -531,23 +539,40 @@ pub(crate) fn pac_ownership(path: &Path) -> Result<PacOwnership> {
     };
     let current = read_proxy(true)?;
     let matched = matching_pac(&journal, &current)?;
-    #[cfg(target_os = "macos")]
-    let partial = {
-        let previous = journal
-            .previous_pac
-            .as_ref()
-            .map(|previous| &previous.owned);
-        let observed = native::project_managed(&current, &journal.owned, previous)?;
-        !observed.is_empty()
-            && !matches!(matched, Some((_, owned)) if native::project_managed(&observed, owned, None)?.len() == observed.len())
-    };
-    #[cfg(not(target_os = "macos"))]
-    let partial = false;
+    let partial = has_live_pac_url(&journal, &current, matched.map(|(url, _)| url))?;
     Ok(match (partial, matched) {
         (true, _) => PacOwnership::Partial,
         (false, Some((url, _))) => PacOwnership::Owned(url.to_owned()),
         (false, None) => PacOwnership::Off,
     })
+}
+
+fn has_live_pac_url(journal: &Journal, current: &ProxyState, except: Option<&str>) -> Result<bool> {
+    #[cfg(any(windows, target_os = "macos"))]
+    for url in [
+        journal.pac_url.as_deref(),
+        journal
+            .previous_pac
+            .as_ref()
+            .map(|previous| previous.url.as_str()),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if except == Some(url) {
+            continue;
+        }
+        #[cfg(windows)]
+        let enabled = native::has_enabled_pac_url(current, url);
+        #[cfg(target_os = "macos")]
+        let enabled = native::has_enabled_pac_url(current, url)?;
+        if enabled {
+            return Ok(true);
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let _ = (journal, current, except);
+    Ok(false)
 }
 
 pub(crate) fn owned_proxy_mode(path: &Path) -> Result<ProxyMode> {
@@ -682,6 +707,31 @@ pub fn adopt_owned_proxy(journal_path: &Path) -> Result<()> {
         restore(journal_path)?;
     }
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn adopt_exact_pac(journal_path: &Path, expected: &str) -> Result<()> {
+    let journal = read_journal(journal_path)?.context("PAC 代理恢复记录缺失")?;
+    let current = native::read()?;
+    let (url, owned) = matching_pac(&journal, &current)?.context("系统 PAC 已被其他程序修改")?;
+    ensure!(url == expected, "当前系统 PAC 地址已变化");
+    native::service::adopt_proxy(&journal.original, owned)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn original_pac_fields_restored(journal_path: &Path, url: &str) -> Result<bool> {
+    let journal = read_journal(journal_path)?.context("PAC 代理恢复记录缺失")?;
+    let managed = if journal.pac_url.as_deref() == Some(url) {
+        &journal.owned
+    } else {
+        &journal
+            .previous_pac
+            .as_ref()
+            .filter(|previous| previous.url == url)
+            .context("PAC 恢复地址已变化")?
+            .owned
+    };
+    native::matches_original_pac_fields(&native::read()?, &journal.original, managed)
 }
 
 #[cfg(target_os = "macos")]

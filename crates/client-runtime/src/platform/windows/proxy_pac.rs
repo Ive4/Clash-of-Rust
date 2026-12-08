@@ -59,6 +59,11 @@ pub(in crate::platform) fn read_pac() -> Result<ProxyState> {
     ]))
 }
 
+pub(in crate::platform) fn has_enabled_pac_url(state: &ProxyState, url: &str) -> bool {
+    matches!(state.get(FLAGS_KEY), Some(Some(ProxyValue::Number(flags))) if flags & PROXY_TYPE_AUTO_PROXY_URL != 0)
+        && matches!(state.get(URL_KEY), Some(Some(ProxyValue::Text(active))) if active == url)
+}
+
 pub(in crate::platform) fn desired_pac(url: &str) -> ProxyState {
     ProxyState::from([
         (
@@ -122,4 +127,29 @@ pub(super) fn write(state: &ProxyState) -> Result<()> {
         InternetSetOptionW(ptr::null(), INTERNET_OPTION_REFRESH, ptr::null(), 0);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::Networking::WinInet::PROXY_TYPE_AUTO_DETECT;
+
+    #[test]
+    fn pac_native_switch_detects_live_url_with_user_added_flags() {
+        let app = "http://127.0.0.1:7890/app/proxy.pac";
+        let mut state = desired_pac(app);
+        state.insert(
+            FLAGS_KEY.into(),
+            Some(ProxyValue::Number(
+                PROXY_TYPE_AUTO_PROXY_URL | PROXY_TYPE_AUTO_DETECT,
+            )),
+        );
+        assert!(has_enabled_pac_url(&state, app));
+        assert!(!has_enabled_pac_url(&state, "https://external.test/pac"));
+        state.insert(
+            FLAGS_KEY.into(),
+            Some(ProxyValue::Number(PROXY_TYPE_DIRECT)),
+        );
+        assert!(!has_enabled_pac_url(&state, app));
+    }
 }

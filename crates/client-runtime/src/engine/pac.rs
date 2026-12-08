@@ -150,6 +150,10 @@ impl Servers {
         self.active = Some(server);
     }
 
+    pub(super) fn retain(&mut self, server: Server) {
+        self.retained = Some(server);
+    }
+
     pub(super) fn replace(
         &mut self,
         candidate: Server,
@@ -262,6 +266,41 @@ async fn reply(
     stream.write_all(response.as_bytes()).await
 }
 
+/// A port restart keeps the PAC lease and listeners outside the core process lifecycle.
+pub(super) trait CoreRestart {
+    async fn stop_core(&mut self) -> Result<()>;
+    fn configure(&mut self, settings: &crate::config::Settings) -> Result<()>;
+    async fn start_core(&mut self) -> Result<()>;
+    fn switch_pac(&mut self) -> Result<()>;
+}
+
+pub(super) async fn restart_core_preserving_pac(
+    restart: &mut impl CoreRestart,
+    original: &crate::config::Settings,
+    requested: &crate::config::Settings,
+) -> Result<()> {
+    restart.stop_core().await?;
+    let result = async {
+        restart.configure(requested)?;
+        restart.start_core().await?;
+        restart.switch_pac()
+    }
+    .await;
+    if let Err(error) = result {
+        restart
+            .stop_core()
+            .await
+            .context("设置应用失败，停止新内核失败")?;
+        restart.configure(original)?;
+        restart
+            .start_core()
+            .await
+            .context("设置已恢复，但旧内核重新启动失败")?;
+        return Err(error.context("设置应用失败，已恢复旧端口与内核运行状态"));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -289,6 +328,115 @@ mod tests {
                 .status(),
             reqwest::StatusCode::NOT_FOUND
         );
+    }
+
+    #[tokio::test]
+    async fn pac_native_switch_port_restart_keeps_old_endpoint_on_core_or_native_failure() {
+        use crate::config::Settings;
+
+        struct Restart {
+            servers: Servers,
+            candidate: Option<Server>,
+            old_url: String,
+            client: reqwest::Client,
+            configured: u16,
+            started: Vec<u16>,
+            fail_core: bool,
+            fail_native: bool,
+            switched: bool,
+        }
+
+        impl CoreRestart for Restart {
+            async fn stop_core(&mut self) -> Result<()> {
+                let script = self
+                    .client
+                    .get(&self.old_url)
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .text()
+                    .await?;
+                assert!(script.contains("PROXY 127.0.0.1:17890"));
+                Ok(())
+            }
+
+            fn configure(&mut self, settings: &Settings) -> Result<()> {
+                self.configured = settings.mixed_port;
+                Ok(())
+            }
+
+            async fn start_core(&mut self) -> Result<()> {
+                self.started.push(self.configured);
+                if self.fail_core && self.configured == 17891 {
+                    anyhow::bail!("fixture replacement core failed");
+                }
+                assert!(self.servers.contains(&self.old_url));
+                Ok(())
+            }
+
+            fn switch_pac(&mut self) -> Result<()> {
+                assert_eq!(self.started.as_slice(), [17891]);
+                let result = self.servers.replace(
+                    self.candidate.take().unwrap(),
+                    |old, _| {
+                        assert_eq!(old, self.old_url);
+                        ensure!(!self.fail_native, "fixture native rejection");
+                        Ok(())
+                    },
+                    || Ok(()),
+                );
+                self.switched = result.is_ok();
+                result
+            }
+        }
+
+        let before = Settings {
+            mixed_port: 17890,
+            ..Settings::default()
+        };
+        let after = Settings {
+            mixed_port: 17891,
+            ..before.clone()
+        };
+        for (fail_core, fail_native) in [(false, false), (true, false), (false, true)] {
+            let old =
+                Server::start_ready(builtin_script(17890).unwrap(), "old", Snapshot::default())
+                    .await
+                    .unwrap();
+            let candidate =
+                Server::start_ready(builtin_script(17891).unwrap(), "next", Snapshot::default())
+                    .await
+                    .unwrap();
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            let candidate_url = candidate.url().to_owned();
+            let old_url = old.url().to_owned();
+            let mut servers = Servers::default();
+            servers.start(old);
+            let mut restart = Restart {
+                servers,
+                candidate: Some(candidate),
+                old_url,
+                client,
+                configured: 17890,
+                started: vec![],
+                fail_core,
+                fail_native,
+                switched: false,
+            };
+            let result = restart_core_preserving_pac(&mut restart, &before, &after).await;
+            if fail_core || fail_native {
+                assert!(result.is_err());
+                assert_eq!(restart.configured, 17890);
+                assert_eq!(restart.started, [17891, 17890]);
+                assert!(restart.servers.contains(&restart.old_url));
+                assert!(!restart.switched);
+            } else {
+                assert!(result.is_ok());
+                assert!(!restart.servers.contains(&restart.old_url));
+                assert!(restart.servers.contains(&candidate_url));
+                assert!(restart.switched);
+            }
+        }
     }
 
     #[tokio::test]

@@ -17,7 +17,7 @@ async fn apply(backend: &impl Backend, mode: ProxyMode) -> Result<()> {
         backend.set_tun(false).await?;
     }
     if mode.uses_system_proxy() {
-        if backend.system_mode()? != mode {
+        if mode == ProxyMode::Pac || backend.system_mode()? != mode {
             backend.set_system_mode(mode).await?;
         }
     } else {
@@ -109,6 +109,7 @@ mod tests {
             state.3,
             [
                 "pac on",
+                "pac on",
                 "system off",
                 "tun on",
                 "tun off",
@@ -116,6 +117,13 @@ mod tests {
                 "system off"
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn pac_reselection_runs_the_idempotent_native_transition_again() {
+        let backend = Fake(Mutex::new((false, ProxyMode::Pac, false, Vec::new())));
+        select(&backend, ProxyMode::Pac).await.unwrap();
+        assert_eq!(backend.0.lock().unwrap().3, ["pac on"]);
     }
 
     #[tokio::test]

@@ -290,10 +290,14 @@ fn bundled_core() -> Result<(PathBuf, String)> {
 }
 
 pub fn ensure_available(interactive: bool) -> Result<()> {
-    ensure_available_with(interactive, false)
+    ensure_available_with(interactive, false).map(|_| ())
 }
 
-fn ensure_available_with(interactive: bool, need_pac_replacement: bool) -> Result<()> {
+pub(crate) fn ensure_pac_available(interactive: bool) -> Result<bool> {
+    ensure_available_with(interactive, true)
+}
+
+fn ensure_available_with(interactive: bool, need_pac_replacement: bool) -> Result<bool> {
     let (_, expected) = bundled_core()?;
     let check = || -> Result<()> {
         let status = exchange(&Request::Status {})?;
@@ -311,14 +315,14 @@ fn ensure_available_with(interactive: bool, need_pac_replacement: bool) -> Resul
         Ok(())
     };
     let Err(mut probe_error) = check() else {
-        return Ok(());
+        return Ok(false);
     };
     // launchd may still be restoring the installed job during login.
     if paths(unsafe { libc::getuid() }).1.is_dir() {
         let deadline = Instant::now() + Duration::from_secs(3);
         while Instant::now() < deadline {
             let Err(error) = check() else {
-                return Ok(());
+                return Ok(false);
             };
             probe_error = error;
             std::thread::sleep(Duration::from_millis(100));
@@ -350,7 +354,7 @@ fn ensure_available_with(interactive: bool, need_pac_replacement: bool) -> Resul
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let Err(error) = check() else {
-            return Ok(());
+            return Ok(true);
         };
         if Instant::now() >= deadline {
             return Err(error.context("网络助手安装后未就绪，请检查诊断报告"));
