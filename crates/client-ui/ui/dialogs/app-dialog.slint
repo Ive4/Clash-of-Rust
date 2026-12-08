@@ -99,7 +99,8 @@ export component AppDialog inherits Rectangle {
                             HorizontalLayout { spacing: Theme.content-gap; cross-axis-alignment: center;
                                 Field { modal-control: true; secret: true; enabled: !UiData.clear-age-key && !UiData.working;
                                     focus-id: "profile-edit-age-key"; placeholder: UiData.clear-age-key ? "" : @tr("留空保留现有私钥");
-                                    text <=> root.edit-age-key; edited(value) => { UiActions.dispatch(Intent.edit-age-key, value, ""); }
+                                    text <=> root.edit-age-key;
+                                    edited(value) => { UiActions.dispatch(Intent.edit-age-key, value, "" + root.edit-age-key-reset); }
                                 }
                                 ActionButton { modal-control: true; enabled: !UiData.working;
                                     text: @tr("移除已保存的 age 私钥"); selected: UiData.clear-age-key;
@@ -122,7 +123,7 @@ export component AppDialog inherits Rectangle {
                             Caption { text: @tr("age 私钥（远程订阅可选）"); }
                             Field { modal-control: true; secret: true; enabled: !UiData.working;
                                 focus-id: "profile-age-key"; placeholder: "AGE-SECRET-KEY-…"; text <=> root.import-age-key;
-                                edited(value) => { UiActions.dispatch(Intent.profile-age-key, value, ""); }
+                                edited(value) => { UiActions.dispatch(Intent.profile-age-key, value, "" + root.import-age-key-reset); }
                             }
                             ActionButton { modal-control: true; text: @tr("选择文件"); clicked => { UiActions.dispatch(Intent.pick-file, "false", ""); } }
                         }

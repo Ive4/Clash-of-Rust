@@ -1635,7 +1635,7 @@ impl App {
             ));
         } else if let Some(editor) = &self.profile_extension {
             kind = 17;
-            data.set_modal_title(language.text("订阅扩展", "Subscription extensions").into());
+            data.set_modal_title(messages::subscription_extension_title(language).into());
             let name = self
                 .profiles
                 .iter()
@@ -1737,9 +1737,9 @@ impl App {
             if editor.document.is_some() {
                 data.set_modal_accept(
                     if editor.preview.is_some() {
-                        language.text("应用此预览", "Apply this preview")
+                        messages::subscription_extension_apply_preview(language)
                     } else {
-                        language.text("预览扩展", "Preview extension")
+                        messages::subscription_extension_preview(language)
                     }
                     .into(),
                 );

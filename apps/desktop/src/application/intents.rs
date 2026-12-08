@@ -285,7 +285,12 @@ impl App {
             Intent::CloseConnection | Intent::CloseAll => Message::Noop,
             Intent::ProfileName => Message::ProfileName(a.into()),
             Intent::ProfileSource => Message::ProfileSource(a.into()),
-            Intent::ProfileAgeKey => Message::ProfileAgeKey(a.into()),
+            // A picker or dialog can clear the owner draft before the renderer receives its frame.
+            Intent::ProfileAgeKey
+                if self.import_open && b.parse::<i32>() == Ok(self.import_age_key_reset) =>
+            {
+                Message::ProfileAgeKey(a.into())
+            }
             Intent::ImportProfile => Message::ImportProfile,
             Intent::OpenProfiles => Message::Action(Action::OpenProfiles),
             Intent::ActivateProfile => Message::Action(Action::Activate(a.into())),
@@ -296,7 +301,10 @@ impl App {
             Intent::AddProfile => Message::ImportDialog(true),
             Intent::EditName => Message::EditName(a.into()),
             Intent::EditSource => Message::EditSource(a.into()),
-            Intent::EditAgeKey => Message::EditAgeKey(a.into()),
+            Intent::EditAgeKey if b.parse::<i32>() == Ok(self.edit_age_key_reset) => {
+                Message::EditAgeKey(a.into())
+            }
+            Intent::ProfileAgeKey | Intent::EditAgeKey => Message::Noop,
             Intent::ClearAgeKey => Message::ClearAgeKey(a == "true"),
             Intent::SaveProfile => Message::SaveProfileEdit,
             Intent::CloseProfile => Message::CloseProfileEdit,

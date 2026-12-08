@@ -276,7 +276,7 @@ pub(super) async fn execute(
             Action::LoadRules(_) => Ok(String::new()),
             Action::RestoreBackup { ticket, expected } => {
                 engine.apply_restore(ticket, expected).await?;
-                Ok(language.text("备份已恢复", "Backup restored").into())
+                Ok(messages::action_backup_restored(language).into())
             }
             Action::RuleLibrary(command) => {
                 match command {

@@ -117,7 +117,8 @@ fn profile_age_key_drafts_are_absent_from_renderer_frames() {
     let mut app = fixture(Page::Profiles);
 
     let _ = app.ui_intent(Intent::AddProfile, "", "");
-    let _ = app.ui_intent(Intent::ProfileAgeKey, "private-import-draft", "");
+    let import_reset = app.import_age_key_reset.to_string();
+    let _ = app.ui_intent(Intent::ProfileAgeKey, "private-import-draft", &import_reset);
     assert_eq!(app.profile_age_key, "private-import-draft");
     app.present(&data, &mut models);
     let frame = data.snapshot();
@@ -133,11 +134,21 @@ fn profile_age_key_drafts_are_absent_from_renderer_frames() {
         data.snapshot().import_age_key_reset,
         frame.import_age_key_reset
     );
+    let _ = app.ui_intent(Intent::ProfileAgeKey, "stale-import-draft", &import_reset);
     assert!(app.profile_age_key.is_empty());
+    let current_import_reset = app.import_age_key_reset.to_string();
+    let _ = app.ui_intent(
+        Intent::ProfileAgeKey,
+        "new-import-draft",
+        &current_import_reset,
+    );
+    assert_eq!(app.profile_age_key, "new-import-draft");
 
+    app.reset_import_age_key();
     app.import_open = false;
     let _ = app.ui_intent(Intent::EditProfile, "fixture", "");
-    let _ = app.ui_intent(Intent::EditAgeKey, "private-edit-draft", "");
+    let edit_reset = app.edit_age_key_reset.to_string();
+    let _ = app.ui_intent(Intent::EditAgeKey, "private-edit-draft", &edit_reset);
     assert_eq!(
         app.profile_editor.as_ref().unwrap().age_key,
         "private-edit-draft"
@@ -153,7 +164,14 @@ fn profile_age_key_drafts_are_absent_from_renderer_frames() {
     app.reset_edit_age_key();
     app.present(&data, &mut models);
     assert_ne!(data.snapshot().edit_age_key_reset, frame.edit_age_key_reset);
+    let _ = app.ui_intent(Intent::EditAgeKey, "stale-edit-draft", &edit_reset);
     assert!(app.profile_editor.as_ref().unwrap().age_key.is_empty());
+    let current_edit_reset = app.edit_age_key_reset.to_string();
+    let _ = app.ui_intent(Intent::EditAgeKey, "new-edit-draft", &current_edit_reset);
+    assert_eq!(
+        app.profile_editor.as_ref().unwrap().age_key,
+        "new-edit-draft"
+    );
 }
 
 #[test]
