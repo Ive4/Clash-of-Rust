@@ -699,7 +699,17 @@ impl Engine {
         self.node_root.lock().expect("header route lock").take();
         drop(payload);
         drop(controller);
+        let direct_port = direct.as_ref().map(|_| self.settings.direct_download_port);
         drop(direct);
+        self.launch_core(path, direct_port, trace).await
+    }
+
+    async fn launch_core(
+        &mut self,
+        path: PathBuf,
+        direct_port: Option<u16>,
+        trace: &mut startup::Trace,
+    ) -> Result<()> {
         trace.stage("launch_core");
         #[cfg(windows)]
         let private = self.windows_tun;
@@ -758,14 +768,11 @@ impl Engine {
                 if !startup_config_ready(&config, self.settings.mixed_port) {
                     bail!("内核代理端口或 TUN 配置仍在初始化");
                 }
-                if needs_direct_listener(&self.settings) {
+                if let Some(port) = direct_port {
                     probe = "direct_listener";
-                    tokio::net::TcpStream::connect((
-                        "127.0.0.1",
-                        self.settings.direct_download_port,
-                    ))
-                    .await
-                    .context("内核直连下载端口仍在初始化")?;
+                    tokio::net::TcpStream::connect(("127.0.0.1", port))
+                        .await
+                        .context("内核直连下载端口仍在初始化")?;
                 }
                 Ok::<_, anyhow::Error>(version)
             };
@@ -2169,8 +2176,8 @@ impl Engine {
         next["mode"] = desired.mode.clone().into();
         next["tun"]["enable"] =
             yaml_serde::Value::from(self.running() && desired.proxy_mode == ProxyMode::Tun);
-        let next = rule_sets::emit_payload(&next, managed)?;
-        self.validate(&next).await?;
+        let payload = rule_sets::emit_payload(&next, managed)?;
+        self.validate(&payload).await?;
         // Authorization is requested before the durable transaction is opened.
         // Cancellation therefore cannot leave an enabled preference behind.
         if protection.is_some() {
@@ -2199,20 +2206,24 @@ impl Engine {
             original["mode"] = previous.mode.clone().into();
             original["tun"]["enable"] = (previous.proxy_mode == ProxyMode::Tun).into();
         }
+        // Meow's inbound listeners capture their sniffer at startup. Reload
+        // rejects a changed sniffer and cannot apply it to those listeners.
+        let restart = original.get("sniffer") != next.get("sniffer");
+        drop(next);
         let original = rule_sets::emit_payload(&original, managed)?;
         let mut transaction = crate::profile_transaction::Transaction::new(&self.store.root)?;
         transaction.stage(
             &self.store.root.join("settings.json"),
             &serde_json::to_vec_pretty(&candidate)?,
         )?;
-        transaction.stage(&path, next.as_bytes())?;
+        transaction.stage(&path, payload.as_bytes())?;
         // An interrupted enable recovers the old preferences; an interrupted
         // disable recovers the protection and its *original* restoration record.
         transaction.prepare()?;
         self.protection_guard = None;
         let changed = async {
             if self.running() {
-                self.apply_protection_runtime(&next, &desired, protection.is_some())
+                self.apply_protection_runtime(&payload, &desired, &candidate, restart, managed)
                     .await?;
                 if protection.is_some() {
                     // /version and tun.enable do not prove network availability.
@@ -2236,12 +2247,8 @@ impl Engine {
         if let Err(error) = changed {
             let runtime = async {
                 if let Some(previous) = &previous {
-                    self.apply_protection_runtime(
-                        &original,
-                        previous,
-                        old.claude_protection.is_some(),
-                    )
-                    .await?;
+                    self.apply_protection_runtime(&original, previous, &old, restart, managed)
+                        .await?;
                     if old.claude_protection.is_none()
                         && let Some(saved) = &protection
                     {
@@ -2276,18 +2283,41 @@ impl Engine {
     }
 
     async fn apply_protection_runtime(
-        &self,
+        &mut self,
         payload: &str,
         state: &RestartState,
-        protected: bool,
+        settings: &Settings,
+        restart: bool,
+        managed: bool,
     ) -> Result<()> {
         #[cfg(target_os = "macos")]
         self.mac_protection_dns(false).await?;
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        let _ = protected;
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let protected = settings.claude_protection.is_some();
         self.proxy_mode(ProxyMode::Off).await?;
-        self.api.reload(payload).await?;
-        self.healthy().await?;
+        if restart {
+            let mut bootstrap = rule_sets::parse_payload(payload, managed)?;
+            bootstrap["tun"]["enable"] = false.into();
+            let bootstrap = rule_sets::emit_payload(&bootstrap, managed)?;
+            self.stop_process().await?;
+            let path = self.store.runtime().join("config.yaml");
+            let mut trace = startup::Trace::new(settings, true);
+            trace.stage("write_config");
+            let started = async {
+                // The caller prepared a journal for this file. The existing
+                // path keeps helper permissions and the core's data root.
+                atomic_write(&path, bootstrap.as_bytes())?;
+                let direct_port =
+                    needs_direct_listener(settings).then_some(settings.direct_download_port);
+                self.launch_core(path, direct_port, &mut trace).await
+            }
+            .await;
+            self.finish_startup(trace, &started).await;
+            started?;
+        } else {
+            self.api.reload(payload).await?;
+            self.healthy().await?;
+        }
         for (group, node) in &state.selectors {
             self.api.select(group, node).await?;
         }
