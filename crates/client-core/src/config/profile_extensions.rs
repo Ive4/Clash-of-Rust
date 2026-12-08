@@ -8,6 +8,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use yaml_serde::{Mapping, Value};
 
+mod custom;
+pub use custom::{CustomProfile, ProviderRef, ProviderSource, compile_custom};
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ExtensionMode {
