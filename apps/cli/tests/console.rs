@@ -1698,6 +1698,7 @@ async fn connection_history_commands_have_exit_codes_and_filters() {
         "end":"2026-12-07T10:20:31.500Z"
     });
     let mut enabled = false;
+    let mut give_live_diagnostic = true;
     let server = mock_control_backend(root.path(), move |operation| {
         let mut meta = json!({
             "profiles": [], "settings": {}, "running": true,
@@ -1736,8 +1737,12 @@ async fn connection_history_commands_have_exit_codes_and_filters() {
             Some("connection-diagnostic") => {
                 assert!(enabled);
                 assert_eq!(operation["id"], "live");
-                json!({"result":{"outcome":"connected", "policy":"Policy", "outbound":"Node A",
-                    "dns":{"status":"resolved", "answers":["192.0.2.5"]}}})
+                if std::mem::take(&mut give_live_diagnostic) {
+                    json!({"result":{"outcome":"connected", "policy":"Policy", "outbound":"Node A",
+                        "dns":{"status":"resolved", "answers":["192.0.2.5"]}}})
+                } else {
+                    json!({"result":null, "error":"Meow API 返回 503 Service Unavailable"})
+                }
             }
             Some("dns-cache") => {
                 assert_eq!(operation["search"], "example.test");
@@ -1813,6 +1818,20 @@ async fn connection_history_commands_have_exit_codes_and_filters() {
         result["data"]["diagnostic"]["dns"]["answers"][0],
         "192.0.2.5"
     );
+    let output = run(&["connection", "show", "live", "--json"])
+        .output()
+        .await
+        .unwrap();
+    let result = read_json(output);
+    assert_eq!(result["data"]["id"], "live");
+    assert_eq!(result["data"]["ip"], "192.0.2.5");
+    assert_eq!(result["data"].get("diagnostic"), Some(&Value::Null));
+
+    let output = run(&["connection", "show", "live"]).output().await.unwrap();
+    assert!(output.status.success());
+    let human = String::from_utf8(output.stdout).unwrap();
+    assert!(human.contains("open.example.test"), "{human}");
+    assert!(human.contains("Actual outbound: Unknown"), "{human}");
     let output = run(&["dns", "results", "--filter", "example.test", "--json"])
         .output()
         .await

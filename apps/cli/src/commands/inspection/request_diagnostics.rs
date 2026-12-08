@@ -60,23 +60,15 @@ pub(super) async fn execute(args: &Args) -> Result<()> {
     output::emit(args, result)
 }
 
-pub(super) async fn enrich_live(
-    remote: &Remote,
-    language: Language,
-    connection: &Connection,
-    row: &mut Value,
-) -> Result<()> {
-    let diagnostic: Option<ConnectionDiagnostic> = request(
-        remote,
-        language,
-        Command::ConnectionDiagnostic {
+pub(super) async fn enrich_live(remote: &Remote, connection: &Connection, row: &mut Value) {
+    let diagnostic: Option<ConnectionDiagnostic> = remote
+        .request(Command::ConnectionDiagnostic {
             id: connection.id.to_string(),
-        },
-    )
-    .await?;
+        })
+        .await
+        .unwrap_or_default();
     append_diagnostic(row, connection, diagnostic.as_ref());
     row["duration_ms"] = Value::Null;
-    Ok(())
 }
 
 pub(super) async fn archived_detail(

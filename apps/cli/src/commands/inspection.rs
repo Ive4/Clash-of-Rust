@@ -482,7 +482,7 @@ async fn connections(args: &Args) -> Result<()> {
         };
         let mut row = connection_json(c);
         if meta.request_diagnostics_enabled {
-            request_diagnostics::enrich_live(&remote, language, c, &mut row).await?;
+            request_diagnostics::enrich_live(&remote, c, &mut row).await;
         }
         if c.metadata.destination_ip.is_empty() && !connection::hostname(c).is_empty() {
             match connection::resolve_target(

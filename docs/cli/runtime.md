@@ -80,7 +80,7 @@ Linux 服务器可直接安装现有 DEB 并在 SSH 中使用 `cor`，无需启�
 | `connection show ID` | 查看实时或近期已结束连接的详情和可用的请求诊断字段 |
 | `connection diagnostics on\|off` | 开启或关闭本次运行的请求诊断 |
 | `connection history [--failed]` | 查询最近结束的连接，可只显示拒绝、路由失败、拨号失败和转发失败 |
-| `dns results [--filter TEXT]` | 查询当前内核的 DNS 缓存，可按域名筛选 |
+| `dns results [--filter TEXT]` | 按域名、地址或来源筛选当前内核的 DNS 缓存 |
 | `connection close ID` | 关闭一条连接 |
 | `connection close --all --yes` | 关闭全部连接 |
 | `logs [--follow --level warning --filter TEXT --limit 100]` | 不做终端宽度截断，按等级/文本过滤，可实时跟随 |
@@ -89,7 +89,7 @@ Linux 服务器可直接安装现有 DEB 并在 SSH 中使用 `cor`，无需启�
 
 请求诊断默认关闭。开启后，`connection history` 按最近结束顺序返回最多 256 条内存记录，后台每次最多读取 128 条。关闭诊断或重启内核会清空记录。筛选结果为空时退出码为 `0`。查询失败时错误写入 stderr，包括诊断未开启、当前内核不支持、认证失败和超时。旧内核仍可查询或关闭实时连接。
 
-`connection show` 在有记录时显示实际出口、匹配策略、请求结果、该连接的 DNS 信息和可计算的耗时，缺失值显示“未知”（JSON 为 null）。实时连接缺少目标 IP 时仍按需通过[内核 DNS](../claude-protection.md#dns-与-tailscale)补查，补查结果是当前解析。`dns results` 返回最多 256 条缓存结果，含地址、可用的解析来源和剩余 TTL（秒）。缓存按内核维护，与连接自身的 DNS 记录独立。查询名为 `results` 的域名时，使用 `cor dns -- results`。
+`connection show` 在有记录时显示实际出口、匹配策略、请求结果、该连接的 DNS 信息和可计算的耗时。查询诊断详情失败时保留已有的实时连接信息，缺失值显示“未知”（JSON 为 null）。实时连接缺少目标 IP 时仍按需通过[内核 DNS](../claude-protection.md#dns-与-tailscale)补查，补查结果是当前解析。`dns results` 返回最多 256 条缓存结果，含地址、可用的解析来源和剩余 TTL（秒）。缓存按内核维护，与连接自身的 DNS 记录独立。查询名为 `results` 的域名时，使用 `cor dns -- results`。
 
 连接名称优先采用嗅探域名，JSON 的 `host` 与 `sniff_host` 分别保留原始域名和真实嗅探结果；未提供嗅探时 `sniff_host` 为空。`connection list --filter TEXT` 与 GUI、TUI、Android 共用域名、IP、规则、规则内容和代理链匹配，多词同时匹配；CLI 另保留按连接 ID 筛选。
 
