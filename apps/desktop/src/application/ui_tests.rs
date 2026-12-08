@@ -235,6 +235,89 @@ fn desktop_application_rules_editor_rejects_a_delayed_target_choice_from_an_old_
 }
 
 #[test]
+fn desktop_application_rules_editor_rejects_a_click_on_an_open_stale_target_popup() {
+    ui_testing::initialize(950, 700);
+    let window = AppWindow::new().unwrap();
+    let data = window.global::<UiData>();
+    let mut models = ViewModels::default();
+    models.attach(&data);
+    let mut app = fixture(Page::Settings);
+    app.snapshot.tun = true;
+    app.snapshot.mode = "rule".into();
+    let _ = app.ui_intent(Intent::ApplicationRulesOpen, "", "");
+    let old = desktop_applied_rules_document("r1");
+    let _ = app.update(Message::ApplicationRulesLoaded(1, Ok(Some(old.clone()))));
+    app.present_slint(&data, &mut models);
+
+    let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+    let captured = actions.clone();
+    window
+        .global::<UiActions>()
+        .on_dispatch(move |intent, path, target| {
+            captured.borrow_mut().push((intent, path, target));
+        });
+    track_targets(&window);
+    window.show().unwrap();
+    motion_frame(&window, 300);
+    let select = "desktop-application-rules-target:0";
+    let option = "option:desktop-application-rules-target:0/1";
+    click_target(&window, select);
+    motion_frame(&window, 300);
+    let (old_x, old_y) = popup_target_center(&window, select, option);
+    let old_label = data.get_application_rules_targets().row_data(1).unwrap();
+    assert!(data.get_application_rules_writable());
+
+    let mut replacement = old;
+    replacement.source_digest = "source-2".into();
+    replacement.targets.swap(1, 2);
+    let _ = app.ui_intent(Intent::ApplicationRulesRefresh, "", "");
+    let _ = app.update(Message::ApplicationRulesLoaded(2, Ok(Some(replacement))));
+    // The pipe's watch channel can skip the intervening busy frame. Deliver only
+    // the final writable frame, then hit the previously painted coordinates.
+    let projection = clash_desktop_protocol::UiData::default();
+    let mut projected = clash_desktop_protocol::models::ViewModels::default();
+    projected.attach(&projection);
+    app.present(&projection, &mut projected);
+    assert!(
+        clash_desktop_ui::apply_if_current(&projection.snapshot(), &data, &mut models, 1, 1)
+            .unwrap()
+    );
+    assert!(data.get_application_rules_writable());
+    assert_ne!(
+        data.get_application_rules_targets().row_data(1).unwrap(),
+        old_label
+    );
+    ui_testing::click(window.window(), old_x, old_y);
+    for (intent, path, target) in actions.borrow_mut().drain(..) {
+        let _ = app.ui_intent(intent, &path, &target);
+    }
+    app.present_slint(&data, &mut models);
+    assert!(
+        !data.get_application_rules_dirty(),
+        "a click on the old popup position must not select the newly reordered target"
+    );
+    assert!(!data.get_modal_can_accept());
+
+    motion_frame(&window, 300);
+    click_target(&window, select);
+    motion_frame(&window, 300);
+    click_popup_target(&window, select, option);
+    let (intent, path, target) = actions.borrow_mut().pop().unwrap();
+    assert_eq!(intent, Intent::ApplicationRulesTarget);
+    let _ = app.ui_intent(intent, &path, &target);
+    app.present_slint(&data, &mut models);
+    assert!(data.get_modal_can_accept());
+    assert_eq!(
+        data.get_application_rules_rows()
+            .row_data(0)
+            .unwrap()
+            .target_label,
+        data.get_application_rules_targets().row_data(1).unwrap()
+    );
+    window.hide().unwrap();
+}
+
+#[test]
 fn desktop_application_rules_editor_preserves_draft() {
     use clash_of_rust::control::DesktopApplicationRulesStatus as Status;
     use desktop_view::Picker;
@@ -2989,6 +3072,11 @@ fn click_target_at(window: &AppWindow, key: &str, horizontal: f32, vertical: f32
 }
 
 fn click_popup_target(window: &AppWindow, trigger: &str, key: &str) {
+    let (x, y) = popup_target_center(window, trigger, key);
+    ui_testing::click(window.window(), x, y);
+}
+
+fn popup_target_center(window: &AppWindow, trigger: &str, key: &str) -> (f32, f32) {
     let popup = target_bounds(&format!("popup:{trigger}"));
     let option = target_bounds(key);
     let scale = window.window().scale_factor();
@@ -2997,11 +3085,10 @@ fn click_popup_target(window: &AppWindow, trigger: &str, key: &str) {
     let height = size.height as f32 / scale;
     let popup_x = popup[0].clamp(0.0, (width - popup[2]).max(0.0));
     let popup_y = popup[1].clamp(0.0, (height - popup[3]).max(0.0));
-    ui_testing::click(
-        window.window(),
+    (
         popup_x + option[0] + option[2] / 2.0,
         popup_y + option[1] + option[3] / 2.0,
-    );
+    )
 }
 
 fn rapid_target(window: &AppWindow, key: &str) {
