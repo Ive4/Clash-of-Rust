@@ -30,6 +30,10 @@ struct State {
 }
 
 impl CaptureLaunch {
+    pub(crate) fn generation(&self) -> Uuid {
+        self.request.generation
+    }
+
     pub(crate) fn new(generation: Uuid, scope: Scope) -> Self {
         Self {
             request: capture::Request { generation, scope },
@@ -44,6 +48,35 @@ impl CaptureLaunch {
         let mut command = helper_command("--windows-capture-bridge")?;
         command.stdin(Stdio::piped());
         Ok(command)
+    }
+
+    pub(crate) async fn reserve(&self) -> Result<()> {
+        let mut wire = serde_json::to_vec(&self.request)?;
+        wire.push(b'\n');
+        ensure!(
+            wire.len() <= 64 * 1024,
+            "Windows capture request exceeds the pipe limit"
+        );
+        let mut process = helper_command("--windows-capture-reserve")?
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        timeout(Duration::from_secs(12), async {
+            let mut input = process
+                .stdin
+                .take()
+                .context("Windows capture reservation input unavailable")?;
+            input.write_all(&wire).await?;
+            drop(input);
+            ensure!(
+                process.wait().await?.success(),
+                "Windows service rejected capture preparation"
+            );
+            Ok(())
+        })
+        .await
+        .context("Windows capture reservation timed out")?
     }
 
     pub(crate) fn active(&self) -> bool {
@@ -122,12 +155,26 @@ impl CaptureLaunch {
         let mut lines = BufReader::new(output).lines();
         let mut poll = interval(Duration::from_millis(30));
         let mut sent = capture::PREPARING;
+        let mut counts = capture::Counts::default();
         loop {
             tokio::select! {
                 line = lines.next_line() => {
                     let Some(line) = line? else { break };
                     let event: Event = serde_json::from_str(&line)?;
                     self.record(event.capture)?;
+                    if let Some((generation, reported)) = event.capture_diagnostics {
+                        ensure!(generation == self.request.generation, "Windows capture diagnostics used a stale generation");
+                        if reported.filters_lost && !counts.filters_lost {
+                            log(format!("Windows capture {generation} lost its WFP filters or callouts"));
+                        }
+                        if counts.records != reported.records || counts.endpoints != reported.endpoints || counts.identity != reported.identity {
+                            log(format!(
+                                "Windows capture {} rejected flows (records {}, endpoints {}, identity {})",
+                                generation, reported.records, reported.endpoints, reported.identity
+                            ));
+                        }
+                        counts = reported;
+                    }
                     if let Some(line) = event.line {
                         log(line);
                     }

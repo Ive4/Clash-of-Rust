@@ -18,6 +18,7 @@ struct Native {
     fail_restore: bool,
     prepared: Vec<(Receipt, bool)>,
     receipt_override: Option<Receipt>,
+    close_unconfirmed: bool,
     #[cfg(windows)]
     deny_commit: Option<PathBuf>,
 }
@@ -130,6 +131,16 @@ impl Session for CaptureSession {
             .then(|| self.native.lock().unwrap().active.clone())
             .flatten()
     }
+
+    fn finish_deactivation(&mut self) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async {
+            ensure!(
+                !self.native.lock().unwrap().close_unconfirmed,
+                "fixture close not acknowledged"
+            );
+            Ok(())
+        })
+    }
 }
 
 impl Drop for CaptureSession {
@@ -163,6 +174,39 @@ fn native_adapter(engine: &mut Engine) -> Arc<Mutex<Native>> {
     let native = Arc::new(Mutex::new(Native::default()));
     engine.capture.adapter = Some(Box::new(CaptureAdapter(native.clone())));
     native
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn application_capture_windows_unconfirmed_close_fences_legacy_restore() {
+    let (_root, mut engine, id) = fixture();
+    let core = attach_with(&mut engine, &id, "rule", true).await;
+    engine.windows_tun = true;
+    let native = native_adapter(&mut engine);
+    native.lock().unwrap().fail_activation = true;
+    native.lock().unwrap().close_unconfirmed = true;
+    let revision = state(&engine).snapshot.revision;
+    let error = engine
+        .apply_application_capture(change(scope(ScopeMode::Only, &["A"]), revision))
+        .await
+        .unwrap_err();
+    assert!(format!("{error:#}").contains("cleanup remains unconfirmed"));
+    assert_eq!(
+        core.lock().unwrap().yaml["tun"]["enable"].as_bool(),
+        Some(false)
+    );
+    assert!(engine.select_proxy_mode(ProxyMode::Tun).await.is_err());
+    assert_eq!(
+        core.lock().unwrap().yaml["tun"]["enable"].as_bool(),
+        Some(false)
+    );
+
+    native.lock().unwrap().close_unconfirmed = false;
+    engine.select_proxy_mode(ProxyMode::Tun).await.unwrap();
+    assert_eq!(
+        core.lock().unwrap().yaml["tun"]["enable"].as_bool(),
+        Some(true)
+    );
 }
 
 #[cfg(windows)]
@@ -862,6 +906,13 @@ async fn application_capture_protection_pauses_and_restores_the_original_scope()
             .await
             .is_err()
     );
+
+    native.lock().unwrap().deny_authorization = true;
+    let rejected = engine.claude_protection(false).await.unwrap_err();
+    assert!(format!("{rejected:#}").contains("authorization denied"));
+    assert!(crate::proxy::Backend::tun_enabled(&engine).await.unwrap());
+    assert!(engine.settings.claude_protection.is_some());
+    assert_eq!(state(&engine).status, CaptureStatus::Protected);
 
     engine.claude_protection(false).await.unwrap();
     let restored = state(&engine);

@@ -57,8 +57,9 @@ impl Impersonation {
 }
 impl Drop for Impersonation {
     fn drop(&mut self) {
-        unsafe {
-            RevertToSelf();
+        // SAFETY: The guard remains on the impersonating thread.
+        if unsafe { RevertToSelf() } == 0 {
+            std::process::abort();
         }
     }
 }

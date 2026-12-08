@@ -13,6 +13,7 @@ pub(super) struct AppliedRules {
     profile: String,
     source_digest: String,
     rules_revision: String,
+    capture_generation: Option<uuid::Uuid>,
 }
 
 #[derive(Clone)]
@@ -44,28 +45,44 @@ pub(super) struct ProfilePayload {
     receipt: Option<AppliedRules>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RuleIngress {
+    Unavailable,
+    Tun,
+    Capture(uuid::Uuid),
+}
+
 impl ProfilePayload {
     pub(super) fn compile(
         raw: &str,
         ordinary: String,
         settings: &Settings,
         id: &str,
-        qualified: bool,
+        ingress: RuleIngress,
     ) -> Result<Self> {
-        let binding = settings
-            .desktop_application_rules
-            .get(id)
-            .filter(|r| qualified && settings.claude_protection.is_none() && !r.is_empty());
+        let binding = settings.desktop_application_rules.get(id).filter(|r| {
+            ingress != RuleIngress::Unavailable
+                && settings.claude_protection.is_none()
+                && !r.is_empty()
+        });
         let (rule_tun, receipt) = if let Some(binding) = binding {
             // Keep the ordinary configuration intact, including its groups. A live
             // profile commit chooses the variant after reading the controller state.
             let mut eligible = settings.clone();
             eligible.run_mode = "rule".into();
-            let yaml = rules::runtime(raw, &ordinary, &eligible, id, true)?;
+            let (ingress, capture_generation) = match ingress {
+                RuleIngress::Unavailable => unreachable!("binding requires a trusted ingress"),
+                RuleIngress::Tun => (rules::Ingress::Tun, None),
+                RuleIngress::Capture(generation) => {
+                    (rules::Ingress::ManagedApplication, Some(generation))
+                }
+            };
+            let yaml = rules::runtime_for_ingress(raw, &ordinary, &eligible, id, ingress)?;
             let receipt = AppliedRules {
                 profile: id.into(),
                 source_digest: digest(raw),
                 rules_revision: revision(binding)?,
+                capture_generation,
             };
             ((yaml != ordinary).then_some(yaml), Some(receipt))
         } else {
@@ -79,8 +96,7 @@ impl ProfilePayload {
     }
 
     pub(super) fn selected(&self, mode: &str, tun: bool) -> &str {
-        if tun
-            && mode.eq_ignore_ascii_case("rule")
+        if self.applies(mode, tun)
             && let Some(yaml) = &self.rule_tun
         {
             return yaml;
@@ -91,8 +107,14 @@ impl ProfilePayload {
     pub(super) fn receipt(&self, mode: &str, tun: bool) -> Option<AppliedRules> {
         self.receipt
             .as_ref()
-            .filter(|_| tun && mode.eq_ignore_ascii_case("rule"))
+            .filter(|_| self.applies(mode, tun))
             .cloned()
+    }
+
+    fn applies(&self, mode: &str, tun: bool) -> bool {
+        self.receipt.as_ref().is_some_and(|receipt| {
+            mode.eq_ignore_ascii_case("rule") && (tun != receipt.capture_generation.is_some())
+        })
     }
 
     pub(super) fn preview(&self, settings: &Settings) -> &str {
@@ -162,6 +184,28 @@ fn revision(rules: &[Rule]) -> Result<String> {
 }
 
 impl Engine {
+    pub(super) fn managed_capture_generation(&self) -> Option<uuid::Uuid> {
+        #[cfg(windows)]
+        {
+            self.windows_capture_launch
+                .as_ref()
+                .map(|launch| launch.generation())
+                .or_else(|| self.capture.managed_generation())
+        }
+        #[cfg(not(windows))]
+        None
+    }
+
+    pub(super) fn desktop_rule_ingress(&self) -> RuleIngress {
+        if let Some(generation) = self.managed_capture_generation() {
+            RuleIngress::Capture(generation)
+        } else if self.desktop_qualified() {
+            RuleIngress::Tun
+        } else {
+            RuleIngress::Unavailable
+        }
+    }
+
     pub(super) fn runtime_receipt(&self) -> Option<RuntimeReceipt> {
         self.runtime_receipt
             .lock()
@@ -189,11 +233,12 @@ impl Engine {
         mode: &str,
         tun: bool,
     ) -> Result<bool> {
-        if !self.desktop_qualified()
+        let managed = self.managed_capture_generation().is_some();
+        if !(self.desktop_qualified() || managed)
             || self.settings.claude_protection.is_some()
-            || !tun
+            || tun == managed
             || !mode.eq_ignore_ascii_case("rule")
-            || (current.mode.eq_ignore_ascii_case("rule") && current.tun.enable)
+            || (current.mode.eq_ignore_ascii_case("rule") && current.tun.enable == tun)
         {
             return Ok(false);
         }
@@ -261,8 +306,12 @@ impl Engine {
         private: bool,
     ) -> Result<()> {
         if let Some(yaml) = &payload.rule_tun {
+            let tun = payload
+                .receipt
+                .as_ref()
+                .is_none_or(|receipt| receipt.capture_generation.is_none());
             self.validate_candidate(
-                &live_yaml(yaml, "rule", true)?,
+                &live_yaml(yaml, "rule", tun)?,
                 &self.store.runtime(),
                 private,
             )
@@ -324,7 +373,8 @@ impl Engine {
             .unwrap_or_default();
         let rules_revision = revision(&rules)?;
         let source_digest = digest(&raw);
-        let status = if !self.desktop_qualified() {
+        let capture_generation = self.managed_capture_generation();
+        let status = if !self.desktop_qualified() && capture_generation.is_none() {
             Status::Unqualified
         } else if self.settings.claude_protection.is_some() {
             Status::Protected
@@ -334,7 +384,7 @@ impl Engine {
             Status::InactiveProfile
         } else {
             let live: ConfigStatus = self.api.get("configs").await?;
-            if !live.tun.enable {
+            if live.tun.enable == capture_generation.is_some() {
                 Status::TunRequired
             } else if !live.mode.eq_ignore_ascii_case("rule") {
                 Status::RuleModeRequired
@@ -347,6 +397,7 @@ impl Engine {
                     r.profile == profile
                         && r.source_digest == source_digest
                         && r.rules_revision == rules_revision
+                        && r.capture_generation == capture_generation
                 })
             {
                 Status::RuntimeUnconfirmed
@@ -380,7 +431,7 @@ impl Engine {
         }
         self.settings.require_mutable()?;
         ensure!(
-            self.desktop_qualified(),
+            self.desktop_qualified() || self.managed_capture_generation().is_some(),
             "请更新到已验证本平台 TUN 应用分流的内核及客户端"
         );
         let id = &change.profile;

@@ -3,19 +3,20 @@
 
 use super::application_capture::{
     QUALIFICATION, QUALIFIED,
-    wfp::{self, Filters, Policy, Redirect},
+    wfp::{self, Filters, Policy, Redirect, RedirectFailure},
 };
 use super::security::{self, Descriptor};
 use anyhow::{Result, ensure};
 use clash_client_core::application_scope::{Scope, ScopeMode};
 use serde::{Deserialize, Serialize};
 use std::{
+    fs::File,
     net::{Ipv4Addr, Ipv6Addr, SocketAddr},
     os::windows::io::{AsRawHandle, AsRawSocket},
     path::Path,
     sync::{
         Arc,
-        atomic::{AtomicU8, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -30,6 +31,7 @@ use tokio::{
 };
 use uuid::Uuid;
 use windows_sys::Win32::{
+    Foundation::HANDLE,
     Networking::WinSock::{SO_EXCLUSIVEADDRUSE, SOL_SOCKET, WSAGetLastError, setsockopt},
     System::Pipes::GetNamedPipeClientProcessId,
 };
@@ -42,8 +44,9 @@ pub(super) const PREPARING: u8 = 0;
 pub(super) const PREPARED: u8 = 1;
 pub(super) const ACTIVE: u8 = 2;
 pub(super) const CLOSED: u8 = 3;
+pub(super) const RESERVED: u8 = 4;
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Request {
     pub(super) generation: Uuid,
@@ -52,29 +55,117 @@ pub(super) struct Request {
 
 pub(super) struct Pending {
     pub(super) instance: String,
+    runtime: tokio::runtime::Runtime,
+    resources: Prepared,
+}
+
+struct Prepared {
+    authority: FlowAuthority,
+    control: NamedPipeServer,
+    flow: NamedPipeServer,
+    flow_path: String,
+    v4: TcpListener,
+    v6: TcpListener,
+    _core: [File; 2],
+}
+
+struct FlowAuthority {
     generation: Uuid,
     restricted: bool,
     policy: Policy,
+    diagnostics: Arc<Diagnostics>,
+}
+
+#[derive(Default)]
+struct Diagnostics {
+    records: AtomicU64,
+    endpoints: AtomicU64,
+    identity: AtomicU64,
+    filters_lost: AtomicBool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Counts {
+    pub(super) records: u64,
+    pub(super) endpoints: u64,
+    pub(super) identity: u64,
+    #[serde(default)]
+    pub(super) filters_lost: bool,
+}
+
+impl Diagnostics {
+    fn rejected(&self, reason: RedirectFailure) {
+        let counter = match reason {
+            RedirectFailure::Untrusted | RedirectFailure::OutOfScope => return,
+            RedirectFailure::Records => &self.records,
+            RedirectFailure::Endpoints => &self.endpoints,
+            RedirectFailure::Identity => &self.identity,
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn counts(&self) -> Counts {
+        Counts {
+            records: self.records.load(Ordering::Relaxed),
+            endpoints: self.endpoints.load(Ordering::Relaxed),
+            identity: self.identity.load(Ordering::Relaxed),
+            filters_lost: self.filters_lost.load(Ordering::Relaxed),
+        }
+    }
 }
 
 impl Pending {
-    pub(super) fn prepare(request: Request, installed: &Path, windows: &Path) -> Result<Self> {
+    pub(super) fn prepare(
+        request: Request,
+        installed: &Path,
+        windows: &Path,
+        caller: HANDLE,
+    ) -> Result<Self> {
         // This check runs before the privileged runtime snapshot or any
         // listener/filter creation. Only qualified packages may arm WFP.
         ensure!(QUALIFIED, "{QUALIFICATION}");
+        let apps = {
+            let _caller = super::runtime::Impersonation::pipe(caller)?;
+            Policy::resolve_apps(&request.scope)?
+        };
         let helper = installed.join("clash-tun-launcher.exe");
         let core = installed.join(super::runtime::CORE_EXE);
         let system_resolver = windows.join("System32").join("svchost.exe");
         let policy = Policy::prepare(
             request.generation,
             &request.scope,
+            apps,
             &[&helper, &core, &system_resolver],
         )?;
+        let core = super::runtime::verify_core(installed)?;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let instance = Uuid::new_v4().simple().to_string();
+        let acl = Descriptor::new("O:SYD:P(A;;GA;;;SY)")?;
+        let base = format!(r"\\.\pipe\ClashOfRust.Capture.{instance}");
+        let flow_path = format!("{base}.flow");
+        let resources = {
+            let _enter = runtime.enter();
+            Prepared {
+                authority: FlowAuthority {
+                    generation: request.generation,
+                    restricted: request.scope.mode != ScopeMode::All,
+                    policy,
+                    diagnostics: Arc::new(Diagnostics::default()),
+                },
+                control: server(&format!("{base}.control"), &acl, true)?,
+                flow: server(&flow_path, &acl, true)?,
+                flow_path,
+                v4: listener(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 0))?,
+                v6: listener(SocketAddr::new(Ipv6Addr::LOCALHOST.into(), 0))?,
+                _core: core,
+            }
+        };
         Ok(Self {
-            instance: Uuid::new_v4().simple().to_string(),
-            generation: request.generation,
-            restricted: request.scope.mode != ScopeMode::All,
-            policy,
+            instance,
+            runtime,
+            resources,
         })
     }
 }
@@ -83,26 +174,39 @@ pub(super) struct Worker {
     command: Arc<AtomicU8>,
     ready: Arc<AtomicU8>,
     generation: Uuid,
+    diagnostics: Arc<Diagnostics>,
     join: Option<std::thread::JoinHandle<Result<()>>>,
 }
 
 impl Worker {
     pub(super) fn start(prepared: Pending, core_pid: u32) -> Result<Self> {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
-        let generation = prepared.generation;
+        let Pending {
+            runtime,
+            resources: prepared,
+            ..
+        } = prepared;
+        let generation = prepared.authority.generation;
+        let diagnostics = prepared.authority.diagnostics.clone();
         let command = Arc::new(AtomicU8::new(PREPARING));
         let ready = Arc::new(AtomicU8::new(PREPARING));
         let task_command = command.clone();
         let task_ready = ready.clone();
         let join = std::thread::Builder::new()
             .name("windows-application-capture".into())
-            .spawn(move || runtime.block_on(serve(prepared, core_pid, task_command, task_ready)))?;
+            .spawn(move || {
+                let result =
+                    runtime.block_on(serve(prepared, core_pid, task_command, task_ready.clone()));
+                drop(runtime);
+                // All native resources have unwound, including the dynamic
+                // BFE handle. A failed handle close exits the service first.
+                task_ready.store(CLOSED, Ordering::Release);
+                result
+            })?;
         Ok(Self {
             command,
             ready,
             generation,
+            diagnostics,
             join: Some(join),
         })
     }
@@ -146,6 +250,10 @@ impl Worker {
     pub(super) fn state(&self) -> (Uuid, u8) {
         (self.generation, self.ready.load(Ordering::Acquire))
     }
+
+    pub(super) fn diagnostics(&self) -> (Uuid, Counts) {
+        (self.generation, self.diagnostics.counts())
+    }
 }
 
 impl Drop for Worker {
@@ -155,27 +263,30 @@ impl Drop for Worker {
 }
 
 async fn serve(
-    prepared: Pending,
+    prepared: Prepared,
     core_pid: u32,
     command: Arc<AtomicU8>,
     ready: Arc<AtomicU8>,
 ) -> Result<()> {
     let acl = Descriptor::new("O:SYD:P(A;;GA;;;SY)")?;
-    let base = format!(r"\\.\pipe\ClashOfRust.Capture.{}", prepared.instance);
-    let flow_path = format!("{base}.flow");
-    let mut control = server(&format!("{base}.control"), &acl, true)?;
-    let mut first_flow = server(&flow_path, &acl, true)?;
-    let v4 = listener(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 0))?;
-    let v6 = listener(SocketAddr::new(Ipv6Addr::LOCALHOST.into(), 0))?;
+    let Prepared {
+        authority,
+        mut control,
+        flow: mut first_flow,
+        flow_path,
+        v4,
+        v6,
+        _core,
+    } = prepared;
     let ports = [v4.local_addr()?.port(), v6.local_addr()?.port()];
 
     timeout(HANDSHAKE, async {
         control.connect().await?;
         verify_core(&control, core_pid)?;
         control.write_all(b"CWP1").await?;
-        control.write_all(prepared.generation.as_bytes()).await?;
-        control.write_u8(u8::from(prepared.restricted)).await?;
-        receive_generation(&mut control, prepared.generation).await
+        control.write_all(authority.generation.as_bytes()).await?;
+        control.write_u8(u8::from(authority.restricted)).await?;
+        receive_generation(&mut control, authority.generation).await
     })
     .await??;
     ready.store(PREPARED, Ordering::Release);
@@ -189,7 +300,7 @@ async fn serve(
     }
     timeout(HANDSHAKE, async {
         control.write_all(b"ACT1").await?;
-        receive_generation(&mut control, prepared.generation).await
+        receive_generation(&mut control, authority.generation).await
     })
     .await??;
     if command.load(Ordering::Acquire) == CLOSED {
@@ -197,7 +308,7 @@ async fn serve(
     }
 
     let mut active = JoinSet::new();
-    let mut filters = Filters::activate(&prepared.policy, std::process::id(), ports, &acl)?;
+    let mut filters = Filters::activate(&authority.policy, std::process::id(), ports, &acl)?;
     ensure!(
         filters.live(),
         "Windows capture rules did not survive activation"
@@ -214,6 +325,7 @@ async fn serve(
                     break Ok(());
                 }
                 if !filters.live() {
+                    authority.diagnostics.filters_lost.store(true, Ordering::Relaxed);
                     break Err(anyhow::anyhow!("Windows capture session lost"));
                 }
             }
@@ -228,10 +340,10 @@ async fn serve(
             }
             joined = active.join_next(), if !active.is_empty() => { let _ = joined; }
             accepted = v4.accept(), if active.len() < MAX_FLOWS => {
-                launch(accepted?.0, &prepared, &mut first_flow, &flow_path, &acl, core_pid, &mut active)?;
+                launch(accepted?.0, &authority, &mut first_flow, &flow_path, &acl, core_pid, &mut active)?;
             }
             accepted = v6.accept(), if active.len() < MAX_FLOWS => {
-                launch(accepted?.0, &prepared, &mut first_flow, &flow_path, &acl, core_pid, &mut active)?;
+                launch(accepted?.0, &authority, &mut first_flow, &flow_path, &acl, core_pid, &mut active)?;
             }
         }
     };
@@ -307,7 +419,7 @@ fn verify_core(pipe: &NamedPipeServer, expected: u32) -> Result<()> {
 
 fn launch(
     socket: TcpStream,
-    prepared: &Pending,
+    authority: &FlowAuthority,
     pending_pipe: &mut NamedPipeServer,
     flow_path: &str,
     acl: &Descriptor,
@@ -317,18 +429,29 @@ fn launch(
     let socket = socket.into_std()?;
     // The first local connection may be ordinary traffic. A missing or
     // mismatched WFP context is dropped before contacting the core.
-    let Ok(redirect) = prepared.policy.verified_tcp(&socket) else {
-        return Ok(());
+    let redirect = match authority.policy.verified_tcp(&socket) {
+        Ok(redirect) => redirect,
+        Err(reason) => {
+            authority.diagnostics.rejected(reason);
+            return Ok(());
+        }
     };
     let image = verified_image(&redirect);
-    if prepared.restricted && image.is_none() {
+    if authority.restricted && image.is_none() {
+        authority.diagnostics.rejected(RedirectFailure::Identity);
         return Ok(());
     }
     let socket = TcpStream::from_std(socket)?;
     let next = server(flow_path, acl, false)?;
     let pipe = std::mem::replace(pending_pipe, next);
-    let generation = prepared.generation;
-    tasks.spawn(relay(socket, pipe, core_pid, generation, redirect, image));
+    tasks.spawn(relay(
+        socket,
+        pipe,
+        core_pid,
+        authority.generation,
+        redirect,
+        image,
+    ));
     Ok(())
 }
 
@@ -338,6 +461,7 @@ fn verified_image(redirect: &Redirect) -> Option<String> {
     }
     let origin = security::process(redirect.pid).ok()?;
     let path = security::image(&origin).ok()?;
+    wfp::verify_local_drive(&path).ok()?;
     (wfp::app_id(&path).ok()? == redirect.id)
         .then(|| path.into_os_string().into_string().ok())
         .flatten()
@@ -438,6 +562,25 @@ fn flow_header(generation: Uuid, redirect: &Redirect, image: Option<&str>) -> Re
 mod tests {
     use super::*;
     use tokio::net::windows::named_pipe::ClientOptions;
+
+    #[test]
+    fn application_capture_windows_counts_only_attributable_failures() {
+        let diagnostics = Diagnostics::default();
+        diagnostics.rejected(RedirectFailure::Untrusted);
+        diagnostics.rejected(RedirectFailure::OutOfScope);
+        diagnostics.rejected(RedirectFailure::Records);
+        diagnostics.rejected(RedirectFailure::Identity);
+        diagnostics.rejected(RedirectFailure::Identity);
+        assert_eq!(
+            diagnostics.counts(),
+            Counts {
+                records: 1,
+                endpoints: 0,
+                identity: 2,
+                filters_lost: false,
+            }
+        );
+    }
 
     #[tokio::test]
     async fn application_capture_windows_loopback_listener_uses_exclusive_address() {

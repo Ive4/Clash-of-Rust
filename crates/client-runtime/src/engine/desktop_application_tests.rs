@@ -51,6 +51,45 @@ fn fixture() -> (tempfile::TempDir, Engine, String) {
     (root, engine, id)
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn application_capture_windows_rule_mode_uses_managed_payload_without_tun() {
+    use crate::platform::windows_service::capture_launch::CaptureLaunch;
+    let (_root, mut engine, id) = fixture();
+    let core = attach_with(&mut engine, &id, "global", false).await;
+    engine.test_desktop.as_mut().unwrap().qualified = false;
+    engine.windows_capture_launch =
+        Some(CaptureLaunch::new(uuid::Uuid::new_v4(), Default::default()));
+    engine.mode("rule").await.unwrap();
+    {
+        let core = core.lock().unwrap();
+        assert_eq!(core.yaml["tun"]["enable"].as_bool(), Some(false));
+        let rules = core.yaml["local-application-rules"].as_sequence().unwrap();
+        assert!(
+            rules
+                .iter()
+                .any(|rule| rule.as_str().unwrap().contains("MANAGED-APPLICATION"))
+        );
+    }
+    assert_eq!(
+        engine
+            .desktop_application_rules_document(&id)
+            .await
+            .unwrap()
+            .status,
+        Status::Applied
+    );
+    engine.windows_capture_launch = None;
+    assert_eq!(
+        engine
+            .desktop_application_rules_document(&id)
+            .await
+            .unwrap()
+            .status,
+        Status::Unqualified
+    );
+}
+
 struct Controller {
     yaml: Yaml,
     configs_available: bool,

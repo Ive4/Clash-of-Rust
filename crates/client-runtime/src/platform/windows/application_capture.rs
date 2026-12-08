@@ -8,5 +8,5 @@ pub(crate) const QUALIFICATION: &str = "windows_native_capture_unqualified";
 pub(crate) const QUALIFIED: bool = false;
 
 pub(crate) fn verify_application(path: &std::path::Path) -> anyhow::Result<()> {
-    wfp::app_id(path).map(drop)
+    wfp::local_app_id(path).map(drop)
 }

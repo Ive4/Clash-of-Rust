@@ -51,6 +51,40 @@ C_ASSERT(FIELD_OFFSET(COR_CONTEXT, image) == 298);
 static HANDLE redirect_handle;
 static UINT32 callout_v4;
 static UINT32 callout_v6;
+static KSPIN_LOCK diagnostic_lock;
+static UINT32 next_diagnostic;
+
+typedef enum COR_FAILURE { CorIdentity, CorSource, CorCapacity, CorFailureCount } COR_FAILURE;
+static struct {
+    UCHAR generation[16];
+    UINT64 counts[CorFailureCount];
+} diagnostics[8];
+
+static void report_failure(const COR_POLICY *policy, COR_FAILURE reason)
+{
+    KIRQL irql;
+    UINT32 slot;
+    UINT64 count;
+    KeAcquireSpinLock(&diagnostic_lock, &irql);
+    for (slot = 0; slot < RTL_NUMBER_OF(diagnostics); ++slot) {
+        if (RtlCompareMemory(diagnostics[slot].generation, policy->generation, 16) == 16)
+            break;
+    }
+    if (slot == RTL_NUMBER_OF(diagnostics)) {
+        slot = next_diagnostic++ % RTL_NUMBER_OF(diagnostics);
+        RtlZeroMemory(&diagnostics[slot], sizeof(diagnostics[slot]));
+        RtlCopyMemory(diagnostics[slot].generation, policy->generation, 16);
+    }
+    count = ++diagnostics[slot].counts[reason];
+    KeReleaseSpinLock(&diagnostic_lock, irql);
+    if (count != 0 && (count & (count - 1)) == 0) {
+        UINT32 generation[4];
+        RtlCopyMemory(generation, policy->generation, sizeof(generation));
+        DbgPrintEx(DPFLTR_IHVNETWORK_ID, DPFLTR_WARNING_LEVEL,
+                   "COR capture: generation %08x%08x%08x%08x reason %u count %I64u\n",
+                   generation[0], generation[1], generation[2], generation[3], reason, count);
+    }
+}
 
 typedef enum COR_DECISION { CorBypass, CorReject, CorCapture } COR_DECISION;
 
@@ -131,6 +165,22 @@ static void copy_original_address(SOCKADDR_STORAGE *output, const SOCKADDR_STORA
     }
 }
 
+static BOOLEAN source_for_loopback_listener(const SOCKADDR_STORAGE *source, BOOLEAN v6)
+{
+    /* Routing an unbound socket to loopback can determine its actual source.
+     * An explicitly non-loopback bind needs a listener at that address. */
+    if (v6) {
+        static const UCHAR loopback[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
+        const SOCKADDR_IN6 *address = (const SOCKADDR_IN6 *)source;
+        return source->ss_family == AF_INET6 && address->sin6_port != 0 &&
+            address->sin6_scope_id == 0 &&
+            RtlCompareMemory(address->sin6_addr.u.Byte, loopback, sizeof(loopback)) == sizeof(loopback);
+    }
+    const SOCKADDR_IN *address = (const SOCKADDR_IN *)source;
+    return source->ss_family == AF_INET && address->sin_port != 0 &&
+        address->sin_addr.S_un.S_un_b.s_b1 == 127;
+}
+
 static void NTAPI classify(const FWPS_INCOMING_VALUES0 *values,
     const FWPS_INCOMING_METADATA_VALUES0 *metadata, void *layer_data,
     const void *classify_context, const FWPS_FILTER1 *filter, UINT64 flow_context,
@@ -182,14 +232,18 @@ static void NTAPI classify(const FWPS_INCOMING_VALUES0 *values,
     decision = classify_identity(policy_blob, &policy, image);
     if (decision == CorBypass)
         return;
-    if (decision == CorReject)
+    if (decision == CorReject) {
+        report_failure(&policy, CorIdentity);
         goto reject;
+    }
 
     if (FWPS_IS_METADATA_FIELD_PRESENT(metadata, FWPS_METADATA_FIELD_PROCESS_ID) &&
         metadata->processId <= (UINT32)-1)
         pid = (UINT32)metadata->processId;
-    if (pid == 0 && policy.mode != COR_ALL)
+    if (pid == 0 && policy.mode != COR_ALL) {
+        report_failure(&policy, CorIdentity);
         goto reject;
+    }
     if (pid != 0 && image != NULL && image->data != NULL && image->size <= COR_MAX_IMAGE &&
         (image->size & 1) == 0)
         image_size = (UINT16)image->size;
@@ -200,8 +254,10 @@ static void NTAPI classify(const FWPS_INCOMING_VALUES0 *values,
     /* Use nonpaged storage at the classify IRQL. WFP owns this context only
      * after it is applied to a writable connect request. */
     context = ExAllocatePool2(POOL_FLAG_NON_PAGED, FIELD_OFFSET(COR_CONTEXT, image) + image_size, COR_TAG);
-    if (context == NULL)
+    if (context == NULL) {
+        report_failure(&policy, CorCapacity);
         goto reject;
+    }
     if (!NT_SUCCESS(FwpsAcquireClassifyHandle0((void *)classify_context, 0, &handle))) {
         ExFreePoolWithTag(context, COR_TAG);
         goto reject;
@@ -211,6 +267,18 @@ static void NTAPI classify(const FWPS_INCOMING_VALUES0 *values,
         FwpsReleaseClassifyHandle0(handle);
         ExFreePoolWithTag(context, COR_TAG);
         goto reject;
+    }
+
+    if (!source_for_loopback_listener(&request->localAddressAndPort, v6)) {
+        report_failure(&policy, CorSource);
+        FwpsApplyModifiedLayerData0(handle, request, 0);
+        FwpsReleaseClassifyHandle0(handle);
+        ExFreePoolWithTag(context, COR_TAG);
+        if (policy.mode != COR_ALL)
+            goto reject;
+        out->actionType = FWP_ACTION_CONTINUE;
+        out->rights |= FWPS_RIGHT_ACTION_WRITE;
+        return;
     }
 
     RtlCopyMemory(context->magic, "WFP1", 4);
@@ -247,12 +315,32 @@ static NTSTATUS NTAPI notify(FWPS_CALLOUT_NOTIFY_TYPE type, const GUID *key, FWP
     return STATUS_SUCCESS;
 }
 
+static void unregister(UINT32 *callout)
+{
+    LARGE_INTEGER delay;
+    BOOLEAN reported = FALSE;
+    delay.QuadPart = -1000000; /* 100 ms relative */
+    while (*callout != 0) {
+        NTSTATUS status = FwpsCalloutUnregisterById0(*callout);
+        if (NT_SUCCESS(status) || status == STATUS_FWP_CALLOUT_NOT_FOUND) {
+            *callout = 0;
+            return;
+        }
+        /* These connect callouts associate no FWPS flow contexts. The
+         * module cannot return from unload while a callback can execute. */
+        if (!reported) {
+            DbgPrintEx(DPFLTR_IHVNETWORK_ID, DPFLTR_ERROR_LEVEL,
+                       "COR capture: callout unregister pending (0x%08x)\n", (UINT32)status);
+            reported = TRUE;
+        }
+        KeDelayExecutionThread(KernelMode, FALSE, &delay);
+    }
+}
+
 static void unload(PDRIVER_OBJECT driver)
 {
-    if (callout_v6 != 0)
-        FwpsCalloutUnregisterById0(callout_v6);
-    if (callout_v4 != 0)
-        FwpsCalloutUnregisterById0(callout_v4);
+    unregister(&callout_v6);
+    unregister(&callout_v4);
     if (redirect_handle != NULL)
         FwpsRedirectHandleDestroy0(redirect_handle);
     if (driver->DeviceObject != NULL)
@@ -266,6 +354,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING registry_path)
     FWPS_CALLOUT1 callout = {0};
     NTSTATUS status;
     UNREFERENCED_PARAMETER(registry_path);
+    KeInitializeSpinLock(&diagnostic_lock);
     /* An unnamed device has no user-facing I/O or control interface. */
     status = IoCreateDevice(driver, 0, NULL, FILE_DEVICE_NETWORK, 0, FALSE, &device);
     if (!NT_SUCCESS(status))

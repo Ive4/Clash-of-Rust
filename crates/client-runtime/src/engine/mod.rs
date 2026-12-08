@@ -1,7 +1,7 @@
 mod application_capture;
 mod control;
 mod desktop_application;
-use desktop_application::{ProfilePayload, RuntimeReceipt, live_yaml};
+use desktop_application::{ProfilePayload, RuleIngress, RuntimeReceipt, live_yaml};
 pub(crate) mod downloads;
 mod recovery;
 mod startup;
@@ -601,6 +601,7 @@ impl Engine {
             self.remote_mutate(ControlCommand::Start).await?;
             return Ok(());
         }
+        self.retire_capture(None).await?;
         let mut trace = startup::Trace::new(&self.settings, false);
         let result = self.start_local(&mut trace).await;
         self.finish_startup(trace, &result).await;
@@ -724,7 +725,9 @@ impl Engine {
             .as_ref()
             .context("请先导入并选择一个订阅配置")?;
         let raw = read_profile(&self.store.profile_path(id)?)?;
-        let payload = self.profile_payload(&raw, &self.settings, id)?.ordinary;
+        let payload = self.profile_payload(&raw, &self.settings, id)?;
+        let rules_receipt = payload.receipt(&self.settings.run_mode, false);
+        let payload = payload.selected(&self.settings.run_mode, false).to_owned();
         drop(raw);
         trace.stage("validate_config");
         self.validate(&payload).await?;
@@ -732,14 +735,14 @@ impl Engine {
         let path = self.store.runtime().join("config.yaml");
         atomic_write(&path, payload.as_bytes())?;
         self.set_runtime_receipt(None);
-        let receipt = RuntimeReceipt::new(&payload, None);
+        let receipt = RuntimeReceipt::new(&payload, rules_receipt);
         self.node_root.lock().expect("header route lock").take();
         drop(payload);
         drop(controller);
         drop(direct);
         trace.stage("launch_core");
         #[cfg(windows)]
-        let launch = self.windows_capture_launch.take();
+        let launch = self.windows_capture_launch.clone();
         #[cfg(windows)]
         let mut command = match &launch {
             Some(launch) => launch.command()?,
@@ -914,17 +917,24 @@ impl Engine {
         self.subscription_updates.cancel();
         self.unreachable_recovery.cancel();
         self.capture.release();
-        platform::restore(&self.journal()).context("恢复系统代理失败，暂不停止内核以避免断网")?;
+        let capture = self.retire_capture(None).await;
+        if capture.is_ok() {
+            platform::restore(&self.journal())
+                .context("恢复系统代理失败，暂不停止内核以避免断网")?;
+        }
         if let Some(status) = self.stop_process().await? {
             bail!("内核未正常退出：{status}");
         }
-        Ok(())
+        capture
     }
 
     // A reaped abnormal exit is safe for file replacement and restart. Errors
     // leave teardown unconfirmed and must abort those operations.
     async fn stop_process(&mut self) -> Result<Option<std::process::ExitStatus>> {
-        self.capture.release();
+        if self.capture.active.is_some() {
+            self.capture.release();
+            self.retire_capture(None).await?;
+        }
         #[cfg(target_os = "macos")]
         self.mac_protection_dns(false).await?;
         let disarm_error = if self.running() {
@@ -1050,6 +1060,16 @@ impl Engine {
     }
 
     fn profile_payload(&self, raw: &str, settings: &Settings, id: &str) -> Result<ProfilePayload> {
+        self.profile_payload_for_ingress(raw, settings, id, self.desktop_rule_ingress())
+    }
+
+    fn profile_payload_for_ingress(
+        &self,
+        raw: &str,
+        settings: &Settings,
+        id: &str,
+        ingress: RuleIngress,
+    ) -> Result<ProfilePayload> {
         let builtin = self.profiles.iter().any(|p| p.id == id && p.is_default());
         let overrides = overrides::GlobalOverride::applied(
             &self.store,
@@ -1063,7 +1083,7 @@ impl Engine {
             id,
             builtin,
             overrides.as_ref(),
-            self.desktop_qualified(),
+            ingress,
         )
     }
 
@@ -1074,7 +1094,7 @@ impl Engine {
         id: &str,
         builtin: bool,
         overrides: Option<&overrides::GlobalOverride>,
-        desktop_qualified: bool,
+        ingress: RuleIngress,
     ) -> Result<ProfilePayload> {
         let payload = crate::config::runtime_config_with_override(
             raw,
@@ -1100,13 +1120,7 @@ impl Engine {
         )?;
         #[cfg(not(any(windows, target_os = "macos")))]
         let _ = store;
-        ProfilePayload::compile(
-            raw,
-            yaml_serde::to_string(&config)?,
-            settings,
-            id,
-            desktop_qualified,
-        )
+        ProfilePayload::compile(raw, yaml_serde::to_string(&config)?, settings, id, ingress)
     }
 
     pub async fn subscription_source(
@@ -1137,7 +1151,8 @@ impl Engine {
                 .find(|profile| profile.id == request.profile)
                 .context("订阅不存在")?;
             let runtime = matches!(request.view, View::Runtime);
-            let qualified = engine.desktop_qualified();
+            let ingress = engine.desktop_rule_ingress();
+            let qualified = ingress != RuleIngress::Unavailable;
             let runtime_input = if runtime
                 && engine.running()
                 && engine.settings.active_profile.as_deref() == Some(&profile.id)
@@ -1181,7 +1196,7 @@ impl Engine {
                 runtime_input,
                 source_input,
                 overrides,
-                qualified,
+                ingress,
             )
         };
         let acquire = SOURCE_SLOT.acquire();
@@ -1295,7 +1310,7 @@ impl Engine {
                 active,
                 builtin,
                 Some(&overrides),
-                self.desktop_qualified(),
+                self.desktop_rule_ingress(),
             )?;
             self.validate_candidate(payload.preview(&self.settings), &self.store.runtime(), true)
                 .await?;
@@ -1325,7 +1340,7 @@ impl Engine {
             active,
             builtin,
             change.enabled.then_some(&overrides),
-            self.desktop_qualified(),
+            self.desktop_rule_ingress(),
         )?;
         drop(raw);
         let mut transaction = crate::profile_transaction::Transaction::new(&self.store.root)?;
@@ -1882,7 +1897,7 @@ impl Engine {
                 self.healthy()
                     .await
                     .map_err(|error| (ApplyStage::HealthCheck, error))?;
-                if self.desktop_qualified() {
+                if self.desktop_rule_ingress() != RuleIngress::Unavailable {
                     self.check_application_ingress(&current.mode, current.tun.enable)
                         .await
                         .map_err(|error| (ApplyStage::HealthCheck, error))?;
@@ -1899,7 +1914,7 @@ impl Engine {
                 async {
                     self.api.reload(previous).await?;
                     self.healthy().await?;
-                    if self.desktop_qualified() {
+                    if self.desktop_rule_ingress() != RuleIngress::Unavailable {
                         self.check_application_ingress(&current.mode, current.tun.enable)
                             .await?;
                     }
@@ -2046,6 +2061,8 @@ impl Engine {
             return Ok(());
         }
         use crate::claude_check::protection::{Previous, Protection};
+        self.reap_application_capture();
+        self.retire_capture(None).await?;
         if enabled == self.settings.claude_protection.is_some() {
             return Ok(());
         }
@@ -2183,8 +2200,6 @@ impl Engine {
             .as_deref()
             .context("请先选择订阅")?;
         let raw = read_profile(&self.store.profile_path(id)?)?;
-        let payload = self.profile_payload(&raw, &candidate, id)?;
-        drop(raw);
         let desired = if let Some(protection) = &protection {
             let mut selectors = previous
                 .as_ref()
@@ -2214,6 +2229,23 @@ impl Engine {
                 application_capture: self.capture.selected(old.proxy_mode),
             }
         };
+        let mut restored_capture = if self.running() && desired.application_capture {
+            ensure!(
+                !desired.tun && !desired.system_proxy,
+                "Application capture requires an exclusive network entry"
+            );
+            Some(self.prepare_saved_capture(&candidate).await?)
+        } else {
+            None
+        };
+        let ingress = self.desktop_rule_ingress();
+        #[cfg(windows)]
+        let ingress = restored_capture
+            .as_ref()
+            .and_then(application_capture::Owned::windows_generation)
+            .map_or(ingress, RuleIngress::Capture);
+        let payload = self.profile_payload_for_ingress(&raw, &candidate, id, ingress)?;
+        drop(raw);
         let tun = self.running() && desired.tun;
         let next = live_yaml(payload.selected(&desired.mode, tun), &desired.mode, tun)?;
         self.validate(&next).await?;
@@ -2262,8 +2294,6 @@ impl Engine {
             // before it can prepare a replacement capture.
             self.capture.invalidate();
         }
-        let mut restored_capture = None;
-        let mut capture_error = None;
         let changed = async {
             if let Some(previous_capture) = &mut previous_capture {
                 previous_capture.deactivate().await?;
@@ -2280,21 +2310,11 @@ impl Engine {
                     self.api
                         .restore_automatic_groups(&saved.locked_groups, &saved.fixed_groups)
                         .await?;
-                    if desired.application_capture {
-                        let result = async {
-                            ensure!(
-                                !desired.tun && !desired.system_proxy,
-                                "Application capture requires an exclusive network entry"
-                            );
-                            let mut candidate = self.prepare_saved_capture().await?;
-                            self.activate_application_capture(&mut candidate).await?;
-                            Ok::<_, anyhow::Error>(candidate)
-                        }
-                        .await;
-                        match result {
-                            Ok(candidate) => restored_capture = Some(candidate),
-                            Err(error) => capture_error = Some(error),
-                        }
+                    if let Some(capture) = &mut restored_capture {
+                        let old_settings = std::mem::replace(&mut self.settings, candidate.clone());
+                        let result = self.activate_application_capture(capture).await;
+                        self.settings = old_settings;
+                        result?;
                     }
                 }
             } else {
@@ -2307,8 +2327,16 @@ impl Engine {
         }
         .await;
         if let Err(error) = changed {
-            drop(restored_capture);
+            let retired = self.retire_capture(restored_capture).await;
+            let disk = transaction.rollback();
             let runtime = async {
+                retired?;
+                if let Some(capture) = &mut previous_capture
+                    && let Err(error) = capture.deactivate().await
+                {
+                    self.capture.retiring = previous_capture.take();
+                    return Err(error);
+                }
                 if let Some(previous) = &previous {
                     self.apply_protection_runtime(
                         &original,
@@ -2330,12 +2358,11 @@ impl Engine {
                 Ok::<_, anyhow::Error>(())
             }
             .await;
-            let disk = transaction.rollback();
-            self.set_runtime_receipt(if runtime.is_ok() && disk.is_ok() {
-                previous_receipt
-            } else {
-                None
-            });
+            if runtime.is_err() || disk.is_err() {
+                self.set_runtime_receipt(None);
+            } else if self.managed_capture_generation().is_none() {
+                self.set_runtime_receipt(previous_receipt);
+            }
             self.start_protection_guard();
             return Err(error.context(format!(
                 "Claude 保护切换失败；运行状态恢复：{}；配置恢复：{}",
@@ -2352,11 +2379,6 @@ impl Engine {
             self.capture.invalidate();
         }
         self.capture.active = restored_capture;
-        if let Some(error) = capture_error {
-            self.record_failure(&format!(
-                "Application capture could not resume after protection: {error:#}"
-            ));
-        }
         self.start_protection_guard();
         self.node_root.lock().expect("header route lock").take();
         append(
@@ -2585,7 +2607,9 @@ impl Engine {
                 if let Some(state) = &state
                     && let Err(restart) = self.resume(state).await
                 {
-                    platform::restore(&self.journal())?;
+                    if self.capture.retiring.is_none() {
+                        platform::restore(&self.journal())?;
+                    }
                     bail!("Geo 文件已恢复，但内核重新启动失败：{restart}");
                 }
                 return Err(error.context("Geo 更新失败，已恢复旧数据"));
@@ -2667,6 +2691,8 @@ impl Engine {
         if self.settings.claude_protection.is_some() {
             bail!("Claude 保护正在接管 TUN，请先在 A÷检测中关闭保护");
         }
+        self.reap_application_capture();
+        self.retire_capture(None).await?;
         #[cfg(target_os = "macos")]
         if mode == ProxyMode::System {
             self.prepare_mac_system(true).await?;
@@ -2731,6 +2757,7 @@ impl Engine {
         if self.is_remote() {
             return Ok(());
         }
+        self.retire_capture(None).await?;
         if let Some(protection) = self.settings.claude_protection.clone() {
             let interactive = !std::env::args_os().any(|arg| arg == "--background");
             self.prepare_protection_tun(interactive)
@@ -2956,7 +2983,7 @@ impl Engine {
             bail!("模式无效");
         }
         self.healthy().await?;
-        if self.desktop_qualified() && mode == "rule" {
+        if self.desktop_rule_ingress() != RuleIngress::Unavailable && mode == "rule" {
             let current: ConfigStatus = self.api.get("configs").await?;
             if self
                 .transition_application_ingress(&current, mode, current.tun.enable)
@@ -3012,7 +3039,8 @@ impl Engine {
             return remote.request(ControlCommand::Proxy { mode }).await;
         }
         ensure!(
-            mode == ProxyMode::Off || self.capture.active.is_none(),
+            mode == ProxyMode::Off
+                || (self.capture.active.is_none() && self.capture.retiring.is_none()),
             "Application capture is active; use the proxy mode command to change it"
         );
         if mode == ProxyMode::Off && !self.running() {
@@ -3268,11 +3296,18 @@ impl Engine {
             self.set_logs(false);
             #[cfg(target_os = "macos")]
             self.mac_protection_dns(false).await?;
-            platform::restore(&self.journal())?;
-            append(
-                &self.logs,
-                format!("[客户端] 内核意外退出：{status}，已尝试恢复系统代理"),
-            );
+            if self.capture.retiring.is_none() {
+                platform::restore(&self.journal())?;
+                append(
+                    &self.logs,
+                    format!("[客户端] 内核意外退出：{status}，已尝试恢复系统代理"),
+                );
+            } else {
+                append(
+                    &self.logs,
+                    format!("[客户端] 内核意外退出：{status}，等待应用接管退出确认"),
+                );
+            }
         }
         snapshot.running = self.running();
         if scope == Scope::Claude {
@@ -3455,13 +3490,18 @@ impl crate::proxy::Backend for Engine {
 
 impl Drop for Engine {
     fn drop(&mut self) {
-        self.capture.active = None;
+        #[cfg(windows)]
+        self.capture.release();
+        #[cfg(not(windows))]
+        drop(self.capture.active.take());
         if self.is_remote() || self._instance_lock.is_none() {
             return;
         }
         // Best-effort recovery also covers initialization/runtime errors. A failed
         // restore leaves its journal for the next launch.
-        let _ = platform::restore(&self.journal());
+        if self.capture.retiring.is_none() {
+            let _ = platform::restore(&self.journal());
+        }
         #[cfg(target_os = "macos")]
         let _ = platform::macos::service::protection_dns(false);
         #[cfg(target_os = "linux")]

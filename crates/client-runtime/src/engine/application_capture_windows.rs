@@ -50,10 +50,7 @@ impl Adapter for Windows {
                 let mut applications = Applications::default();
                 for id in ids {
                     let path = Path::new(&id);
-                    ensure!(
-                        path.is_absolute(),
-                        "Windows capture application must use an absolute path"
-                    );
+                    windows_capture::wfp::verify_local_drive(path)?;
                     match fs::metadata(path) {
                         Ok(metadata) if metadata.is_file() => {
                             windows_capture::verify_application(path)?;

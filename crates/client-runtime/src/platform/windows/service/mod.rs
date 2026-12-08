@@ -14,7 +14,7 @@ use std::{
 use windows_sys::Win32::{
     System::{
         Pipes::{GetNamedPipeClientProcessId, GetNamedPipeServerProcessId},
-        Threading::WaitForSingleObject,
+        Threading::{GetProcessId, WaitForSingleObject},
     },
     UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW},
 };
@@ -38,6 +38,12 @@ struct Request {
     config: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     capture: Option<capture::Request>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    reserve_capture: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 #[derive(Default, Serialize, Deserialize)]
 struct Event {
@@ -46,6 +52,8 @@ struct Event {
     error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     capture: Option<(uuid::Uuid, u8)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    capture_diagnostics: Option<(uuid::Uuid, capture::Counts)>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -53,6 +61,26 @@ struct Event {
 struct CaptureControl {
     generation: uuid::Uuid,
     command: u8,
+}
+
+struct Reservation<T = capture::Pending> {
+    request: capture::Request,
+    owner: security::Handle,
+    pid: u32,
+    expires: Instant,
+    resources: T,
+}
+
+impl<T> Reservation<T> {
+    fn matches(&self, request: &capture::Request, pid: u32, now: Instant) -> bool {
+        self.pid == pid && self.request == *request && self.expires > now && self.live()
+    }
+
+    fn live(&self) -> bool {
+        // SAFETY: The retained process handle stays alive through the wait.
+        let status = unsafe { WaitForSingleObject(self.owner.raw(), 0) };
+        status == windows_sys::Win32::Foundation::WAIT_TIMEOUT
+    }
 }
 
 pub fn installed() -> bool {
@@ -178,7 +206,11 @@ fn lines(reader: impl Read, sender: std::sync::mpsc::SyncSender<Event>) {
     }
 }
 
-fn lease(pipe: &mut pipe::Pipe) -> Result<()> {
+fn lease(
+    pipe: &mut pipe::Pipe,
+    core_writer: &Mutex<()>,
+    reservations: &Mutex<Vec<Reservation>>,
+) -> Result<()> {
     let mut pid = 0;
     ensure!(
         unsafe { GetNamedPipeClientProcessId(pipe.0.raw(), &mut pid) } != 0,
@@ -199,17 +231,53 @@ fn lease(pipe: &mut pipe::Pipe) -> Result<()> {
     );
     let mut request: Request = pipe.read(Duration::from_secs(5))?;
     ensure!(request.protocol == 1, "网络助手协议不兼容，请修复安装");
-    let pending_capture = request
-        .capture
-        .take()
-        .map(|capture| {
-            capture::Pending::prepare(
-                capture,
-                &installed_directory()?,
-                &runtime::windows_directory()?,
-            )
-        })
-        .transpose()?;
+    // SAFETY: The owner remains pinned while its Windows PID is queried.
+    let owner_pid = unsafe { GetProcessId(owner.raw()) };
+    if request.reserve_capture {
+        let capture = request
+            .capture
+            .take()
+            .context("Missing Windows capture reservation")?;
+        let resources = capture::Pending::prepare(
+            capture.clone(),
+            &installed_directory()?,
+            &runtime::windows_directory()?,
+            pipe.0.raw(),
+        )?;
+        let generation = capture.generation;
+        let mut reserved = reservations.lock().expect("Windows capture reservations");
+        ensure!(owner_pid != 0, "Windows capture owner PID is unavailable");
+        ensure!(
+            !reserved
+                .iter()
+                .any(|entry| entry.request.generation == generation),
+            "Windows capture generation already reserved"
+        );
+        reserved.retain(|entry| entry.pid != owner_pid);
+        ensure!(reserved.len() < 3, "Windows capture reservations are full");
+        reserved.push(Reservation {
+            request: capture,
+            owner,
+            pid: owner_pid,
+            expires: Instant::now() + Duration::from_secs(30),
+            resources,
+        });
+        return pipe.write(&Event {
+            capture: Some((generation, capture::RESERVED)),
+            ..Default::default()
+        });
+    }
+    let pending_capture = if let Some(capture) = request.capture.take() {
+        let mut reserved = reservations.lock().expect("Windows capture reservations");
+        let index = reserved
+            .iter()
+            .position(|entry| entry.matches(&capture, owner_pid, Instant::now()))
+            .context("Windows capture reservation is absent or expired")?;
+        Some(reserved.swap_remove(index).resources)
+    } else {
+        None
+    };
+    let _lease = core_writer.lock().expect("Windows core owner");
     let snapshot = runtime::snapshot(pipe.0.raw(), &request)?;
     let mut core = runtime::Core::start(
         &snapshot,
@@ -237,11 +305,15 @@ fn lease(pipe: &mut pipe::Pipe) -> Result<()> {
             if let Some(worker) = &mut capture {
                 if worker.finished() {
                     let (generation, _) = worker.state();
-                    worker.close()?;
-                    pipe.write(&Event {
-                        capture: Some((generation, capture::CLOSED)),
-                        ..Default::default()
-                    })?;
+                    let result = worker.close();
+                    if worker.state().1 == capture::CLOSED {
+                        pipe.write(&Event {
+                            capture: Some((generation, capture::CLOSED)),
+                            capture_diagnostics: Some(worker.diagnostics()),
+                            ..Default::default()
+                        })?;
+                    }
+                    result?;
                     capture.take();
                 } else if pipe.pending()? {
                     let command: CaptureControl = pipe.read(Duration::from_millis(500))?;
@@ -249,6 +321,18 @@ fn lease(pipe: &mut pipe::Pipe) -> Result<()> {
                 }
             }
             if let Some(code) = core.exit() {
+                if let Some(mut worker) = capture.take() {
+                    let (generation, _) = worker.state();
+                    let result = worker.close();
+                    if worker.state().1 == capture::CLOSED {
+                        pipe.write(&Event {
+                            capture: Some((generation, capture::CLOSED)),
+                            capture_diagnostics: Some(worker.diagnostics()),
+                            ..Default::default()
+                        })?;
+                    }
+                    result?;
+                }
                 pipe.write(&Event {
                     exit: Some(code),
                     ..Default::default()
@@ -259,6 +343,7 @@ fn lease(pipe: &mut pipe::Pipe) -> Result<()> {
                 .recv_timeout(Duration::from_millis(200))
                 .unwrap_or_default();
             event.capture = capture.as_ref().map(capture::Worker::state);
+            event.capture_diagnostics = capture.as_ref().map(capture::Worker::diagnostics);
             pipe.write(&event)?;
         }
         Ok(())
@@ -276,12 +361,19 @@ fn lease(pipe: &mut pipe::Pipe) -> Result<()> {
 fn serve() -> Result<()> {
     let active = Arc::new(AtomicUsize::new(0));
     let core = Arc::new(Mutex::new(()));
+    let reservations = Arc::new(Mutex::new(Vec::<Reservation>::new()));
     let mut workers = Vec::<std::thread::JoinHandle<()>>::new();
     let mut pipe = pipe::Pipe::server(true)?;
     let mut idle = Instant::now();
     while !STOP.load(Ordering::SeqCst) {
         workers.retain(|worker| !worker.is_finished());
-        if active.load(Ordering::SeqCst) > 0 {
+        let reserved = {
+            let now = Instant::now();
+            let mut reservations = reservations.lock().expect("Windows capture reservations");
+            reservations.retain(|entry| entry.expires > now && entry.live());
+            !reservations.is_empty()
+        };
+        if active.load(Ordering::SeqCst) > 0 || reserved {
             idle = Instant::now();
         }
         if idle.elapsed() > Duration::from_secs(15) {
@@ -292,11 +384,10 @@ fn serve() -> Result<()> {
             let mut connected = std::mem::replace(&mut pipe, next);
             let active = active.clone();
             let core = core.clone();
+            let reservations = reservations.clone();
             active.fetch_add(1, Ordering::SeqCst);
             workers.push(std::thread::spawn(move || {
-                if let Ok(_lease) = core.lock()
-                    && let Err(error) = lease(&mut connected)
-                {
+                if let Err(error) = lease(&mut connected, &core, &reservations) {
                     let _ = connected.write(&Event {
                         error: Some(format!("{error:#}")),
                         ..Default::default()
@@ -314,21 +405,26 @@ fn serve() -> Result<()> {
     Ok(())
 }
 
-fn bridge(args: &[std::ffi::OsString], capture_request: Option<capture::Request>) -> Result<i32> {
-    ensure!(
-        args.len() == 4 && args[0] == "-d" && args[2] == "-f",
-        "内核桥接参数无效"
-    );
+fn service_pipe() -> Result<pipe::Pipe> {
     // The service can be exiting its idle grace period. Retry a fresh SCM
     // start after a failed connection instead of requiring another UAC grant.
     scm::start()?;
-    let mut pipe = pipe::Pipe::client()?;
+    let pipe = pipe::Pipe::client()?;
     let mut server_pid = 0;
     ensure!(
         unsafe { GetNamedPipeServerProcessId(pipe.0.raw(), &mut server_pid) } != 0
             && server_pid == scm::server_pid()?,
         "网络助手身份验证失败"
     );
+    Ok(pipe)
+}
+
+fn bridge(args: &[std::ffi::OsString], capture_request: Option<capture::Request>) -> Result<i32> {
+    ensure!(
+        args.len() == 4 && args[0] == "-d" && args[2] == "-f",
+        "内核桥接参数无效"
+    );
+    let mut pipe = service_pipe()?;
     let channel = capture_request.as_ref().map(|_| {
         let (sender, receiver) = std::sync::mpsc::sync_channel(2);
         std::thread::spawn(move || {
@@ -348,6 +444,7 @@ fn bridge(args: &[std::ffi::OsString], capture_request: Option<capture::Request>
         directory: PathBuf::from(&args[1]),
         config: PathBuf::from(&args[3]),
         capture: capture_request,
+        reserve_capture: false,
     })?;
     let stdout = std::io::stdout();
     let mut stdout = stdout.lock();
@@ -385,6 +482,24 @@ fn bridge(args: &[std::ffi::OsString], capture_request: Option<capture::Request>
     }
 }
 
+fn reserve_capture(request: capture::Request) -> Result<i32> {
+    let generation = request.generation;
+    let mut pipe = service_pipe()?;
+    pipe.write(&Request {
+        protocol: 1,
+        directory: PathBuf::new(),
+        config: PathBuf::new(),
+        capture: Some(request),
+        reserve_capture: true,
+    })?;
+    let event: Event = pipe.read(Duration::from_secs(10))?;
+    ensure!(
+        event.capture == Some((generation, capture::RESERVED)),
+        "Windows capture preparation was not acknowledged"
+    );
+    Ok(0)
+}
+
 pub fn helper_main() -> Result<i32> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     match args.first().and_then(|s| s.to_str()) {
@@ -398,7 +513,7 @@ pub fn helper_main() -> Result<i32> {
         }
         Some("--windows-service") if args.len() == 1 => scm::dispatch()?,
         Some("--windows-bridge") => return bridge(&args[1..], None),
-        Some("--windows-capture-bridge") => {
+        Some("--windows-capture-bridge" | "--windows-capture-reserve") => {
             // Scope is passed over the child-control pipe, never through YAML,
             // the ordinary launcher flags, logs, or the controller token.
             ensure!(
@@ -414,7 +529,12 @@ pub fn helper_main() -> Result<i32> {
                 request.len() <= 64 * 1024,
                 "Windows capture request exceeds the pipe limit"
             );
-            return bridge(&args[1..], Some(serde_json::from_slice(&request)?));
+            let request = serde_json::from_slice(&request)?;
+            if args[0] == "--windows-capture-reserve" {
+                ensure!(args.len() == 1, "Invalid Windows capture reservation");
+                return reserve_capture(request);
+            }
+            return bridge(&args[1..], Some(request));
         }
         _ => bail!("Windows 网络助手参数无效"),
     }
@@ -424,6 +544,29 @@ pub fn helper_main() -> Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn application_capture_windows_reservation_binds_scope_generation_owner_and_expiry() {
+        let request = capture::Request {
+            generation: uuid::Uuid::new_v4(),
+            scope: Default::default(),
+        };
+        let pid = std::process::id();
+        let now = Instant::now();
+        let reservation = Reservation {
+            request: request.clone(),
+            owner: security::process(pid).unwrap(),
+            pid,
+            expires: now + Duration::from_secs(1),
+            resources: (),
+        };
+        assert!(reservation.matches(&request, pid, now));
+        assert!(!reservation.matches(&request, pid.wrapping_add(1), now));
+        assert!(!reservation.matches(&request, pid, reservation.expires));
+        let mut changed = request;
+        changed.generation = uuid::Uuid::new_v4();
+        assert!(!reservation.matches(&changed, pid, now));
+    }
     #[test]
     fn protocol_has_no_executable_or_shell_command_parameters() {
         assert!(serde_json::from_str::<Request>(r#"{"protocol":1,"directory":"C:\\data","config":"C:\\data\\config.yaml","executable":"cmd.exe"}"#).is_err());

@@ -72,6 +72,7 @@ pub(super) struct Owned {
     expected: Receipt,
     session: Box<dyn Session>,
     attempted: bool,
+    closed: bool,
 }
 
 impl Owned {
@@ -90,17 +91,28 @@ impl Owned {
     }
 
     pub(super) async fn deactivate(&mut self) -> Result<()> {
+        if !self.attempted || self.closed {
+            return Ok(());
+        }
         self.session.deactivate()?;
         self.session.finish_deactivation().await?;
         ensure!(
             self.session.receipt().is_none(),
             "Application capture did not stop"
         );
+        self.closed = true;
         Ok(())
     }
 
     fn confirmed(&self) -> bool {
         self.session.receipt().as_ref() == Some(&self.expected)
+    }
+
+    #[cfg(windows)]
+    pub(super) fn windows_generation(&self) -> Option<uuid::Uuid> {
+        self.session
+            .windows_launch()
+            .map(|launch| launch.generation())
     }
 }
 
@@ -110,6 +122,7 @@ pub(super) struct Capture {
     revision: u64,
     pub(super) adapter: Option<Box<dyn Adapter>>,
     pub(super) active: Option<Owned>,
+    pub(super) retiring: Option<Owned>,
     pub(super) remote: Option<CaptureState>,
 }
 
@@ -124,12 +137,22 @@ impl Default for Capture {
             revision: uuid::Uuid::new_v4().as_u128() as u64 & ((1 << 48) - 1),
             adapter: None,
             active: None,
+            retiring: None,
             remote: None,
         }
     }
 }
 
 impl Capture {
+    #[cfg(windows)]
+    pub(super) fn managed_generation(&self) -> Option<uuid::Uuid> {
+        let owner = self.active.as_ref()?;
+        owner
+            .confirmed()
+            .then(|| owner.windows_generation())
+            .flatten()
+    }
+
     pub(super) fn load(store: &Store) -> Self {
         let mut capture = Self::default();
         match fs::read(store.root.join(PREFERENCES)) {
@@ -178,7 +201,16 @@ impl Capture {
     }
 
     pub(super) fn release(&mut self) {
-        if self.active.take().is_some() {
+        if let Some(owner) = self.active.take() {
+            #[cfg(windows)]
+            if owner.session.windows_launch().is_some() {
+                let mut owner = owner;
+                let _ = owner.session.deactivate();
+                self.retiring = Some(owner);
+                self.invalidate();
+                return;
+            }
+            drop(owner);
             self.invalidate();
         }
     }
@@ -270,11 +302,24 @@ impl Capture {
             expected,
             session,
             attempted: false,
+            closed: false,
         })
     }
 }
 
 impl Engine {
+    pub(super) async fn retire_capture(&mut self, owner: Option<Owned>) -> Result<()> {
+        let Some(mut owner) = owner.or_else(|| self.capture.retiring.take()) else {
+            return Ok(());
+        };
+        if let Err(error) = owner.deactivate().await {
+            self.set_runtime_receipt(None);
+            self.capture.retiring = Some(owner);
+            return Err(error.context("Application capture cleanup remains unconfirmed"));
+        }
+        Ok(())
+    }
+
     pub fn application_capture_state(&self) -> Option<CaptureState> {
         if self.is_remote() {
             return self.capture.remote.clone();
@@ -316,6 +361,7 @@ impl Engine {
         }
         self.settings.require_mutable()?;
         self.reap_application_capture();
+        self.retire_capture(None).await?;
         ensure!(
             change.expected_revision == self.capture.revision,
             "Application capture changed; refresh the scope before applying it"
@@ -328,7 +374,10 @@ impl Engine {
         };
         let next = self.capture.next(saved, true);
         let mut candidate = if self.running() {
-            Some(self.capture.prepare(scope, true).await?)
+            Some(
+                self.prepare_capture_candidate(scope, true, &self.settings)
+                    .await?,
+            )
         } else {
             None
         };
@@ -354,9 +403,13 @@ impl Engine {
         }
         .await;
         if let Err(error) = result {
-            drop(candidate);
+            let retired = self.retire_capture(candidate).await;
             let disk = transaction.rollback();
-            let runtime = self.restore_capture_or_proxy(previous, legacy).await;
+            let runtime = async {
+                retired?;
+                self.restore_capture_or_proxy(previous, legacy).await
+            }
+            .await;
             return Err(error.context(format!(
                 "Application capture change failed (runtime recovery: {runtime:?}, preferences recovery: {disk:?})"
             )));
@@ -403,6 +456,7 @@ impl Engine {
             }
             recovered?;
         } else if self.running() {
+            self.retire_capture(None).await?;
             crate::proxy::restore(self, legacy).await?;
         }
         Ok(())
@@ -413,20 +467,55 @@ impl Engine {
         previous: Owned,
     ) -> Result<()> {
         let scope = previous.expected.scope.clone();
-        drop(previous);
+        self.retire_capture(Some(previous)).await?;
         ensure!(
             self.capture.resolve(&scope).await? == scope,
             "Previously applied application identities changed during recovery"
         );
-        let mut fresh = self.capture.prepare(scope, false).await?;
-        self.activate_application_capture(&mut fresh).await?;
+        let mut fresh = self
+            .prepare_capture_candidate(scope, false, &self.settings)
+            .await?;
+        if let Err(error) = self.activate_application_capture(&mut fresh).await {
+            self.retire_capture(Some(fresh)).await?;
+            return Err(error);
+        }
         self.capture.active = Some(fresh);
         Ok(())
     }
 
-    pub(super) async fn prepare_saved_capture(&self) -> Result<Owned> {
+    pub(super) async fn prepare_saved_capture(&self, settings: &Settings) -> Result<Owned> {
         let scope = self.capture.resolve(&self.capture.saved.scope).await?;
-        self.capture.prepare(scope, false).await
+        self.prepare_capture_candidate(scope, false, settings).await
+    }
+
+    async fn prepare_capture_candidate(
+        &self,
+        scope: Scope,
+        interactive: bool,
+        settings: &Settings,
+    ) -> Result<Owned> {
+        let owner = self.capture.prepare(scope, interactive).await?;
+        #[cfg(not(windows))]
+        let _ = settings;
+        #[cfg(windows)]
+        if let Some(launch) = owner.session.windows_launch() {
+            let id = settings
+                .active_profile
+                .as_deref()
+                .context("No active profile")?;
+            let (_, raw) = self.rule_source(id)?;
+            let payload = self.profile_payload_for_ingress(
+                &raw,
+                settings,
+                id,
+                super::RuleIngress::Capture(launch.generation()),
+            )?;
+            self.validate(&payload.ordinary).await?;
+            self.validate_staged_application_rules(&payload, settings.global_override_enabled)
+                .await?;
+            launch.reserve().await?;
+        }
+        Ok(owner)
     }
 
     pub(super) async fn activate_application_capture(
@@ -469,6 +558,7 @@ impl Engine {
         .await;
         self.windows_capture_launch = None;
         if let Err(error) = result {
+            candidate.deactivate().await?;
             self.stop_process().await?;
             self.windows_tun = saved_host;
             self.resume_core(&previous).await?;
@@ -479,6 +569,7 @@ impl Engine {
 
     pub(super) async fn restore_application_capture(&mut self) -> Result<()> {
         self.reap_application_capture();
+        self.retire_capture(None).await?;
         if self.capture.active.is_some()
             || !self.capture.selected(self.settings.proxy_mode)
             || !self.running()
@@ -486,8 +577,11 @@ impl Engine {
             return Ok(());
         }
         self.capture.invalidate();
-        let mut candidate = self.prepare_saved_capture().await?;
-        self.activate_application_capture(&mut candidate).await?;
+        let mut candidate = self.prepare_saved_capture(&self.settings).await?;
+        if let Err(error) = self.activate_application_capture(&mut candidate).await {
+            self.retire_capture(Some(candidate)).await?;
+            return Err(error);
+        }
         self.capture.active = Some(candidate);
         Ok(())
     }
