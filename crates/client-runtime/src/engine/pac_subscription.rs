@@ -1,6 +1,10 @@
 //! Download and publish a PAC ruleset through the desktop owner.
 use super::*;
-use clash_client_core::{network::client_builder, pac_rules::Rules};
+use crate::messages;
+use clash_client_core::{
+    network::client_builder,
+    pac_rules::{Decision, Rules, builtin_decision},
+};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -10,6 +14,9 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::{Mutex as OwnerMutex, watch};
+
+pub const DEFAULT_PAC_SUBSCRIPTION_URL: &str =
+    "https://raw.githubusercontent.com/gfwlist/gfwlist/master/gfwlist.txt";
 
 const LIMIT: usize = 1024 * 1024;
 const INTERVAL: u64 = 6 * 60 * 60;
@@ -47,6 +54,12 @@ fn auto_update_default() -> bool {
 }
 
 impl PacSource {
+    pub fn subscription(input: &str, auto_update: bool) -> Result<Self> {
+        let url = Url::parse(input.trim()).context("PAC 订阅需要无凭据的 HTTPS URL")?;
+        validate_url(&url)?;
+        Ok(Self::Subscription { url, auto_update })
+    }
+
     fn url(&self) -> Option<&Url> {
         match self {
             Self::Builtin => None,
@@ -70,11 +83,71 @@ pub struct PacStatus {
     pub source: PacSource,
     #[serde(default)]
     pub effective: PacEffective,
+    #[serde(default)]
+    pub view_revision: u64,
     pub revision: Option<String>,
     pub rules: usize,
     pub exceptions: usize,
     pub last_success_unix: Option<u64>,
     pub last_error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PacPreview {
+    pub decision: Decision,
+    pub revision: Option<String>,
+}
+
+impl PacEffective {
+    pub fn label(self, language: clash_client_core::config::Language) -> &'static str {
+        match self {
+            Self::Cached => messages::pac_effective_cached(language),
+            Self::Active => messages::pac_effective_active(language),
+            Self::Partial => messages::pac_effective_partial(language),
+            Self::Unknown => messages::pac_effective_unknown(language),
+        }
+    }
+}
+
+pub fn localize_pac_error(error: &str, language: clash_client_core::config::Language) -> String {
+    if language == clash_client_core::config::Language::SimplifiedChinese {
+        return error.to_owned();
+    }
+    let mut translated = clash_client_core::error_message::localize(error, language).into_owned();
+    for translation in [
+        messages::pac_error_preview_partial
+            as fn(clash_client_core::config::Language) -> &'static str,
+        messages::pac_error_preview_unknown,
+        messages::pac_error_effective_partial,
+        messages::pac_error_effective_server_missing,
+        messages::pac_error_effective_unknown,
+        messages::pac_error_native_partial,
+        messages::pac_error_preview_invalid,
+        messages::pac_error_source_invalid,
+        messages::pac_error_source_stale,
+        messages::pac_error_download_stale,
+        messages::pac_error_refresh_builtin,
+        messages::pac_error_backend_unavailable,
+        messages::pac_error_update_busy,
+        messages::pac_error_download_failed,
+        messages::pac_error_download_timeout,
+        messages::pac_error_download_redirect,
+        messages::pac_error_download_tls,
+        messages::pac_error_download_transfer,
+        messages::pac_error_download_route,
+        messages::pac_error_download_http,
+        messages::pac_error_input_large,
+        messages::pac_error_disconnected,
+        messages::pac_error_stopped,
+        messages::pac_error_cache_unreadable,
+        messages::pac_error_active_server_missing,
+    ] {
+        let source = translation(clash_client_core::config::Language::SimplifiedChinese);
+        if translated.contains(source) {
+            translated = translated.replace(source, translation(language));
+        }
+    }
+    translated
 }
 
 #[derive(Serialize, Deserialize)]
@@ -91,6 +164,26 @@ pub(super) struct Snapshot {
 }
 
 impl Snapshot {
+    fn preview(&self, input: &str) -> Result<PacPreview> {
+        match self.status.effective {
+            PacEffective::Cached | PacEffective::Active => {}
+            PacEffective::Partial => {
+                bail!("部分网络服务使用不同的代理设置，无法预览单一 PAC 决策；请先检查系统代理状态")
+            }
+            PacEffective::Unknown => bail!("无法确认生效的 PAC，无法预览；请先检查系统代理状态"),
+        }
+        let input = input.trim();
+        let (url, host) = preview_target(input).context("请输入有效的域名或 HTTP(S) URL")?;
+        let decision = self.rules.as_ref().map_or_else(
+            || builtin_decision(&host),
+            |rules| rules.decide(&url, &host),
+        );
+        Ok(PacPreview {
+            decision,
+            revision: self.status.revision.clone(),
+        })
+    }
+
     pub(super) fn script(&self, port: u16) -> Result<String> {
         match &self.rules {
             Some(rules) => rules.render(port),
@@ -105,6 +198,7 @@ impl Snapshot {
             status: PacStatus {
                 source,
                 effective: PacEffective::Cached,
+                view_revision: 0,
                 revision: Some(digest(bytes)),
                 rules: count,
                 exceptions,
@@ -325,7 +419,13 @@ impl NetworkState {
 
 impl Engine {
     pub fn pac_status(&self) -> PacStatus {
-        self.effective_pac().status
+        let mut status = self.effective_pac().status;
+        status.view_revision = self.view_revision();
+        status
+    }
+
+    pub fn preview_pac(&self, input: &str) -> Result<PacPreview> {
+        self.effective_pac().preview(input)
     }
 
     pub(super) fn effective_pac(&self) -> Snapshot {
@@ -336,6 +436,38 @@ impl Engine {
             platform::pac_ownership(&self.journal()),
         )
     }
+}
+
+fn preview_target(input: &str) -> Option<(String, String)> {
+    if input.is_empty() || input.len() > 8192 || input.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let url = if let Some((_, rest)) = input.split_once("://") {
+        if rest.is_empty() || rest.starts_with(['/', '?', '#']) || input.contains('\\') {
+            return None;
+        }
+        input.to_owned()
+    } else {
+        if input.contains(['/', '?', '#', '@', '\\']) {
+            return None;
+        }
+        let address = input
+            .strip_prefix('[')
+            .and_then(|address| address.strip_suffix(']'))
+            .unwrap_or(input);
+        let host = match address.parse::<std::net::Ipv6Addr>() {
+            Ok(_) => format!("[{address}]"),
+            Err(_) if input.contains([':', '[', ']']) => return None,
+            Err(_) => input.to_owned(),
+        };
+        format!("https://{host}/")
+    };
+    let parsed = Url::parse(&url).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    let host = parsed.host_str()?.into();
+    Some((url, host))
 }
 
 fn project_effective(
@@ -380,11 +512,34 @@ pub async fn set_pac_source(
     source: PacSource,
     expected: u64,
 ) -> Result<PacStatus> {
-    change_with(shared, Some((source, expected)), None, None, download).await
+    set_pac_source_cancellable(shared, source, expected, None).await
 }
 
 pub async fn refresh_pac(shared: &Arc<OwnerMutex<Engine>>) -> Result<PacStatus> {
-    change_with(shared, None, None, None, download).await
+    refresh_pac_cancellable(shared, None).await
+}
+
+pub(crate) async fn set_pac_source_cancellable(
+    shared: &Arc<OwnerMutex<Engine>>,
+    source: PacSource,
+    expected: u64,
+    disconnected: Option<watch::Receiver<bool>>,
+) -> Result<PacStatus> {
+    change_with(
+        shared,
+        Some((source, expected)),
+        None,
+        disconnected,
+        download,
+    )
+    .await
+}
+
+pub(crate) async fn refresh_pac_cancellable(
+    shared: &Arc<OwnerMutex<Engine>>,
+    disconnected: Option<watch::Receiver<bool>>,
+) -> Result<PacStatus> {
+    change_with(shared, None, None, disconnected, download).await
 }
 
 pub(crate) async fn scheduled_refresh(
@@ -407,6 +562,10 @@ where
 {
     let (mut job, source, previous, generation, network, routes, cached) = {
         let mut owner = shared.lock().await;
+        anyhow::ensure!(
+            disconnected.as_ref().is_none_or(|signal| !*signal.borrow()),
+            "请求已断开，更新已取消"
+        );
         let previous = owner.pac_state.snapshot.clone();
         if disconnected.is_none() {
             disconnected = owner.shutdown_signal();
@@ -414,7 +573,10 @@ where
         if let Some(now) = scheduled
             && !owner.pac_state.due(now)
         {
-            return Ok(previous.status);
+            return Ok(PacStatus {
+                view_revision: owner.view_revision(),
+                ..previous.status
+            });
         }
         owner.settings.require_mutable()?;
         ensure!(
@@ -607,6 +769,45 @@ mod tests {
         .unwrap()
     }
 
+    #[test]
+    fn pac_preview_preserves_http_paths_and_uses_https_root_for_domains() {
+        let snapshot = Snapshot::subscription(
+            source("target", true),
+            b"[AutoProxy 0.2.9]\n|https://path.example.test/private/*\n||proxy.example.test\n@@||direct.proxy.example.test",
+            Some(100),
+        ).unwrap();
+        for (input, expected) in [
+            ("path.example.test", Decision::Direct),
+            ("https://path.example.test/private/file", Decision::Proxy),
+            ("http://path.example.test/private/file", Decision::Direct),
+            (
+                "https://direct.proxy.example.test/private/file",
+                Decision::Direct,
+            ),
+            ("proxy.example.test.", Decision::Proxy),
+            (
+                "https://example.test/?path=proxy.example.test",
+                Decision::Direct,
+            ),
+            ("[::1]", Decision::Direct),
+        ] {
+            assert_eq!(
+                snapshot.preview(input).unwrap().decision,
+                expected,
+                "{input}"
+            );
+        }
+        for input in [
+            "",
+            "file:///rules",
+            "example.test:443",
+            "example.test/path",
+            "https:///example.test",
+        ] {
+            assert!(snapshot.preview(input).is_err(), "{input}");
+        }
+    }
+
     #[tokio::test]
     async fn pac_refresh_effective_status_distinguishes_mixed_routes_from_off() {
         let cached = Snapshot::subscription(source("previous", true), GOOD, Some(100)).unwrap();
@@ -643,6 +844,8 @@ mod tests {
         assert_eq!((mixed.status.rules, mixed.status.exceptions), (0, 0));
         assert!(mixed.rules.is_none());
         assert!(mixed.status.last_error.is_some());
+        let mixed_error = mixed.preview("example.test").unwrap_err().to_string();
+        assert!(mixed_error.contains("请先检查系统代理状态"));
         assert!(servers.contains(&old_url) && servers.contains(&new_url));
 
         let active = project_effective(
@@ -652,6 +855,9 @@ mod tests {
         );
         assert_eq!(active.status.effective, PacEffective::Active);
         assert_eq!(active.status.revision, candidate.status.revision);
+        let preview = active.preview("https://example.test/path").unwrap();
+        assert_eq!(preview.decision, Decision::Direct);
+        assert_eq!(preview.revision, candidate.status.revision);
         let offline = project_effective(&cached, &servers, Ok(platform::PacOwnership::Off));
         assert_eq!(offline.status.effective, PacEffective::Cached);
         assert_eq!(offline.status.revision, cached.status.revision);
@@ -663,6 +869,7 @@ mod tests {
         assert_eq!(unknown.status.effective, PacEffective::Unknown);
         assert!(unknown.status.revision.is_none());
         assert!(unknown.rules.is_none());
+        assert!(unknown.preview("example.test").is_err());
     }
 
     #[tokio::test]
@@ -702,7 +909,21 @@ mod tests {
         assert_eq!(failed.last_success_unix, before.last_success_unix);
         assert_eq!(failed.source, before.source);
         assert!(failed.last_error.is_some());
-        assert_eq!(Snapshot::load(&store).status, before);
+        let preview = shared
+            .lock()
+            .await
+            .preview_pac("https://local.example.test/private")
+            .unwrap();
+        assert_eq!(preview.decision, Decision::Direct);
+        assert_eq!(preview.revision, failed.revision);
+        assert_eq!(failed.exceptions, 1);
+        assert_eq!(
+            Snapshot::load(&store).status,
+            PacStatus {
+                view_revision: 0,
+                ..before.clone()
+            }
+        );
 
         for scenario in [
             "different source",

@@ -7,7 +7,7 @@ use crate::{args::Args, backend, output};
 use anyhow::{Context, Result, bail, ensure};
 use clash_client_runtime::{
     control::{Command, Meta, Poll},
-    engine::{ProxyMode, Scope},
+    engine::{PacSource, PacStatus, ProxyMode, Scope},
 };
 pub(crate) use maintenance::install_selected_update;
 use serde_json::{Value, json};
@@ -28,6 +28,7 @@ pub async fn execute(args: &Args) -> Result<()> {
             json!(clash_client_core::support::gui_guide_url(args.language())),
         ),
         "agent guide" => crate::agent_guide::print(args),
+        path if path.starts_with("pac ") => pac(args).await,
         "profile source" => documents::source(args).await,
         "config override edit" => crate::tui::edit_override(args).await,
         path if path.starts_with("config override ") => documents::global_override(args).await,
@@ -275,4 +276,66 @@ pub fn profile<'a>(
         )
     );
     Ok(value)
+}
+
+async fn pac(args: &Args) -> Result<()> {
+    let result: Result<Value> = async {
+        let remote = if matches!(args.path.as_str(), "pac status" | "pac test") {
+            backend::connect(args, false)
+                .await?
+                .context(crate::messages::pac_backend_stopped(args.language()))?
+        } else {
+            backend::remote(args).await?
+        };
+        let operation = match args.path.as_str() {
+            "pac status" => Command::PacStatus,
+            "pac refresh" => Command::PacRefresh,
+            "pac test" => Command::PacPreview {
+                input: args.positional[0].clone(),
+            },
+            "pac set" | "pac use-builtin" => {
+                let source = if args.path == "pac set" {
+                    PacSource::subscription(&args.positional[0], !args.flag("no-auto-update"))?
+                } else {
+                    PacSource::Builtin
+                };
+                let current: PacStatus = remote.request(Command::PacStatus).await?;
+                Command::PacSetSource {
+                    source,
+                    expected: current.view_revision,
+                }
+            }
+            _ => unreachable!("PAC command must be registered"),
+        };
+        remote.request(operation).await
+    }
+    .await;
+    match result {
+        Ok(value) => output::emit(args, value),
+        Err(error) => {
+            let hint = if args.path == "pac test" {
+                crate::messages::pac_preview_hint(args.language())
+            } else {
+                crate::messages::pac_operation_hint(args.language())
+            };
+            let detail = clash_client_runtime::engine::localize_pac_error(
+                &output::localized_error(&error, args.language()),
+                args.language(),
+            );
+            if output::writes_json(args) {
+                eprintln!(
+                    "{}",
+                    output::redact(json!({
+                        "error": {
+                            "code": "pac_operation_failed",
+                            "operation": args.path,
+                            "message": detail,
+                            "next_action": hint
+                        }
+                    }))
+                );
+            }
+            Err(error.context(hint))
+        }
+    }
 }

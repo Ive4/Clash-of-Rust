@@ -13,7 +13,7 @@ use crate::config::rule_sets::{Binding, RuleSetId, RuleSetImport};
 use crate::{
     assets::GeoManifest,
     config::{Profile, Settings},
-    engine::{ProxyMode, Scope},
+    engine::{PacSource, ProxyMode, Scope},
 };
 #[cfg(all(test, any(windows, target_os = "macos")))]
 pub(crate) use dispatch::prepare_update_handoff;
@@ -113,6 +113,15 @@ pub enum Command {
     DeleteProfile {
         id: String,
     },
+    PacStatus,
+    PacSetSource {
+        source: PacSource,
+        expected: u64,
+    },
+    PacRefresh,
+    PacPreview {
+        input: String,
+    },
     RuleSetList,
     RuleSetImport {
         draft: RuleSetImport,
@@ -211,6 +220,32 @@ pub enum Command {
     },
 }
 
+/// Use the owner directly in the desktop process, or its authenticated control socket
+/// when the desktop is attached to another owner.
+pub async fn desktop_pac_request(
+    shared: &std::sync::Arc<tokio::sync::Mutex<crate::engine::Engine>>,
+    operation: Command,
+) -> anyhow::Result<Value> {
+    anyhow::ensure!(
+        matches!(
+            operation,
+            Command::PacStatus
+                | Command::PacSetSource { .. }
+                | Command::PacRefresh
+                | Command::PacPreview { .. }
+        ),
+        "not a PAC control operation"
+    );
+    let remote = shared.lock().await.remote.clone();
+    if let Some(remote) = remote {
+        return remote.request(operation).await;
+    }
+    match dispatch::execute(shared, operation, Owner::Gui, None).await? {
+        Payload::Json(value) => Ok(value),
+        _ => unreachable!("PAC control operations return JSON"),
+    }
+}
+
 impl Command {
     pub(crate) fn check_protection(&self, settings: &Settings) -> anyhow::Result<()> {
         match self {
@@ -222,6 +257,8 @@ impl Command {
             Self::Meta
             | Self::Start
             | Self::Snapshot { .. }
+            | Self::PacStatus
+            | Self::PacPreview { .. }
             | Self::RuleSetList
             | Self::RuleSetPreview { .. }
             | Self::RuleDocument { .. }
@@ -251,6 +288,8 @@ impl Command {
             | Self::EditProfile { .. }
             | Self::Activate { .. }
             | Self::DeleteProfile { .. }
+            | Self::PacSetSource { .. }
+            | Self::PacRefresh
             | Self::RuleSetImport { .. }
             | Self::RuleSetRefresh { .. }
             | Self::RuleSetBindings { .. }

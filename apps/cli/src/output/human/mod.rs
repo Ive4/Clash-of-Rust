@@ -23,6 +23,7 @@ pub(super) fn write(out: &mut dyn Write, args: &Args, value: &Value) -> Result<(
     let first = args.positional.first().map(String::as_str).unwrap_or("");
     let language = args.language();
     match args.path.as_str() {
+        path if path.starts_with("pac ") => pac(out, language, value),
         "rule-set preview" => {
             for key in ["id", "format", "behavior", "bytes", "rule_count"] {
                 if !value[key].is_null() {
@@ -1155,6 +1156,94 @@ fn tree(
         }
         Value::String(s) if depth == 0 => writeln!(out, "{s}")?,
         _ => writeln!(out, "{indent}{}", scalar_in("", value, language))?,
+    }
+    Ok(())
+}
+
+fn pac(out: &mut dyn Write, language: Language, value: &Value) -> Result<()> {
+    use clash_client_runtime::engine::{PacEffective, localize_pac_error};
+    let revision = value["revision"].as_str();
+    if let Some(decision) = value["decision"].as_str() {
+        field_in(
+            out,
+            crate::messages::pac_field_decision(language),
+            match decision {
+                "direct" => crate::messages::pac_decision_direct(language),
+                "proxy" => crate::messages::pac_decision_proxy(language),
+                decision => decision,
+            },
+            language,
+        )?;
+    } else {
+        let source = &value["source"];
+        field_in(
+            out,
+            crate::messages::pac_field_source(language),
+            source["url"]
+                .as_str()
+                .unwrap_or(crate::messages::pac_builtin_label(language)),
+            language,
+        )?;
+        if let Some(auto) = source["auto_update"].as_bool() {
+            field_in(
+                out,
+                crate::messages::pac_field_auto_update(language),
+                if auto {
+                    crate::messages::pac_auto_update_on(language)
+                } else {
+                    crate::messages::pac_auto_update_off(language)
+                },
+                language,
+            )?;
+        }
+        let effective = PacEffective::deserialize(&value["effective"])?;
+        field_in(
+            out,
+            crate::messages::pac_field_effective(language),
+            effective.label(language),
+            language,
+        )?;
+        if matches!(effective, PacEffective::Cached | PacEffective::Active) {
+            field_in(
+                out,
+                crate::messages::pac_field_rules(language),
+                &value["rules"].to_string(),
+                language,
+            )?;
+            field_in(
+                out,
+                crate::messages::pac_field_exceptions(language),
+                &value["exceptions"].to_string(),
+                language,
+            )?;
+        }
+        if let Some(time) = value["last_success_unix"]
+            .as_i64()
+            .and_then(|seconds| chrono::DateTime::from_timestamp(seconds, 0))
+        {
+            field_in(
+                out,
+                crate::messages::pac_field_last_success(language),
+                &time.format("%Y-%m-%d %H:%M UTC").to_string(),
+                language,
+            )?;
+        }
+        if let Some(error) = value["last_error"].as_str() {
+            field_in(
+                out,
+                crate::messages::pac_field_last_failure(language),
+                &localize_pac_error(error, language),
+                language,
+            )?;
+        }
+    }
+    if let Some(revision) = revision {
+        field_in(
+            out,
+            crate::messages::pac_field_revision(language),
+            revision,
+            language,
+        )?;
     }
     Ok(())
 }

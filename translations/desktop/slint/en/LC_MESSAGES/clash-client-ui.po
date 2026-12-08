@@ -1302,3 +1302,57 @@ msgstr "Full path to the local file"
 
 msgid "规则集 HTTPS 地址"
 msgstr "Rule set HTTPS URL"
+
+msgid "PAC 规则"
+msgstr "PAC rules"
+
+msgid "当前来源"
+msgstr "Current source"
+
+msgid "生效状态"
+msgstr "Effective state"
+
+msgid "规则版本"
+msgstr "Rules revision"
+
+msgid "最近更新成功"
+msgstr "Last successful update"
+
+msgid "最近失败"
+msgstr "Last failure"
+
+msgid "读取 PAC 状态"
+msgstr "Reload PAC status"
+
+msgid "内置 PAC"
+msgstr "Built-in PAC"
+
+msgid "订阅规则"
+msgstr "Subscription rules"
+
+msgid "PAC 订阅 HTTPS 地址"
+msgstr "PAC subscription HTTPS URL"
+
+msgid "自动更新 PAC 订阅"
+msgstr "Automatically update PAC subscription"
+
+msgid "保存 PAC 来源"
+msgstr "Save PAC source"
+
+msgid "刷新 PAC 订阅"
+msgstr "Refresh PAC subscription"
+
+msgid "预览 PAC 决策"
+msgstr "Preview PAC decision"
+
+msgid "域名或 HTTP(S) URL"
+msgstr "Domain or HTTP(S) URL"
+
+msgid "预览"
+msgstr "Preview"
+
+msgid "域名按 HTTPS 根路径测试。浏览器执行 HTTPS PAC 时可能省略路径。"
+msgstr "Domains are tested at the HTTPS root. Browsers may omit the path when evaluating HTTPS PAC."
+
+msgid "正在处理 PAC 请求…"
+msgstr "Processing PAC request…"

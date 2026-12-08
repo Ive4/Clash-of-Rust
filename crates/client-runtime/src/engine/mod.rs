@@ -2,7 +2,10 @@ mod control;
 pub(crate) mod downloads;
 mod pac;
 pub(crate) mod pac_subscription;
-pub use pac_subscription::{PacEffective, PacSource, PacStatus, refresh_pac, set_pac_source};
+pub use pac_subscription::{
+    DEFAULT_PAC_SUBSCRIPTION_URL, PacEffective, PacPreview, PacSource, PacStatus,
+    localize_pac_error, refresh_pac, set_pac_source,
+};
 mod recovery;
 pub mod rule_sets;
 mod startup;
@@ -237,7 +240,7 @@ pub struct Engine {
     protection_guard: Option<crate::claude_check::guard::Guard>,
     // Held for the entire application lifetime; prevents two clients racing on recovery.
     _instance_lock: Option<File>,
-    remote: Option<crate::control::Remote>,
+    pub(crate) remote: Option<crate::control::Remote>,
     remote_running: bool,
     pub(crate) control_server: Option<crate::control::Server>,
     external_logs_until: Option<Instant>,

@@ -217,6 +217,46 @@ pub static COMMANDS: &[Spec] = &[
         "all-users"
     ),
     command!(
+        "pac status",
+        help_describe_pac_status,
+        "pac status",
+        0,
+        0,
+        ""
+    ),
+    command!(
+        "pac set",
+        help_describe_pac_set,
+        "pac set URL [--no-auto-update]",
+        1,
+        1,
+        "no-auto-update"
+    ),
+    command!(
+        "pac refresh",
+        help_describe_pac_refresh,
+        "pac refresh",
+        0,
+        0,
+        ""
+    ),
+    command!(
+        "pac test",
+        help_describe_pac_test,
+        "pac test TARGET",
+        1,
+        1,
+        ""
+    ),
+    command!(
+        "pac use-builtin",
+        help_describe_pac_builtin,
+        "pac use-builtin",
+        0,
+        0,
+        ""
+    ),
+    command!(
         "env",
         help_describe_env,
         "env [--shell bash|zsh|fish|powershell|cmd] [--unset]",
@@ -903,6 +943,13 @@ fn validate(args: &Args) -> Result<()> {
         Ok(())
     };
     match args.path.as_str() {
+        "pac set" => {
+            ensure!(
+                clash_client_runtime::engine::PacSource::subscription(&args.positional[0], true)
+                    .is_ok(),
+                messages::pac_https_required(language)
+            );
+        }
         "profile source" => {
             if let Some(view) = args.get("view") {
                 enum_value(view, &["original", "runtime"])?;
@@ -1270,6 +1317,7 @@ fn option_help(key: &str, command: &str, language: Language) -> String {
         "quiet" => messages::help_option_quiet(language),
         "no-color" => messages::help_option_no_color(language),
         "demo" => messages::help_option_demo(language),
+        "no-auto-update" => messages::help_option_pac_no_auto_update(language),
         "no-core" => messages::help_option_no_core(language),
         "no-start" => messages::help_option_no_start(language),
         "network-only" => messages::help_option_network_only(language),
@@ -1756,6 +1804,27 @@ mod tests {
             assert!(candidates.lines().any(|candidate| candidate == tool.id()));
         }
     }
+    #[test]
+    fn pac_commands_parse_and_report_errors() {
+        let check = |input: &str| parse(input.split_whitespace().map(str::to_owned));
+        for command in [
+            "pac status",
+            "pac refresh",
+            "pac use-builtin",
+            "pac test example.test",
+        ] {
+            assert!(check(command).is_ok(), "{command}");
+        }
+        let set = check("pac set https://example.test/filters --no-auto-update").unwrap();
+        assert!(set.flag("no-auto-update"));
+        assert!(check("pac set").is_err());
+        assert!(check("pac status --no-auto-update").is_err());
+        let error = check("--lang en pac set http://example.test/filters")
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("HTTPS"));
+    }
+
     #[test]
     fn completion_scripts_delegate_to_the_contextual_entry_point() {
         for shell in ["bash", "zsh", "fish", "powershell"] {

@@ -19,6 +19,7 @@ mod mac_desktop;
 mod network_watch;
 mod notice;
 mod overview;
+mod pac_settings;
 mod presentation;
 mod rule_library;
 mod rules;
@@ -431,6 +432,7 @@ enum Message {
     Probe(String),
     NetworkTool(i32),
     ProbeCancel,
+    PacSettingsDone(Box<pac_settings::Reply>),
     ProbeDone(u64, Result<network_tools::Report, String>),
     OverviewRefresh,
     OverviewPrivacy,
@@ -505,6 +507,7 @@ struct App {
     pending_refresh: bool,
     queued_actions: VecDeque<Action>,
     probing: bool,
+    pac_settings: pac_settings::State,
     network_tool: i32,
     network_codes: Vec<&'static str>,
     visible: bool,
@@ -803,6 +806,7 @@ impl App {
             pending_refresh: false,
             queued_actions: VecDeque::new(),
             probing: false,
+            pac_settings: Default::default(),
             network_tool: 0,
             network_codes: Vec::new(),
             visible: !background_start() || (tray.is_none() && tray_startup.is_none()),
@@ -1610,7 +1614,14 @@ impl App {
                         return self.dispatch_scope(Action::LoadRules(id), Scope::Rules);
                     }
                 }
-                return self.dispatch(Action::Refresh);
+                let refresh = self.dispatch(Action::Refresh);
+                if page == Page::Tests && self.pac_settings.open {
+                    return Task::batch([
+                        refresh,
+                        self.pac_request(clash_of_rust::control::Command::PacStatus),
+                    ]);
+                }
+                return refresh;
             }
             Message::Query(value) => {
                 self.focus_active_group = false;
@@ -2431,7 +2442,11 @@ impl App {
                 }
                 // The console can start a stopped core or change preferences.
                 // A stopped owner returns metadata without querying the core.
-                let overview = self.overview_tick();
+                let mut overview = self.overview_tick();
+                if self.visible && self.page == Page::Tests && self.pac_settings.open && !self.busy
+                {
+                    overview = Task::batch([overview, self.pac_poll()]);
+                }
                 if self.engine.is_some() && !self.busy {
                     let scope = if !self.visible {
                         Scope::Other
@@ -2796,6 +2811,7 @@ impl App {
                 return Task::batch([update_task, next_task, protection_test]);
             }
             Message::NetworkTool(index) => {
+                self.pac_settings.open = false;
                 if network_tools::Tool::at(index).is_ok() {
                     self.clear_network_test();
                     self.network_tool = index;
@@ -2845,6 +2861,7 @@ impl App {
                 self.network_test_task = Some(handle);
                 return task;
             }
+            Message::PacSettingsDone(reply) => self.pac_settings.accept(*reply),
             Message::ProbeDone(generation, result) => {
                 if generation != self.network_test_generation || self.page != Page::Tests {
                     return Task::none();

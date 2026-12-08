@@ -51,6 +51,9 @@ fn allowed_during_protection(intent: Intent, value: &str) -> bool {
             | Intent::LogDetail
             | Intent::TestUrl
             | Intent::Probe
+            | Intent::PacStatus
+            | Intent::PacTarget
+            | Intent::PacPreview
             | Intent::NetworkTool
             | Intent::ProbeCancel
             | Intent::SiteAll
@@ -280,6 +283,14 @@ impl App {
             Intent::ExportDiagnostics => Message::ExportDiagnostics(a.into()),
             Intent::TestUrl => Message::TestUrl(a.into()),
             Intent::Probe => Message::Probe(b.into()),
+            Intent::PacSource
+            | Intent::PacUrl
+            | Intent::PacAutoUpdate
+            | Intent::PacSave
+            | Intent::PacRefresh
+            | Intent::PacTarget
+            | Intent::PacPreview
+            | Intent::PacStatus => return self.pac_intent(intent, a),
             Intent::NetworkTool => Message::NetworkTool(a.parse().unwrap_or(-1)),
             Intent::ProbeCancel => Message::ProbeCancel,
             Intent::OverviewRefresh => Message::OverviewRefresh,

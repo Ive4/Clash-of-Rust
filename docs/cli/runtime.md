@@ -54,6 +54,22 @@ Windows 使用安装包的网络服务，macOS 使用现有网络助手；首次
 
 Linux 服务器可直接安装现有 DEB 并在 SSH 中使用 `cor`，无需启动桌面窗口或显示服务器。安装包仍含桌面组件及其依赖；只运行 `cor` 不会启动这些组件。日常使用 `cor start` 在后台运行，关闭 SSH 终端后仍可使用；仅需前台调试时才用 `cor run`。当前用户的登录自启见[后台自启](maintenance.md#维护与后台自启)。
 
+## PAC 规则
+
+| 命令 | 作用 |
+| --- | --- |
+| `pac status` | 查看当前来源、生效状态、版本、规则和例外计数、最近成功及失败 |
+| `pac set URL [--no-auto-update]` | 验证并保存无凭据的 HTTPS 订阅，默认开启自动更新 |
+| `pac refresh` | 立即检查已配置的订阅 |
+| `pac test TARGET` | 用实际生效规则预览域名或 HTTP(S) URL |
+| `pac use-builtin` | 切回内置 PAC |
+
+`pac status` 与 `pac test` 通过当前用户后台执行只读请求。后台未运行时，先用 `cor run --no-core` 启动控制服务，或用 `cor start` 启动内核。保存来源、刷新和切回内置走同一认证控制接口，PAC 接管由 `cor proxy pac` 启用。Claude 保护开启时允许状态查询和预览，保存、刷新及切回内置会返回保护锁定错误。
+
+`pac status --json` 返回来源、生效状态、缓存或激活版本、计数、最近成功时间和最近失败。`pac test TARGET --json` 返回 `decision`（`direct` / `proxy`）及 `revision`（内置时为 `null`）。`effective` 为 `partial` 或 `unknown` 时，版本为 `null`，计数为占位的 `0`，预览返回错误。后台请求失败时，JSON 模式通过标准错误输出 `error` 对象，其中包含错误代码、操作、原因和处理提示，并返回非零退出码。
+
+每六小时检查、失败后保留缓存、浏览器可能省略 HTTPS 路径，以及其他规则匹配边界见[桌面 PAC 规则订阅](../network-paths.md#pac-规则订阅)。
+
 ## 连接与日志
 
 `connection list/show` 不启动后台或内核。未运行时，单次列表返回空分页及 `offline=true`；按 ID 查看、持续观察或关闭连接会明确提示没有活动内核。持续查询中内核退出时停止并报错，不自动重启。查看详情仅在已有运行内核时补充目标解析。

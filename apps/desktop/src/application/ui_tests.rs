@@ -6582,3 +6582,53 @@ fn library_recovery_failure_uses_the_desktop_critical_notice() {
     assert!(app.notice_critical);
     assert!(app.notice.contains("原运行配置恢复失败"));
 }
+
+#[test]
+fn pac_settings_shows_effective_revision() {
+    use clash_of_rust::engine::{PacEffective, PacSource, PacStatus};
+    ui_testing::initialize(950, 700);
+    let window = AppWindow::new().unwrap();
+    let data = window.global::<UiData>();
+    let mut models = ViewModels::default();
+    models.attach(&data);
+    let mut app = fixture(Page::Tests);
+    app.presentation_language = Language::English;
+
+    let mut status = PacStatus {
+        source: PacSource::subscription("https://example.test/rules.txt", true).unwrap(),
+        effective: PacEffective::Cached,
+        revision: Some("a".repeat(64)),
+        rules: 4,
+        exceptions: 1,
+        last_success_unix: Some(1_700_000_000),
+        last_error: Some("PAC 订阅下载失败".into()),
+        ..PacStatus::default()
+    };
+    app.pac_settings
+        .accept(pac_settings::Reply::fixture(status.clone()));
+    let _ = app.ui_intent(Intent::PacUrl, "https://example.test/draft.txt", "");
+    app.pac_settings
+        .accept(pac_settings::Reply::fixture(status.clone()));
+    app.present_slint(&data, &mut models);
+    assert_eq!(data.get_pac_revision(), "a".repeat(64).as_str());
+    assert_eq!(data.get_pac_url(), "https://example.test/draft.txt");
+    assert!(
+        data.get_pac_source()
+            .starts_with("https://example.test/rules.txt")
+    );
+    assert_eq!(data.get_pac_effective(), "Cached");
+    assert_eq!(data.get_pac_counts(), "Rules: 4 · Exceptions: 1");
+    assert_eq!(data.get_pac_last_success(), "2023-11-14 22:13 UTC");
+    assert_eq!(
+        data.get_pac_last_error(),
+        "PAC subscription download failed"
+    );
+
+    status.effective = PacEffective::Partial;
+    status.revision = None;
+    app.pac_settings
+        .accept(pac_settings::Reply::fixture(status));
+    app.present_slint(&data, &mut models);
+    assert!(data.get_pac_revision().is_empty());
+    assert!(data.get_pac_counts().is_empty());
+}

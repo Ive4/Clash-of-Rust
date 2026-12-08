@@ -98,6 +98,26 @@ pub(super) async fn execute(
     disconnected: Option<watch::Receiver<bool>>,
 ) -> Result<Payload> {
     operation.check_protection(&shared.lock().await.settings)?;
+    match &operation {
+        Command::PacSetSource { source, expected } => {
+            return json_payload(
+                crate::engine::pac_subscription::set_pac_source_cancellable(
+                    shared,
+                    source.clone(),
+                    *expected,
+                    disconnected,
+                )
+                .await?,
+            );
+        }
+        Command::PacRefresh => {
+            return json_payload(
+                crate::engine::pac_subscription::refresh_pac_cancellable(shared, disconnected)
+                    .await?,
+            );
+        }
+        _ => {}
+    }
     if matches!(
         operation,
         Command::RuleSetImport { .. } | Command::RuleSetRefresh { .. }
@@ -214,6 +234,9 @@ pub(super) async fn execute(
         engine.invalidate_views();
     }
     match operation {
+        Command::PacStatus => return json_payload(engine.pac_status()),
+        Command::PacPreview { input } => return json_payload(engine.preview_pac(&input)?),
+        Command::PacSetSource { .. } | Command::PacRefresh => unreachable!(),
         Command::Meta => return json_payload(meta(&engine, owner)?),
         Command::Snapshot { scope, header } => {
             if scope == Scope::Logs {

@@ -1,7 +1,7 @@
 //! Compiles the supported AutoProxy syntax to data used by the preview and PAC.
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 const MAX_INPUT: usize = 1024 * 1024;
 const HEADER: &str = "[AutoProxy 0.2.9]";
@@ -9,7 +9,8 @@ const BLOGSPOT_EXPRESSION: &str = r"/^https?:\/\/[^\/]+blogspot\.(.*)/";
 const GOOGLE_EXPRESSION: &str =
     r"/^https?:\/\/(?=.*?(2x3|ni5|j5o))[a-z0-9.-]+\.xn--ngstr-lra8j\.com$";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Decision {
     Direct,
     Proxy,
@@ -217,6 +218,16 @@ impl Rule {
                     })
             }
         }
+    }
+}
+
+/// Evaluate the same local-host bypass as the built-in desktop PAC script.
+pub fn builtin_decision(host: &str) -> Decision {
+    let host = host.to_ascii_lowercase();
+    if is_local(host.strip_suffix('.').unwrap_or(&host)) {
+        Decision::Direct
+    } else {
+        Decision::Proxy
     }
 }
 
