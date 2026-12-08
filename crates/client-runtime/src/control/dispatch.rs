@@ -59,6 +59,7 @@ where
 pub(crate) fn meta(engine: &Engine, owner: Owner) -> Result<Meta> {
     Ok(Meta {
         view_revision: engine.view_revision(),
+        request_diagnostics_enabled: engine.request_diagnostics_enabled(),
         measurements: engine.api.measurement_diagnostics(),
         settings: engine.settings.clone(),
         profiles: engine.profiles.clone(),
@@ -129,6 +130,14 @@ pub(super) async fn execute(
     }
     if matches!(&operation, Command::RecoverUnreachable) {
         return json_payload(Engine::recover_unreachable_cancellable(shared, disconnected).await?);
+    }
+    if matches!(
+        &operation,
+        Command::ConnectionHistory { .. }
+            | Command::ConnectionDiagnostic { .. }
+            | Command::DnsCache { .. }
+    ) {
+        return read_request_diagnostics(shared, operation).await;
     }
     if let Command::Delay { name, group } = &operation {
         let api = {
@@ -238,6 +247,15 @@ pub(super) async fn execute(
         Command::PacPreview { input } => return json_payload(engine.preview_pac(&input)?),
         Command::PacSetSource { .. } | Command::PacRefresh => unreachable!(),
         Command::Meta => return json_payload(meta(&engine, owner)?),
+        Command::RequestDiagnosticsSet { enabled } => {
+            engine.set_request_diagnostics(enabled).await?
+        }
+        Command::ConnectionHistory { .. }
+        | Command::ConnectionDiagnostic { .. }
+        | Command::DnsCache { .. } => {
+            unreachable!("diagnostics reads release the owner before querying the core")
+        }
+
         Command::Snapshot { scope, header } => {
             if scope == Scope::Logs {
                 engine.retain_external_logs();
@@ -459,6 +477,66 @@ pub(super) async fn execute(
         }
     }
     Ok(Value::Null.into())
+}
+
+async fn read_request_diagnostics(
+    shared: &Arc<Mutex<Engine>>,
+    operation: Command,
+) -> Result<Payload> {
+    let (api, generation) = {
+        let mut engine = shared.lock().await;
+        operation.check_protection(&engine.settings)?;
+        if !engine.request_diagnostics_enabled() {
+            match operation {
+                Command::ConnectionHistory { .. } => anyhow::bail!("请先开启本次运行的请求诊断"),
+                Command::ConnectionDiagnostic { .. } => return Ok(Value::Null.into()),
+                _ => {}
+            }
+        }
+        (engine.api.clone(), engine.request_diagnostics_generation()?)
+    };
+    let result = async {
+        match operation {
+            Command::ConnectionHistory { query, epoch } => {
+                let prefix = format!("{}:{}/", generation.0, generation.1);
+                if query.before.is_some() {
+                    anyhow::ensure!(
+                        epoch
+                            .as_deref()
+                            .is_some_and(|epoch| epoch.starts_with(&prefix)),
+                        "连接历史已变更，请从第一页重新查询"
+                    );
+                }
+                let mut page = api.connection_history(query).await?;
+                if let Some(page) = &mut page {
+                    // Bind the core's epoch to this owner and view, including mode changes
+                    // that leave the core's recording generation intact.
+                    page.epoch.insert_str(0, &prefix);
+                    anyhow::ensure!(
+                        epoch.is_none_or(|epoch| epoch == page.epoch),
+                        "连接历史已变更，请从第一页重新查询"
+                    );
+                }
+                json_payload(page)
+            }
+            Command::ConnectionDiagnostic { id } => {
+                json_payload(api.connection_diagnostic(&id).await?)
+            }
+            Command::DnsCache { search, limit } => {
+                json_payload(api.dns_cache(search.as_deref(), limit).await?)
+            }
+            _ => unreachable!(),
+        }
+    }
+    .await;
+    let mut engine = shared.lock().await;
+    anyhow::ensure!(
+        engine
+            .request_diagnostics_generation()
+            .is_ok_and(|current| current == generation),
+        "请求诊断状态已变更，请重新查询"
+    );
+    result
 }
 
 fn json_payload(value: impl Serialize) -> Result<Payload> {

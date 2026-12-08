@@ -39,6 +39,8 @@ pub enum Owner {
 pub struct Meta {
     #[serde(default)]
     pub view_revision: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub request_diagnostics_enabled: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub measurements: Vec<clash_client_core::api::MeasurementDiagnostic>,
     pub settings: Settings,
@@ -178,6 +180,22 @@ pub enum Command {
     Protect {
         enabled: bool,
     },
+    RequestDiagnosticsSet {
+        enabled: bool,
+    },
+    ConnectionHistory {
+        query: clash_client_core::api::HistoryQuery,
+        // An opaque token returned with the first page, required for subsequent pages.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        epoch: Option<String>,
+    },
+    ConnectionDiagnostic {
+        id: String,
+    },
+    DnsCache {
+        search: Option<String>,
+        limit: u16,
+    },
     TrayNodes,
     Delay {
         name: Option<String>,
@@ -301,6 +319,10 @@ impl Command {
             | Self::Mode { .. }
             | Self::Proxy { .. }
             | Self::Protect { enabled: true }
+            | Self::RequestDiagnosticsSet { .. }
+            | Self::ConnectionHistory { .. }
+            | Self::ConnectionDiagnostic { .. }
+            | Self::DnsCache { .. }
             | Self::Close { .. }
             | Self::GeoUpdate
             | Self::GeoInstall { .. }

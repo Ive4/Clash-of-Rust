@@ -1,6 +1,8 @@
 # 内核备选方案评估
 
-当前源码锁定 [Ive4/meow-rs v0.30.0-f3](https://github.com/Ive4/meow-rs/tree/898daaf6126e31b19cfba7e63245291870e5c2b3)。桌面从固定提交构建 Meow 可执行文件，支持[独立内核包](workflows/local-development.md#独立-meow-内核包)。Android 在 Rust JNI 内嵌同源引擎。构建与验证入口见[本地开发](workflows/local-development.md)和 [CI](workflows/ci.md)。
+当前源码锁定 [Ive4/meow-rs v0.30.0-f3](https://github.com/Ive4/meow-rs/tree/b570e3d5cd0ed991e29fddd355797a0b9ff8587b)。桌面从固定提交构建 Meow 可执行文件，支持[独立内核包](workflows/local-development.md#独立-meow-内核包)。Android 在 Rust JNI 内嵌同源引擎。构建与验证入口见[本地开发](workflows/local-development.md)和 [CI](workflows/ci.md)。
+
+客户端默认关闭连接诊断。后台开关只修改当前内核的会话状态，无需重载路由，不写入配置或备份。历史经本机认证接口读取，最多保留 256 条结束记录，停用或重启后清空。旧内核缺少历史接口时仍能查看实时连接。DNS 缓存来源缺失时显示未知，单连接的 DNS 信息来自该连接的诊断。
 
 应用保留订阅原文和运行配置的独立生命周期。桌面通过 Base64 配置重载，Android 通过 JNI 重载。首次打开新内核时从旧选择缓存导入策略组选择，Fake-IP 缓存由 Meow 重建。旧 Fake-IP 过滤器里的多层通配符保留逐标签匹配，STUN 和 TURN 等排除查询继续取得真实地址。保护期间，自动组只保留固定成员，静态节点直接写入组，代理集合中的节点按完整名称匹配。普通启动、代理接管和失败回退沿用存储与后台所有权。
 

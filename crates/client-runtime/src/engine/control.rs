@@ -71,6 +71,9 @@ impl Engine {
             control_server: None,
             external_logs_until: None,
             view_revision: meta.view_revision,
+            request_diagnostics: request_diagnostics::Session::for_remote(
+                meta.request_diagnostics_enabled,
+            ),
             network_monitor: Default::default(),
         }))
     }
@@ -84,6 +87,7 @@ impl Engine {
         self.profiles = meta.profiles;
         self.geo_manifest = meta.geo;
         self.remote_running = meta.running;
+        self.request_diagnostics.enabled = meta.request_diagnostics_enabled;
         self.view_revision = meta.view_revision;
         Ok(())
     }

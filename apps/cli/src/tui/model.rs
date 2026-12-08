@@ -1023,6 +1023,7 @@ pub(super) fn demo_poll() -> Poll {
     Poll {
         meta: Meta {
             view_revision: 0,
+            request_diagnostics_enabled: false,
             measurements: Vec::new(),
             settings: Default::default(),
             profiles: Vec::new(),

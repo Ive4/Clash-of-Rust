@@ -2,6 +2,7 @@ mod control;
 pub(crate) mod downloads;
 mod pac;
 pub(crate) mod pac_subscription;
+mod request_diagnostics;
 #[cfg(feature = "pac-test-support")]
 pub use pac_subscription::refresh_pac_with_loopback_ca;
 pub use pac_subscription::{
@@ -248,6 +249,7 @@ pub struct Engine {
     external_logs_until: Option<Instant>,
     pub(crate) view_revision: u64,
     network_monitor: crate::control::network::Monitor,
+    request_diagnostics: request_diagnostics::Session,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -414,6 +416,7 @@ impl Engine {
             control_server: None,
             external_logs_until: None,
             view_revision: 0,
+            request_diagnostics: Default::default(),
             network_monitor: Default::default(),
         })
     }
@@ -611,6 +614,7 @@ impl Engine {
         if self.running() {
             bail!("内核已启动");
         }
+        self.reset_request_diagnostics();
         trace.stage("inspect_host_network");
         let routes = tokio::task::spawn_blocking(platform::network::recovery_snapshot)
             .await?
@@ -894,6 +898,7 @@ impl Engine {
         self.external_logs_until = None;
         self.set_logs(false);
         if let Some(mut child) = self.child.take() {
+            self.reset_request_diagnostics();
             if child.try_wait()?.is_none() {
                 #[cfg(target_os = "macos")]
                 if let Some(pid) = child.id() {
@@ -1848,6 +1853,7 @@ impl Engine {
         transaction.prepare()?;
         let changed = async {
             if let Some(next) = &next {
+                self.advance_request_diagnostics_generation();
                 self.api
                     .reload(next)
                     .await
@@ -2209,7 +2215,23 @@ impl Engine {
         // An interrupted enable recovers the old preferences; an interrupted
         // disable recovers the protection and its *original* restoration record.
         transaction.prepare()?;
+        let restore_diagnostics = if protection.is_some() && self.running() {
+            match self.suspend_request_diagnostics().await {
+                Ok(restore) => restore,
+                Err(error) => {
+                    return match transaction.rollback() {
+                        Ok(()) => Err(error),
+                        Err(rollback) => {
+                            Err(error.context(format!("Claude 保护配置恢复失败：{rollback:#}")))
+                        }
+                    };
+                }
+            }
+        } else {
+            false
+        };
         self.protection_guard = None;
+        self.advance_request_diagnostics_generation();
         let changed = async {
             if self.running() {
                 self.apply_protection_runtime(&next, &desired, protection.is_some())
@@ -2250,6 +2272,9 @@ impl Engine {
                             .await?;
                     }
                 }
+                if restore_diagnostics {
+                    self.set_request_diagnostics(true).await?;
+                }
                 Ok::<_, anyhow::Error>(())
             }
             .await;
@@ -2262,6 +2287,7 @@ impl Engine {
             )));
         }
         self.settings = candidate;
+        self.reset_request_diagnostics();
         self.start_protection_guard();
         self.node_root.lock().expect("header route lock").take();
         append(
@@ -2511,6 +2537,7 @@ impl Engine {
             self.settings.claude_protection.is_none(),
             "Claude 保护已锁定当前节点，请先关闭保护再切换节点"
         );
+        self.advance_request_diagnostics_generation();
         self.api.select(group, node).await
     }
 
@@ -2832,6 +2859,7 @@ impl Engine {
             bail!("模式无效");
         }
         self.healthy().await?;
+        self.advance_request_diagnostics_generation();
         self.api.patch(json!({"mode": mode})).await
     }
 
@@ -2885,6 +2913,7 @@ impl Engine {
         if mode == ProxyMode::Off && !self.running() {
             return self.clear_system_proxy();
         }
+        self.advance_request_diagnostics_generation();
         self.healthy().await?;
         if mode == ProxyMode::Pac {
             let prepared = self
@@ -3266,6 +3295,7 @@ impl Engine {
             && let Some(status) = child.try_wait()?
         {
             self.child = None;
+            self.reset_request_diagnostics();
             self.private_rule_sets = None;
             self.protection_guard = None;
             for reader in self.readers.drain(..) {

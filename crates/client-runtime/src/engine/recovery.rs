@@ -132,6 +132,7 @@ impl Engine {
         let path = self.store.runtime().join("config.yaml");
         let payload = read_runtime_config(&path)?;
         let (payload, changed) = self.refresh_network_config(payload)?;
+        self.advance_request_diagnostics_generation();
         self.api.refresh_network(&payload).await?;
         self.healthy().await?;
         #[cfg(target_os = "linux")]

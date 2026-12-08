@@ -878,6 +878,11 @@ pub fn runtime_config_with_rule_sets(
     map.insert(Value::from("log-level"), Value::from("info"));
     // Process discovery is not used by this client's connection view.
     map.insert(Value::from("find-process-mode"), Value::from("off"));
+    if let Some(notes) = map.get_mut("connection-notes")
+        && notes.as_bool() == Some(true)
+    {
+        *notes = Value::Bool(false);
+    }
     let disabled_history = yaml_serde::from_str::<Value>("enable: false")?;
     map.insert("logbook".into(), disabled_history.clone());
     map.insert("traffic-ledger".into(), disabled_history);

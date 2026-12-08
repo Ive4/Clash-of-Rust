@@ -9,10 +9,15 @@ use std::{collections::BTreeMap, io::Read, time::Duration};
 mod connection_path;
 mod connection_preview;
 mod measurement;
+mod request_diagnostics;
 pub use connection_path::{connection_paths, dial_attempts};
 pub use connection_preview::{CONNECTION_PREVIEW_LIMIT, ConnectionPreview};
 use measurement::{Measurement, MeasurementFailure, MeasurementHistory};
 pub use measurement::{MeasurementCode, MeasurementDiagnostic};
+pub use request_diagnostics::{
+    ConnectionDiagnostic, ConnectionDns, ConnectionOutcome, DnsCacheRecord, HistoryPage,
+    HistoryQuery, RecordedConnection,
+};
 
 const JSON_LIMIT: usize = 32 * 1024 * 1024;
 

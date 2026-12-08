@@ -350,9 +350,11 @@ impl Session {
                 None
             };
             ensure!(
-                legacy
-                    .as_deref()
-                    .is_some_and(|legacy| saved == legacy.as_bytes()),
+                matches_legacy_connection_notes(&expected, &saved)
+                    || legacy.as_deref().is_some_and(|legacy| {
+                        saved == legacy.as_bytes()
+                            || matches_legacy_connection_notes(legacy, &saved)
+                    }),
                 "The saved runtime configuration does not match the active profile and settings"
             );
             atomic_write(&path, expected.as_bytes())?;
@@ -1525,6 +1527,27 @@ fn mobile_runtime_with_catalog(
     Ok(final_yaml)
 }
 
+fn matches_legacy_connection_notes(expected: &str, saved: &[u8]) -> bool {
+    let Ok(mut config) = core::config::rule_sets::parse_compiled_payload(expected) else {
+        return false;
+    };
+    if config["connection-notes"].as_bool() != Some(false) {
+        return false;
+    }
+    // Compare with the exact former compiled output. The saved file remains
+    // untrusted and is replaced with the currently validated runtime payload.
+    config["connection-notes"] = true.into();
+    let legacy = if expected.starts_with(core::config::rule_sets::MANAGED_HEADER) {
+        let Some(map) = config.as_mapping() else {
+            return false;
+        };
+        core::config::rule_sets::emit_managed_payload(map)
+    } else {
+        yaml_serde::to_string(&config).map_err(Into::into)
+    };
+    legacy.is_ok_and(|legacy| saved == legacy.as_bytes())
+}
+
 fn validate_custom_rule_references(runtime: &str, draft: &ProfileRules) -> Result<()> {
     if !draft.custom.iter().any(|rule| rule.enabled) {
         return Ok(());
@@ -1877,6 +1900,51 @@ mod tests {
         std::fs::write(&path, value.to_string()).unwrap();
         assert!(Session::cold_android_runtime(root.path(), true).is_err());
         assert_eq!(std::fs::read_to_string(path).unwrap(), value.to_string());
+    }
+
+    #[tokio::test]
+    async fn cold_android_runtime_migrates_legacy_connection_notes_only() {
+        struct Host;
+        impl NativeHost for Host {
+            fn request(&self, _: Value) -> Result<Value> {
+                Ok(json!({"ok":true}))
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mut session = Session::open(root.path().into(), Arc::new(Host)).unwrap();
+        assert!(
+            !session
+                .runtime(&session.settings)
+                .unwrap()
+                .contains("connection-notes")
+        );
+        session
+            .save_profile(
+                None,
+                "Fixture",
+                "",
+                Some("connection-notes: true\nproxies: []\nrules: [MATCH,DIRECT]\n"),
+            )
+            .await
+            .unwrap();
+        let profile = session.profiles.last().unwrap().id.clone();
+        session.activate(&profile).unwrap();
+        let expected = session.runtime(&session.settings).unwrap();
+        assert!(expected.contains("connection-notes: false"));
+        let legacy = expected.replacen("connection-notes: false", "connection-notes: true", 1);
+        assert_ne!(legacy, expected);
+        let path = session.store.runtime().join("config.yaml");
+        atomic_write(&path, legacy.as_bytes()).unwrap();
+
+        let (migrated, _) = Session::cold_android_runtime(root.path(), false).unwrap();
+        assert_eq!(migrated, expected);
+        assert_eq!(std::fs::read(&path).unwrap(), expected.as_bytes());
+        assert!(session.raw().unwrap().contains("connection-notes: true"));
+
+        let stale = legacy.replacen("mode: rule", "mode: global", 1);
+        assert_ne!(stale, legacy);
+        atomic_write(&path, stale.as_bytes()).unwrap();
+        assert!(Session::cold_android_runtime(root.path(), false).is_err());
     }
 
     #[test]

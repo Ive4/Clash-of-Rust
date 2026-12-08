@@ -1,6 +1,6 @@
 Clash of Rust includes the following third-party software and data:
 
-Meow-rs source: https://github.com/Ive4/meow-rs/tree/898daaf6126e31b19cfba7e63245291870e5c2b3
+Meow-rs source: https://github.com/Ive4/meow-rs/tree/b570e3d5cd0ed991e29fddd355797a0b9ff8587b
 Meow-rs version: 0.30.0-f3
 Meow-rs is distributed under the MIT license. The desktop package includes
 resources/Meow-LICENSE.txt and identifies the applied desktop source patch

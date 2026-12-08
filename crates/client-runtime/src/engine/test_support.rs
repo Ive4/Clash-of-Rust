@@ -46,6 +46,21 @@ pub(crate) fn fixture(store: Store) -> Engine {
         control_server: None,
         external_logs_until: None,
         view_revision: 0,
+        request_diagnostics: Default::default(),
         network_monitor: Default::default(),
     }
+}
+
+pub(crate) fn own_diagnostics_fixture_process(engine: &mut Engine, test: &str) {
+    let mut command = tokio::process::Command::new(std::env::current_exe().unwrap());
+    #[cfg(windows)]
+    command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    engine.child = Some(
+        command
+            .args(["--exact", "--ignored", test])
+            .kill_on_drop(true)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
 }

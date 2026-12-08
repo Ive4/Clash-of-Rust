@@ -315,3 +315,209 @@ async fn pac_preview_uses_only_the_effective_revision() {
     assert!(error.to_string().contains("PAC 设置已变更"), "{error:#}");
     assert!(!root.path().join("pac-source.json").exists());
 }
+
+#[test]
+#[ignore = "idle subprocess for the loopback diagnostics test"]
+fn diagnostics_fixture_idle_worker() {
+    std::thread::sleep(std::time::Duration::from_secs(30));
+}
+
+#[tokio::test]
+async fn request_diagnostics_session_default_off_and_ignores_stale_epoch() {
+    use clash_client_core::api::{Api, HistoryPage, HistoryQuery};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::sync::mpsc;
+
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::at(root.path().into()).unwrap();
+    let mut engine = crate::engine::test_support::fixture(store.clone());
+    assert!(!engine.request_diagnostics_enabled());
+    let baseline = crate::config::runtime_config(
+        "proxies: []\nrules: [MATCH,DIRECT]\nconnection-notes: true\n",
+        &engine.settings,
+    )
+    .unwrap();
+    let config: yaml_serde::Value = yaml_serde::from_str(&baseline).unwrap();
+    assert_eq!(config["connection-notes"].as_bool(), Some(false));
+    let path = engine.store.runtime().join("config.yaml");
+    std::fs::write(&path, &baseline).unwrap();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    engine.settings.controller_port = listener.local_addr().unwrap().port();
+    engine.api = Api::new(&engine.settings).unwrap();
+    let (request_sent, mut dns_started) = mpsc::channel(1);
+    let (send_dns, allow_dns_reply) = tokio::sync::oneshot::channel();
+    let new_epoch = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let fail_enable = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let server = tokio::spawn({
+        let new_epoch = new_epoch.clone();
+        let fail_enable = fail_enable.clone();
+        async move {
+            use std::sync::atomic::Ordering::Relaxed;
+            let mut allow_dns_reply = Some(allow_dns_reply);
+            let mut enabled = false;
+            let mut lost_toggle = false;
+            let mut failed_readback = false;
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    request.push(stream.read_u8().await.unwrap());
+                }
+                let request = String::from_utf8(request).unwrap();
+                let length = request
+                    .lines()
+                    .find_map(|line| {
+                        line.to_ascii_lowercase()
+                            .strip_prefix("content-length: ")?
+                            .parse::<usize>()
+                            .ok()
+                    })
+                    .unwrap_or_default();
+                let mut body = vec![0; length];
+                stream.read_exact(&mut body).await.unwrap();
+                let (status, body) = if request.starts_with("GET /connections/history?") {
+                    if failed_readback {
+                        failed_readback = false;
+                        ("503 Service Unavailable", String::new())
+                    } else {
+                        let epoch = usize::from(new_epoch.load(Relaxed)) + 1;
+                        (
+                            "200 OK",
+                            format!(
+                                r#"{{"enabled":{enabled},"epoch":"00000000-0000-0000-0000-00000000000{epoch}","entries":[],"next_before":17}}"#
+                            ),
+                        )
+                    }
+                } else if request.starts_with("PATCH /connections/history ") {
+                    let payload: Value = serde_json::from_slice(&body).unwrap();
+                    let requested = payload["enabled"].as_bool().unwrap();
+                    if fail_enable.load(Relaxed) {
+                        failed_readback = true;
+                        ("500 Internal Server Error", String::new())
+                    } else if requested && !lost_toggle {
+                        // The core committed but the acknowledgement did not reach the client.
+                        lost_toggle = true;
+                        enabled = requested;
+                        ("500 Internal Server Error", String::new())
+                    } else {
+                        enabled = requested;
+                        let epoch = usize::from(new_epoch.load(Relaxed)) + 1;
+                        (
+                            "200 OK",
+                            format!(
+                                r#"{{"enabled":{enabled},"epoch":"00000000-0000-0000-0000-00000000000{epoch}"}}"#
+                            ),
+                        )
+                    }
+                } else if request.starts_with("GET /configs ") {
+                    (
+                        "200 OK",
+                        r#"{"mode":"global","tun":{"enable":false}}"#.into(),
+                    )
+                } else if request.starts_with("GET /version ") {
+                    ("200 OK", r#"{"version":"fixture"}"#.into())
+                } else if request.starts_with("PATCH /configs ") {
+                    ("204 No Content", String::new())
+                } else if request.starts_with("GET /dns/results?") {
+                    let request_sent = request_sent.clone();
+                    let wait = allow_dns_reply.take().unwrap();
+                    tokio::spawn(async move {
+                        request_sent.send(()).await.unwrap();
+                        wait.await.unwrap();
+                        stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]").await.unwrap();
+                    });
+                    continue;
+                } else {
+                    panic!("unexpected request {request:?}");
+                };
+                stream.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+            }
+        }
+    });
+
+    crate::engine::test_support::own_diagnostics_fixture_process(
+        &mut engine,
+        "control::dispatch::tests::diagnostics_fixture_idle_worker",
+    );
+    let shared = Arc::new(Mutex::new(engine));
+    let query = |before, epoch| Command::ConnectionHistory {
+        query: HistoryQuery { before, limit: 16 },
+        epoch,
+    };
+    let run = |operation| execute(&shared, operation, Owner::Daemon, None);
+    assert!(
+        run(query(None, None))
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("开启")
+    );
+    let revision = shared.lock().await.view_revision();
+    fail_enable.store(true, std::sync::atomic::Ordering::Relaxed);
+    let error = run(Command::RequestDiagnosticsSet { enabled: true })
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("无法读回"));
+    assert_eq!(shared.lock().await.view_revision(), revision);
+    assert!(!shared.lock().await.request_diagnostics_enabled());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), baseline);
+
+    fail_enable.store(false, std::sync::atomic::Ordering::Relaxed);
+    run(Command::RequestDiagnosticsSet { enabled: true })
+        .await
+        .unwrap();
+    assert!(shared.lock().await.request_diagnostics_enabled());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), baseline);
+    let Payload::Json(page) = run(query(None, None)).await.unwrap() else {
+        panic!("history must use a JSON reply");
+    };
+    let page: HistoryPage = serde_json::from_value(page).unwrap();
+    let before = page.next_before;
+    run(query(before, Some(page.epoch.clone()))).await.unwrap();
+    new_epoch.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(
+        run(query(before, Some(page.epoch)))
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("第一页")
+    );
+
+    let stale_dns = tokio::spawn({
+        let shared = shared.clone();
+        async move {
+            execute(
+                &shared,
+                Command::DnsCache {
+                    search: None,
+                    limit: 1,
+                },
+                Owner::Daemon,
+                None,
+            )
+            .await
+        }
+    });
+    dns_started.recv().await.unwrap();
+    for mode in ["rule", "global"] {
+        run(Command::Mode { mode: mode.into() }).await.unwrap();
+    }
+    send_dns.send(()).unwrap();
+    assert!(
+        stale_dns
+            .await
+            .unwrap()
+            .unwrap_err()
+            .to_string()
+            .contains("状态已变更")
+    );
+
+    run(Command::RequestDiagnosticsSet { enabled: false })
+        .await
+        .unwrap();
+    assert!(!shared.lock().await.request_diagnostics_enabled());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), baseline);
+    assert!(!crate::engine::test_support::fixture(store).request_diagnostics_enabled());
+    server.abort();
+}
