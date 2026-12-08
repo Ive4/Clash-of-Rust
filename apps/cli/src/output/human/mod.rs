@@ -270,6 +270,14 @@ pub(super) fn write(out: &mut dyn Write, args: &Args, value: &Value) -> Result<(
             },
         ),
         "connection list" | "connection show" => lists::connections(out, value, language),
+        "connection history" => lists::connection_history(out, value, language),
+        "connection diagnostics" => field_in(
+            out,
+            messages::output_request_diagnostics(language),
+            &text_in(value, "enabled", language),
+            language,
+        ),
+        "dns results" => lists::dns_cache(out, value, language),
         "connection close" => message(
             out,
             if args.flag("all") {

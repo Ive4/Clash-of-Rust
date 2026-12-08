@@ -166,7 +166,7 @@ pub async fn execute(args: &Args) -> Result<()> {
             || path == "logs"
             || path.starts_with("logs ")
             || path == "diagnose"
-            || path == "dns"
+            || matches!(path, "dns" | "dns results")
             || path.starts_with("network ")
             || path.starts_with("ip-check")
             || path.starts_with("claude ") =>
@@ -178,14 +178,22 @@ pub async fn execute(args: &Args) -> Result<()> {
 }
 
 async fn current_snapshot(args: &Args, scope: Scope, header: bool) -> Result<Option<Poll>> {
+    Ok(current_remote_snapshot(args, scope, header)
+        .await?
+        .map(|(_, poll)| poll))
+}
+
+async fn current_remote_snapshot(
+    args: &Args,
+    scope: Scope,
+    header: bool,
+) -> Result<Option<(clash_client_runtime::control::Remote, Poll)>> {
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         let Some(remote) = backend::connect(args, false).await? else {
             return Ok(None);
         };
-        remote
-            .request(Command::Snapshot { scope, header })
-            .await
-            .map(Some)
+        let poll = remote.request(Command::Snapshot { scope, header }).await?;
+        Ok(Some((remote, poll)))
     })
     .await
     .context(args.language().text(

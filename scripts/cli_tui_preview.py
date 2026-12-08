@@ -233,6 +233,7 @@ def review_operation(terminal, gallery, path):
             'profile import': {'--name': '演示订阅'},
             'profile edit': {'--name': '演示订阅'},
             'node test': {'NODE': '演示节点'},
+            'connection diagnostics': {'on|off': 'on'},
             'connection close': {'ID': 'preview-id'},
             'logs export': {'--output': '/tmp/cor-preview-only.json'},
             'update download': {'--output': '/tmp/cor-preview-only.json'},

@@ -12,11 +12,15 @@ use std::{
 };
 mod catalog;
 mod picker;
+mod request_diagnostics;
 
 pub(super) async fn execute(args: &Args) -> Result<()> {
     match args.path.as_str() {
         "node list" | "node select" | "node test" => nodes(args).await,
         "connection list" | "connection show" | "connection close" => connections(args).await,
+        "connection history" | "connection diagnostics" | "dns results" => {
+            request_diagnostics::execute(args).await
+        }
         "logs" | "logs clear" | "logs export" => logs(args).await,
         "diagnose" | "dns" => diagnose(args).await,
         "network check" => {
@@ -420,8 +424,8 @@ async fn sample(args: &Args) -> Result<Vec<Connection>> {
     Ok(poll.snapshot.connections.connections)
 }
 async fn connections(args: &Args) -> Result<()> {
-    let poll = super::current_snapshot(args, Scope::Connections, false).await?;
-    let Some(poll) = poll.filter(|poll| poll.meta.running) else {
+    let snapshot = super::current_remote_snapshot(args, Scope::Connections, false).await?;
+    let Some((remote, poll)) = snapshot.filter(|(_, poll)| poll.meta.running) else {
         ensure!(
             args.path == "connection list" && !args.flag("watch"),
             "{}",
@@ -450,25 +454,36 @@ async fn connections(args: &Args) -> Result<()> {
             )
             .await?;
         }
-        let _: Value = backend::request(
-            args,
-            Command::Close {
+        let _: Value = remote
+            .request(Command::Close {
                 id: args.positional.first().cloned(),
-            },
-        )
-        .await?;
+            })
+            .await?;
         return output::emit(args, json!({"closed":true}));
     }
     if args.path == "connection show" {
+        let language = args.language();
+        let id = &args.positional[0];
         let entries = poll.snapshot.connections.connections;
-        let c = entries
-            .iter()
-            .find(|c| c.id.as_ref() == args.positional[0])
-            .context(args.language().text(
-                "连接已关闭或 ID 不存在",
-                "The connection is closed or the ID does not exist",
-            ))?;
+        let Some(c) = entries.iter().find(|c| c.id.as_ref() == id) else {
+            if meta.request_diagnostics_enabled
+                && let Some(row) =
+                    request_diagnostics::archived_detail(&remote, language, id).await?
+            {
+                return output::emit(args, row);
+            }
+            bail!(
+                "{}",
+                language.text(
+                    "连接已关闭或 ID 不存在",
+                    "The connection is closed or the ID does not exist",
+                )
+            );
+        };
         let mut row = connection_json(c);
+        if meta.request_diagnostics_enabled {
+            request_diagnostics::enrich_live(&remote, language, c, &mut row).await?;
+        }
         if c.metadata.destination_ip.is_empty() && !connection::hostname(c).is_empty() {
             match connection::resolve_target(
                 &Api::new(&meta.settings)?,

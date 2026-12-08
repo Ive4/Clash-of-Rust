@@ -385,6 +385,22 @@ pub static COMMANDS: &[Spec] = &[
         ""
     ),
     command!(
+        "connection history",
+        help_describe_connection_history,
+        "connection history [--failed]",
+        0,
+        0,
+        "failed"
+    ),
+    command!(
+        "connection diagnostics",
+        help_describe_connection_diagnostics,
+        "connection diagnostics on|off",
+        1,
+        1,
+        ""
+    ),
+    command!(
         "connection close",
         help_describe_connection_close,
         "connection close [ID] [--all --yes]",
@@ -495,6 +511,14 @@ pub static COMMANDS: &[Spec] = &[
         1,
         1,
         "system"
+    ),
+    command!(
+        "dns results",
+        help_describe_dns_results,
+        "dns results [--filter TEXT]",
+        0,
+        0,
+        "filter"
     ),
     command!(
         "network check",
@@ -979,7 +1003,7 @@ fn validate(args: &Args) -> Result<()> {
                 messages::option_all_users_proxy_is_read_only(language)
             );
         }
-        "claude protect" | "autostart" => {
+        "claude protect" | "autostart" | "connection diagnostics" => {
             if let Some(value) = args.positional.first() {
                 enum_value(value, &["on", "off"])?;
             }
@@ -1062,14 +1086,14 @@ fn validate(args: &Args) -> Result<()> {
 fn parse_inner(input: impl IntoIterator<Item = String>, language: Language) -> Result<Args> {
     let mut words = Vec::new();
     let mut options = BTreeMap::new();
-    let mut literal = false;
+    let mut literal_start = None;
     let mut input = input.into_iter();
     while let Some(value) = input.next() {
-        if value == "--" && !literal {
-            literal = true;
+        if value == "--" && literal_start.is_none() {
+            literal_start = Some(words.len());
             continue;
         }
-        if literal || !value.starts_with('-') || value == "-" {
+        if literal_start.is_some() || !value.starts_with('-') || value == "-" {
             words.push(value);
             continue;
         }
@@ -1111,6 +1135,7 @@ fn parse_inner(input: impl IntoIterator<Item = String>, language: Language) -> R
     let mut help = options.contains_key("help");
     if words.first().is_some_and(|s| s == "help") {
         words.remove(0);
+        literal_start = literal_start.map(|start| start.saturating_sub(1));
         help = true;
     }
     if words.last().is_some_and(|word| word == "help") {
@@ -1134,7 +1159,14 @@ fn parse_inner(input: impl IntoIterator<Item = String>, language: Language) -> R
             let parts: Vec<_> = spec.path.split_whitespace().collect();
             words.len() >= parts.len() && words.iter().zip(parts).all(|(a, b)| a == b)
         })
-        .max_by_key(|spec| spec.path.len());
+        .max_by_key(|spec| {
+            // Prefer the command before `--` so `dns -- results` still looks up the domain.
+            let parts = spec.path.split_whitespace().count();
+            (
+                literal_start.is_none_or(|start| parts <= start),
+                spec.path.len(),
+            )
+        });
     let Some(spec) = selected else {
         let prefix = words.join(" ");
         if prefix.is_empty()
@@ -1268,6 +1300,9 @@ pub fn localized_help(prefix: &str, language: Language) -> String {
         "rule add" => Some("cor rule add 'DOMAIN-SUFFIX,example.com,DIRECT' --position 1"),
         "rule shortcut" => Some("cor rule shortcut ads on"),
         "connection list" => Some("cor connection list --watch --sort download-rate --jsonl"),
+        "connection history" => Some("cor connection history --failed --json"),
+        "connection diagnostics" => Some("cor connection diagnostics on"),
+        "dns results" => Some("cor dns results --filter example.test"),
         "logs" => Some("cor logs --follow --level warning --filter DNS --jsonl"),
         "config set" => Some("cor config set dns_override true"),
         "ip-check" => Some("cor ip-check --category AI --output ai-report.json"),
@@ -1331,6 +1366,7 @@ fn option_help(key: &str, command: &str, language: Language) -> String {
         "type" => messages::help_option_type(language),
         "method" => messages::help_option_method(language),
         "filter" => messages::help_option_filter(language),
+        "failed" => messages::help_option_connection_history_failed(language),
         "sort" => messages::help_option_sort(language),
         "reverse" => messages::help_option_reverse(language),
         "limit" => messages::help_option_limit(language),
@@ -1421,10 +1457,13 @@ pub fn complete(words: &[String]) -> String {
         ) {
             candidates.insert(format!("--{option}"));
         }
-    } else if spec.is_none() {
-        candidates.extend(next_commands(&path));
     } else {
-        candidates.extend(position_candidates(&path, positional));
+        if positional.is_empty() {
+            candidates.extend(next_commands(&path));
+        }
+        if spec.is_some() {
+            candidates.extend(position_candidates(&path, positional));
+        }
     }
     let mut result = candidates
         .into_iter()
@@ -1505,7 +1544,7 @@ fn position_candidates(path: &str, positional: &[String]) -> Vec<String> {
     let values: &[&str] = match (path, index) {
         ("mode", 0) => &["rule", "global", "direct"],
         ("proxy", 0) => PROXY_MODES,
-        ("claude protect" | "autostart", 0) => &["on", "off"],
+        ("claude protect" | "autostart" | "connection diagnostics", 0) => &["on", "off"],
         ("rule enable", 1) => &["on", "off"],
         ("rule shortcut", 0) => &["ads", "private-domain", "private-ip", "cn-domain", "cn-ip"],
         ("rule shortcut", 1) => &["on", "off"],
@@ -1583,6 +1622,19 @@ mod tests {
 
     fn args(line: &[&str]) -> Result<Args> {
         parse(line.iter().map(|s| (*s).into()))
+    }
+
+    #[test]
+    fn connection_history_commands_offer_activation_and_dns_completion() {
+        let candidates =
+            |words: &[&str]| complete(&words.iter().map(|word| (*word).into()).collect::<Vec<_>>());
+        assert_eq!(candidates(&["connection", "history", "--f"]), "--failed\n");
+        assert_eq!(candidates(&["connection", "diagnostics", ""]), "off\non\n");
+        assert_eq!(candidates(&["dns", "re"]), "results\n");
+        assert_eq!(args(&["dns", "results"]).unwrap().path, "dns results");
+        let legacy = args(&["dns", "--system", "--", "results"]).unwrap();
+        assert_eq!(legacy.path, "dns");
+        assert_eq!(legacy.positional, ["results"]);
     }
 
     #[test]

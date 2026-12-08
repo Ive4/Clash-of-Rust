@@ -1662,3 +1662,230 @@ async fn pac_commands_parse_and_report_errors_through_authenticated_control() {
     assert!(error.contains("built-in PAC"));
     server.abort();
 }
+
+fn diagnostics_command(root: &std::path::Path, arguments: &[&str]) -> tokio::process::Command {
+    let mut command = tokio::process::Command::from(cor());
+    command
+        .args(["--lang=en", "--timeout=1", "--data-dir"])
+        .arg(root)
+        .args(arguments)
+        .kill_on_drop(true);
+    command
+}
+
+#[tokio::test]
+async fn connection_history_commands_have_exit_codes_and_filters() {
+    use clash_client_runtime::engine::Snapshot;
+    use serde_json::{Value, json};
+
+    let root = tempfile::tempdir().unwrap();
+    let active = json!({
+        "id": "live", "metadata": {"host":"open.example.test", "destinationIP":"192.0.2.5",
+        "destinationPort":"443", "network":"tcp", "process":"Browser"},
+        "chains": ["Node A", "Policy"], "rule":"Domain", "rulePayload":"open.example.test",
+        "start":"2026-12-07T10:20:30Z"
+    });
+    let mut snapshot = serde_json::to_value(Snapshot::default()).unwrap();
+    snapshot["connections"]["connections"] = json!([active]);
+    snapshot["running"] = json!(true);
+    let archived = json!({
+        "seq": 1, "connection": {
+            "id":"done", "metadata":{"host":"failed.example.test", "destinationPort":"443",
+            "network":"tcp", "process":"Browser"}, "chains":["Policy"], "rule":"Domain",
+            "rulePayload":"failed.example.test", "start":"2026-12-07T10:20:30Z"
+        },
+        "diagnostic":{"outcome":"dialFailed","policy":"Policy","outbound":"Node A","dns":null},
+        "end":"2026-12-07T10:20:31.500Z"
+    });
+    let mut enabled = false;
+    let server = mock_control_backend(root.path(), move |operation| {
+        let mut meta = json!({
+            "profiles": [], "settings": {}, "running": true,
+            "geo": {"version":"test", "updated":0, "files":[]},
+            "version":"test", "owner":"daemon", "executable":""
+        });
+        if enabled {
+            meta["request_diagnostics_enabled"] = json!(true);
+        }
+        match operation["command"].as_str() {
+            Some("meta") => json!({"result": meta}),
+            Some("snapshot") => json!({"result": {"meta":meta, "snapshot":snapshot}}),
+            Some("request-diagnostics-set") => {
+                enabled = operation["enabled"].as_bool().unwrap();
+                json!({"result":null})
+            }
+            Some("connection-history") => {
+                assert!(enabled);
+                assert_eq!(operation["query"]["limit"], 128);
+                if operation["query"]["before"].is_null() {
+                    assert!(operation.get("epoch").is_none());
+                    let entries = (2..=129).rev().map(|seq| json!({
+                        "seq":seq, "connection":{"id":format!("closed-{seq}")},
+                        "diagnostic":{"outcome":"connected", "policy":null, "outbound":null, "dns":null},
+                        "end":"2026-12-07T10:23:00Z"
+                    })).collect::<Vec<_>>();
+                    json!({"result":{"epoch":"test-view", "enabled":true,
+                        "entries":entries,"next_before":2}})
+                } else {
+                    assert_eq!(operation["query"]["before"], 2);
+                    assert_eq!(operation["epoch"], "test-view");
+                    json!({"result":{"epoch":"test-view","enabled":true,
+                        "entries":[archived],"next_before":null}})
+                }
+            }
+            Some("connection-diagnostic") => {
+                assert!(enabled);
+                assert_eq!(operation["id"], "live");
+                json!({"result":{"outcome":"connected", "policy":"Policy", "outbound":"Node A",
+                    "dns":{"status":"resolved", "answers":["192.0.2.5"]}}})
+            }
+            Some("dns-cache") => {
+                assert_eq!(operation["search"], "example.test");
+                json!({"result":[{"name":"failed.example.test", "ips":["192.0.2.7"],
+                    "from_server":"192.0.2.53", "ttl":30}]})
+            }
+            Some("close") => {
+                assert_eq!(operation["id"], "live");
+                json!({"result":null})
+            }
+            _ => panic!("unexpected backend command: {operation}"),
+        }
+    })
+    .await;
+
+    let run = |arguments: &[&str]| diagnostics_command(root.path(), arguments);
+    let read_json = |output: std::process::Output| {
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let output = run(&["connection", "diagnostics", "bad"])
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let output = run(&["connection", "diagnostics", "on", "--json"])
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(read_json(output)["data"]["enabled"], true);
+
+    let output = run(&["connection", "history", "--json"])
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(
+        read_json(output)["data"]["items"].as_array().unwrap().len(),
+        129
+    );
+    let output = run(&["connection", "history", "--failed", "--jsonl"])
+        .output()
+        .await
+        .unwrap();
+    let result = read_json(output);
+    let rows = result["data"]["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["id"], "done");
+    assert_eq!(rows[0]["diagnostic"]["outbound"], "Node A");
+
+    let output = run(&["connection", "show", "done"]).output().await.unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let human = String::from_utf8(output.stdout).unwrap();
+    assert!(human.contains("Dial failed"), "{human}");
+    assert!(human.contains("Actual outbound: Node A"), "{human}");
+    assert!(human.contains("Connection DNS: Unknown"), "{human}");
+    assert!(human.contains("1500 ms"), "{human}");
+
+    let output = run(&["connection", "show", "live", "--json"])
+        .output()
+        .await
+        .unwrap();
+    let result = read_json(output);
+    assert_eq!(result["data"]["host"], "open.example.test");
+    assert_eq!(
+        result["data"]["diagnostic"]["dns"]["answers"][0],
+        "192.0.2.5"
+    );
+    let output = run(&["dns", "results", "--filter", "example.test", "--json"])
+        .output()
+        .await
+        .unwrap();
+    let result = read_json(output);
+    assert_eq!(result["data"][0]["ips"][0], "192.0.2.7");
+    assert_eq!(result["data"][0]["ttl"], 30);
+
+    let output = run(&["connection", "diagnostics", "off", "--json"])
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(read_json(output)["data"]["enabled"], false);
+    let output = run(&["connection", "show", "live", "--json"])
+        .output()
+        .await
+        .unwrap();
+    let result = read_json(output);
+    assert_eq!(result["data"]["ip"], "192.0.2.5");
+    assert!(result["data"].get("diagnostic").is_none());
+    let output = run(&["connection", "close", "live", "--json"])
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(read_json(output)["data"]["closed"], true);
+    server.abort();
+}
+
+#[tokio::test]
+async fn connection_history_commands_distinguish_unsupported_auth_and_timeout() {
+    use serde_json::json;
+
+    let root = tempfile::tempdir().unwrap();
+    let mut replies = [
+        json!({"result":null}),
+        json!({"result":null, "error":"Meow API 返回 401 Unauthorized"}),
+        json!({"result":null, "error":"请先开启本次运行的请求诊断"}),
+        json!({"result":null}),
+    ]
+    .into_iter();
+    let mut calls = 0;
+    let server = mock_control_backend(root.path(), move |operation| {
+        match operation["command"].as_str() {
+            Some("meta") => json!({"result":{
+                "profiles":[], "settings":{}, "running":true,
+                "geo":{"version":"test", "updated":0, "files":[]},
+                "version":"test", "owner":"daemon", "executable":""
+            }}),
+            Some("connection-history") => {
+                calls += 1;
+                if calls == 4 {
+                    std::thread::sleep(std::time::Duration::from_millis(1500));
+                }
+                replies.next().unwrap()
+            }
+            _ => panic!("unexpected backend command: {operation}"),
+        }
+    })
+    .await;
+    for (code, expected) in [
+        (1, "does not support connection history"),
+        (1, "authentication failed"),
+        (1, "Enable request diagnostics"),
+        (124, "timed out"),
+    ] {
+        let output = diagnostics_command(root.path(), &["connection", "history", "--json"])
+            .output()
+            .await
+            .unwrap();
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(code), "{error}");
+        assert!(error.contains(expected), "{error}");
+        assert!(output.stdout.is_empty());
+    }
+    server.abort();
+}

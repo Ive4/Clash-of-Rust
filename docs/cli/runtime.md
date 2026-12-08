@@ -72,19 +72,26 @@ Linux 服务器可直接安装现有 DEB 并在 SSH 中使用 `cor`，无需启�
 
 ## 连接与日志
 
-`connection list/show` 不启动后台或内核。未运行时，单次列表返回空分页及 `offline=true`；按 ID 查看、持续观察或关闭连接会明确提示没有活动内核。持续查询中内核退出时停止并报错，不自动重启。查看详情仅在已有运行内核时补充目标解析。
+连接查询、请求诊断开关和 `dns results` 使用当前用户已运行的后台，不会启动后台或内核。内核未运行时，单次实时列表返回空分页及 `offline=true`。持续查询中内核退出时停止并报错。Linux 可用 [`--user`](linux-users.md) 选择目标用户的后台。
 
 | 命令 | 作用 |
 | --- | --- |
 | `connection list [--watch --interval 1]` | 连接域名、线路、流量、双向速度 |
-| `connection show ID` | 完整字段。目标 IP 缺失时按需通过[内核 DNS](../claude-protection.md#dns-与-tailscale)补查 |
+| `connection show ID` | 查看实时或近期已结束连接的详情和可用的请求诊断字段 |
+| `connection diagnostics on\|off` | 开启或关闭本次运行的请求诊断 |
+| `connection history [--failed]` | 查询最近结束的连接，可只显示拒绝、路由失败、拨号失败和转发失败 |
+| `dns results [--filter TEXT]` | 查询当前内核的 DNS 缓存，可按域名筛选 |
 | `connection close ID` | 关闭一条连接 |
 | `connection close --all --yes` | 关闭全部连接 |
 | `logs [--follow --level warning --filter TEXT --limit 100]` | 不做终端宽度截断，按等级/文本过滤，可实时跟随 |
-
-连接名称优先采用嗅探域名，JSON 的 `host` 与 `sniff_host` 分别保留原始域名和真实嗅探结果；未提供嗅探时 `sniff_host` 为空，不使用原始域名回填。`connection list --filter TEXT` 与 GUI、TUI、Android 共用域名、IP、规则、规则内容和代理链匹配，多词同时匹配；CLI 另保留按连接 ID 筛选。
 | `logs clear --yes` | 清空有界缓冲区 |
 | `logs export -o FILE` | 导出当前最多 500 条缓冲日志，控制接口密钥会替换 |
+
+请求诊断默认关闭。开启后，`connection history` 按最近结束顺序返回最多 256 条内存记录，后台每次最多读取 128 条。关闭诊断或重启内核会清空记录。筛选结果为空时退出码为 `0`。查询失败时错误写入 stderr，包括诊断未开启、当前内核不支持、认证失败和超时。旧内核仍可查询或关闭实时连接。
+
+`connection show` 在有记录时显示实际出口、匹配策略、请求结果、该连接的 DNS 信息和可计算的耗时，缺失值显示“未知”（JSON 为 null）。实时连接缺少目标 IP 时仍按需通过[内核 DNS](../claude-protection.md#dns-与-tailscale)补查，补查结果是当前解析。`dns results` 返回最多 256 条缓存结果，含地址、可用的解析来源和剩余 TTL（秒）。缓存按内核维护，与连接自身的 DNS 记录独立。查询名为 `results` 的域名时，使用 `cor dns -- results`。
+
+连接名称优先采用嗅探域名，JSON 的 `host` 与 `sniff_host` 分别保留原始域名和真实嗅探结果；未提供嗅探时 `sniff_host` 为空。`connection list --filter TEXT` 与 GUI、TUI、Android 共用域名、IP、规则、规则内容和代理链匹配，多词同时匹配；CLI 另保留按连接 ID 筛选。
 
 连接排序：`--sort name|rule|chain|upload|download|upload-rate|download-rate|start|none`，文本默认升序，流量/速度/时间默认降序，`--reverse` 反转。速度由两次真实计数采样计算，首次查询会等待一个采样周期；新建、计数重置或开始时间变化的连接速度显示“尚未采样”（JSON 为 null）。
 

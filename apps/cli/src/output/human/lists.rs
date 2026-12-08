@@ -464,12 +464,155 @@ pub(super) fn connections(out: &mut dyn Write, value: &Value, language: Language
                     )?;
                 }
             }
+            if row.get("diagnostic").is_some() {
+                connection_diagnostic(out, row, language)?;
+            }
         }
     }
     if value.get("items").is_some() {
         table::page_in(out, value, language)?;
     }
     Ok(())
+}
+
+pub(super) fn connection_history(
+    out: &mut dyn Write,
+    value: &Value,
+    language: Language,
+) -> Result<()> {
+    let cells = rows(&value["items"])
+        .iter()
+        .map(|row| {
+            let diagnostic = &row["diagnostic"];
+            vec![
+                text_in(row, "id", language),
+                text_in(row, "name", language),
+                text_in(row, "network", language),
+                connection_outcome(diagnostic, language).into(),
+                recorded_value(&diagnostic["outbound"], language),
+            ]
+        })
+        .collect::<Vec<_>>();
+    table::write_in(
+        out,
+        &[
+            "ID",
+            messages::output_column_name(language),
+            messages::output_column_protocol(language),
+            messages::output_column_result(language),
+            messages::output_diagnostic_outbound(language),
+        ],
+        &cells,
+        table::width(),
+        language,
+    )
+}
+
+fn connection_diagnostic(out: &mut dyn Write, row: &Value, language: Language) -> Result<()> {
+    let diagnostic = &row["diagnostic"];
+    let connection_dns = &diagnostic["dns"];
+    let dns = match connection_dns["status"].as_str() {
+        Some("resolved") => addresses(&connection_dns["answers"], language),
+        Some("noAnswer") => messages::output_diagnostic_dns_no_answer(language).into(),
+        Some("failed") => messages::output_diagnostic_dns_failed(language).into(),
+        _ => messages::output_diagnostic_unknown(language).into(),
+    };
+    let duration = row["duration_ms"].as_u64().map_or_else(
+        || messages::output_diagnostic_unknown(language).into(),
+        |duration| format!("{duration} ms"),
+    );
+    for (label, value) in [
+        (
+            messages::output_diagnostic_process(language),
+            recorded_value(&row["process"], language),
+        ),
+        (
+            messages::output_diagnostic_policy(language),
+            recorded_value(&diagnostic["policy"], language),
+        ),
+        (
+            messages::output_diagnostic_outbound(language),
+            recorded_value(&diagnostic["outbound"], language),
+        ),
+        (
+            messages::output_column_result(language),
+            connection_outcome(diagnostic, language).into(),
+        ),
+        (messages::output_diagnostic_dns(language), dns),
+        (messages::output_column_duration(language), duration),
+    ] {
+        field_in(out, &format!("  {label}"), &value, language)?;
+    }
+    if row["archived"] == true {
+        field_in(
+            out,
+            &format!("  {}", messages::output_diagnostic_ended(language)),
+            &recorded_value(&row["end"], language),
+            language,
+        )?;
+    }
+    Ok(())
+}
+
+fn connection_outcome(diagnostic: &Value, language: Language) -> &'static str {
+    match diagnostic["outcome"].as_str() {
+        Some("routing") => messages::output_diagnostic_routing(language),
+        Some("dialing") => messages::output_diagnostic_dialing(language),
+        Some("connected") => messages::output_diagnostic_connected(language),
+        Some("rejected") => messages::output_diagnostic_rejected(language),
+        Some("routeFailed") => messages::output_diagnostic_route_failed(language),
+        Some("dialFailed") => messages::output_diagnostic_dial_failed(language),
+        Some("relayFailed") => messages::output_diagnostic_relay_failed(language),
+        Some("cancelled") => messages::output_diagnostic_cancelled(language),
+        _ => messages::output_diagnostic_unknown(language),
+    }
+}
+
+pub(super) fn dns_cache(out: &mut dyn Write, value: &Value, language: Language) -> Result<()> {
+    let cells = rows(value)
+        .iter()
+        .map(|row| {
+            vec![
+                text_in(row, "name", language),
+                addresses(&row["ips"], language),
+                recorded_value(&row["from_server"], language),
+                text_in(row, "ttl", language),
+            ]
+        })
+        .collect::<Vec<_>>();
+    table::write_in(
+        out,
+        &[
+            messages::output_column_name(language),
+            messages::output_dns_cache_addresses(language),
+            messages::output_column_source(language),
+            messages::output_dns_cache_ttl(language),
+        ],
+        &cells,
+        table::width(),
+        language,
+    )
+}
+
+fn recorded_value(value: &Value, language: Language) -> String {
+    value.as_str().filter(|text| !text.is_empty()).map_or_else(
+        || messages::output_diagnostic_unknown(language).into(),
+        clean,
+    )
+}
+
+fn addresses(value: &Value, language: Language) -> String {
+    let addresses = rows(value)
+        .iter()
+        .filter_map(Value::as_str)
+        .map(clean)
+        .collect::<Vec<_>>()
+        .join(", ");
+    if addresses.is_empty() {
+        messages::output_diagnostic_unknown(language).into()
+    } else {
+        addresses
+    }
 }
 
 #[cfg(test)]
