@@ -2294,12 +2294,13 @@ impl Engine {
         self.mac_protection_dns(false).await?;
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         let protected = settings.claude_protection.is_some();
-        self.proxy_mode(ProxyMode::Off).await?;
         if restart {
             let mut bootstrap = rule_sets::parse_payload(payload, managed)?;
             bootstrap["tun"]["enable"] = false.into();
             let bootstrap = rule_sets::emit_payload(&bootstrap, managed)?;
-            self.stop_process().await?;
+            // A replacement may have exited after reporting ready. The
+            // ordinary stop path can reap it without a controller reply.
+            self.stop().await?;
             let path = self.store.runtime().join("config.yaml");
             let mut trace = startup::Trace::new(settings, true);
             trace.stage("write_config");
@@ -2315,6 +2316,7 @@ impl Engine {
             self.finish_startup(trace, &started).await;
             started?;
         } else {
+            self.proxy_mode(ProxyMode::Off).await?;
             self.api.reload(payload).await?;
             self.healthy().await?;
         }
