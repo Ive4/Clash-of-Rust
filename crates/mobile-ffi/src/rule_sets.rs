@@ -276,7 +276,7 @@ impl Session {
 mod tests {
     use super::*;
     use crate::NativeHost;
-    use core::config::rule_sets::{
+    use clash_client_core::config::rule_sets::{
         Behavior, Format, MANAGED_HEADER, RuleSetSource, parse_compiled_payload,
     };
     use serde_json::Value;
