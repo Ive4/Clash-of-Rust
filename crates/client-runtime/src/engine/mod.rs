@@ -1892,6 +1892,13 @@ impl Engine {
                 .await?
                 .verify(&change.revision, change.expected_enabled)?;
         }
+        let selections = if backup && running {
+            self.backup_selections()
+                .await
+                .map_err(|error| Recovery::Restored.with_failure(ApplyStage::HealthCheck, &error))?
+        } else {
+            Vec::new()
+        };
         transaction.prepare()?;
         let changed = async {
             if let Some(next) = &next {
@@ -1903,6 +1910,9 @@ impl Engine {
                 self.healthy()
                     .await
                     .map_err(|error| (ApplyStage::HealthCheck, error))?;
+                self.replay_backup_selections(&selections, false)
+                    .await
+                    .map_err(|error| (ApplyStage::Reload, error))?;
             }
             transaction
                 .commit()
@@ -1914,6 +1924,7 @@ impl Engine {
             let runtime = if let Some(previous) = previous {
                 async {
                     self.api.reload(&previous).await?;
+                    self.replay_backup_selections(&selections, true).await?;
                     self.healthy().await?;
                     Ok::<_, anyhow::Error>(())
                 }

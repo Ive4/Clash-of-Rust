@@ -6,7 +6,12 @@ use crate::config::{
 };
 use crate::messages;
 use serde::{Deserialize, Serialize};
-use std::{fs, io::ErrorKind, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
+    fs,
+    io::{ErrorKind, Read},
+    path::Path,
+};
 use tokio::sync::{Mutex as OwnerMutex, watch};
 use uuid::Uuid;
 
@@ -30,7 +35,9 @@ struct PreparedRestore {
     preview: RestorePreview,
     base: [u8; 32],
     plan: RestorePlan,
+    affected_profiles: BTreeSet<String>,
     active_payload: Option<String>,
+    providers: BTreeMap<PathBuf, ProviderFingerprint>,
 }
 
 struct RestoreValidation {
@@ -38,8 +45,21 @@ struct RestoreValidation {
     store: Store,
     resources: PathBuf,
     catalog: Catalog,
-    active: Option<Profile>,
+    active: Option<String>,
+    running: bool,
     language: Language,
+}
+
+#[derive(PartialEq, Eq)]
+struct ProviderFingerprint {
+    resolved: PathBuf,
+    digest: [u8; 32],
+}
+
+pub(super) struct BackupSelection {
+    group: String,
+    kind: String,
+    node: String,
 }
 
 fn expired() -> anyhow::Error {
@@ -212,22 +232,29 @@ impl Engine {
         );
         let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
         let plan = RestorePlan::new(snapshot, scope, &self.settings, &self.profiles, now)?;
+        let affected_profiles: BTreeSet<_> = plan
+            .profiles
+            .iter()
+            .filter(|profile| plan.affects_profile(&self.settings, profile))
+            .map(|profile| profile.id.clone())
+            .collect();
         let active = self
             .settings
             .active_profile
-            .as_ref()
-            .and_then(|id| plan.profiles.iter().find(|profile| &profile.id == id))
-            .filter(|profile| plan.affects_active(&self.settings, profile))
-            .cloned();
+            .clone()
+            .filter(|id| affected_profiles.contains(id));
         let language = self.settings.language.resolve_desktop();
         let catalog = Catalog::load(&self.store.root).map_err(|_| validation_failed(language))?;
+        let running = active.is_some() && self.running();
         if let Some(active) = &active {
             ensure!(
-                !self.running() || !self.private_missing(&catalog, &active.id),
+                !self.running() || !self.private_missing(&catalog, active),
                 messages::backup_rule_set_restart_required(language)
             );
         }
-        let base = self.restore_base(&plan).map_err(|_| expired())?;
+        let base = self
+            .restore_base(&affected_profiles)
+            .map_err(|_| expired())?;
         let mut warnings = vec![messages::backup_local_assets_not_included(language).to_owned()];
         if plan.global_override.is_some() {
             let warning = if plan.settings.global_override_enabled {
@@ -250,12 +277,15 @@ impl Engine {
                 preview,
                 base,
                 plan,
+                affected_profiles,
                 active_payload: None,
+                providers: BTreeMap::new(),
             },
             store: self.store.clone(),
             resources: self.resources.clone(),
             catalog,
             active,
+            running,
             language,
         })
     }
@@ -266,8 +296,9 @@ impl Engine {
             self.restore.latest == Some(restore.preview.ticket)
                 && self.view_revision() == restore.preview.base_revision
                 && self
-                    .restore_base(&restore.plan)
-                    .is_ok_and(|base| base == restore.base),
+                    .restore_base(&restore.affected_profiles)
+                    .is_ok_and(|base| base == restore.base)
+                && restore.providers_are_current(&self.store.runtime()),
             expired()
         );
         let result = restore.preview.clone();
@@ -300,8 +331,9 @@ impl Engine {
             restore.preview.base_revision == expected
                 && expected == self.view_revision()
                 && self
-                    .restore_base(&restore.plan)
-                    .is_ok_and(|base| base == restore.base),
+                    .restore_base(&restore.affected_profiles)
+                    .is_ok_and(|base| base == restore.base)
+                && restore.providers_are_current(&self.store.runtime()),
             expired()
         );
         let PreparedRestore {
@@ -345,7 +377,7 @@ impl Engine {
         Ok(())
     }
 
-    fn restore_base(&self, plan: &RestorePlan) -> Result<[u8; 32]> {
+    fn restore_base(&self, affected_profiles: &BTreeSet<String>) -> Result<[u8; 32]> {
         let mut hash = Sha256::new();
         hash.update(Sha256::digest(serde_json::to_vec(&self.settings)?));
         hash.update(Sha256::digest(serde_json::to_vec(&self.profiles)?));
@@ -358,11 +390,11 @@ impl Engine {
         ] {
             hash_backup_input(&mut hash, &self.store.root.join(name))?;
         }
-        for id in plan.sources.keys() {
+        for id in affected_profiles {
             hash_backup_input(&mut hash, &self.store.profile_path(id)?)?;
         }
         if let Some(id) = &self.settings.active_profile
-            && !plan.sources.contains_key(id)
+            && !affected_profiles.contains(id)
         {
             hash_backup_input(&mut hash, &self.store.profile_path(id)?)?;
         }
@@ -373,6 +405,64 @@ impl Engine {
         let language = self.settings.language.resolve_desktop();
         let core = self.core().map_err(|_| validation_failed(language))?;
         validate_private_payload(&core, &self.store.runtime(), payload, language).await
+    }
+
+    pub(super) async fn backup_selections(&self) -> Result<Vec<BackupSelection>> {
+        let proxies: Proxies = self.api.get("proxies").await?;
+        Ok(proxies
+            .proxies
+            .iter()
+            .filter_map(|(group, proxy)| {
+                let node = manual_selection(proxy);
+                (!node.is_empty()).then(|| BackupSelection {
+                    group: group.to_string(),
+                    kind: proxy.kind.to_string(),
+                    node: node.to_owned(),
+                })
+            })
+            .collect())
+    }
+
+    pub(super) async fn replay_backup_selections(
+        &self,
+        selections: &[BackupSelection],
+        restoring: bool,
+    ) -> Result<()> {
+        if selections.is_empty() {
+            return Ok(());
+        }
+        let proxies: Proxies = self.api.get("proxies").await?;
+        let mut failure = None;
+        for selection in selections {
+            let group = proxies
+                .proxies
+                .get(selection.group.as_str())
+                .filter(|proxy| {
+                    proxy.kind.as_str() == selection.kind
+                        && proxy.all.iter().any(|node| node.as_str() == selection.node)
+                });
+            let result = match group {
+                Some(proxy) if manual_selection(proxy) != selection.node => {
+                    self.api.select(&selection.group, &selection.node).await
+                }
+                None if restoring => {
+                    Err(validation_failed(self.settings.language.resolve_desktop()))
+                }
+                _ => Ok(()),
+            };
+            if let Err(error) = result {
+                failure.get_or_insert(error);
+            }
+        }
+        failure.map_or(Ok(()), Err)
+    }
+}
+
+fn manual_selection(proxy: &crate::api::Proxy) -> &str {
+    match proxy.kind.as_str() {
+        "Selector" => proxy.now.as_str(),
+        "URLTest" | "Fallback" => proxy.fixed.as_str(),
+        _ => "",
     }
 }
 
@@ -389,14 +479,77 @@ fn hash_backup_input(hash: &mut Sha256, path: &Path) -> Result<()> {
     Ok(())
 }
 
+impl PreparedRestore {
+    fn providers_are_current(&self, runtime: &Path) -> bool {
+        self.providers.is_empty()
+            || runtime.canonicalize().is_ok_and(|root| {
+                self.providers.iter().all(|(path, expected)| {
+                    ProviderFingerprint::read(&root, path).is_ok_and(|found| found == *expected)
+                })
+            })
+    }
+}
+
+impl ProviderFingerprint {
+    fn read(root: &Path, path: &Path) -> std::io::Result<Self> {
+        // Match the pinned core's maximum accepted local provider payload.
+        const LIMIT: u64 = 128 * 1024 * 1024;
+        let resolved = root.join(path).canonicalize()?;
+        if !resolved.starts_with(root) {
+            return Err(std::io::Error::new(
+                ErrorKind::InvalidInput,
+                "provider outside runtime directory",
+            ));
+        }
+        let file = open_backup_file(&resolved)?;
+        if file.metadata()?.len() > LIMIT {
+            return Err(std::io::Error::new(
+                ErrorKind::InvalidData,
+                "provider exceeds Meow file limit",
+            ));
+        }
+        let mut file = file.take(LIMIT + 1);
+        let mut buffer = [0u8; 64 * 1024];
+        let mut hash = Sha256::new();
+        loop {
+            let read = file.read(&mut buffer)?;
+            if read == 0 {
+                break;
+            }
+            hash.update(&buffer[..read]);
+        }
+        if file.limit() == 0 {
+            return Err(std::io::Error::new(
+                ErrorKind::InvalidData,
+                "provider exceeds Meow file limit",
+            ));
+        }
+        Ok(Self {
+            resolved,
+            digest: hash.finalize().into(),
+        })
+    }
+}
+
 impl RestoreValidation {
     async fn validate(mut self) -> Result<PreparedRestore> {
         let plan = &self.restore.plan;
-        if plan.sources.is_empty() && self.active.is_none() {
+        if self.restore.affected_profiles.is_empty() {
             return Ok(self.restore);
         }
         let core =
             assets::core_path(&self.resources).map_err(|_| validation_failed(self.language))?;
+        let runtime = self.store.runtime();
+        if self.running {
+            let previous = read_runtime_config(&runtime.join("config.yaml"))
+                .map_err(|_| validation_failed(self.language))?;
+            observe_local_providers(
+                &runtime,
+                &previous,
+                self.language,
+                &mut self.restore.providers,
+            )?;
+        }
         let global_override = if !plan.settings.global_override_enabled {
             None
         } else if let Some(text) = &plan.global_override {
@@ -408,26 +561,31 @@ impl RestoreValidation {
             overrides::GlobalOverride::applied(&self.store, true, false)
                 .map_err(|_| validation_failed(self.language))?
         };
-        for (id, source) in &plan.sources {
-            let payload = self.payload(id, source, false, global_override.as_ref())?;
-            validate_private_payload(&core, &self.store.runtime(), &payload, self.language).await?;
-            if self.active.as_ref().is_some_and(|active| &active.id == id) {
+        for profile in &plan.profiles {
+            let id = &profile.id;
+            if !self.restore.affected_profiles.contains(id) {
+                continue;
+            }
+            let stored_source;
+            let source = if let Some(source) = plan.sources.get(id) {
+                source
+            } else {
+                stored_source = read_profile(&self.store.profile_path(id)?)
+                    .map_err(|_| validation_failed(self.language))?;
+                &stored_source
+            };
+            let payload =
+                self.payload(id, source, profile.is_default(), global_override.as_ref())?;
+            observe_local_providers(
+                &runtime,
+                &payload,
+                self.language,
+                &mut self.restore.providers,
+            )?;
+            validate_private_payload(&core, &runtime, &payload, self.language).await?;
+            if self.active.as_ref() == Some(id) {
                 self.restore.active_payload = Some(payload);
             }
-        }
-        if let Some(active) = &self.active
-            && self.restore.active_payload.is_none()
-        {
-            let raw = read_profile(&self.store.profile_path(&active.id)?)
-                .map_err(|_| validation_failed(self.language))?;
-            let payload = self.payload(
-                &active.id,
-                &raw,
-                active.is_default(),
-                global_override.as_ref(),
-            )?;
-            validate_private_payload(&core, &self.store.runtime(), &payload, self.language).await?;
-            self.restore.active_payload = Some(payload);
         }
         Ok(self.restore)
     }
@@ -458,31 +616,39 @@ impl RestoreValidation {
     }
 }
 
+fn observe_local_providers(
+    runtime: &Path,
+    payload: &str,
+    language: Language,
+    observed: &mut BTreeMap<PathBuf, ProviderFingerprint>,
+) -> Result<()> {
+    let map = crate::config::rule_sets::parse_managed_yaml(payload)
+        .map_err(|_| validation_failed(language))?;
+    let missing = || anyhow::anyhow!(messages::backup_provider_missing(language));
+    let root = runtime.canonicalize().map_err(|_| missing())?;
+    for section in ["rule-providers", "proxy-providers"] {
+        if let Some(providers) = map[section].as_mapping() {
+            for provider in providers.values() {
+                if provider["type"].as_str() == Some("file") {
+                    let path = provider["path"].as_str().ok_or_else(missing)?;
+                    if let Entry::Vacant(entry) = observed.entry(PathBuf::from(path)) {
+                        let input =
+                            ProviderFingerprint::read(&root, entry.key()).map_err(|_| missing())?;
+                        entry.insert(input);
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 async fn validate_private_payload(
     core: &Path,
     runtime: &Path,
     payload: &str,
     language: Language,
 ) -> Result<()> {
-    let map = crate::config::rule_sets::parse_managed_yaml(payload)
-        .map_err(|_| validation_failed(language))?;
-    for section in ["rule-providers", "proxy-providers"] {
-        if let Some(providers) = map[section].as_mapping() {
-            for provider in providers.values() {
-                if provider["type"].as_str() == Some("file") {
-                    let path = provider["path"].as_str().map(|path| runtime.join(path));
-                    let dir = runtime
-                        .canonicalize()
-                        .map_err(|_| validation_failed(language))?;
-                    ensure!(
-                        path.and_then(|path| path.canonicalize().ok())
-                            .is_some_and(|path| path.starts_with(&dir) && path.is_file()),
-                        messages::backup_provider_missing(language)
-                    );
-                }
-            }
-        }
-    }
     // Meow's offline check reads providers from -d, while the temporary YAML
     // can live outside the Store. Do not publish or log the compiler output.
     let (status, _, _) = Engine::run_validation(

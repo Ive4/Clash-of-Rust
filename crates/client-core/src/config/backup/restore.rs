@@ -73,7 +73,7 @@ impl RestorePlan {
             }
         }
         let mut positions = BTreeMap::new();
-        let mut names: BTreeMap<String, usize> = BTreeMap::new();
+        let mut names = BTreeSet::new();
         for (index, profile) in profiles.iter().enumerate() {
             if let Ok(id) = Uuid::parse_str(&profile.id)
                 && ids.contains(&id)
@@ -85,56 +85,68 @@ impl RestorePlan {
                     positions.insert(canonical, index).is_none(),
                     "本机订阅 ID 重复"
                 );
+            } else {
+                names.insert(profile.name.clone());
             }
-            *names.entry(profile.name.clone()).or_default() += 1;
         }
-        let mut profiles = snapshot.profiles;
-        // Existing profiles claim their names before new entries.
-        profiles.sort_by_key(|item| !positions.contains_key(&item.profile_id));
+        let mut incoming = snapshot.profiles;
+        incoming.sort_by_key(|item| match positions.get(&item.profile_id) {
+            Some(&index) if profiles[index].name == item.name => 0,
+            Some(_) => 1,
+            None => 2,
+        });
+        // Claim exact names together so updates can swap names and a suffix
+        // cannot take another subscription's requested name.
+        let mut exact_names: Vec<_> = incoming
+            .iter()
+            .map(|item| names.insert(item.name.clone()).then(|| item.name.clone()))
+            .collect();
+        for (item, name) in incoming.iter().zip(&mut exact_names) {
+            if name.is_none()
+                && let Some(previous_name) = positions
+                    .get(&item.profile_id)
+                    .map(|&index| &profiles[index].name)
+                && is_conflict_name(previous_name, &item.name)
+                && names.insert(previous_name.clone())
+            {
+                *name = Some(previous_name.clone());
+            }
+        }
         let mut next_suffix: BTreeMap<String, usize> = BTreeMap::new();
-        for item in profiles {
+        for (item, assigned_name) in incoming.into_iter().zip(exact_names) {
             let id = item.profile_id;
             let position = positions.get(&id).copied();
             let previous = position.map(|index| &plan.profiles[index]);
-            if let Some(previous) = previous {
-                let count = names
-                    .get_mut(&previous.name)
-                    .expect("existing subscription name");
-                *count -= 1;
-                if *count == 0 {
-                    names.remove(&previous.name);
-                }
-            }
-            let mut name = item.name;
-            if names.contains_key(&name) {
-                let start = if previous.is_some() {
-                    2
-                } else {
-                    *next_suffix.get(&name).unwrap_or(&2)
-                };
-                let (suffix, unique) = (start..)
-                    .map(|suffix| (suffix, format!("{name} ({suffix})")))
-                    .find(|(_, name)| !names.contains_key(name))
+            let name = assigned_name.unwrap_or_else(|| {
+                let next = next_suffix.entry(item.name.clone()).or_insert(2);
+                let (suffix, unique) = (*next..)
+                    .map(|suffix| (suffix, format!("{} ({suffix})", item.name)))
+                    .find(|(_, name)| !names.contains(name))
                     .expect("finite set of subscription names");
-                if previous.is_none() {
-                    next_suffix.insert(name, suffix + 1);
+                *next = suffix + 1;
+                names.insert(unique.clone());
+                unique
+            });
+            if name != item.name && previous.is_none_or(|profile| profile.name != name) {
+                // Limit preview text independently of the saved label.
+                let mut display: String = name
+                    .chars()
+                    .filter(|ch| !ch.is_control())
+                    .take(240)
+                    .collect();
+                if display.len() < name.len() {
+                    display.push('…');
                 }
-                if previous.is_none_or(|profile| profile.name != unique) {
-                    // Limit preview text independently of the saved label.
-                    let mut display: String = unique
-                        .chars()
-                        .filter(|ch| !ch.is_control())
-                        .take(240)
-                        .collect();
-                    if display.len() < unique.len() {
-                        display.push('…');
-                    }
-                    plan.renamed.push(display);
-                }
-                name = unique;
+                plan.renamed.push(display);
             }
-            *names.entry(name.clone()).or_default() += 1;
-            let source = item.remote_url.map_or_else(String::new, |url| url.into());
+            let source = item.remote_url.map_or_else(
+                || {
+                    previous
+                        .filter(|profile| profile.is_local())
+                        .map_or_else(String::new, |profile| profile.source.clone())
+                },
+                Into::into,
+            );
             let profile = Profile {
                 id: id.clone(),
                 name,
@@ -170,9 +182,9 @@ impl RestorePlan {
         Ok(plan)
     }
 
-    pub fn affects_active(&self, current: &Settings, active: &Profile) -> bool {
-        self.sources.contains_key(&active.id)
-            || (!active.is_default()
+    pub fn affects_profile(&self, current: &Settings, profile: &Profile) -> bool {
+        self.sources.contains_key(&profile.id)
+            || (!profile.is_default()
                 && self.global_override.is_some()
                 && current.global_override_enabled)
             || self.settings.ipv6 != current.ipv6
@@ -212,9 +224,131 @@ impl RestorePlan {
     }
 }
 
+fn is_conflict_name(previous: &str, desired: &str) -> bool {
+    previous
+        .strip_prefix(desired)
+        .and_then(|suffix| suffix.strip_prefix(" ("))
+        .and_then(|suffix| suffix.strip_suffix(')'))
+        .is_some_and(|suffix| {
+            !suffix.starts_with('0')
+                && suffix.bytes().all(|byte| byte.is_ascii_digit())
+                && suffix.parse::<usize>().is_ok_and(|number| number >= 2)
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn backup_restore_keeps_receiving_local_paths_and_uses_snapshot_for_other_sources() {
+        let mut profiles: Vec<_> = ["saved/local.yaml", "https://sender.example.test/profile"]
+            .into_iter()
+            .map(|source| Profile {
+                id: Uuid::new_v4().to_string(),
+                name: source.into(),
+                source: source.into(),
+                updated: 0,
+                usage: None,
+                builtin: false,
+            })
+            .collect();
+        let mut snapshot = PortableSnapshot {
+            profiles: profiles
+                .iter()
+                .map(|profile| PortableProfile {
+                    profile_id: profile.id.clone(),
+                    name: profile.name.clone(),
+                    remote_url: None,
+                    source_yaml: "proxies: []\n".into(),
+                    rules: None,
+                })
+                .collect(),
+            settings: None,
+            global_override: None,
+        };
+        snapshot.profiles.push(PortableProfile {
+            profile_id: Uuid::new_v4().to_string(),
+            name: "new snapshot".into(),
+            remote_url: None,
+            source_yaml: "proxies: []\n".into(),
+            rules: None,
+        });
+        let restore = RestorePlan::new(
+            snapshot,
+            RestoreScope::ProfilesOnly,
+            &Settings::default(),
+            &profiles,
+            1,
+        )
+        .unwrap();
+        profiles[1].source.clear();
+        for (restored, previous) in restore.profiles.iter().zip(&profiles) {
+            assert_eq!(restored.source, previous.source);
+        }
+        assert!(restore.profiles[2].source.is_empty());
+    }
+
+    #[test]
+    fn backup_restore_swaps_existing_names_once_and_preserves_untouched_collisions() {
+        let receiving: Vec<_> = ["first", "second", "reserved"]
+            .into_iter()
+            .map(|name| Profile {
+                id: Uuid::new_v4().to_string(),
+                name: name.into(),
+                source: String::new(),
+                updated: 0,
+                usage: None,
+                builtin: false,
+            })
+            .collect();
+        let incoming = |id, name: &str| PortableProfile {
+            profile_id: id,
+            name: name.into(),
+            remote_url: None,
+            source_yaml: "proxies: []\n".into(),
+            rules: None,
+        };
+        let snapshot = PortableSnapshot {
+            profiles: vec![
+                incoming(Uuid::new_v4().to_string(), "first"),
+                incoming(receiving[0].id.clone(), "second"),
+                incoming(receiving[1].id.clone(), "first"),
+                incoming(Uuid::new_v4().to_string(), "reserved"),
+            ],
+            settings: None,
+            global_override: None,
+        };
+        let first = RestorePlan::new(
+            snapshot.clone(),
+            RestoreScope::ProfilesOnly,
+            &Settings::default(),
+            &receiving,
+            1,
+        )
+        .unwrap();
+        let names = |plan: &RestorePlan| {
+            plan.profiles
+                .iter()
+                .map(|profile| profile.name.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names(&first),
+            ["second", "first", "reserved", "first (2)", "reserved (2)"]
+        );
+        assert_eq!(first.renamed, ["first (2)", "reserved (2)"]);
+        let again = RestorePlan::new(
+            snapshot,
+            RestoreScope::ProfilesOnly,
+            &first.settings,
+            &first.profiles,
+            2,
+        )
+        .unwrap();
+        assert_eq!(names(&first), names(&again));
+        assert!(again.renamed.is_empty());
+    }
 
     #[test]
     fn backup_restore_plan_preserves_device_fields_and_blocks_legacy_shortcuts() {
