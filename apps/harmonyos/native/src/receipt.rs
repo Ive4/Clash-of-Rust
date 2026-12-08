@@ -174,11 +174,10 @@ impl Control {
 
     fn settle_stop(&self, generation: &str) -> Result<StopAction> {
         let dir = self.root.join("vpn");
-        let Some(_extension) = try_lock(&dir.join("extension.lock"))? else {
-            return Ok(StopAction::Waiting);
-        };
-        retire_record(&dir, generation, Phase::Stopped)?;
-        Ok(StopAction::Stopped)
+        Ok(match settle_stop_record(&dir, generation)? {
+            Some(_) => StopAction::Stopped,
+            None => StopAction::Waiting,
+        })
     }
 }
 
@@ -215,25 +214,40 @@ pub(crate) fn reserve(root: &Path, generation: &str, candidate: ScopeCandidate) 
 #[cfg(test)]
 pub(crate) fn retire(root: &Path, generation: &str, failed: bool) -> Result<()> {
     let (dir, _exclusive) = lock_extension(root, generation)?;
+    let current = read_record(&dir)?
+        .filter(|record| record.generation == generation)
+        .context("VPN generation changed")?;
     let phase = if failed {
         Phase::Failed
     } else {
         Phase::Stopped
     };
-    retire_record(&dir, generation, phase)
+    retire_record(&dir, current, phase)?;
+    Ok(())
 }
 
-fn retire_record(dir: &Path, generation: &str, phase: Phase) -> Result<()> {
-    let mut current = read_record(dir)?
-        .filter(|record| record.generation == generation)
-        .context("VPN generation changed")?;
+fn settle_stop_record(dir: &Path, generation: &str) -> Result<Option<Receipt>> {
+    let Some(_extension) = try_lock(&dir.join("extension.lock"))? else {
+        return Ok(None);
+    };
+    let Some(current) = read_record(dir)?.filter(|record| record.generation == generation) else {
+        return Ok(None);
+    };
+    if current.phase == Phase::Stopped {
+        return Ok(Some(current));
+    }
+    Ok(Some(retire_record(dir, current, Phase::Stopped)?))
+}
+
+fn retire_record(dir: &Path, mut current: Receipt, phase: Phase) -> Result<Receipt> {
     ensure!(
         current.phase != Phase::Stopped || phase == Phase::Stopped,
         "VPN cleanup already confirmed"
     );
     current.phase = phase;
     current.candidate = ScopeCandidate::default();
-    write_record(dir, &current)
+    write_record(dir, &current)?;
+    Ok(current)
 }
 
 impl Lease {
@@ -242,6 +256,10 @@ impl Lease {
         let mut receipt = read_record(&dir)?
             .filter(|record| record.phase == Phase::Requested && record.generation == generation)
             .context("The VPN start request is no longer current")?;
+        ensure!(
+            read_stop_request(&dir, generation)?.is_none(),
+            "The VPN start request is being stopped"
+        );
         receipt.phase = Phase::Starting;
         let live = OpenOptions::new()
             .read(true)
@@ -324,7 +342,11 @@ pub(crate) fn read_receipt(root: &Path) -> Result<Option<Receipt>> {
         }
     }
     if let Some(stop) = read_stop_request(&dir, &record.generation)? {
-        if stop.acknowledged && !record.phase.terminal() {
+        if stop.acknowledged && record.phase != Phase::Stopped {
+            // A controller may exit after confirmation while the Extension still owns its lock.
+            if let Some(stopped) = settle_stop_record(&dir, &record.generation)? {
+                return Ok(Some(stopped));
+            }
             record.phase = Phase::Stopping;
         } else if !stop.acknowledged && record.phase == Phase::Stopped {
             record.phase = Phase::Failed;

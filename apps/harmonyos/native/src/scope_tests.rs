@@ -2,6 +2,8 @@ use crate::receipt::{self, Control, Lease, Phase, StopAction};
 use crate::scope::{ScopeCandidate, read_draft, verified_scope};
 use clash_client_core::application_scope::{Scope, ScopeMode};
 use std::collections::BTreeSet;
+use std::fs::{File, OpenOptions};
+use std::path::Path;
 
 #[test]
 fn harmony_scope_rejects_stale_edits_and_reservations() {
@@ -164,6 +166,92 @@ fn harmony_scope_recovers_unacknowledged_stop_after_controller_exit() {
             .reserve(&second, &draft.revision, ScopeCandidate::default())
             .unwrap()
     );
+}
+
+fn hold_extension_admission_lock(root: &Path) -> File {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(root.join("vpn/extension.lock"))
+        .unwrap();
+    file.try_lock().unwrap();
+    file
+}
+
+#[test]
+fn harmony_scope_reopens_acknowledged_stop_before_starting() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path();
+    let first = "a".repeat(32);
+    let second = "b".repeat(32);
+    let control = Control::acquire(path).unwrap().unwrap();
+    assert!(
+        control
+            .reserve(&first, "0", ScopeCandidate::default())
+            .unwrap()
+    );
+    let admitting = hold_extension_admission_lock(path);
+    assert_eq!(
+        control.prepare_stop(&first, false).unwrap(),
+        StopAction::Request
+    );
+    assert_eq!(control.finish_stop(&first).unwrap(), StopAction::Waiting);
+    drop(control);
+    assert_eq!(
+        receipt::read_receipt(path).unwrap().unwrap().phase,
+        Phase::Stopping
+    );
+
+    drop(admitting);
+    let stopped = receipt::read_receipt(path).unwrap().unwrap();
+    assert_eq!(stopped.generation, first);
+    assert_eq!(stopped.phase, Phase::Stopped);
+    assert!(stopped.last_applied.is_none());
+    let reopened = Control::acquire(path).unwrap().unwrap();
+    assert_eq!(
+        reopened.prepare_stop(&first, false).unwrap(),
+        StopAction::Stopped
+    );
+    assert!(
+        reopened
+            .reserve(&second, "0", ScopeCandidate::default())
+            .unwrap()
+    );
+    let mut replacement = Lease::begin(path, &second).unwrap();
+    replacement.publish(Phase::Ready).unwrap();
+    assert_eq!(
+        reopened.prepare_stop(&first, false).unwrap(),
+        StopAction::Stale
+    );
+    let ready = receipt::read_receipt(path).unwrap().unwrap();
+    assert_eq!(ready.generation, second);
+    assert_eq!(ready.phase, Phase::Ready);
+}
+
+#[test]
+fn harmony_scope_stop_intent_rejects_delayed_extension_admission() {
+    for acknowledged in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path();
+        let first = "a".repeat(32);
+        let control = Control::acquire(path).unwrap().unwrap();
+        assert!(
+            control
+                .reserve(&first, "0", ScopeCandidate::default())
+                .unwrap()
+        );
+        let admitting = hold_extension_admission_lock(path);
+        assert_eq!(
+            control.prepare_stop(&first, false).unwrap(),
+            StopAction::Request
+        );
+        if acknowledged {
+            assert_eq!(control.finish_stop(&first).unwrap(), StopAction::Waiting);
+        }
+        drop(admitting);
+        assert!(Lease::begin(path, &first).is_err());
+        assert!(!path.join("vpn").join(format!("{first}.lock")).exists());
+    }
 }
 
 #[test]
