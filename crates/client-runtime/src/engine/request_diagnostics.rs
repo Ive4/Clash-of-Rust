@@ -50,7 +50,10 @@ impl Engine {
         self.invalidate_views();
     }
 
-    pub(crate) fn request_diagnostics_generation(&mut self) -> Result<(Uuid, u64)> {
+    pub(crate) fn request_diagnostics_generation(
+        &mut self,
+        require_confirmed_recording: bool,
+    ) -> Result<(Uuid, u64)> {
         self.settings.require_mutable()?;
         ensure!(
             self.child
@@ -59,7 +62,7 @@ impl Engine {
             "请先启动内核"
         );
         ensure!(
-            !self.request_diagnostics.uncertain,
+            !require_confirmed_recording || !self.request_diagnostics.uncertain,
             "请求诊断状态未知，请重新设置"
         );
         let id = *self

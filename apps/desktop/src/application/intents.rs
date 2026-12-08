@@ -239,7 +239,10 @@ impl App {
             }
             Intent::ConnectionRecordsRefresh => return self.refresh_connection_records(),
             Intent::ConnectionRecording => {
-                if self.page != Page::Connections || !self.can_read_connection_records() {
+                if self.page != Page::Connections
+                    || !self.can_read_connection_records()
+                    || b.parse::<u64>().ok() != Some(self.connection_diagnostics.recording_view)
+                {
                     return Task::none();
                 }
                 self.invalidate_connection_view();

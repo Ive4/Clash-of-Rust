@@ -167,7 +167,9 @@ export component ConnectionsPage inherits PageSurface {
                 text: root.recording-or-unconfirmed ? @tr("停用并清空记录") : @tr("记录本次请求");
                 enabled: root.available-for-diagnostics;
                 danger: root.recording-or-unconfirmed;
-                clicked => { UiActions.dispatch(Intent.connection-recording, root.recording-or-unconfirmed ? "false" : "true", ""); }
+                clicked => {
+                    UiActions.dispatch(Intent.connection-recording, root.recording-or-unconfirmed ? "false" : "true", UiData.connection-recording-view);
+                }
             }
         }
         if UiData.connection-recording-unconfirmed: Caption { text: @tr("请求记录状态未知"); color: Theme.danger; }
@@ -181,7 +183,7 @@ export component ConnectionsPage inherits PageSurface {
                 selected(index, value) => { UiActions.dispatch(Intent.connection-filter, value, ""); }
             }
             Field {
-                placeholder: root.live ? @tr("搜索域名、IP、规则或代理链") : root.dns ? @tr("搜索缓存域名") : @tr("筛选请求记录");
+                placeholder: root.live ? @tr("搜索域名、IP、规则或代理链") : root.dns ? @tr("搜索 DNS 缓存") : @tr("筛选请求记录");
                 focus-id: "page-search"; text <=> UiData.query;
                 edited(value) => { UiActions.dispatch(Intent.query, value, ""); }
             }

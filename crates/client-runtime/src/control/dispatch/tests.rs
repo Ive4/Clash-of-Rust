@@ -436,6 +436,11 @@ async fn request_diagnostics_session_default_off_and_ignores_stale_epoch() {
                     ("200 OK", r#"{"version":"fixture"}"#.into())
                 } else if request.starts_with("PATCH /configs ") {
                     ("204 No Content", String::new())
+                } else if request.starts_with("GET /dns/results?limit=1&search=192.0.2.7 HTTP/") {
+                    (
+                        "200 OK",
+                        r#"[{"name":"cached.test","ips":["192.0.2.7"],"ttl":60}]"#.into(),
+                    )
                 } else if request.starts_with("GET /dns/results?") {
                     let request_sent = request_sent.clone();
                     let wait = allow_dns_reply.take().unwrap();
@@ -523,6 +528,15 @@ async fn request_diagnostics_session_default_off_and_ignores_stale_epoch() {
         run(query(None, None)).await.unwrap_err().to_string(),
         "请求诊断状态未知，请重新设置"
     );
+    let Payload::Json(cache) = run(Command::DnsCache {
+        search: Some("192.0.2.7".into()),
+        limit: 1,
+    })
+    .await
+    .unwrap() else {
+        panic!("the DNS cache must use a JSON reply");
+    };
+    assert_eq!(cache[0]["name"], "cached.test");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), baseline);
 
     lose_ack_and_readback.store(false, std::sync::atomic::Ordering::Relaxed);

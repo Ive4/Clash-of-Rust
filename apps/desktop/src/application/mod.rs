@@ -1384,6 +1384,7 @@ impl App {
                                 self.settings.update_check_interval_minutes.to_string();
                             self.node_sort = self.settings.node_sort;
                         }
+                        self.update_connection_session(false, false, false);
                         self.engine = Some(engine);
                         return self.dispatch(Action::Start);
                     }
@@ -1643,8 +1644,7 @@ impl App {
             }
             Message::Query(value) => {
                 if self.page == Page::Connections && !self.live_connection_view() {
-                    self.set_connection_records_query(value);
-                    return Task::none();
+                    return self.set_connection_records_query(value);
                 }
                 self.focus_active_group = false;
                 if self.page == Page::Rules {

@@ -1548,6 +1548,8 @@ fn request_diagnostics_tabs_are_present_on_connections_page() {
         let mut models = ViewModels::default();
         models.attach(&data);
         app.present_slint(&data, &mut models);
+        let events = pointer_events(&window);
+        data.set_ready(true);
         track_targets(&window);
         window.show().unwrap();
         motion_frame(&window, 250);
@@ -1564,6 +1566,12 @@ fn request_diagnostics_tabs_are_present_on_connections_page() {
                 "{key}: {bounds:?}"
             );
         }
+        click_target(&window, "connections-recording");
+        assert!(events.borrow().iter().any(|(intent, enabled, view)| {
+            *intent == Intent::ConnectionRecording
+                && enabled == "true"
+                && view == &data.get_connection_recording_view()
+        }));
         window.hide().unwrap();
     }
 }
@@ -1753,7 +1761,9 @@ fn request_diagnostics_queued_opt_in_is_discarded_after_core_revision_changes() 
     let mut models = ViewModels::default();
     models.attach(&data);
 
-    let _ = app.ui_intent(Intent::ConnectionRecording, "true", "");
+    app.present_slint(&data, &mut models);
+    let view = data.get_connection_recording_view();
+    let _ = app.ui_intent(Intent::ConnectionRecording, "true", view.as_str());
     app.present_slint(&data, &mut models);
     assert!(!data.get_connection_diagnostics_available());
 
@@ -1766,12 +1776,38 @@ fn request_diagnostics_queued_opt_in_is_discarded_after_core_revision_changes() 
         "the replacement core awaits a new opt-in"
     );
 
-    let _ = app.ui_intent(Intent::ConnectionRecording, "true", "");
+    let view = data.get_connection_recording_view();
+    let _ = app.ui_intent(Intent::ConnectionRecording, "true", view.as_str());
     app.present_slint(&data, &mut models);
     assert!(
         !data.get_connection_diagnostics_available(),
         "a new opt-in starts normally"
     );
+}
+
+#[test]
+fn request_diagnostics_rejects_recording_click_from_previous_render() {
+    let mut app = fixture(Page::Connections);
+    let data = clash_desktop_protocol::UiData::default();
+    let mut models = clash_desktop_protocol::models::ViewModels::default();
+    app.present(&data, &mut models);
+    let old_view = data.get_connection_recording_view();
+    let replacement = synchronized_reply(&app);
+    let _ = app.update(Message::Finished(Box::new(replacement)));
+    app.present(&data, &mut models);
+    let current_view = data.get_connection_recording_view();
+    assert_ne!(old_view, current_view);
+
+    app.busy = true;
+    let _ = app.ui_intent(Intent::ConnectionRecording, "true", old_view.as_str());
+    assert!(app.queued_actions.is_empty());
+
+    let _ = app.ui_intent(Intent::ConnectionRecording, "true", current_view.as_str());
+    assert!(matches!(
+        app.queued_actions.front(),
+        Some(Action::RequestDiagnostics { enabled: true, revision })
+            if *revision == app.view_revision
+    ));
 }
 
 #[test]
@@ -1922,6 +1958,50 @@ fn request_diagnostics_host_dns_cache_is_available_with_recording_off() {
     app.busy = true;
     let _ = app.ui_intent(Intent::CloseConnection, "1", "");
     assert!(matches!(app.queued_actions.front(), Some(Action::Close(id)) if id == "1"));
+}
+
+#[test]
+fn request_diagnostics_replaces_stale_dns_search_results() {
+    let mut app = fixture(Page::Connections);
+    let _ = app.ui_intent(Intent::ConnectionView, "dns", "");
+    let old_generation = app.connection_diagnostics.generation;
+    let _ = app.ui_intent(Intent::Query, " 192.0.2.7 ", "");
+    assert_ne!(app.connection_diagnostics.generation, old_generation);
+    let _ = app.update(Message::ConnectionRecordsLoaded(
+        old_generation,
+        Ok(request_diagnostics::Contents::Dns(vec![
+            clash_of_rust::api::DnsCacheRecord {
+                name: "old-cache.test".into(),
+                ips: vec![],
+                from_server: None,
+                ttl: 0,
+            },
+        ])),
+    ));
+    assert!(!matches!(
+        app.connection_diagnostics.contents,
+        request_diagnostics::Contents::Dns(_)
+    ));
+    let _ = app.update(Message::ConnectionRecordsLoaded(
+        app.connection_diagnostics.generation,
+        Ok(request_diagnostics::Contents::Dns(vec![
+            clash_of_rust::api::DnsCacheRecord {
+                name: "query-matched-address.test".into(),
+                ips: vec!["192.0.2.7".parse().unwrap()],
+                from_server: None,
+                ttl: 0,
+            },
+        ])),
+    ));
+    let data = clash_desktop_protocol::UiData::default();
+    app.present(
+        &data,
+        &mut clash_desktop_protocol::models::ViewModels::default(),
+    );
+    data.get_dns_cache_items().with_rows(|rows| {
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].host.as_str(), "query-matched-address.test");
+    });
 }
 
 #[test]

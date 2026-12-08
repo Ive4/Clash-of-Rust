@@ -461,6 +461,7 @@ impl App {
         data.set_connection_view(state.view as i32);
         data.set_connection_recording(state.recording);
         data.set_connection_recording_unconfirmed(state.unconfirmed);
+        data.set_connection_recording_view(state.recording_view.to_string().into());
         data.set_connection_diagnostics_available(self.can_read_connection_records());
         data.set_connection_filter(state.filter.as_str().into());
         data.set_connection_records_status(match state.contents {
@@ -472,15 +473,10 @@ impl App {
         let mut records = Vec::new();
         let mut dns = Vec::new();
         if let Contents::Dns(items) = &state.contents {
-            let query = state.query().to_lowercase();
-            let items: Vec<_> = items
-                .iter()
-                .filter(|item| contains_query(&item.name, &query))
-                .collect();
             self.pager(data, items.len(), PAGE_SIZE);
             let unknown = messages::connection_diagnostic_unknown(language);
             dns = items
-                .into_iter()
+                .iter()
                 .skip(data.get_page_offset() as usize)
                 .take(PAGE_SIZE)
                 .map(|item| {

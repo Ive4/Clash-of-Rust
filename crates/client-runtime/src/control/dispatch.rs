@@ -490,6 +490,7 @@ async fn read_request_diagnostics(
     shared: &Arc<Mutex<Engine>>,
     operation: Command,
 ) -> Result<Payload> {
+    let require_confirmed_recording = !matches!(operation, Command::DnsCache { .. });
     let (api, generation, enabled) = {
         let mut engine = shared.lock().await;
         operation.check_protection(&engine.settings)?;
@@ -497,7 +498,7 @@ async fn read_request_diagnostics(
         if !enabled && matches!(operation, Command::ConnectionDiagnostic { .. }) {
             return Ok(Value::Null.into());
         }
-        let generation = engine.request_diagnostics_generation()?;
+        let generation = engine.request_diagnostics_generation(require_confirmed_recording)?;
         (engine.api.clone(), generation, enabled)
     };
     let result = async {
@@ -549,7 +550,7 @@ async fn read_request_diagnostics(
     let mut engine = shared.lock().await;
     anyhow::ensure!(
         engine
-            .request_diagnostics_generation()
+            .request_diagnostics_generation(require_confirmed_recording)
             .is_ok_and(|current| current == generation),
         "请求诊断状态已变更，请重新查询"
     );

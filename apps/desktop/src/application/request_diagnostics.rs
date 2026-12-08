@@ -51,6 +51,7 @@ pub(super) struct State {
     pub(super) unconfirmed: bool,
     pub(super) contents: Contents,
     pub(super) generation: u64,
+    pub(super) recording_view: u64,
     pub(super) filter: String,
     history_query: String,
     dns_query: String,
@@ -217,6 +218,8 @@ impl App {
         }
         self.connection_diagnostics.recording = recording;
         self.connection_diagnostics.unconfirmed = unconfirmed;
+        self.connection_diagnostics.recording_view =
+            self.connection_diagnostics.recording_view.wrapping_add(1);
         if !available || (!recording && self.connection_diagnostics.view.is_history()) {
             self.connection_diagnostics.view = View::Live;
         }
@@ -225,13 +228,20 @@ impl App {
         }
     }
 
-    pub(super) fn set_connection_records_query(&mut self, query: String) {
+    pub(super) fn set_connection_records_query(&mut self, query: String) -> Task<Message> {
         let state = &mut self.connection_diagnostics;
         match state.view {
-            View::Dns => state.dns_query = query,
+            View::Dns => {
+                let changed = state.dns_query.trim() != query.trim();
+                state.dns_query = query;
+                if changed {
+                    return self.refresh_connection_records();
+                }
+            }
             _ => state.history_query = query,
         }
         self.list_offset = 0;
+        Task::none()
     }
 
     pub(super) fn set_connection_filter(&mut self, filter: &str) {
@@ -256,9 +266,12 @@ impl App {
 
     pub(super) fn refresh_connection_records(&mut self) -> Task<Message> {
         let view = self.connection_diagnostics.view;
-        if self.page != Page::Connections
-            || view == View::Live
-            || !self.can_read_connection_records()
+        if self.page != Page::Connections || view == View::Live {
+            return Task::none();
+        }
+        self.invalidate_connection_view();
+        self.list_offset = 0;
+        if !self.can_read_connection_records()
             || (view.is_history() && !self.connection_diagnostics.recording)
         {
             return Task::none();
@@ -266,18 +279,18 @@ impl App {
         let Some(engine) = self.engine.clone() else {
             return Task::none();
         };
-        self.invalidate_connection_view();
-        self.list_offset = 0;
         let state = &mut self.connection_diagnostics;
         state.contents = Contents::Loading;
         let generation = state.generation;
+        let search = state.dns_query.trim();
+        let search = (view == View::Dns && !search.is_empty()).then(|| search.to_owned());
         let (task, handle) = Task::perform(
             async move {
                 match view {
                     View::Dns => desktop_diagnostics_request(
                         &engine,
                         Command::DnsCache {
-                            search: None,
+                            search,
                             limit: DNS_CACHE_LIMIT,
                         },
                     )

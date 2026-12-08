@@ -1393,8 +1393,8 @@ msgstr "Protocol"
 msgid "所有字段"
 msgstr "All fields"
 
-msgid "搜索缓存域名"
-msgstr "Search cached hostnames"
+msgid "搜索 DNS 缓存"
+msgstr "Search DNS cache"
 
 msgid "筛选请求记录"
 msgstr "Filter requests"

@@ -95,6 +95,8 @@ def main():
                      'application::ui_tests::request_diagnostics_archived_detail_opens_through_tab_and_keyboard_activation',
                      'application::ui_tests::request_diagnostics_confirmed_off_poll_restores_the_recording_control',
                      'application::ui_tests::request_diagnostics_queued_opt_in_is_discarded_after_core_revision_changes',
+                     'application::ui_tests::request_diagnostics_rejects_recording_click_from_previous_render',
+                     'application::ui_tests::request_diagnostics_replaces_stale_dns_search_results',
                      'application::ui_tests::request_diagnostics_live_search_uses_app_and_protocol_while_recording',
                      'application::ui_tests::failed_request_renders_known_outbound_and_unknown_dns',
                      'application::ui_tests::request_diagnostics_ignores_late_history_after_navigation_profile_change_and_stop',
