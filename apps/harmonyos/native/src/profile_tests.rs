@@ -348,6 +348,82 @@ rules: ['SUB-RULE,(NETWORK,TCP),0x1f', 'MATCH,0x2A']
 }
 
 #[test]
+fn prepare_profile_yaml_preserves_scalar_http_cache_paths_on_import_and_reopen() {
+    let raw = "\
+strict: true
+proxy-providers:
+  nodes: {type: http, url: 'https://example.invalid/proxies', path: &path 0007}
+rule-providers:
+  rules: {type: http, behavior: domain, url: 'https://example.invalid/rules', path: 0008}
+proxy-groups: [{name: selected, type: select, use: [nodes]}]
+rules: ['RULE-SET,rules,selected', 'MATCH,DIRECT']
+";
+    let prepared = import_and_reopen_legacy_profile(raw);
+    assert_eq!(
+        prepared["proxy-providers"]["nodes"]["path"],
+        "providers/0007"
+    );
+    assert_eq!(
+        prepared["rule-providers"]["rules"]["path"],
+        "providers/0008"
+    );
+
+    let duplicate = raw.replace("path: 0008", "path: *path");
+    let error = prepare_profile_yaml(&duplicate, &Settings::default()).unwrap_err();
+    assert!(error.to_string().contains("Provider cache paths collide"));
+}
+
+#[test]
+fn prepare_profile_yaml_preserves_group_and_provider_filters_on_import_and_reopen() {
+    let raw = "\
+strict: true
+proxy-providers:
+  nodes:
+    type: http
+    url: 'https://example.invalid/proxies'
+    path: nodes.yaml
+    filter: &filter 00123
+    exclude-filter: &exclude TrUe
+proxy-groups:
+  - {name: selected, type: select, use: [nodes], filter: *filter, exclude-filter: *exclude}
+rules: ['MATCH,selected']
+";
+    let prepared = import_and_reopen_legacy_profile(raw);
+    for filtered in [
+        &prepared["proxy-providers"]["nodes"],
+        &prepared["proxy-groups"][0],
+    ] {
+        assert_eq!(filtered["filter"], "00123");
+        assert_eq!(filtered["exclude-filter"], "TrUe");
+    }
+}
+
+#[test]
+fn prepare_profile_yaml_preserves_ordinary_legacy_scalars_through_aliases() {
+    let raw = "\u{feff}strict: true
+proxies:
+  - {name: 节点, type: http, server: 192.0.2.5, port: &port !!int '8080',
+     username: &username TrUe, password: &password 000007, tls: &tls !!bool 'TRUE'}
+  - name: node-b
+    type: http
+    server: 192.0.2.6
+    port: *port
+    username: *username
+    password: *password
+    tls: *tls
+rules: ['MATCH,DIRECT']
+"
+    .replace('\n', "\r\n");
+    let prepared = import_and_reopen_legacy_profile(&raw);
+    for proxy in prepared["proxies"].as_sequence().unwrap() {
+        assert_eq!(proxy["port"], 8080);
+        assert_eq!(proxy["username"], "TrUe");
+        assert_eq!(proxy["password"], "000007");
+        assert_eq!(proxy["tls"], true);
+    }
+}
+
+#[test]
 fn prepare_profile_yaml_rejects_scalar_name_aliases_before_replacing_a_saved_profile() {
     let root = tempfile::tempdir().unwrap();
     let private = root.path().join("private");
@@ -395,5 +471,7 @@ fn import_and_reopen_legacy_profile(raw: &str) -> Value {
         raw
     );
 
-    yaml_serde::from_str(&prepare_profile_yaml(raw, &Settings::default()).unwrap()).unwrap()
+    let prepared = prepare_profile_yaml(raw, &Settings::default()).unwrap();
+    serde_saphyr::from_str_with_options(&prepared, serde_saphyr::options! { strict_booleans: true })
+        .unwrap()
 }

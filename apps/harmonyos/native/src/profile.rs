@@ -20,7 +20,7 @@ pub fn prepare_profile_yaml(source: &str, prefs: &Settings) -> Result<String> {
     prefs.direct_download_port = 0;
     prefs.claude_protection = None;
     let runtime = config::runtime_config(&yaml_serde::to_string(&candidate)?, &prefs)?;
-    crate::profile_yaml::render(config::mobile_safe_config(&runtime)?)
+    crate::profile_yaml::render(&config::mobile_safe_config(&runtime)?)
 }
 
 fn validate_file_references(map: &mut Mapping) -> Result<()> {
