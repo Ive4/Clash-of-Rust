@@ -33,11 +33,6 @@ struct PreviousPac {
     owned: ProxyState,
 }
 
-enum ProxyConfig<'a> {
-    Manual(u16),
-    Pac(&'a str),
-}
-
 #[cfg(target_os = "linux")]
 #[path = "linux/cli_service.rs"]
 pub mod cli_service;
@@ -336,7 +331,22 @@ fn read_proxy(pac: bool) -> Result<ProxyState> {
 }
 
 pub fn enable(journal_path: &Path, port: u16) -> Result<()> {
-    enable_config(journal_path, ProxyConfig::Manual(port), None)
+    ensure!(port != 0, "代理端口无效");
+    ensure_proxy_enable_available(journal_path)?;
+    let original = read_proxy(false)?;
+    #[cfg(target_os = "macos")]
+    let owned = native::desired(&original, port)?;
+    #[cfg(not(target_os = "macos"))]
+    let owned = native::desired(port);
+    enable_config(
+        journal_path,
+        Journal {
+            original,
+            owned,
+            pac_url: None,
+            previous_pac: None,
+        },
+    )
 }
 
 pub(crate) fn enable_pac(
@@ -344,51 +354,73 @@ pub(crate) fn enable_pac(
     url: &str,
     expected_routes: Option<&ProxyState>,
 ) -> Result<()> {
-    enable_config(journal_path, ProxyConfig::Pac(url), expected_routes)
+    ensure_proxy_enable_available(journal_path)?;
+    #[cfg(target_os = "macos")]
+    return enable_macos_pac(
+        journal_path,
+        url,
+        expected_routes.context("缺少 PAC 路由快照")?,
+    );
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = expected_routes;
+        enable_config(
+            journal_path,
+            Journal {
+                original: read_proxy(true)?,
+                owned: native::desired_pac(url),
+                pac_url: Some(url.to_owned()),
+                previous_pac: None,
+            },
+        )
+    }
 }
 
-fn enable_config(
-    journal_path: &Path,
-    config: ProxyConfig<'_>,
-    expected_routes: Option<&ProxyState>,
-) -> Result<()> {
-    if matches!(config, ProxyConfig::Manual(0)) {
-        bail!("代理端口无效");
-    }
-    if journal_path.exists() {
-        bail!("存在未恢复的系统代理，请先关闭系统代理或重新启动客户端");
-    }
-    ensure_system_proxy_supported()?;
-    let pac_url = match config {
-        ProxyConfig::Pac(url) => Some(url.to_owned()),
-        ProxyConfig::Manual(_) => None,
+#[cfg(target_os = "macos")]
+fn enable_macos_pac(journal_path: &Path, url: &str, expected_routes: &ProxyState) -> Result<()> {
+    let record = |original: &ProxyState, owned: &ProxyState| {
+        let journal = Journal {
+            original: original.clone(),
+            owned: owned.clone(),
+            pac_url: Some(url.to_owned()),
+            previous_pac: None,
+        };
+        atomic_write(journal_path, &serde_json::to_vec_pretty(&journal)?)
     };
-    let original = read_proxy(pac_url.is_some())?;
-    #[cfg(target_os = "macos")]
-    if let Some(expected) = expected_routes {
+    let applied = if is_elevated() {
+        native::activate_pac(expected_routes, url, record)?
+    } else {
+        native::service::ensure_pac_available(false)?;
+        // The UI needs its recovery record even if the helper's reply is lost.
+        // The helper records its own lease with the actual locked preferences.
+        let original = read_proxy(true)?;
         ensure!(
-            native::route_snapshot(&original)? == *expected,
+            !native::stage_pac_activation(&original, expected_routes, url, record)?.is_empty(),
             "系统代理或网络服务已变化，请重新选择 PAC 模式"
         );
-    }
-    #[cfg(not(target_os = "macos"))]
-    let _ = expected_routes;
-    #[cfg(target_os = "macos")]
-    let owned = match config {
-        ProxyConfig::Manual(port) => native::desired(&original, port)?,
-        ProxyConfig::Pac(url) => native::desired_pac(&original, url)?,
+        let applied = native::service::activate_pac(expected_routes, url)?;
+        if !applied {
+            std::fs::remove_file(journal_path)?;
+        }
+        applied
     };
-    #[cfg(not(target_os = "macos"))]
-    let owned = match config {
-        ProxyConfig::Manual(port) => native::desired(port),
-        ProxyConfig::Pac(url) => native::desired_pac(url),
-    };
-    let journal = Journal {
-        original,
-        owned,
-        pac_url,
-        previous_pac: None,
-    };
+    ensure!(applied, "系统代理或网络服务已变化，请重新选择 PAC 模式");
+    ensure!(
+        pac_ownership(journal_path)? == PacOwnership::Owned(url.to_owned()),
+        "系统 PAC 未完全生效，恢复记录已保留"
+    );
+    Ok(())
+}
+
+fn ensure_proxy_enable_available(journal_path: &Path) -> Result<()> {
+    ensure!(
+        !journal_path.exists(),
+        "存在未恢复的系统代理，请先关闭系统代理或重新启动客户端"
+    );
+    ensure_system_proxy_supported()
+}
+
+fn enable_config(journal_path: &Path, journal: Journal) -> Result<()> {
     // Persist restoration information before changing any OS setting.
     atomic_write(journal_path, &serde_json::to_vec_pretty(&journal)?)?;
     if let Err(error) = native::write(&journal.owned) {

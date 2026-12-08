@@ -182,6 +182,21 @@ pub(crate) fn route_snapshot(current: &ProxyState) -> Result<ProxyState> {
         .collect()
 }
 
+/// Build the PAC write and record its lease from the preferences held under lock.
+pub(crate) fn stage_pac_activation(
+    current: &ProxyState,
+    expected_routes: &ProxyState,
+    url: &str,
+    record: impl FnOnce(&ProxyState, &ProxyState) -> Result<()>,
+) -> Result<ProxyState> {
+    if route_snapshot(current)? != *expected_routes {
+        return Ok(ProxyState::new());
+    }
+    let owned = desired_pac(current, url)?;
+    record(current, &owned)?;
+    Ok(owned)
+}
+
 pub(crate) fn has_uncovered_pac_url(
     state: &ProxyState,
     url: &str,
@@ -240,7 +255,7 @@ pub(super) fn is_pac(state: &ProxyState) -> bool {
         })
 }
 
-pub(super) fn restore_pac_alternates(
+pub(crate) fn restore_pac_alternates(
     current: &ProxyState,
     original: &ProxyState,
     owned: &ProxyState,
@@ -263,6 +278,48 @@ mod tests {
     }
     fn value(state: &ProxyState, id: &str) -> Value {
         Value::Object(properties(&state[id]).unwrap())
+    }
+
+    #[test]
+    fn pac_native_switch_rejects_route_and_service_changes_at_activation() {
+        let before = state(json!({"HTTPEnable": 1, "HTTPProxy": "original.example"}));
+        let expected = route_snapshot(&before).unwrap();
+        let edited = state(json!({"HTTPEnable": 1, "HTTPProxy": "new.example"}));
+        let mut added_service = before;
+        added_service.insert("vpn".into(), None);
+        let url = "http://127.0.0.1:17890/abc/proxy.pac";
+        for locked in [edited, added_service] {
+            let patch = stage_pac_activation(&locked, &expected, url, |_, _| {
+                panic!("a rejected activation must not record a lease")
+            })
+            .unwrap();
+            assert!(patch.is_empty());
+        }
+    }
+
+    #[test]
+    fn pac_native_switch_records_locked_activation_and_preserves_bypass_edit() {
+        let before = state(json!({
+            "HTTPEnable": 1, "HTTPProxy": "original.example", "ExceptionsList": ["before.example"]
+        }));
+        let expected = route_snapshot(&before).unwrap();
+        let locked = state(json!({
+            "HTTPEnable": 1, "HTTPProxy": "original.example", "ExceptionsList": ["current.example"]
+        }));
+        let url = "http://127.0.0.1:17890/abc/proxy.pac";
+        let mut lease = None;
+        let patch = stage_pac_activation(&locked, &expected, url, |original, owned| {
+            lease = Some((original.clone(), owned.clone()));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(lease, Some((locked, patch.clone())));
+        let wifi = value(&patch, "wifi");
+        assert_eq!(wifi[PAC_URL], url);
+        assert_eq!(wifi["ProxyAutoConfigEnable"], 1);
+        assert_eq!(wifi["HTTPEnable"], 0);
+        assert_eq!(wifi["HTTPProxy"], "original.example");
+        assert_eq!(wifi["ExceptionsList"], json!(["current.example"]));
     }
 
     #[test]

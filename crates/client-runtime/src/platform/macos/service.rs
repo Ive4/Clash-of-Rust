@@ -42,6 +42,10 @@ enum Request {
         state: ProxyState,
         restore: bool,
     },
+    ActivatePac {
+        expected_routes: ProxyState,
+        url: String,
+    },
     ReplacePac {
         state: ProxyState,
     },
@@ -62,6 +66,7 @@ impl Request {
             Self::Adopt { .. } => "adopt_proxy",
             Self::Proxy { restore: true, .. } => "restore_proxy",
             Self::Proxy { restore: false, .. } => "set_proxy",
+            Self::ActivatePac { .. } => "activate_pac",
             Self::ReplacePac { .. } => "replace_pac",
             Self::Tun { .. } => "open_tun",
         }
@@ -98,6 +103,10 @@ struct Response {
     core_sha256: String,
     #[serde(default)]
     pac_replacement: bool,
+    #[serde(default)]
+    pac_activation: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pac_activated: Option<bool>,
     error: Option<String>,
 }
 
@@ -290,20 +299,21 @@ fn bundled_core() -> Result<(PathBuf, String)> {
 }
 
 pub fn ensure_available(interactive: bool) -> Result<()> {
-    ensure_available_with(interactive, false).map(|_| ())
+    ensure_available_with(interactive, |_| Ok(())).map(|_| ())
 }
 
 pub(crate) fn ensure_pac_available(interactive: bool) -> Result<bool> {
-    ensure_available_with(interactive, true)
+    ensure_available_with(interactive, require_pac_activation)
 }
 
-fn ensure_available_with(interactive: bool, need_pac_replacement: bool) -> Result<bool> {
+fn ensure_available_with(
+    interactive: bool,
+    capability: impl Fn(&Response) -> Result<()>,
+) -> Result<bool> {
     let (_, expected) = bundled_core()?;
     let check = || -> Result<()> {
         let status = exchange(&Request::Status {})?;
-        if need_pac_replacement {
-            require_pac_replacement(&status)?;
-        }
+        capability(&status)?;
         if status.core_sha256 != expected {
             return Err(
                 anyhow::anyhow!("助手内核快照与当前应用不一致").context(ExchangeStage {
@@ -366,7 +376,11 @@ fn ensure_available_with(interactive: bool, need_pac_replacement: bool) -> Resul
 pub fn write_proxy(state: &ProxyState) -> Result<()> {
     let pac = super::proxy_preferences::is_pac(state);
     let interactive = !pac && !std::env::args_os().any(|argument| argument == "--background");
-    ensure_available_with(interactive, pac)?;
+    if pac {
+        ensure_available_with(false, require_pac_replacement)?;
+    } else {
+        ensure_available(interactive)?;
+    }
     exchange(&Request::Proxy {
         state: state.clone(),
         restore: false,
@@ -380,6 +394,26 @@ fn require_pac_replacement(response: &Response) -> Result<()> {
         "网络助手需要更新。请关闭并重新启用 PAC 模式，按提示安装新版网络助手"
     );
     Ok(())
+}
+
+fn require_pac_activation(response: &Response) -> Result<()> {
+    require_pac_replacement(response)?;
+    ensure!(
+        response.pac_activation,
+        "网络助手需要更新。请重新选择 PAC 模式，按提示安装新版网络助手"
+    );
+    Ok(())
+}
+
+pub(crate) fn activate_pac(expected_routes: &ProxyState, url: &str) -> Result<bool> {
+    // A different helper can answer after capability negotiation. The
+    // dedicated operation still requires it to understand the locked check.
+    exchange(&Request::ActivatePac {
+        expected_routes: expected_routes.clone(),
+        url: url.to_owned(),
+    })?
+    .pac_activated
+    .context("网络助手未确认 PAC 激活结果")
 }
 
 pub(super) fn replace_pac(state: &ProxyState) -> Result<()> {
@@ -834,6 +868,7 @@ pub fn serve(uid: u32) -> Result<()> {
             }
             let started = Instant::now();
             let mut operation = None;
+            let mut pac_activated = None;
             let result = (|| -> Result<()> {
                 let mut bytes = Vec::new();
                 BufReader::new(&stream)
@@ -950,6 +985,32 @@ pub fn serve(uid: u32) -> Result<()> {
                             lease = None;
                         }
                     }
+                    Request::ActivatePac {
+                        expected_routes,
+                        url,
+                    } => {
+                        let owner = peer_pid(&stream)?;
+                        let activated = if lease.is_some() {
+                            false
+                        } else {
+                            super::native_proxy::activate_pac(
+                                &expected_routes,
+                                &url,
+                                |original, owned| {
+                                    let recorded = ProxyLease {
+                                        original: original.clone(),
+                                        owned: owned.clone(),
+                                        previous_pac: None,
+                                        owner,
+                                    };
+                                    save_lease(&journal, &recorded)?;
+                                    lease = Some(recorded);
+                                    Ok(())
+                                },
+                            )?
+                        };
+                        pac_activated = Some(activated);
+                    }
                     Request::ReplacePac { state } => {
                         let current = super::native_proxy::read()?;
                         let next = lease
@@ -1008,6 +1069,8 @@ pub fn serve(uid: u32) -> Result<()> {
                 &Response {
                     protocol: PROTOCOL,
                     pac_replacement: true,
+                    pac_activation: true,
+                    pac_activated,
                     core_sha256: core_sha256.clone(),
                     error: result.err().map(|error| format!("{error:#}")),
                 },
@@ -1135,6 +1198,37 @@ mod tests {
         let LegacyRequest::Proxy { state, restore } = legacy;
         assert!(state.is_empty() && !restore);
         assert!(serde_json::from_value::<LegacyRequest>(wire).is_err());
+    }
+
+    #[test]
+    fn pac_activation_requires_its_own_capability_and_request() {
+        let mut response = serde_json::from_value::<Response>(serde_json::json!({
+            "protocol": PROTOCOL, "core_sha256": "fixture", "pac_replacement": true, "error": null,
+        }))
+        .unwrap();
+        assert!(require_pac_activation(&response).is_err());
+        response.pac_activation = true;
+        assert!(require_pac_activation(&response).is_ok());
+        let url = "http://127.0.0.1:17890/abc/proxy.pac";
+        let wire = serde_json::to_value(Request::ActivatePac {
+            expected_routes: ProxyState::new(),
+            url: url.to_owned(),
+        })
+        .unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({"operation":"activate_pac","expected_routes":{},"url":url})
+        );
+        #[derive(Deserialize)]
+        #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+        enum PriorRequest {
+            ReplacePac { state: ProxyState },
+        }
+        let PriorRequest::ReplacePac { state } =
+            serde_json::from_value(serde_json::json!({"operation":"replace_pac","state":{}}))
+                .unwrap();
+        assert!(state.is_empty());
+        assert!(serde_json::from_value::<PriorRequest>(wire).is_err());
     }
 
     #[test]

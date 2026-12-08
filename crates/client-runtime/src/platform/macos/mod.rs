@@ -21,10 +21,11 @@ pub mod dns;
 mod native_proxy;
 mod proxy_preferences;
 pub mod service;
+pub(super) use native_proxy::activate_pac;
 pub use native_proxy::read;
 pub(super) use proxy_preferences::{
     desired, desired_pac, has_uncovered_pac_url, matches_managed, restore_pac_alternates,
-    route_snapshot,
+    route_snapshot, stage_pac_activation,
 };
 pub fn description() -> &'static str {
     "macOS 网络服务代理（HTTP / HTTPS / SOCKS）"

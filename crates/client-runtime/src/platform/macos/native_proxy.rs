@@ -96,6 +96,27 @@ fn read_entity_from(prefs: Ref, entity: &str) -> Result<ProxyState> {
 pub fn write(state: &ProxyState) -> Result<()> {
     write_entity("Proxies", state)
 }
+pub(crate) fn activate_pac(
+    expected_routes: &ProxyState,
+    url: &str,
+    record: impl FnOnce(&ProxyState, &ProxyState) -> Result<()>,
+) -> Result<bool> {
+    let endpoint = reqwest::Url::parse(url)?;
+    ensure!(
+        endpoint.scheme() == "http"
+            && endpoint.host_str() == Some("127.0.0.1")
+            && endpoint.port().is_some_and(|port| port != 0)
+            && endpoint.username().is_empty()
+            && endpoint.password().is_none()
+            && endpoint.query().is_none()
+            && endpoint.fragment().is_none(),
+        "PAC 地址必须为本机 HTTP 服务"
+    );
+    edit_entity("Proxies", |current| {
+        super::proxy_preferences::stage_pac_activation(current, expected_routes, url, record)
+    })
+}
+
 pub(super) fn write_dns(state: &ProxyState) -> Result<()> {
     write_entity("DNS", state)
 }
