@@ -90,7 +90,7 @@ impl<T: Clone> List<T> {
 }
 include!(concat!(env!("OUT_DIR"), "/contract.rs"));
 
-pub const PROTOCOL: u32 = 28;
+pub const PROTOCOL: u32 = 29;
 pub const LIMIT: usize = 8 * 1024 * 1024;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct Size {
@@ -305,6 +305,7 @@ mod tests {
         };
         data.set_application_rules_rows(vec![application.clone()].into());
         data.set_application_rules_dirty(true);
+        data.set_application_rules_target_context("37".into());
         data.set_application_rules_applied("confirmed-revision".into());
         data.set_focus_target("profile-name".into());
         data.set_focus_revision(7);
@@ -359,6 +360,7 @@ mod tests {
             Some(application)
         );
         assert!(decoded.application_rules_dirty);
+        assert_eq!(decoded.application_rules_target_context, "37");
         assert_eq!(decoded.application_rules_applied, "confirmed-revision");
         assert_eq!(decoded.focus_target, "profile-name");
         assert_eq!(decoded.focus_revision, 7);

@@ -49,6 +49,191 @@ fn desktop_application_document(
     }
 }
 
+fn desktop_applied_rules_document(
+    revision: &str,
+) -> clash_of_rust::control::DesktopApplicationRulesDocument {
+    use clash_client_core::desktop_application_rules::Rule;
+    use clash_of_rust::control::DesktopApplicationRulesStatus as Status;
+    let mut doc = desktop_application_document(Status::Applied);
+    doc.rules_revision = revision.into();
+    doc.applied_rules_revision = Some(revision.into());
+    doc.rules.push(Rule {
+        image_path: r"C:\Fixture\browser.exe".into(),
+        target: doc.targets[0].clone(),
+        reject_missing: true,
+    });
+    doc
+}
+
+#[test]
+fn desktop_application_rules_editor_requires_a_trusted_poll_after_configs_failure() {
+    ui_testing::initialize(950, 700);
+    let window = AppWindow::new().unwrap();
+    let data = window.global::<UiData>();
+    let mut models = ViewModels::default();
+    let mut app = fixture(Page::Settings);
+    app.snapshot.tun = true;
+    app.snapshot.mode = "rule".into();
+    let doc = desktop_applied_rules_document("r1");
+    let _ = app.ui_intent(Intent::ApplicationRulesOpen, "", "");
+    let _ = app.update(Message::ApplicationRulesLoaded(1, Ok(Some(doc.clone()))));
+    app.present_slint(&data, &mut models);
+    assert_eq!(data.get_application_rules_applied(), "r1");
+
+    let mut failed = synchronized_reply(&app);
+    failed.view_revision = app.view_revision;
+    failed.snapshot = None;
+    failed.notice = Err("fixture GET /configs failed".into());
+    let _ = app.update(Message::Finished(Box::new(failed)));
+    app.present_slint(&data, &mut models);
+    assert!(app.snapshot.running && app.snapshot.tun);
+    assert!(
+        data.get_application_rules_applied().is_empty(),
+        "cached Rule/TUN flags cannot confirm a receipt after polling fails"
+    );
+    assert_eq!(data.get_application_rules_rows().row_count(), 1);
+
+    let mut recovered = synchronized_reply(&app);
+    recovered.view_revision = app.view_revision;
+    let _ = app.update(Message::Finished(Box::new(recovered)));
+    app.present_slint(&data, &mut models);
+    assert!(
+        data.get_application_rules_applied().is_empty(),
+        "a recovered poll can request current evidence but cannot republish the old receipt"
+    );
+    let _ = app.update(Message::ApplicationRulesLoaded(2, Ok(Some(doc))));
+    app.present_slint(&data, &mut models);
+    assert_eq!(data.get_application_rules_applied(), "r1");
+}
+
+#[test]
+fn desktop_application_rules_editor_refreshes_a_save_observed_before_a_newer_poll() {
+    use clash_of_rust::control::DesktopApplicationRulesReceipt as Receipt;
+
+    ui_testing::initialize(950, 700);
+    let window = AppWindow::new().unwrap();
+    let data = window.global::<UiData>();
+    let mut models = ViewModels::default();
+    let mut app = fixture(Page::Settings);
+    app.snapshot.tun = true;
+    app.snapshot.mode = "rule".into();
+    let baseline = desktop_applied_rules_document("r1");
+    let _ = app.ui_intent(Intent::ApplicationRulesOpen, "", "");
+    let _ = app.update(Message::ApplicationRulesLoaded(
+        1,
+        Ok(Some(baseline.clone())),
+    ));
+    let _ = app.ui_intent(
+        Intent::ApplicationRulesMissing,
+        &baseline.rules[0].image_path,
+        "false",
+    );
+    let _ = app.ui_intent(Intent::Confirm, "", "");
+    let generation = app.application_rules.generation;
+    let mut second = desktop_applied_rules_document("r2");
+    second.rules[0].reject_missing = false;
+    let receipt = Receipt {
+        profile: second.profile.clone(),
+        source_digest: second.source_digest.clone(),
+        rules_revision: second.rules_revision.clone(),
+        rules: second.rules.clone(),
+    };
+    let mut third = desktop_applied_rules_document("r3");
+    third.rules[0].target = third.targets[2].clone();
+    let mut later_poll = synchronized_reply(&app);
+    later_poll.view_revision = 3;
+    let _ = app.update(Message::Finished(Box::new(later_poll)));
+    let _ = app.update(Message::ApplicationRulesSaved(
+        generation,
+        Ok((Some(receipt), Some(second))),
+    ));
+    app.present_slint(&data, &mut models);
+    assert!(
+        data.get_application_rules_applied().is_empty(),
+        "r2 must not appear applied after observing the later view revision"
+    );
+    assert!(
+        !data.get_application_rules_dirty(),
+        "r2 still saved this client's draft"
+    );
+
+    let _ = app.update(Message::ApplicationRulesLoaded(2, Ok(Some(third))));
+    app.present_slint(&data, &mut models);
+    assert_eq!(data.get_application_rules_applied(), "r3");
+}
+
+#[test]
+fn desktop_application_rules_editor_rejects_a_delayed_target_choice_from_an_old_catalogue() {
+    ui_testing::initialize(950, 700);
+    let window = AppWindow::new().unwrap();
+    let data = window.global::<UiData>();
+    let mut models = ViewModels::default();
+    models.attach(&data);
+    let mut app = fixture(Page::Settings);
+    app.snapshot.tun = true;
+    app.snapshot.mode = "rule".into();
+    let _ = app.ui_intent(Intent::ApplicationRulesOpen, "", "");
+    let old = desktop_applied_rules_document("r1");
+    let _ = app.update(Message::ApplicationRulesLoaded(1, Ok(Some(old.clone()))));
+    app.present_slint(&data, &mut models);
+
+    let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+    let captured = actions.clone();
+    window
+        .global::<UiActions>()
+        .on_dispatch(move |intent, path, target| {
+            captured.borrow_mut().push((intent, path, target));
+        });
+    track_targets(&window);
+    window.show().unwrap();
+    motion_frame(&window, 300);
+    let select = "desktop-application-rules-target:0";
+    click_target(&window, select);
+    motion_frame(&window, 300);
+    click_popup_target(
+        &window,
+        select,
+        "option:desktop-application-rules-target:0/1",
+    );
+    let (intent, path, target) = actions.borrow_mut().pop().unwrap();
+    assert_eq!(intent, Intent::ApplicationRulesTarget);
+    assert_eq!(path, old.rules[0].image_path.as_str());
+
+    let mut replacement = old;
+    replacement.source_digest = "source-2".into();
+    replacement.targets.swap(1, 2);
+    let _ = app.ui_intent(Intent::ApplicationRulesRefresh, "", "");
+    let _ = app.update(Message::ApplicationRulesLoaded(2, Ok(Some(replacement))));
+    let _ = app.ui_intent(intent, &path, &target);
+    let _ = app.ui_intent(intent, &path, "1");
+    app.present_slint(&data, &mut models);
+    assert!(
+        !data.get_application_rules_dirty(),
+        "an option selected before the refresh must not change the new draft"
+    );
+    assert!(!data.get_modal_can_accept());
+    motion_frame(&window, 300);
+    click_target(&window, select);
+    motion_frame(&window, 300);
+    click_popup_target(
+        &window,
+        select,
+        "option:desktop-application-rules-target:0/1",
+    );
+    let (intent, path, target) = actions.borrow_mut().pop().unwrap();
+    let _ = app.ui_intent(intent, &path, &target);
+    app.present_slint(&data, &mut models);
+    assert!(data.get_modal_can_accept());
+    assert_eq!(
+        data.get_application_rules_rows()
+            .row_data(0)
+            .unwrap()
+            .target_label,
+        data.get_application_rules_targets().row_data(1).unwrap()
+    );
+    window.hide().unwrap();
+}
+
 #[test]
 fn desktop_application_rules_editor_preserves_draft() {
     use clash_of_rust::control::DesktopApplicationRulesStatus as Status;
@@ -109,7 +294,11 @@ fn desktop_application_rules_editor_preserves_draft() {
     assert!(data.get_modal_can_accept());
     act(Intent::ApplicationRulesSearch, "Portable B", "");
     assert_eq!(data.get_application_rules_rows().row_count(), 1);
-    act(Intent::ApplicationRulesTarget, b, "1");
+    act(
+        Intent::ApplicationRulesTarget,
+        b,
+        &format!("{}:1", data.get_application_rules_target_context()),
+    );
     assert_eq!(
         data.get_application_rules_rows()
             .row_data(0)
@@ -268,7 +457,11 @@ fn desktop_application_rules_editor_explains_availability() {
     assert!(data.get_modal_description().contains("System proxy"));
     assert!(data.get_application_rules_applied().is_empty());
     assert!(data.get_application_rules_writable());
-    let _ = app.ui_intent(Intent::ApplicationRulesTarget, path, "1");
+    let _ = app.ui_intent(
+        Intent::ApplicationRulesTarget,
+        path,
+        &format!("{}:1", data.get_application_rules_target_context()),
+    );
     let _ = app.ui_intent(Intent::Confirm, "", "");
     let generation = app.application_rules.generation;
     doc.rules[0].target = doc.targets[1].clone();
@@ -301,7 +494,11 @@ fn desktop_application_rules_editor_explains_availability() {
     assert_eq!(data.get_application_rules_applied(), "r2");
     assert!(!data.get_modal_can_accept());
 
-    let _ = app.ui_intent(Intent::ApplicationRulesTarget, path, "2");
+    let _ = app.ui_intent(
+        Intent::ApplicationRulesTarget,
+        path,
+        &format!("{}:2", data.get_application_rules_target_context()),
+    );
     let _ = app.ui_intent(Intent::Confirm, "", "");
     let _ = app.update(Message::ApplicationRulesSaved(
         generation,

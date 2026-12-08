@@ -1771,7 +1771,7 @@ impl Engine {
     }
 
     async fn commit_profile(
-        &self,
+        &mut self,
         transaction: crate::profile_transaction::Transaction,
         payload: &ProfilePayload,
         active: bool,
@@ -1781,7 +1781,7 @@ impl Engine {
     }
 
     async fn commit_profile_checked(
-        &self,
+        &mut self,
         mut transaction: crate::profile_transaction::Transaction,
         payload: &ProfilePayload,
         active: bool,
@@ -1863,6 +1863,7 @@ impl Engine {
             let disk = transaction.rollback();
             if running && (runtime.is_err() || disk.is_err()) {
                 self.set_runtime_receipt(None);
+                self.invalidate_views();
             }
             if override_change.is_some() {
                 return Err(Recovery::after_attempt(disk.is_ok(), runtime.is_ok())

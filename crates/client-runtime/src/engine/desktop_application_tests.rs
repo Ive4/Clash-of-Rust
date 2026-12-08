@@ -51,6 +51,7 @@ fn fixture() -> (tempfile::TempDir, Engine, String) {
 
 struct Controller {
     yaml: Yaml,
+    configs_available: bool,
     rejected_reloads: usize,
     drop_tun_on_reload: bool,
     block_enable_patch: bool,
@@ -101,6 +102,7 @@ async fn attach_with(
     engine.store.save_settings(&engine.settings).unwrap();
     let state = Arc::new(Mutex::new(Controller {
         yaml: yaml_serde::from_str(&yaml).unwrap(),
+        configs_available: true,
         rejected_reloads: 0,
         drop_tun_on_reload: false,
         block_enable_patch: false,
@@ -186,10 +188,17 @@ async fn attach_with(
                     {
                         state.config_reads += 1;
                     }
-                    (
-                        "200 OK",
-                        json!({"mode": state.yaml["mode"], "tun": state.yaml["tun"]}),
-                    )
+                    if state.configs_available {
+                        (
+                            "200 OK",
+                            json!({"mode": state.yaml["mode"], "tun": state.yaml["tun"]}),
+                        )
+                    } else {
+                        (
+                            "503 Service Unavailable",
+                            json!({"message": "fixture configs unavailable"}),
+                        )
+                    }
                 } else if request.starts_with("GET /proxies ") {
                     let proxies = state.selector.as_ref().map_or_else(
                         || json!({}),
@@ -239,6 +248,108 @@ async fn attach_with(
         }
     });
     state
+}
+
+#[tokio::test]
+async fn desktop_application_rules_rollback_failure_invalidates_attached_clients() {
+    use crate::control::{Command, Owner, Poll, Remote, serve};
+
+    let (_root, mut engine, id) = fixture();
+    let controller = attach(&mut engine, &id).await;
+    let store = engine.store.clone();
+    let server = Arc::new(tokio::sync::Mutex::new(engine));
+    serve(&server, Owner::Daemon).await.unwrap();
+    let connect = || {
+        Remote::discover(&store, Duration::from_secs(5))
+            .unwrap()
+            .unwrap()
+    };
+    let writer = connect();
+    let observer = connect();
+    let poll = || Command::Snapshot {
+        scope: Scope::Other,
+        header: false,
+    };
+    let read = || Command::DesktopApplicationRulesDocument {
+        profile: id.clone(),
+    };
+    let before: Poll = observer.request(poll()).await.unwrap();
+    let saved: crate::control::DesktopApplicationRulesDocument =
+        observer.request(read()).await.unwrap();
+    assert_eq!(saved.status, Status::Applied);
+    assert!(before.snapshot.tun);
+
+    let mut rules = saved.rules;
+    rules[0].target.kind = TargetKind::Direct;
+    let change = Command::DesktopApplicationRules {
+        change: Change {
+            profile: id.clone(),
+            expected_source_digest: saved.source_digest,
+            expected_rules_revision: saved.rules_revision.clone(),
+            rules,
+        },
+    };
+    controller.lock().unwrap().rejected_reloads = 2;
+    assert!(writer.request::<Value>(change).await.is_err());
+    let after: Poll = observer.request(poll()).await.unwrap();
+    let uncertain: crate::control::DesktopApplicationRulesDocument =
+        observer.request(read()).await.unwrap();
+    assert!(after.meta.running && after.snapshot.tun);
+    assert_eq!(after.snapshot.mode, before.snapshot.mode);
+    assert_eq!(uncertain.rules_revision, saved.rules_revision);
+    assert_eq!(uncertain.status, Status::RuntimeUnconfirmed);
+    assert_ne!(
+        after.meta.view_revision, before.meta.view_revision,
+        "the observing client must receive invalidation with the same running Rule/TUN flags"
+    );
+}
+
+#[tokio::test]
+async fn desktop_application_rules_poll_recovers_after_unreadable_configs() {
+    use crate::control::{
+        Command, DesktopApplicationRulesDocument, Meta, Owner, Poll, Remote, serve,
+    };
+
+    let (_root, mut engine, id) = fixture();
+    let controller = attach(&mut engine, &id).await;
+    let store = engine.store.clone();
+    let server = Arc::new(tokio::sync::Mutex::new(engine));
+    serve(&server, Owner::Daemon).await.unwrap();
+    let observer = Remote::discover(&store, Duration::from_secs(5))
+        .unwrap()
+        .unwrap();
+    let poll = || Command::Snapshot {
+        scope: Scope::Other,
+        header: false,
+    };
+    let read = || Command::DesktopApplicationRulesDocument {
+        profile: id.clone(),
+    };
+    let initial: Poll = observer.request(poll()).await.unwrap();
+    let applied: DesktopApplicationRulesDocument = observer.request(read()).await.unwrap();
+    assert_eq!(applied.status, Status::Applied);
+
+    controller.lock().unwrap().configs_available = false;
+    assert!(observer.request::<Poll>(poll()).await.is_err());
+    assert!(
+        observer
+            .request::<DesktopApplicationRulesDocument>(read())
+            .await
+            .is_err()
+    );
+    let meta: Meta = observer.request(Command::Meta).await.unwrap();
+    assert!(meta.running);
+    assert_eq!(meta.view_revision, initial.meta.view_revision);
+
+    controller.lock().unwrap().configs_available = true;
+    let recovered: Poll = observer.request(poll()).await.unwrap();
+    let applied_again: DesktopApplicationRulesDocument = observer.request(read()).await.unwrap();
+    assert!(recovered.snapshot.running && recovered.snapshot.tun);
+    assert_eq!(recovered.meta.view_revision, initial.meta.view_revision);
+    assert_eq!(
+        applied_again.applied_rules_revision,
+        applied.applied_rules_revision
+    );
 }
 
 #[tokio::test]

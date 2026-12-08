@@ -2453,6 +2453,7 @@ impl App {
                 let application_rules_context = self.application_rules_context();
                 self.claude.protection_pending = None;
                 let reply = *reply;
+                self.application_rules.poll_unconfirmed = reply.running && reply.snapshot.is_none();
                 if reply.protection_changed {
                     self.network_watch.invalidate();
                 }
@@ -2781,12 +2782,13 @@ impl App {
                 } else {
                     Task::none()
                 };
-                let application_rules =
-                    if application_rules_context != self.application_rules_context() {
-                        self.refresh_application_rules()
-                    } else {
-                        Task::none()
-                    };
+                let application_rules = if !self.application_rules.poll_unconfirmed
+                    && application_rules_context != self.application_rules_context()
+                {
+                    self.refresh_application_rules()
+                } else {
+                    Task::none()
+                };
                 return Task::batch([update_task, next_task, protection_test, application_rules]);
             }
             Message::NetworkTool(index) => {

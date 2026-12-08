@@ -16,7 +16,11 @@ pub(super) enum Event {
     Profile(String),
     Search(String),
     Pick,
-    Target(String, usize),
+    Target {
+        path: String,
+        context: u64,
+        index: usize,
+    },
     Missing(String, bool),
     Remove(String),
     Revert,
@@ -64,6 +68,7 @@ impl Issue {
 pub(super) struct State {
     pub(super) editor: Option<Editor>,
     pub(super) generation: u64,
+    pub(super) poll_unconfirmed: bool,
     request: u64,
 }
 
@@ -75,6 +80,7 @@ pub(super) struct LiveContext {
     proxy_mode: ProxyMode,
     mode: String,
     protected: bool,
+    poll_unconfirmed: bool,
 }
 
 impl State {
@@ -96,6 +102,7 @@ pub(super) struct Editor {
     query: String,
     loading: Option<u64>,
     saving: bool,
+    refresh_after_save: bool,
     confirmed: bool,
     issue: Option<Issue>,
 }
@@ -184,6 +191,7 @@ impl App {
             proxy_mode: self.snapshot.proxy_mode(),
             mode: self.snapshot.mode.clone(),
             protected: self.settings.claude_protection.is_some(),
+            poll_unconfirmed: self.application_rules.poll_unconfirmed,
         })
     }
 
@@ -191,10 +199,14 @@ impl App {
         let Some(editor) = &mut self.application_rules.editor else {
             return Task::none();
         };
-        if editor.saving || editor.profile.is_empty() || self.exiting {
+        if editor.profile.is_empty() || self.exiting {
             return Task::none();
         }
         editor.confirmed = false;
+        if editor.saving {
+            editor.refresh_after_save = true;
+            return Task::none();
+        }
         self.application_rules.request = self.application_rules.request.wrapping_add(1);
         let request = self.application_rules.request;
         editor.loading = Some(request);
@@ -335,7 +347,11 @@ impl App {
                     self.application_rules.generation,
                 ));
             }
-            Event::Target(path, index) if writable => {
+            Event::Target {
+                path,
+                context,
+                index,
+            } if writable && context == self.application_rules.request => {
                 if let Some(target) = editor
                     .document
                     .as_ref()
@@ -464,6 +480,7 @@ impl App {
             return Task::none();
         };
         editor.saving = false;
+        let refresh_after_save = std::mem::take(&mut editor.refresh_after_save);
         match result {
             Ok((Some(receipt), Some(doc)))
                 if editor.document.as_ref().is_some_and(|base| {
@@ -473,6 +490,13 @@ impl App {
                     && receipt.rules_revision == doc.rules_revision
                     && receipt.rules == doc.rules =>
             {
+                if editor
+                    .document
+                    .as_ref()
+                    .is_some_and(|previous| previous.targets != doc.targets)
+                {
+                    self.application_rules.request = self.application_rules.request.wrapping_add(1);
+                }
                 editor.replace_document(doc);
             }
             Ok((_, observed)) => {
@@ -491,7 +515,11 @@ impl App {
                 return self.refresh_application_rules();
             }
         }
-        Task::none()
+        if refresh_after_save {
+            self.refresh_application_rules()
+        } else {
+            Task::none()
+        }
     }
 
     pub(super) fn present_application_rules(&self, data: &UiData) {
@@ -541,6 +569,10 @@ impl App {
                 .map(|target| target_label(target, lang).into())
                 .collect(),
         ));
+        let context = editor
+            .map(|_| self.application_rules.request.to_string())
+            .unwrap_or_default();
+        data.set_application_rules_target_context(context.into());
 
         let rows = editor.map_or_else(Vec::new, |editor| {
             let query = editor.query.trim().to_lowercase();
@@ -616,6 +648,7 @@ impl App {
             }
             Status::Applied => {
                 if editor.confirmed
+                    && !self.application_rules.poll_unconfirmed
                     && !editor.saving
                     && doc.applied_rules_revision.as_ref() == Some(&doc.rules_revision)
                 {

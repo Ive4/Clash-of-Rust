@@ -59,7 +59,7 @@ export component ApplicationRulesEditor inherits VerticalLayout {
                     modal-control: true; horizontal-stretch: 1;
                     enabled: UiData.application-rules-writable;
                     options: UiData.application-rules-targets; value: rule.target-label;
-                    selected(target, value) => { UiActions.dispatch(Intent.application-rules-target, rule.path, "" + target); }
+                    selected(target, value) => { UiActions.dispatch(Intent.application-rules-target, rule.path, UiData.application-rules-target-context + ":" + target); }
                 }
                 ActionButton {
                     geometry-key: "desktop-application-rules-remove:" + index;

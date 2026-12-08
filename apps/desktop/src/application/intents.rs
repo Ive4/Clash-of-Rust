@@ -145,10 +145,19 @@ impl App {
             Intent::ApplicationRulesProfile => Message::ApplicationRules(A::Profile(a.into())),
             Intent::ApplicationRulesSearch => Message::ApplicationRules(A::Search(a.into())),
             Intent::ApplicationRulesPick => Message::ApplicationRules(A::Pick),
-            Intent::ApplicationRulesTarget => match b.parse() {
-                Ok(index) => Message::ApplicationRules(A::Target(a.into(), index)),
-                Err(_) => return Task::none(),
-            },
+            Intent::ApplicationRulesTarget => {
+                let Some((context, index)) = b.split_once(':') else {
+                    return Task::none();
+                };
+                let (Ok(context), Ok(index)) = (context.parse(), index.parse()) else {
+                    return Task::none();
+                };
+                Message::ApplicationRules(A::Target {
+                    path: a.into(),
+                    context,
+                    index,
+                })
+            }
             Intent::ApplicationRulesMissing => {
                 Message::ApplicationRules(A::Missing(a.into(), boolean(b)))
             }
