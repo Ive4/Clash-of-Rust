@@ -1150,11 +1150,13 @@ dependencies = [
 name = "clash-client-core"
 version = "0.7.5"
 dependencies = [
+ "age",
  "anyhow",
  "base64 0.23.1",
  "bytes",
  "chrono",
  "directories",
+ "flclash-profile-codec",
  "futures-util",
  "hyper-util",
  "libc",
@@ -1178,6 +1180,7 @@ dependencies = [
  "uuid",
  "webpki-root-certs",
  "yaml_serde",
+ "zeroize",
  "zip",
 ]
 

@@ -82,21 +82,40 @@ export component AppDialog inherits Rectangle {
                         if root.kind == 2: VerticalLayout {
                             width: body.width - Theme.content-gap;
                             horizontal-stretch: 1;
-                            spacing: Theme.page-gap;
+                            spacing: Theme.content-gap;
                             Caption { text: @tr("名称"); }
                             Field { modal-control: true; accepted => { if UiData.modal-can-accept && !UiData.working && !UiData.exiting { UiActions.dispatch(Intent.confirm, "", ""); } } focus-id: "profile-edit-name"; text <=> UiData.edit-name; edited(value) => { UiActions.dispatch(Intent.edit-name, value, ""); } }
                             Caption { text: @tr("订阅地址或本地文件"); }
                             Field { modal-control: true; accepted => { if UiData.modal-can-accept && !UiData.working && !UiData.exiting { UiActions.dispatch(Intent.confirm, "", ""); } } focus-id: "profile-edit-source"; text <=> UiData.edit-source; edited(value) => { UiActions.dispatch(Intent.edit-source, value, ""); } }
+                            Caption { text: @tr("age 私钥（远程订阅可选）"); }
+                            HorizontalLayout { spacing: Theme.content-gap; cross-axis-alignment: center;
+                                Field { modal-control: true; secret: true; enabled: !UiData.clear-age-key && !UiData.working;
+                                    focus-id: "profile-edit-age-key"; placeholder: UiData.clear-age-key ? "" : @tr("留空保留现有私钥");
+                                    text <=> UiData.edit-age-key; edited(value) => { UiActions.dispatch(Intent.edit-age-key, value, ""); }
+                                }
+                                ActionButton { modal-control: true; enabled: !UiData.working;
+                                    text: @tr("移除已保存的 age 私钥"); selected: UiData.clear-age-key;
+                                    clicked => {
+                                        UiData.clear-age-key = !UiData.clear-age-key;
+                                        UiActions.dispatch(Intent.clear-age-key, UiData.clear-age-key ? "true" : "false", "");
+                                    }
+                                }
+                            }
                             ActionButton { modal-control: true; text: @tr("选择文件"); clicked => { UiActions.dispatch(Intent.pick-file, "true", ""); } }
                         }
                         if root.kind == 3: VerticalLayout {
                             width: body.width - Theme.content-gap;
                             horizontal-stretch: 1;
-                            spacing: Theme.page-gap;
+                            spacing: Theme.content-gap;
                             Caption { text: @tr("名称"); }
                             Field { modal-control: true; accepted => { if UiData.modal-can-accept && !UiData.working && !UiData.exiting { UiActions.dispatch(Intent.confirm, "", ""); } } focus-id: "profile-edit-name"; text <=> UiData.profile-name; edited(value) => { UiActions.dispatch(Intent.profile-name, value, ""); } }
                             Caption { text: @tr("订阅地址或本地文件"); }
                             Field { modal-control: true; accepted => { if UiData.modal-can-accept && !UiData.working && !UiData.exiting { UiActions.dispatch(Intent.confirm, "", ""); } } focus-id: "profile-edit-source"; text <=> UiData.profile-source; edited(value) => { UiActions.dispatch(Intent.profile-source, value, ""); } }
+                            Caption { text: @tr("age 私钥（远程订阅可选）"); }
+                            Field { modal-control: true; secret: true; enabled: !UiData.working;
+                                focus-id: "profile-age-key"; placeholder: "AGE-SECRET-KEY-…"; text <=> UiData.profile-age-key;
+                                edited(value) => { UiActions.dispatch(Intent.profile-age-key, value, ""); }
+                            }
                             ActionButton { modal-control: true; text: @tr("选择文件"); clicked => { UiActions.dispatch(Intent.pick-file, "false", ""); } }
                         }
                         if root.kind == 4: VerticalLayout {

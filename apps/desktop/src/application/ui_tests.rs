@@ -2652,7 +2652,7 @@ fn profile_views_keep_local_actions_available_and_builtin_actions_disabled() {
     assert!(app.profile_editor.as_ref().unwrap().error.is_empty());
     assert!(app.queued_actions.iter().any(|action| matches!(
         action,
-        Action::EditProfile(id, name, source)
+        Action::EditProfile(id, name, source, clash_client_core::subscription::AgeKeyUpdate::Keep)
             if id == "fixture" && name == "Renamed local file" && source == "/fixture/imported.yaml"
     )));
     events.borrow_mut().clear();
@@ -2853,6 +2853,7 @@ pub(super) fn fixture(page: Page) -> App {
     app.updates.checking = false;
     app.settings.active_profile = Some("fixture".into());
     app.profiles.push(Profile {
+        age_secret_key: None,
         builtin: false,
         id: "fixture".into(),
         name: "Test subscription".into(),
@@ -4787,6 +4788,7 @@ fn profile_and_rule_source_popups_preserve_ids_and_filters() {
     let mut app = fixture(Page::Rules);
     app.busy = true;
     app.profiles.push(Profile {
+        age_secret_key: None,
         builtin: false,
         id: "second".into(),
         name: "Second subscription".into(),

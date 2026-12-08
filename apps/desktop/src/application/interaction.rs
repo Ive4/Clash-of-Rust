@@ -60,12 +60,17 @@ pub(crate) struct ProfileEditor {
     pub id: String,
     pub name: String,
     pub source: String,
+    pub age_key: String,
+    pub clear_age_key: bool,
     original: (String, String),
     pub error: String,
 }
 impl ProfileEditor {
     fn dirty(&self) -> bool {
-        self.name.trim() != self.original.0 || self.source.trim() != self.original.1
+        self.name.trim() != self.original.0
+            || self.source.trim() != self.original.1
+            || !self.age_key.is_empty()
+            || self.clear_age_key
     }
 }
 
@@ -185,7 +190,10 @@ impl App {
         )
     }
     pub(crate) fn request_exit(&mut self) -> Task<Message> {
-        if (self.import_open && (!self.profile_name.is_empty() || !self.profile_source.is_empty()))
+        if (self.import_open
+            && (!self.profile_name.is_empty()
+                || !self.profile_source.is_empty()
+                || !self.profile_age_key.is_empty()))
             || self.rule_state.dirty()
             || self.rule_state.editor_modified()
             || self
@@ -219,7 +227,10 @@ impl App {
                 none()
             }
             Message::ImportDialog(false) => {
-                if !self.profile_name.is_empty() || !self.profile_source.is_empty() {
+                if !self.profile_name.is_empty()
+                    || !self.profile_source.is_empty()
+                    || !self.profile_age_key.is_empty()
+                {
                     let language = self.presentation_language;
                     self.ask(
                         messages::subscription_discard_draft_title(language),
@@ -331,6 +342,7 @@ impl App {
                         self.import_open = false;
                         self.profile_name.clear();
                         self.profile_source.clear();
+                        self.profile_age_key.clear();
                         none()
                     }
                     Some(Pending::CloseProfile) => {
@@ -362,6 +374,8 @@ impl App {
                         name: p.name.clone(),
                         source: p.source.clone(),
                         original: (p.name.clone(), p.source.clone()),
+                        age_key: String::new(),
+                        clear_age_key: false,
                         error: String::new(),
                     });
                     return Some(desktop_runtime::widget::operation::focus(
@@ -379,6 +393,18 @@ impl App {
             Message::EditSource(value) => {
                 if let Some(p) = &mut self.profile_editor {
                     p.source.clone_from(value);
+                }
+                none()
+            }
+            Message::EditAgeKey(value) => {
+                if let Some(p) = &mut self.profile_editor {
+                    p.age_key.clone_from(value);
+                }
+                none()
+            }
+            Message::ClearAgeKey(clear) => {
+                if let Some(p) = &mut self.profile_editor {
+                    p.clear_age_key = *clear;
                 }
                 none()
             }
@@ -421,6 +447,16 @@ impl App {
                         p.id.clone(),
                         p.name.trim().into(),
                         p.source.trim().into(),
+                        match clash_client_core::subscription::AgeKeyUpdate::from_editor(
+                            &p.age_key,
+                            p.clear_age_key,
+                        ) {
+                            Ok(age) => age,
+                            Err(error) => {
+                                p.error = error.to_string();
+                                return Some(none());
+                            }
+                        },
                     );
                     self.dispatch(action)
                 } else {
@@ -431,9 +467,23 @@ impl App {
                 if self.profile_source.trim().is_empty() || self.working || self.exiting {
                     none()
                 } else {
+                    let age_key = if self.profile_age_key.trim().is_empty() {
+                        None
+                    } else {
+                        match clash_client_core::subscription::AgeSecretKey::parse(
+                            &self.profile_age_key,
+                        ) {
+                            Ok(key) => Some(key),
+                            Err(error) => {
+                                self.show_notice(error.to_string(), true);
+                                return Some(none());
+                            }
+                        }
+                    };
                     self.dispatch(Action::Import(
                         self.profile_name.clone(),
                         self.profile_source.trim().into(),
+                        age_key,
                     ))
                 }
             }
@@ -508,6 +558,8 @@ impl App {
                                 && target.as_deref() == Some(&p.id)
                             {
                                 p.source = path.to_string_lossy().into();
+                                p.age_key.clear();
+                                p.clear_age_key = false;
                             }
                         } else {
                             if self.profile_name.trim().is_empty() {
@@ -518,6 +570,7 @@ impl App {
                                     .into();
                             }
                             self.profile_source = path.to_string_lossy().into();
+                            self.profile_age_key.clear();
                         }
                     }
                     Err(error) => {
@@ -886,6 +939,7 @@ mod tests {
     fn active_subscription_delete_is_explicit_and_editor_cancel_keeps_source() {
         let mut app = app();
         app.profiles.push(Profile {
+            age_secret_key: None,
             builtin: false,
             id: "test".into(),
             name: "订阅".into(),
@@ -923,6 +977,7 @@ mod tests {
         let mut app = app();
         app.presentation_language = Language::English;
         app.profiles.push(Profile {
+            age_secret_key: None,
             builtin: false,
             id: "test".into(),
             name: "我的订阅".into(),

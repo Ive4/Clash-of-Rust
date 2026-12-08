@@ -26,6 +26,8 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc
 tempfile = { workspace = true }
 uuid = { workspace = true }
 futures-util = { workspace = true }
+flclash-profile-codec = { git = "https://github.com/Ive4/meow-rs.git", rev = "b570e3d5cd0ed991e29fddd355797a0b9ff8587b" }
+zeroize = "1"
 same-file = "1"
 sha2 = { workspace = true }
 regex = { workspace = true }
@@ -46,4 +48,5 @@ libc = "0.2"
 serde_json = { workspace = true }
 
 [dev-dependencies]
+age = { version = "0.11", features = ["armor"] }
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }

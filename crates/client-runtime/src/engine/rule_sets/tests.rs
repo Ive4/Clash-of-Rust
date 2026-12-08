@@ -56,6 +56,7 @@ async fn rule_set_refresh_pinned_engine_commits_and_recovers() {
     engine.resources = resources;
     let profile = uuid::Uuid::new_v4().to_string();
     engine.profiles.push(Profile {
+        age_secret_key: None,
         id: profile.clone(),
         name: "sample".into(),
         source: "".into(),
@@ -395,6 +396,7 @@ async fn rule_set_refresh_cleanup_and_private_sibling_status() {
     let fallback = uuid::Uuid::new_v4().to_string();
     for (id, builtin) in [(&active, false), (&fallback, true)] {
         engine.profiles.push(Profile {
+            age_secret_key: None,
             id: id.clone(),
             name: id.clone(),
             source: String::new(),

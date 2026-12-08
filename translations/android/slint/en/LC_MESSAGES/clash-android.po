@@ -1669,3 +1669,12 @@ msgstr "Search DNS cache"
 
 msgid "搜索应用、域名、协议、规则、策略或出口"
 msgstr "Search apps, domains, protocols, rules, policies, or outbounds"
+
+msgid "age 私钥（远程订阅可选）"
+msgstr "age secret key (optional for remote subscriptions)"
+
+msgid "留空保留现有私钥"
+msgstr "Leave blank to keep the saved key"
+
+msgid "移除已保存的 age 私钥"
+msgstr "Remove saved age secret key"

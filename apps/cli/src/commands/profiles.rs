@@ -1,6 +1,8 @@
 use super::*;
+use crate::messages;
 use anyhow::Context;
 use clash_client_core::config;
+use clash_client_core::subscription::{AGE_KEY_LIMIT, AgeSecretKey};
 use std::io::Read;
 
 pub(super) async fn execute(args: &Args) -> Result<()> {
@@ -49,16 +51,20 @@ pub(super) async fn execute(args: &Args) -> Result<()> {
                 )
             };
             let source = source_path(args, source)?;
-            let imported: Option<String> = backend::request(
-                args,
-                Command::Import {
+            let command = match read_age_key(args)? {
+                Some(key) => Command::ImportWithAge {
+                    name: name.into(),
+                    source,
+                    key,
+                },
+                None => Command::Import {
                     name: name.into(),
                     source,
                     id: None,
                     expect_current: false,
                 },
-            )
-            .await?;
+            };
+            let imported: Option<String> = backend::request(args, command).await?;
             let name = imported.as_deref().unwrap_or(if name.trim().is_empty() {
                 clash_client_core::subscription::UNNAMED_NAME
             } else {
@@ -125,12 +131,6 @@ pub(super) async fn execute(args: &Args) -> Result<()> {
             output::emit(args, json!({"active":p.id,"name":p.name}))
         }
         "profile edit" => {
-            ensure!(
-                args.get("name").is_some() || args.get("source").is_some(),
-                "{}",
-                args.language()
-                    .text("请提供 --name 或 --source", "Pass --name or --source")
-            );
             let p = super::profile(&meta, Some(&args.positional[0]), args.language())?;
             let source = args
                 .get("source")
@@ -138,15 +138,19 @@ pub(super) async fn execute(args: &Args) -> Result<()> {
                 .transpose()?
                 .unwrap_or_else(|| p.source.clone());
             let name = args.get("name").unwrap_or(&p.name).into();
-            let _: Value = backend::request(
-                args,
-                Command::EditProfile {
-                    id: p.id.clone(),
+            let id = p.id.clone();
+            let key = read_age_key(args)?;
+            let command = if key.is_some() || args.flag("clear-age-key") {
+                Command::EditProfileAge {
+                    id,
                     name,
                     source,
-                },
-            )
-            .await?;
+                    key,
+                }
+            } else {
+                Command::EditProfile { id, name, source }
+            };
+            let _: Value = backend::request(args, command).await?;
             output::emit(args, json!({"edited":p.id}))
         }
         "profile remove" => {
@@ -171,6 +175,21 @@ pub(super) async fn execute(args: &Args) -> Result<()> {
         }
         _ => unreachable!(),
     }
+}
+
+fn read_age_key(args: &Args) -> Result<Option<AgeSecretKey>> {
+    let Some(path) = args.get("age-key-file") else {
+        return Ok(None);
+    };
+    let failure = messages::command_profile_age_key_read_failed(args.language());
+    let mut key = String::new();
+    std::fs::File::open(path)
+        .context(failure)?
+        .take(AGE_KEY_LIMIT as u64 + 1)
+        .read_to_string(&mut key)
+        .context(failure)?;
+    ensure!(key.len() <= AGE_KEY_LIMIT, "{}", failure);
+    AgeSecretKey::parse(&key).map(Some)
 }
 
 fn source_path(args: &Args, source: &str) -> Result<String> {

@@ -4,9 +4,11 @@ use anyhow::{Context, Result, bail};
 use reqwest::{Client, Url, header};
 use std::time::Duration;
 mod compatibility;
+mod encryption;
 mod info;
 mod name;
 pub mod schedule;
+pub use encryption::{AGE_KEY_LIMIT, AgeKeyUpdate, AgeSecretKey};
 pub use info::{SummaryPart, summary, summary_parts};
 
 const LIMIT: usize = 10 * 1024 * 1024;
@@ -27,21 +29,33 @@ pub struct UpdateFailure {
 
 /// A safe, actionable message without response contents or subscription URLs.
 pub fn format_notice(error: &anyhow::Error) -> Option<String> {
-    incompatible_format(error).map(|error| error.to_string())
+    error
+        .downcast_ref::<encryption::Failure>()
+        .map(ToString::to_string)
+        .or_else(|| incompatible_format(error).map(|error| error.to_string()))
 }
 
-pub async fn download_routes(url: &Url, routes: &[Route]) -> Result<DownloadedSubscription> {
+pub async fn download_routes(
+    url: &Url,
+    routes: &[Route],
+    age_key: Option<&AgeSecretKey>,
+) -> Result<DownloadedSubscription> {
     let mut errors = Vec::new();
     let mut format_error = None;
+    let mut age_error = None;
     for (index, route) in routes.iter().enumerate() {
         let has_fallback = index + 1 < routes.len();
         for attempt in 0..2 {
             let retry_slow = crate::download::monitor_slow(has_fallback, attempt);
-            match download_route(url, route, retry_slow).await {
+            match download_route(url, route, retry_slow, age_key).await {
                 Ok(subscription) => return Ok(subscription),
                 Err(error) => {
                     let reconnect = crate::download::retry_same_route(&error, attempt);
                     format_error = incompatible_format(&error).or(format_error);
+                    age_error = error
+                        .downcast_ref::<encryption::Failure>()
+                        .copied()
+                        .or(age_error);
                     errors.push(format!("{}：{error}", route.label));
                     if !reconnect {
                         break;
@@ -50,6 +64,9 @@ pub async fn download_routes(url: &Url, routes: &[Route]) -> Result<DownloadedSu
                 }
             }
         }
+    }
+    if let Some(error) = age_error {
+        return Err(error.into());
     }
     if let Some(error) = format_error {
         return Err(error.into());
@@ -65,6 +82,7 @@ async fn download_route(
     url: &Url,
     route: &Route,
     retry_slow: bool,
+    age_key: Option<&AgeSecretKey>,
 ) -> Result<DownloadedSubscription> {
     let client = route
         .apply(
@@ -77,7 +95,7 @@ async fn download_route(
         .context("无法创建订阅下载连接")?;
     tokio::time::timeout(
         Duration::from_secs(30),
-        download_agent(&client, url, retry_slow),
+        download_agent(&client, url, retry_slow, age_key),
     )
     .await
     .context("订阅下载超时")?
@@ -87,6 +105,7 @@ async fn download_agent(
     client: &Client,
     url: &Url,
     retry_slow: bool,
+    age_key: Option<&AgeSecretKey>,
 ) -> Result<DownloadedSubscription> {
     let mut response = client
         .get(url.clone())
@@ -128,6 +147,7 @@ async fn download_agent(
         }
         bytes.extend_from_slice(chunk);
     }
+    let bytes = encryption::decrypt_download(bytes, age_key)?;
     let raw = String::from_utf8(bytes).map_err(|_| compatibility::Incompatible::Format)?;
     // Captive portals and error pages can return HTTP 200. Try the next route
     // before allowing any caller to replace its cached subscription.
@@ -141,6 +161,7 @@ async fn download_agent(
 mod tests {
     use super::*;
     use crate::network::routes;
+    use std::io::Write;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     async fn server(wire: Vec<u8>) -> (String, tokio::task::JoinHandle<String>) {
@@ -173,6 +194,78 @@ mod tests {
         .into_bytes()
     }
 
+    fn encrypted_body(identity: &age::x25519::Identity, raw: &str) -> String {
+        let mut body = Vec::new();
+        let writer =
+            age::armor::ArmoredWriter::wrap_output(&mut body, age::armor::Format::AsciiArmor)
+                .unwrap();
+        let recipient = identity.to_public();
+        let encryptor =
+            age::Encryptor::with_recipients([&recipient as &dyn age::Recipient].into_iter())
+                .unwrap();
+        let mut writer = encryptor.wrap_output(writer).unwrap();
+        writer.write_all(raw.as_bytes()).unwrap();
+        writer.finish().unwrap().finish().unwrap();
+        String::from_utf8(body).unwrap()
+    }
+
+    #[tokio::test]
+    async fn encrypted_subscription_without_a_key_explains_how_to_import_it() {
+        let identity = age::x25519::Identity::generate();
+        let body = encrypted_body(&identity, "proxies: []\n");
+        let (url, task) = server(response_body(&body)).await;
+        let error = download_routes(&Url::parse(&url).unwrap(), &routes(None, None), None)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            format_notice(&error).as_deref(),
+            Some("此订阅已使用 age 加密，请填写 age 私钥")
+        );
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn encrypted_subscription_uses_the_key_without_sending_it_to_the_server() {
+        use age::secrecy::ExposeSecret;
+
+        let raw = "# profile-title: Encrypted plan\nproxies: []\n";
+        let identity = age::x25519::Identity::generate();
+        let secret = identity.to_string();
+        let key = AgeSecretKey::parse(secret.expose_secret()).unwrap();
+        let wrong_key = AgeSecretKey::parse(
+            age::x25519::Identity::generate()
+                .to_string()
+                .expose_secret(),
+        )
+        .unwrap();
+        let body = encrypted_body(&identity, raw);
+        for (response, expected, key) in [(&body, raw, &key), (&body, "", &wrong_key)] {
+            let (url, task) = server(response_body(response)).await;
+            let result =
+                download_routes(&Url::parse(&url).unwrap(), &routes(None, None), Some(key)).await;
+            if expected.is_empty() {
+                let error = result.unwrap_err();
+                assert_eq!(
+                    format_notice(&error).as_deref(),
+                    Some("age 订阅解密失败，请检查私钥和订阅内容")
+                );
+            } else {
+                let subscription = result.unwrap();
+                assert_eq!(subscription.raw, raw);
+                assert_eq!(subscription.name.as_deref(), Some("Encrypted plan"));
+            }
+            assert!(!task.await.unwrap().contains("AGE-SECRET-KEY"));
+        }
+        // A provider can still return a normal YAML subscription with a key configured.
+        let (url, task) = server(response_body(raw)).await;
+        let subscription =
+            download_routes(&Url::parse(&url).unwrap(), &routes(None, None), Some(&key))
+                .await
+                .unwrap();
+        assert_eq!(subscription.raw, raw);
+        task.await.unwrap();
+    }
+
     fn agent(request: &str) -> &str {
         request
             .lines()
@@ -189,7 +282,9 @@ mod tests {
         let (url, task) = server(response()).await;
         let url = Url::parse(&format!("{url}/private-subscription?token=secret")).unwrap();
         let DownloadedSubscription { raw, usage, name } =
-            download_routes(&url, &routes(None, None)).await.unwrap();
+            download_routes(&url, &routes(None, None), None)
+                .await
+                .unwrap();
         assert_eq!(raw, "proxies: []\n");
         assert_eq!(usage.as_deref(), Some("upload=1; download=2; total=3"));
         assert_eq!(name, None);
@@ -225,7 +320,7 @@ mod tests {
                 body.len()
             );
             let (url, server) = server(wire.into_bytes()).await;
-            let downloaded = download_routes(&Url::parse(&url).unwrap(), &routes(None, None))
+            let downloaded = download_routes(&Url::parse(&url).unwrap(), &routes(None, None), None)
                 .await
                 .unwrap();
             assert_eq!(downloaded.raw, body);
@@ -240,7 +335,7 @@ mod tests {
         let (proxy, proxy_task) = server(wire.to_vec()).await;
         let (origin, origin_task) = server(wire.to_vec()).await;
         let url = Url::parse(&format!("{origin}/private-subscription?token=fixture")).unwrap();
-        let error = download_routes(&url, &routes(None, Some(proxy)))
+        let error = download_routes(&url, &routes(None, Some(proxy)), None)
             .await
             .unwrap_err();
         let message = error.to_string();
@@ -281,7 +376,9 @@ mod tests {
         });
         let url = Url::parse(&format!("http://{address}/config")).unwrap();
         let DownloadedSubscription { raw, usage, .. } =
-            download_routes(&url, &routes(None, None)).await.unwrap();
+            download_routes(&url, &routes(None, None), None)
+                .await
+                .unwrap();
         assert_eq!(raw, "proxies: []\n");
         assert_eq!(usage.as_deref(), Some("upload=1; download=2; total=3"));
         server.await.unwrap();
@@ -292,7 +389,7 @@ mod tests {
         let hints = "proxies: [{name: 当前Clash客户端不支持本机场协议, type: ss, server: 127.0.0.1, port: 1, cipher: aes-128-gcm, password: placeholder}]\n";
         let (url, task) = server(response_body(hints)).await;
         let url = Url::parse(&format!("{url}/private-subscription?token=secret")).unwrap();
-        let error = download_routes(&url, &routes(None, None))
+        let error = download_routes(&url, &routes(None, None), None)
             .await
             .unwrap_err()
             .to_string();
@@ -308,7 +405,7 @@ mod tests {
         for status in [400, 401, 403, 404, 406, 415, 422, 429, 500, 503] {
             let wire = format!("HTTP/1.1 {status} Test\r\nContent-Length: 0\r\n\r\n");
             let (url, task) = server(wire.into_bytes()).await;
-            let error = download_routes(&Url::parse(&url).unwrap(), &routes(None, None))
+            let error = download_routes(&Url::parse(&url).unwrap(), &routes(None, None), None)
                 .await
                 .unwrap_err()
                 .to_string();
@@ -330,7 +427,7 @@ mod tests {
         ] {
             let (url, task) = server(response_body(body)).await;
             let url = Url::parse(&format!("{url}/private-subscription?token=secret")).unwrap();
-            let error = download_routes(&url, &routes(None, None))
+            let error = download_routes(&url, &routes(None, None), None)
                 .await
                 .unwrap_err();
             let notice = format_notice(&error.context("订阅更新失败，已保留原配置与运行状态"))
@@ -348,7 +445,7 @@ mod tests {
     async fn http_failure_is_not_reported_as_an_unsupported_format() {
         let (url, task) =
             server(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n".to_vec()).await;
-        let error = download_routes(&Url::parse(&url).unwrap(), &routes(None, None))
+        let error = download_routes(&Url::parse(&url).unwrap(), &routes(None, None), None)
             .await
             .unwrap_err();
         assert!(error.to_string().contains("HTTP 403"));
@@ -364,7 +461,7 @@ mod tests {
         let (proxy, task) = server(response()).await;
         let url = Url::parse("http://subscription.invalid/config").unwrap();
         let DownloadedSubscription { raw, usage, .. } =
-            download_routes(&url, &routes(Some(port), Some(proxy)))
+            download_routes(&url, &routes(Some(port), Some(proxy)), None)
                 .await
                 .unwrap();
         assert_eq!(raw, "proxies: []\n");
@@ -383,7 +480,7 @@ mod tests {
         let (origin, origin_task) = server(response()).await;
         let url = Url::parse(&format!("{origin}/config")).unwrap();
         assert_eq!(
-            download_routes(&url, &routes(None, Some(proxy)))
+            download_routes(&url, &routes(None, Some(proxy)), None)
                 .await
                 .unwrap()
                 .raw,
@@ -449,7 +546,7 @@ mod tests {
             None,
         );
         let url = Url::parse("http://unreachable-origin.invalid/subscription").unwrap();
-        let subscription = download_routes(&url, &routes).await.unwrap();
+        let subscription = download_routes(&url, &routes, None).await.unwrap();
         assert_eq!(subscription.raw, "proxies: []\n");
         assert!(
             failed_task
@@ -483,7 +580,7 @@ mod tests {
             ),
         ] {
             let (url, task) = server(wire).await;
-            let error = download_routes(&Url::parse(&url).unwrap(), &routes(None, None))
+            let error = download_routes(&Url::parse(&url).unwrap(), &routes(None, None), None)
                 .await
                 .unwrap_err();
             assert_eq!(format_notice(&error).is_some(), incompatible);
@@ -503,10 +600,13 @@ mod tests {
             );
             let (proxy, proxy_task) = server(wire.into_bytes()).await;
             let (origin, origin_task) = server(response()).await;
-            let DownloadedSubscription { raw, usage, name } =
-                download_routes(&Url::parse(&origin).unwrap(), &routes(None, Some(proxy)))
-                    .await
-                    .unwrap();
+            let DownloadedSubscription { raw, usage, name } = download_routes(
+                &Url::parse(&origin).unwrap(),
+                &routes(None, Some(proxy)),
+                None,
+            )
+            .await
+            .unwrap();
             assert_eq!(raw, "proxies: []\n");
             assert_eq!(usage.as_deref(), Some("upload=1; download=2; total=3"));
             assert_eq!(name, None);
@@ -522,7 +622,7 @@ mod tests {
         let (origin, origin_task) =
             server(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_vec()).await;
         let url = Url::parse(&format!("{origin}/private-subscription?token=secret")).unwrap();
-        let error = download_routes(&url, &routes(None, Some(proxy)))
+        let error = download_routes(&url, &routes(None, Some(proxy)), None)
             .await
             .unwrap_err();
         let message = format!("{error:#}");

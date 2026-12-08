@@ -211,6 +211,7 @@ fn home_localizes_the_builtin_subscription_name_and_preserves_imported_names() {
         let mut poll = demo_poll();
         let id = "active-profile";
         poll.meta.profiles.push(Profile {
+            age_secret_key: None,
             id: id.into(),
             name: name.into(),
             source: source.into(),

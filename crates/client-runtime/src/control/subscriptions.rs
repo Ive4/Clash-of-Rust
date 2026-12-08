@@ -51,7 +51,12 @@ pub(super) fn start(
                 .download(
                     async {
                         let url = reqwest::Url::parse(&pending.profile.source)?;
-                        crate::subscription::download(&url, port).await
+                        crate::subscription::download(
+                            &url,
+                            port,
+                            pending.profile.age_secret_key.as_ref(),
+                        )
+                        .await
                     },
                     &mut disconnected,
                 )

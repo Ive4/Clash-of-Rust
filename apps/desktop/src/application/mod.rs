@@ -317,6 +317,8 @@ enum Message {
     EditProfile(String),
     EditName(String),
     EditSource(String),
+    EditAgeKey(String),
+    ClearAgeKey(bool),
     SaveProfileEdit,
     CloseProfileEdit,
     ImportProfile,
@@ -358,6 +360,7 @@ enum Message {
     ListPage(usize),
     ProfileName(String),
     ProfileSource(String),
+    ProfileAgeKey(String),
     MixedPort(String),
     SavePorts,
     Rules(rules_view::Event),
@@ -587,6 +590,7 @@ struct App {
     list_offset: usize,
     profile_name: String,
     profile_source: String,
+    profile_age_key: String,
     mixed_port: String,
     window_width: String,
     window_height: String,
@@ -856,6 +860,7 @@ impl App {
             list_offset: 0,
             profile_name: String::new(),
             profile_source: String::new(),
+            profile_age_key: String::new(),
             test_url: "https://www.gstatic.com/generate_204".into(),
             test_results: vec![],
             network_result: None,
@@ -1183,6 +1188,8 @@ impl App {
             | Message::EditProfile(_)
             | Message::EditName(_)
             | Message::EditSource(_)
+            | Message::EditAgeKey(_)
+            | Message::ClearAgeKey(_)
             | Message::SaveProfileEdit
             | Message::CloseProfileEdit
             | Message::ImportProfile
@@ -1731,6 +1738,7 @@ impl App {
             }
             Message::ProfileName(value) => self.profile_name = value,
             Message::ProfileSource(value) => self.profile_source = value,
+            Message::ProfileAgeKey(value) => self.profile_age_key = value,
             Message::MixedPort(value) => self.mixed_port = value,
             Message::Rules(event) => return self.update_rules(event),
             Message::WindowWidth(value) => {
@@ -2569,6 +2577,7 @@ impl App {
                     self.import_open = false;
                     self.profile_name.clear();
                     self.profile_source.clear();
+                    self.profile_age_key.clear();
                 }
                 self.busy = false;
                 self.working = false;

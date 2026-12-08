@@ -350,6 +350,7 @@ mod tests {
     fn subscription_search_matches_names_and_sources_before_paging() {
         let profiles = (0..122)
             .map(|index| Profile {
+                age_secret_key: None,
                 id: format!("{index}"),
                 name: if index == 121 {
                     "École".into()

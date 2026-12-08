@@ -21,12 +21,15 @@ use crate::{
     config::{
         Profile, RuleOverrides, Settings, Store, atomic_write,
         documents::{ApplyStage, Recovery},
-        overrides, parse_profile, read_profile, read_runtime_config, runtime_config, source_view,
+        encode_profiles, overrides, parse_profile, read_profile, read_runtime_config,
+        runtime_config, source_view,
     },
     platform,
 };
 use anyhow::{Context, Result, bail, ensure};
-use clash_client_core::subscription::{DownloadedSubscription, UNNAMED_NAME};
+use clash_client_core::subscription::{
+    AgeKeyUpdate, AgeSecretKey, DownloadedSubscription, UNNAMED_NAME,
+};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -357,6 +360,7 @@ impl Engine {
             let id = uuid::Uuid::new_v4().to_string();
             atomic_write(&store.profile_path(&id)?, raw.as_bytes())?;
             profiles.push(Profile {
+                age_secret_key: None,
                 builtin: true,
                 id: id.clone(),
                 name: "默认直连".into(),
@@ -1555,12 +1559,34 @@ impl Engine {
     /// Editing source metadata does not replace the cached YAML. The explicit
     /// Update action downloads and validates the new source transactionally.
     pub fn edit_profile(&mut self, id: &str, name: &str, source: &str) -> Result<()> {
+        self.edit_profile_with_age(id, name, source, AgeKeyUpdate::Keep)
+    }
+
+    pub fn edit_profile_with_age(
+        &mut self,
+        id: &str,
+        name: &str,
+        source: &str,
+        age: AgeKeyUpdate,
+    ) -> Result<()> {
         if self.remote.is_some() {
-            self.remote_mutate_sync(ControlCommand::EditProfile {
-                id: id.into(),
-                name: name.into(),
-                source: source.into(),
-            })?;
+            let command = match age {
+                AgeKeyUpdate::Keep => ControlCommand::EditProfile {
+                    id: id.into(),
+                    name: name.into(),
+                    source: source.into(),
+                },
+                change => ControlCommand::EditProfileAge {
+                    id: id.into(),
+                    name: name.into(),
+                    source: source.into(),
+                    key: match change {
+                        AgeKeyUpdate::Set(key) => Some(key),
+                        _ => None,
+                    },
+                },
+            };
+            self.remote_mutate_sync(command)?;
             return Ok(());
         }
         self.settings.require_mutable()?;
@@ -1577,15 +1603,18 @@ impl Engine {
         if name.is_empty() || (source.is_empty() && !profile.source.is_empty()) {
             bail!("配置名称与来源不能为空");
         }
-        if source.starts_with("http://") || source.starts_with("https://") {
+        let remote = source.starts_with("http://") || source.starts_with("https://");
+        if remote {
             reqwest::Url::parse(source).context("订阅 URL 无效")?;
         } else if source.contains("://") {
             bail!("订阅链接仅支持 HTTP 或 HTTPS");
         }
         profile.name = name.to_owned();
         profile.source = source.to_owned();
+        profile.age_secret_key = age.resolve(remote, profile.age_secret_key.take())?;
         self.store.save_profiles(&profiles)?;
         self.profiles = profiles;
+        self.subscription_failure = None;
         Ok(())
     }
 
@@ -1660,11 +1689,19 @@ impl Engine {
         if source.trim().is_empty() {
             bail!("请输入订阅 URL 或本地 YAML 路径");
         }
-        let download = if source.starts_with("https://") || source.starts_with("http://") {
+        let remote = source.starts_with("https://") || source.starts_with("http://");
+        let age_key = existing.as_ref().filter(|_| remote).and_then(|id| {
+            self.profiles
+                .iter()
+                .find(|p| &p.id == id)
+                .and_then(|p| p.age_secret_key.clone())
+        });
+        let download = if remote {
             let url = reqwest::Url::parse(&source).context("订阅 URL 无效")?;
             crate::subscription::download(
                 &url,
                 self.running().then_some(self.settings.download_ports()),
+                age_key.as_ref(),
             )
             .await
             .context(if existing.is_some() {
@@ -1679,7 +1716,7 @@ impl Engine {
                 name: None,
             }
         };
-        self.import_content(name, source, existing, download)
+        self.import_content(name, source, existing, download, age_key)
             .await
             .map(|_| ())
     }
@@ -1697,6 +1734,7 @@ impl Engine {
             pending.profile.source.clone(),
             Some(pending.profile.id.clone()),
             download,
+            pending.profile.age_secret_key.clone(),
         )
         .await?;
         Ok(true)
@@ -1708,6 +1746,7 @@ impl Engine {
         source: String,
         existing: Option<String>,
         download: DownloadedSubscription,
+        age_secret_key: Option<AgeSecretKey>,
     ) -> Result<Option<String>> {
         self.settings.require_mutable()?;
         let DownloadedSubscription {
@@ -1730,6 +1769,7 @@ impl Engine {
         let payload = self.profile_payload(&raw, &self.settings, &id)?;
         let active = self.settings.active_profile.as_ref() == Some(&id);
         let profile = Profile {
+            age_secret_key,
             builtin: false,
             id: id.clone(),
             name,
@@ -1751,7 +1791,7 @@ impl Engine {
         transaction.stage(&path, raw.as_bytes())?;
         transaction.stage(
             &self.store.root.join("profiles.json"),
-            &serde_json::to_vec_pretty(&profiles)?,
+            &encode_profiles(&profiles)?,
         )?;
         transaction.stage(
             &self.store.root.join("settings.json"),
@@ -2453,7 +2493,7 @@ impl Engine {
         transaction.stage_remove(&self.store.profile_path(id)?)?;
         transaction.stage(
             &self.store.root.join("profiles.json"),
-            &serde_json::to_vec_pretty(&profiles)?,
+            &encode_profiles(&profiles)?,
         )?;
         transaction.stage(
             &self.store.root.join("settings.json"),
@@ -3729,6 +3769,7 @@ mod startup_tests {
         let raw = b"proxies: []\nrules: ['MATCH,DIRECT']\n";
         std::fs::write(&profile, raw).unwrap();
         engine.profiles.push(Profile {
+            age_secret_key: None,
             builtin: false,
             id: id.clone(),
             name: "Fixture".into(),

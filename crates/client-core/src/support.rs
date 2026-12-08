@@ -518,6 +518,7 @@ pub fn sensitive_field(key: &str) -> bool {
         "token",
         "uuid",
         "private_key",
+        "age_secret_key",
         "ip_reputation_key",
         "authorization",
         "auth",

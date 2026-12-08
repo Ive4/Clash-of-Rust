@@ -84,6 +84,7 @@ mod tests {
 
     fn profile(source: &str) -> Profile {
         Profile {
+            age_secret_key: None,
             builtin: false,
             id: uuid::Uuid::new_v4().to_string(),
             name: "Fixture".into(),
@@ -163,6 +164,31 @@ mod tests {
             },
         )));
         assert!(!pending.is_current(&settings, &profiles, &store).unwrap());
+    }
+
+    #[test]
+    fn rotating_an_age_key_invalidates_a_pending_download() {
+        use crate::subscription::AgeSecretKey;
+        use age::secrecy::ExposeSecret;
+
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::at(root.path().to_owned()).unwrap();
+        let mut encrypted = profile("https://example.test/encrypted");
+        let original = age::x25519::Identity::generate().to_string();
+        let replacement = age::x25519::Identity::generate().to_string();
+        encrypted.age_secret_key = Some(AgeSecretKey::parse(original.expose_secret()).unwrap());
+        crate::config::atomic_write(
+            &store.profile_path(&encrypted.id).unwrap(),
+            b"proxies: []\n",
+        )
+        .unwrap();
+        let pending = PendingUpdate::capture(encrypted.clone(), &store).unwrap();
+        encrypted.age_secret_key = Some(AgeSecretKey::parse(replacement.expose_secret()).unwrap());
+        assert!(
+            !pending
+                .is_unchanged(&Settings::default(), &[encrypted], &store)
+                .unwrap()
+        );
     }
 
     #[test]

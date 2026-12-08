@@ -342,6 +342,7 @@ struct Request {
     a: String,
     b: String,
     selected: String,
+    profile_age: Option<(String, bool)>,
     connection_page: Option<ConnectionPageCursor>,
     record_revision: Option<i32>,
     profile_ticket: Option<u64>,
@@ -639,6 +640,15 @@ fn run(app: slint::android::AndroidApp) -> Result<()> {
             } else {
                 None
             };
+            let view = ui.global::<MobileView>();
+            if matches!(
+                intent,
+                MobileIntent::ProfileNew | MobileIntent::ProfileClose
+            ) {
+                view.set_profile_age_key("".into());
+                view.set_clear_profile_age_key(false);
+                view.set_profile_age_key_focused(false);
+            }
             ui.global::<MobileData>().set_profile_busy(gate.busy());
             ui.global::<MobileData>().set_working(
                 gate.busy()
@@ -668,6 +678,12 @@ fn run(app: slint::android::AndroidApp) -> Result<()> {
                     a: a.into(),
                     b: b.into(),
                     selected: ui.get_selected_id().into(),
+                    profile_age: (intent == MobileIntent::SaveProfile).then(|| {
+                        (
+                            view.get_profile_age_key().into(),
+                            view.get_clear_profile_age_key(),
+                        )
+                    }),
                     connection_page: if intent == MobileIntent::ConnectionPage {
                         DISPLAYED_CONNECTION_PAGE.get()
                     } else {
@@ -2173,7 +2189,11 @@ async fn run_loop(
                                 subscription_job = Some(tokio::spawn(async move {
                                     let result = async {
                                         let url = core::probe::validate_url(&pending.profile.source)?;
-                                        core::subscription::download_routes(&url, &core::network::download_routes(port, None)).await
+                                        core::subscription::download_routes(
+                                            &url,
+                                            &core::network::download_routes(port, None),
+                                            pending.profile.age_secret_key.as_ref(),
+                                        ).await
                                     }.await;
                                     let _ = sender.send(Update::Subscription(generation, pending, result)).await;
                                 }));
@@ -3503,6 +3523,7 @@ async fn handle(state: &mut State, request: Request, updates: &mpsc::Sender<Upda
         a,
         b,
         selected,
+        profile_age,
         connection_page,
         record_revision,
         profile_ticket: _,
@@ -3807,11 +3828,15 @@ async fn handle(state: &mut State, request: Request, updates: &mpsc::Sender<Upda
         }
         MobileIntent::ProfileClearFile => state.profile_picker.clear_file(),
         MobileIntent::SaveProfile => {
+            let (key, clear) = profile_age.unwrap_or_default();
+            let age = core::subscription::AgeKeyUpdate::from_editor(&key, clear)?;
             if selected.is_empty() {
                 let content = state.profile_picker.save_content(&b, language)?;
-                session.save_profile(None, &a, b.trim(), content).await?;
+                session
+                    .save_profile_with_age(None, &a, b.trim(), content, age)
+                    .await?;
             } else {
-                session.edit_profile(&selected, &a, &b)?;
+                session.edit_profile_with_age(&selected, &a, &b, age)?;
             }
             if let Some(request) = state.profile_picker.pending() {
                 EVENTS.finish_file(request);
@@ -5478,6 +5503,8 @@ fn apply(
         let view = ui.global::<MobileView>();
         view.set_profile_name(name.into());
         view.set_profile_source("".into());
+        view.set_profile_age_key("".into());
+        view.set_profile_age_key_focused(false);
         view.set_draft_dirty(true);
     }
     data.set_protection_supported(true);
@@ -5529,6 +5556,11 @@ fn apply(
     ) {
         ui.global::<MobileView>().set_draft_dirty(false);
         ui.set_current_detail(0);
+    }
+    if p.completed == Some(MobileIntent::SaveProfile) {
+        view.set_profile_age_key("".into());
+        view.set_clear_profile_age_key(false);
+        view.set_profile_age_key_focused(false);
     }
     data.set_detecting(p.detecting);
     data.set_progress(if p.progress.1 == 0 {

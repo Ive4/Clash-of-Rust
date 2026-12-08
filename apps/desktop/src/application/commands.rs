@@ -1,5 +1,6 @@
 //! Serialized engine commands; no window, toolkit or drawing types.
 use super::*;
+use clash_client_core::subscription::{AgeKeyUpdate, AgeSecretKey};
 use clash_client_runtime::control::Command;
 use rule_library::Effect;
 
@@ -34,8 +35,8 @@ pub(super) enum Action {
     NodeSort(NodeSort),
     GroupPagination(bool),
     ProfilePagination(bool),
-    Import(String, String),
-    EditProfile(String, String, String),
+    Import(String, String, Option<AgeSecretKey>),
+    EditProfile(String, String, String, AgeKeyUpdate),
     RefreshTray,
     Activate(String),
     UpdateProfile(String),
@@ -182,8 +183,8 @@ pub(super) async fn execute(
     let saving_rules = matches!(action, Action::SaveRules(..));
     let protection_requested = matches!(action, Action::ClaudeProtection(_));
     let import_result = match &action {
-        Action::Import(name, source) => Some(
-            Engine::import_shared(&engine, name.clone(), source.clone(), None)
+        Action::Import(name, source, age_key) => Some(
+            Engine::import_shared(&engine, name.clone(), source.clone(), None, age_key.clone())
                 .await
                 .map(|()| messages::action_config_imported(language).into()),
         ),
@@ -196,11 +197,15 @@ pub(super) async fn execute(
                 .find(|profile| &profile.id == id)
                 .cloned();
             Some(match profile {
-                Some(profile) => {
-                    Engine::import_shared(&engine, profile.name, profile.source, Some(profile.id))
-                        .await
-                        .map(|()| messages::action_subscription_updated(language).into())
-                }
+                Some(profile) => Engine::import_shared(
+                    &engine,
+                    profile.name,
+                    profile.source,
+                    Some(profile.id),
+                    None,
+                )
+                .await
+                .map(|()| messages::action_subscription_updated(language).into()),
                 None => Err(anyhow::anyhow!("配置不存在")),
             })
         }
@@ -529,8 +534,8 @@ pub(super) async fn execute(
             Action::Import(..) | Action::UpdateProfile(_) => {
                 import_result.expect("import actions are handled before locking")
             }
-            Action::EditProfile(id, name, source) => {
-                engine.edit_profile(&id, &name, &source)?;
+            Action::EditProfile(id, name, source, age) => {
+                engine.edit_profile_with_age(&id, &name, &source, age)?;
                 Ok(messages::action_subscription_edited(language).into())
             }
             Action::Activate(id) => {
@@ -725,11 +730,12 @@ mod synchronization_tests {
             Action::FakeIpRestoreDefaults,
             Action::Ipv6(true),
             Action::Udp(true),
-            Action::Import("fixture".into(), "https://example.test".into()),
+            Action::Import("fixture".into(), "https://example.test".into(), None),
             Action::EditProfile(
                 "fixture".into(),
                 "fixture".into(),
                 "https://example.test".into(),
+                AgeKeyUpdate::Keep,
             ),
             Action::UpdateProfile("fixture".into()),
             Action::Autostart(true),

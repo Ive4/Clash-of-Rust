@@ -407,7 +407,10 @@ export component MobileSubscriptions inherits PageSurface {
                         clicked => { MobileActions.request(MobileIntent.update-profile, profile.id, ""); }
                     }
                     MButton { geometry-key: "profile-edit:" + profile.id; text: @tr("编辑"); compact: true; quiet: true; enabled: !profile.builtin && card.mutable;
-                        clicked => { MobileView.selected-id = profile.id; MobileView.profile-name = profile.name; MobileView.profile-source = profile.source; MobileView.detail = 3; }
+                        clicked => {
+                            MobileView.selected-id = profile.id; MobileView.profile-name = profile.name; MobileView.profile-source = profile.source;
+                            MobileView.profile-age-key = ""; MobileView.clear-profile-age-key = false; MobileView.detail = 3;
+                        }
                     }
                     MButton { geometry-key: "profile-delete:" + profile.id; text: @tr("删除"); compact: true; danger: !profile.builtin; enabled: !profile.builtin && card.mutable;
                         clicked => { MobileView.selected-id = profile.id; MobileView.profile-name = profile.name; MobileView.profile-active = profile.active; MobileView.detail = 4; } }
