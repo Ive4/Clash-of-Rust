@@ -16,7 +16,7 @@ use std::{
     future::Future,
     io::ErrorKind,
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
     time::Duration,
 };
 
@@ -115,18 +115,26 @@ pub(crate) async fn prepare_enable(
     .context("确认保护节点超时")?
 }
 
-pub(crate) async fn commit_authorized_enable(
-    session: &mut Session,
-    before_vpn: VpnBaseline,
-    mut protection: Protection,
-    suspend_diagnostics: impl Future<Output = Result<()>>,
-) -> Result<()> {
-    before_vpn.save_for_disable(&mut protection);
-    suspend_diagnostics.await?;
-    session.commit_protection(
-        Some(Arc::new(protection)),
-        session.settings.run_mode.clone(),
-    )
+#[cfg(target_os = "android")]
+type RecordingCore = flclash::engine::Engine;
+#[cfg(not(target_os = "android"))]
+type RecordingCore = ();
+
+#[derive(Debug)]
+pub(crate) struct RecordingSuspension(Weak<RecordingCore>);
+
+impl RecordingSuspension {
+    pub(crate) fn capture(core: &Arc<RecordingCore>, enabled: bool) -> Option<Self> {
+        enabled.then(|| Self(Arc::downgrade(core)))
+    }
+
+    pub(crate) fn resume(self, core: &Arc<RecordingCore>, enable: impl FnOnce()) -> bool {
+        if !Weak::ptr_eq(&self.0, &Arc::downgrade(core)) {
+            return false;
+        }
+        enable();
+        true
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -430,6 +438,7 @@ pub(crate) struct SavedProtectionRecovery {
 
 struct Rollback {
     record: Option<RecoveryRecord>,
+    suspended_recording: Option<RecordingSuspension>,
     phase: RollbackPhase,
     last_error: Option<String>,
 }
@@ -450,14 +459,15 @@ enum RollbackPhase {
     AwaitingFinalization {
         request: String,
         during_change: bool,
+        restores_baseline: bool,
     },
     Failed,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub(crate) enum RetryOutcome {
     ReservationReleased,
-    FinalizationConfirmed,
+    FinalizationConfirmed(Option<RecordingSuspension>),
     RollbackPending,
 }
 
@@ -466,7 +476,7 @@ pub(crate) enum RollbackProgress {
     Pending,
     WaitingForVpnSettlement(String),
     VerifyProtection { request: String, check_dns: bool },
-    Restored,
+    Restored(Option<RecordingSuspension>),
     Failed(String),
 }
 
@@ -480,6 +490,49 @@ impl RollbackProgress {
 }
 
 impl SavedProtectionRecovery {
+    pub(crate) async fn commit_authorized_enable(
+        &self,
+        session: &mut Session,
+        before_vpn: VpnBaseline,
+        mut protection: Protection,
+        suspend_diagnostics: impl Future<Output = Result<Option<RecordingSuspension>>>,
+    ) -> Result<()> {
+        let authorized = self.lock().as_ref().is_some_and(|rollback| {
+            matches!(rollback.phase, RollbackPhase::Applying { request: None })
+                && rollback
+                    .record
+                    .as_ref()
+                    .is_some_and(|record| record.protection.is_none())
+        });
+        ensure!(authorized, "No authorized protection enable is running");
+        before_vpn.save_for_disable(&mut protection);
+        let suspended_recording = suspend_diagnostics.await?;
+        self.lock()
+            .as_mut()
+            .context("Missing authorized protection recovery")?
+            .suspended_recording = suspended_recording;
+        session.commit_protection(
+            Some(Arc::new(protection)),
+            session.settings.run_mode.clone(),
+        )
+    }
+
+    fn finish_recording_recovery(
+        recovery: &mut Option<Rollback>,
+        restores_baseline: bool,
+    ) -> Option<RecordingSuspension> {
+        let rollback = recovery.take()?;
+        if restores_baseline
+            && rollback
+                .record
+                .is_some_and(|record| record.protection.is_none())
+        {
+            rollback.suspended_recording
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn for_process(root: &Path, language: Language) -> Self {
         static RECOVERY: std::sync::LazyLock<SavedProtectionRecovery> =
             std::sync::LazyLock::new(SavedProtectionRecovery::default);
@@ -529,15 +582,23 @@ impl SavedProtectionRecovery {
                 _ => return,
             }
         }
+        let interrupted_attempt = recovery.take();
         *recovery = match RecoveryRecord::load(root) {
             Ok(None) => None,
-            Ok(Some(record)) => Some(Rollback {
-                record: Some(record),
-                phase: RollbackPhase::Failed,
-                last_error: Some(interrupted.into()),
-            }),
+            Ok(Some(record)) => {
+                let suspended_recording = interrupted_attempt
+                    .filter(|previous| previous.record.as_ref() == Some(&record))
+                    .and_then(|previous| previous.suspended_recording);
+                Some(Rollback {
+                    record: Some(record),
+                    suspended_recording,
+                    phase: RollbackPhase::Failed,
+                    last_error: Some(interrupted.into()),
+                })
+            }
             Err(_) => Some(Rollback {
                 record: None,
+                suspended_recording: None,
                 phase: RollbackPhase::Failed,
                 last_error: Some(messages::protection_record_unreadable(language).into()),
             }),
@@ -577,6 +638,7 @@ impl SavedProtectionRecovery {
                 let message = format!("{error:#} · {release:#}");
                 *recovery = Some(Rollback {
                     record: None,
+                    suspended_recording: None,
                     phase: RollbackPhase::ReleaseReservation { token },
                     last_error: Some(message.clone()),
                 });
@@ -601,6 +663,7 @@ impl SavedProtectionRecovery {
             (Ok(()), Ok(())) => {
                 *recovery = Some(Rollback {
                     record: Some(record),
+                    suspended_recording: None,
                     phase: RollbackPhase::Applying { request: None },
                     last_error: None,
                 });
@@ -621,6 +684,7 @@ impl SavedProtectionRecovery {
                 };
                 *recovery = Some(Rollback {
                     record,
+                    suspended_recording: None,
                     phase: RollbackPhase::ReleaseReservation { token },
                     last_error: Some(message.clone()),
                 });
@@ -730,10 +794,17 @@ impl SavedProtectionRecovery {
                 );
                 rollback.phase = RollbackPhase::Failed;
             }
-            if let RollbackPhase::AwaitingFinalization { request, .. } = &rollback.phase {
+            if let RollbackPhase::AwaitingFinalization {
+                request,
+                restores_baseline,
+                ..
+            } = &rollback.phase
+            {
                 if session.protection_recovery_completed(request)? {
-                    recovery.take();
-                    return Ok(RetryOutcome::FinalizationConfirmed);
+                    let restores_baseline = *restores_baseline;
+                    let recording =
+                        Self::finish_recording_recovery(&mut recovery, restores_baseline);
+                    return Ok(RetryOutcome::FinalizationConfirmed(recording));
                 }
                 rollback.phase = RollbackPhase::Failed;
             }
@@ -861,10 +932,14 @@ impl SavedProtectionRecovery {
             RollbackPhase::AwaitingFinalization {
                 request,
                 during_change,
+                restores_baseline,
             } => match session.map(|session| session.protection_recovery_completed(request)) {
                 Some(Ok(true)) => {
-                    recovery.take();
-                    return RollbackProgress::Restored;
+                    let restores_baseline = *restores_baseline;
+                    return RollbackProgress::Restored(Self::finish_recording_recovery(
+                        &mut recovery,
+                        restores_baseline,
+                    ));
                 }
                 Some(Ok(false)) => {
                     let error = rollback
@@ -995,13 +1070,13 @@ impl SavedProtectionRecovery {
         });
         match result {
             Ok(ProtectionRecoveryCommit::Committed) => {
-                recovery.take();
-                RollbackProgress::Restored
+                RollbackProgress::Restored(Self::finish_recording_recovery(&mut recovery, true))
             }
             Ok(ProtectionRecoveryCommit::Unconfirmed(error)) => {
                 rollback.phase = RollbackPhase::AwaitingFinalization {
                     request: request.to_owned(),
                     during_change: false,
+                    restores_baseline: true,
                 };
                 rollback.last_error = Some(format!("{error:#}"));
                 RollbackProgress::Pending
@@ -1053,6 +1128,7 @@ impl SavedProtectionRecovery {
                 rollback.phase = RollbackPhase::AwaitingFinalization {
                     request: transition.request.clone(),
                     during_change: true,
+                    restores_baseline: false,
                 };
                 rollback.last_error = Some(format!("{error:#}"));
                 Ok(false)
@@ -1574,11 +1650,22 @@ mod tests {
         let baseline = VpnBaseline::capture(&session).unwrap();
         let previous_settings = session.store.load_settings().unwrap();
         host.take_operations();
+        let recovery = SavedProtectionRecovery::default();
+        let without_reservation = recovery
+            .commit_authorized_enable(&mut session, baseline, protection.clone(), async {
+                panic!("must complete authorization and reserve recovery before suspension")
+            })
+            .await;
+        assert!(without_reservation.is_err());
+        assert!(host.take_operations().is_empty());
+        recovery.begin(&session, baseline).unwrap();
+        host.take_operations();
 
-        let failed = commit_authorized_enable(&mut session, baseline, protection.clone(), async {
-            anyhow::bail!("fixture core is unavailable")
-        })
-        .await;
+        let failed = recovery
+            .commit_authorized_enable(&mut session, baseline, protection.clone(), async {
+                anyhow::bail!("fixture core is unavailable")
+            })
+            .await;
         assert!(
             failed
                 .unwrap_err()
@@ -1588,15 +1675,16 @@ mod tests {
         assert!(host.take_operations().is_empty());
         assert_eq!(session.store.load_settings().unwrap(), previous_settings);
 
-        commit_authorized_enable(&mut session, baseline, protection, async {
-            assert!(host.take_operations().is_empty());
-            let saved: Settings =
-                serde_json::from_slice(&fs::read(root.path().join("settings.json"))?)?;
-            assert!(saved.claude_protection.is_none());
-            Ok(())
-        })
-        .await
-        .unwrap();
+        recovery
+            .commit_authorized_enable(&mut session, baseline, protection, async {
+                assert!(host.take_operations().is_empty());
+                let saved: Settings =
+                    serde_json::from_slice(&fs::read(root.path().join("settings.json"))?)?;
+                assert!(saved.claude_protection.is_none());
+                Ok(None)
+            })
+            .await
+            .unwrap();
         assert!(
             host.take_operations()
                 .iter()
@@ -1610,6 +1698,165 @@ mod tests {
             .unwrap();
         assert_eq!(saved.node, "Test");
         assert_eq!(VpnBaseline::target_for_disable(&saved), baseline);
+    }
+
+    #[tokio::test]
+    async fn failed_authorized_enable_resumes_only_the_original_recording_after_recovery() {
+        for (confirmation, was_recording) in [
+            ("synchronous", true),
+            ("poll", true),
+            ("retry", true),
+            ("synchronous", false),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let host = Arc::new(Host::new(root.path()));
+            let mut session = protected_session(root.path(), host.clone()).await;
+            let protection = session
+                .settings
+                .claude_protection
+                .as_deref()
+                .unwrap()
+                .clone();
+            session.commit_protection(None, "global".into()).unwrap();
+            session.observe_native().unwrap();
+            let baseline = VpnBaseline::capture(&session).unwrap();
+            let recovery = SavedProtectionRecovery::default();
+            recovery.begin(&session, baseline).unwrap();
+
+            let original_core = Arc::new(());
+            let mut recording = was_recording;
+            *host.failures.lock().unwrap() = vec!["reload"];
+            let failed = recovery
+                .commit_authorized_enable(&mut session, baseline, protection, async {
+                    let suspended = RecordingSuspension::capture(&original_core, recording);
+                    recording = false;
+                    Ok(suspended)
+                })
+                .await;
+            assert!(failed.is_err());
+            assert!(!recording);
+            assert!(matches!(
+                recovery.poll(Some(&session)),
+                RollbackProgress::Pending
+            ));
+            host.failures.lock().unwrap().clear();
+            if confirmation == "poll" {
+                recovery.reopen(root.path(), Language::English);
+                assert!(matches!(
+                    recovery.retry(&mut session).unwrap(),
+                    RetryOutcome::RollbackPending
+                ));
+            } else {
+                recovery.rollback(&mut session).unwrap();
+            }
+            session.observe_native().unwrap();
+            let progress = recovery.poll(Some(&session));
+            let request = progress.verification_request().unwrap();
+            assert!(!recording);
+
+            let suspended = if confirmation == "synchronous" {
+                let RollbackProgress::Restored(suspended) =
+                    recovery.verified(&session, request, Ok(()))
+                else {
+                    panic!("unprotected recovery must be confirmed");
+                };
+                suspended
+            } else {
+                *host.failures.lock().unwrap() = vec!["finish-reply", "receipt-reply"];
+                assert!(matches!(
+                    recovery.verified(&session, request, Ok(())),
+                    RollbackProgress::Pending
+                ));
+                recovery.reopen(root.path(), Language::English);
+                assert!(matches!(
+                    recovery.poll(Some(&session)),
+                    RollbackProgress::Pending
+                ));
+                assert!(!recording);
+                host.failures.lock().unwrap().clear();
+                if confirmation == "poll" {
+                    let RollbackProgress::Restored(suspended) = recovery.poll(Some(&session))
+                    else {
+                        panic!("poll must confirm the restored unprotected state");
+                    };
+                    suspended
+                } else {
+                    let RetryOutcome::FinalizationConfirmed(suspended) =
+                        recovery.retry(&mut session).unwrap()
+                    else {
+                        panic!("retry must confirm the restored unprotected state");
+                    };
+                    suspended
+                }
+            };
+            assert!(session.settings.claude_protection.is_none());
+            assert!(matches!(
+                recovery.poll(Some(&session)),
+                RollbackProgress::Idle
+            ));
+            if !was_recording {
+                assert!(suspended.is_none());
+                continue;
+            }
+            let suspended = suspended
+                .expect("confirmed rollback must return the recording suspended by its attempt");
+            if confirmation == "retry" {
+                drop(original_core);
+                let replacement_core = Arc::new(());
+                assert!(!suspended.resume(&replacement_core, || recording = true));
+                assert!(!recording);
+            } else {
+                assert!(suspended.resume(&original_core, || recording = true));
+                assert!(recording);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn confirmed_authorized_enable_discards_prior_recording_after_recreation() {
+        let root = tempfile::tempdir().unwrap();
+        let host = Arc::new(Host::new(root.path()));
+        let mut session = protected_session(root.path(), host.clone()).await;
+        let protection = session
+            .settings
+            .claude_protection
+            .as_deref()
+            .unwrap()
+            .clone();
+        session.commit_protection(None, "global".into()).unwrap();
+        session.observe_native().unwrap();
+        let baseline = VpnBaseline::capture(&session).unwrap();
+        let recovery = SavedProtectionRecovery::default();
+        recovery.begin(&session, baseline).unwrap();
+        let original_core = Arc::new(());
+        recovery
+            .commit_authorized_enable(&mut session, baseline, protection, async {
+                Ok(RecordingSuspension::capture(&original_core, true))
+            })
+            .await
+            .unwrap();
+        let transition = recovery
+            .apply_vpn(
+                &session,
+                VpnBaseline::target(true),
+                ProtectionDeadline::after(RECOVERY_TIMEOUT),
+            )
+            .unwrap();
+        session.observe_native().unwrap();
+        *host.failures.lock().unwrap() = vec!["finish-reply", "receipt-reply"];
+        assert!(!recovery.finish(&session, &transition, true).unwrap());
+        recovery.reopen(root.path(), Language::English);
+        assert!(matches!(
+            recovery.poll(Some(&session)),
+            RollbackProgress::Pending
+        ));
+        host.failures.lock().unwrap().clear();
+        assert!(matches!(
+            recovery.poll(Some(&session)),
+            RollbackProgress::Restored(None)
+        ));
+        assert!(session.settings.claude_protection.is_some());
+        assert!(!recovery.is_active());
     }
 
     #[tokio::test]
@@ -1765,7 +2012,7 @@ mod tests {
         let request = progress.verification_request().unwrap();
         assert!(matches!(
             recovery.verified(&reopened, request, Ok(())),
-            RollbackProgress::Restored
+            RollbackProgress::Restored(None)
         ));
         assert!(!record.exists());
         let network = host.network.lock().unwrap();
@@ -1828,10 +2075,10 @@ mod tests {
         assert_eq!(host.take_operations(), ["release-vpn-recovery"]);
 
         host.failures.lock().unwrap().clear();
-        assert_eq!(
+        assert!(matches!(
             reopened.retry(&mut session).unwrap(),
             RetryOutcome::ReservationReleased
-        );
+        ));
         assert_eq!(host.take_operations(), ["release-vpn-recovery"]);
         assert!(matches!(reopened.poll(None), RollbackProgress::Idle));
         assert_eq!(session.store.load_settings().unwrap(), settings);
@@ -1865,10 +2112,10 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), record);
 
         host.failures.lock().unwrap().clear();
-        assert_eq!(
+        assert!(matches!(
             recovery.retry(&mut session).unwrap(),
             RetryOutcome::RollbackPending
-        );
+        ));
         assert_eq!(
             host.take_operations(),
             [
@@ -1886,7 +2133,7 @@ mod tests {
         let request = progress.verification_request().unwrap();
         assert!(matches!(
             recovery.verified(&session, request, Ok(())),
-            RollbackProgress::Restored
+            RollbackProgress::Restored(None)
         ));
         assert!(!path.exists());
     }
@@ -1941,7 +2188,7 @@ mod tests {
         assert_ne!(retry_request, request);
         assert!(matches!(
             recovery.verified(&session, retry_request, Ok(())),
-            RollbackProgress::Restored
+            RollbackProgress::Restored(None)
         ));
         assert_eq!(VpnBaseline::capture(&session), Some(baseline));
         assert_eq!(session.store.load_settings().unwrap(), settings);
@@ -2004,7 +2251,7 @@ mod tests {
             .to_owned();
         assert!(matches!(
             recovery.verified(&session, &request, Ok(())),
-            RollbackProgress::Restored
+            RollbackProgress::Restored(None)
         ));
         assert!(!path.exists());
         assert_eq!(
@@ -2166,10 +2413,10 @@ mod tests {
         recovery.reopen(root.path(), Language::English);
         assert!(recovery.retry(&mut session).is_err());
         fs::write(&path, &original).unwrap();
-        assert_eq!(
+        assert!(matches!(
             recovery.retry(&mut session).unwrap(),
             RetryOutcome::RollbackPending
-        );
+        ));
         assert_eq!(fs::read(&path).unwrap(), original);
     }
 
@@ -2251,7 +2498,7 @@ mod tests {
         host.failures.lock().unwrap().clear();
         assert!(matches!(
             recovery.poll(Some(&session)),
-            RollbackProgress::Restored
+            RollbackProgress::Restored(None)
         ));
         assert_eq!(host.take_operations(), ["protection-recovery-receipt"]);
         assert!(!recovery.is_active());
@@ -2532,7 +2779,7 @@ mod tests {
         assert!(recovery.last_error().is_some());
         assert!(matches!(
             recovery.verified(&session, &request, Ok(())),
-            RollbackProgress::Restored
+            RollbackProgress::Restored(None)
         ));
         assert!(recovery.last_error().is_none());
     }
@@ -2582,7 +2829,7 @@ mod tests {
         let progress = recovery.poll(Some(&session));
         assert!(matches!(
             recovery.verified(&session, progress.verification_request().unwrap(), Ok(())),
-            RollbackProgress::Restored
+            RollbackProgress::Restored(None)
         ));
         assert_eq!(VpnBaseline::capture(&session), Some(before));
     }
@@ -2787,10 +3034,10 @@ mod tests {
         assert!(recovery.retry(&mut session).is_err());
         assert_eq!(host.take_operations(), ["state"]);
         host.network.lock().unwrap().reconnect_cleanup = false;
-        assert_eq!(
+        assert!(matches!(
             recovery.retry(&mut session).unwrap(),
             RetryOutcome::RollbackPending
-        );
+        ));
         assert_ne!(
             host.network.lock().unwrap().rollback_status["request"],
             original_request
@@ -2870,10 +3117,10 @@ mod tests {
         assert!(recovery.retry(&mut session).is_err());
         assert_eq!(host.take_operations(), ["expire-vpn-start"]);
         host.failures.lock().unwrap().clear();
-        assert_eq!(
+        assert!(matches!(
             recovery.retry(&mut session).unwrap(),
             RetryOutcome::RollbackPending
-        );
+        ));
         assert!(host.take_operations().iter().any(|op| op == "restore-vpn"));
         assert_ne!(
             host.network.lock().unwrap().rollback_status["request"],
@@ -2919,10 +3166,10 @@ mod tests {
             assert!(!network.pending && network.reconnect_cleanup);
         }
         host.take_operations();
-        assert_eq!(
+        assert!(matches!(
             recovery.retry(&mut session).unwrap(),
             RetryOutcome::RollbackPending
-        );
+        ));
         assert!(host.take_operations().is_empty());
         set_deadline(ProtectionDeadline(0));
         assert!(matches!(
@@ -2930,10 +3177,10 @@ mod tests {
             RollbackProgress::WaitingForVpnSettlement(_)
         ));
         assert_eq!(host.take_operations(), ["expire-vpn-start"]);
-        assert_eq!(
+        assert!(matches!(
             recovery.retry(&mut session).unwrap(),
             RetryOutcome::RollbackPending
-        );
+        ));
         assert!(host.take_operations().is_empty());
         *host.failures.lock().unwrap() = vec!["expire-wrong-request"];
         assert!(matches!(
@@ -2950,10 +3197,10 @@ mod tests {
             RollbackProgress::Failed(error) if error.contains("Timed out")
         ));
         assert_eq!(host.take_operations(), ["expire-vpn-start"]);
-        assert_eq!(
+        assert!(matches!(
             recovery.retry(&mut session).unwrap(),
             RetryOutcome::RollbackPending
-        );
+        ));
         assert!(host.take_operations().iter().any(|op| op == "restore-vpn"));
         assert_ne!(
             host.network.lock().unwrap().rollback_status["request"],
@@ -2990,10 +3237,10 @@ mod tests {
         ));
         assert!(root.path().join(RECOVERY_FILE).is_file());
         host.network.lock().unwrap().reconnect_claimed = true;
-        assert_eq!(
+        assert!(matches!(
             recovery.retry(&mut session).unwrap(),
             RetryOutcome::RollbackPending
-        );
+        ));
         {
             let mut network = host.network.lock().unwrap();
             assert!(network.vpn && network.forwarding_held);
@@ -3006,10 +3253,10 @@ mod tests {
             RollbackProgress::Failed(error) if error.contains("Timed out")
         ));
         let before_retry = ProtectionDeadline::elapsed_ms();
-        assert_eq!(
+        assert!(matches!(
             recovery.retry(&mut session).unwrap(),
             RetryOutcome::RollbackPending
-        );
+        ));
         let calls = host.calls.lock().unwrap();
         let attempts: Vec<_> = calls
             .iter()
@@ -3082,7 +3329,7 @@ mod tests {
         let request = progress.verification_request().unwrap();
         assert!(matches!(
             recreated_recovery.verified(&reopened, request, Ok(())),
-            RollbackProgress::Restored
+            RollbackProgress::Restored(None)
         ));
     }
 
@@ -3113,7 +3360,7 @@ mod tests {
         };
         assert!(matches!(
             recovery.verified(&session, &request, Ok(())),
-            RollbackProgress::Restored
+            RollbackProgress::Restored(None)
         ));
     }
 
@@ -3182,7 +3429,7 @@ mod tests {
         let progress = recovery.poll(Some(&session));
         assert!(matches!(
             recovery.verified(&session, progress.verification_request().unwrap(), Ok(())),
-            RollbackProgress::Restored
+            RollbackProgress::Restored(None)
         ));
     }
 
@@ -3335,7 +3582,7 @@ mod tests {
         assert_eq!(check_dns, live_vpn);
         assert!(matches!(
             new_recovery.verified(&reopened, &request, Ok(())),
-            RollbackProgress::Restored
+            RollbackProgress::Restored(None)
         ));
         {
             let mut network = host.network.lock().unwrap();
@@ -3365,7 +3612,7 @@ mod tests {
         let progress = recovery.poll(Some(&session));
         assert!(matches!(
             recovery.verified(&session, progress.verification_request().unwrap(), Ok(())),
-            RollbackProgress::Restored
+            RollbackProgress::Restored(None)
         ));
         {
             let network = host.network.lock().unwrap();
@@ -3561,7 +3808,7 @@ mod tests {
             let progress = recovery.poll(Some(&session));
             assert!(matches!(
                 recovery.verified(&session, progress.verification_request().unwrap(), Ok(())),
-                RollbackProgress::Restored
+                RollbackProgress::Restored(None)
             ));
             let network = host.network.lock().unwrap();
             assert_eq!(network.plan, Some(!before_vpn));

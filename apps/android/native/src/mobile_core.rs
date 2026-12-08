@@ -1,6 +1,7 @@
 use crate::{
     application_route_policy::{ApplicationDecision, ApplicationRoute, TargetStatus},
     request_diagnostics::CoreContext,
+    startup_protection::RecordingSuspension,
 };
 use anyhow::{Context, Result, bail, ensure};
 use flclash::{
@@ -334,15 +335,33 @@ pub(crate) fn diagnostics_context_current(captured: CoreContext) -> bool {
     DIAGNOSTICS_CONTEXT.borrow().permits(captured)
 }
 
-pub(crate) async fn suspend_request_diagnostics() -> Result<()> {
+pub(crate) async fn suspend_request_diagnostics() -> Result<Option<RecordingSuspension>> {
     let core = tokio::time::timeout(std::time::Duration::from_secs(3), CORE.lock()).await?;
     let current = core.as_ref().context("Android core is not running")?;
-    current
-        .engine
-        .state
-        .tunnel
-        .set_session_connection_notes(false);
-    Ok(())
+    let tunnel = &current.engine.state.tunnel;
+    let suspended = RecordingSuspension::capture(
+        &current.engine,
+        tunnel.statistics().history_status().enabled,
+    );
+    tunnel.set_session_connection_notes(false);
+    Ok(suspended)
+}
+
+pub(crate) fn resume_request_diagnostics(suspended: RecordingSuspension) -> Result<bool> {
+    // Complete the confirmed restoration before Activity teardown can end the session worker.
+    run_on_core(async move {
+        let core = CORE.lock().await;
+        let Some(current) = core.as_ref().filter(|_| READY.load(Acquire)) else {
+            return Ok(false);
+        };
+        Ok(suspended.resume(&current.engine, || {
+            current
+                .engine
+                .state
+                .tunnel
+                .set_session_connection_notes(true);
+        }))
+    })
 }
 
 async fn apply(home: PathBuf, raw: &str) -> Result<()> {
@@ -543,7 +562,9 @@ fn result_message(result: Result<()>) -> String {
         .map_or_else(String::new, |error| format!("{error:#}"))
 }
 
-fn run_on_core(operation: impl Future<Output = Result<()>> + Send + 'static) -> Result<()> {
+fn run_on_core<T: Send + 'static>(
+    operation: impl Future<Output = Result<T>> + Send + 'static,
+) -> Result<T> {
     // Java can call back into JNI from AndroidHost's Tokio thread.
     let (send, receive) = mpsc::sync_channel(1);
     flclash::runtime().spawn(async move {

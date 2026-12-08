@@ -2858,9 +2858,20 @@ fn rollback_protection(state: &mut State, reason: &str) {
 
 fn present_rollback(state: &mut State, progress: RollbackProgress) {
     match progress {
-        RollbackProgress::Restored => {
+        RollbackProgress::Restored(suspended_recording) => {
             state.protection_rollback_error = None;
             state.protection_status.clear();
+            if let Some(suspended) = suspended_recording
+                && state.session.settings.claude_protection.is_none()
+            {
+                match crate::mobile_core::resume_request_diagnostics(suspended) {
+                    Ok(true) => {
+                        state.diagnostics.status = request_diagnostics::Status::Enabled(None)
+                    }
+                    Ok(false) => {}
+                    Err(error) => log::warn!("Could not resume request diagnostics: {error:#}"),
+                }
+            }
         }
         RollbackProgress::Failed(error) => {
             let message = format!("恢复原网络状态失败：{error}");
@@ -2949,7 +2960,7 @@ fn observe_protection(
             .saved_protection_recovery
             .poll_observed(Some(&state.session), state.protection_observed)
         {
-            RollbackProgress::Restored => return Ok(complete_protection_change(state)),
+            RollbackProgress::Restored(_) => return Ok(complete_protection_change(state)),
             RollbackProgress::Failed(error) => rollback_protection(state, &error),
             _ => {}
         }
@@ -3359,27 +3370,29 @@ async fn native_event(state: &mut State, value: &Value) -> Result<()> {
                 state.session.observe_native()?;
                 let before_vpn =
                     VpnBaseline::capture(&state.session).context("VPN 状态正在切换，请重试")?;
-                state
-                    .saved_protection_recovery
-                    .begin(&state.session, before_vpn)?;
+                let recovery = &state.saved_protection_recovery;
+                recovery.begin(&state.session, before_vpn)?;
                 change.deadline = ProtectionDeadline::after(Duration::from_secs(120));
                 if let ProtectionAuthorization::Enable(protection) = authorization {
                     let diagnostics_status = &mut state.diagnostics.status;
-                    crate::startup_protection::commit_authorized_enable(
-                        &mut state.session,
-                        before_vpn,
-                        *protection,
-                        async {
-                            crate::mobile_core::suspend_request_diagnostics()
-                                .await
-                                .with_context(|| {
-                                    crate::messages::connection_diagnostic_toggle_failed(language)
-                                })?;
-                            *diagnostics_status = request_diagnostics::Status::Disabled;
-                            Ok(())
-                        },
-                    )
-                    .await?;
+                    recovery
+                        .commit_authorized_enable(
+                            &mut state.session,
+                            before_vpn,
+                            *protection,
+                            async {
+                                let suspended = crate::mobile_core::suspend_request_diagnostics()
+                                    .await
+                                    .with_context(|| {
+                                        crate::messages::connection_diagnostic_toggle_failed(
+                                            language,
+                                        )
+                                    })?;
+                                *diagnostics_status = request_diagnostics::Status::Disabled;
+                                Ok(suspended)
+                            },
+                        )
+                        .await?;
                 } else if retry {
                     state.session.restore_protection(
                         state.session.settings.claude_protection.clone(),
@@ -3387,7 +3400,7 @@ async fn native_event(state: &mut State, value: &Value) -> Result<()> {
                     )?;
                 }
                 state.guard_snapshot = Default::default();
-                change.transition = Some(state.saved_protection_recovery.apply_vpn(
+                change.transition = Some(recovery.apply_vpn(
                     &state.session,
                     VpnBaseline::target(true),
                     change.deadline,
@@ -3580,9 +3593,13 @@ async fn handle(state: &mut State, request: Request, updates: &mpsc::Sender<Upda
         MobileIntent::RestartCore => {
             if state.saved_protection_recovery.is_active() {
                 match state.saved_protection_recovery.retry(session)? {
-                    RetryOutcome::ReservationReleased | RetryOutcome::FinalizationConfirmed => {
+                    RetryOutcome::ReservationReleased => {
                         state.protection_rollback_error = None;
                         state.protection_status.clear();
+                        state.notice.clear();
+                    }
+                    RetryOutcome::FinalizationConfirmed(suspended) => {
+                        present_rollback(state, RollbackProgress::Restored(suspended));
                         state.notice.clear();
                     }
                     RetryOutcome::RollbackPending => {}
