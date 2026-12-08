@@ -20,6 +20,8 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.json.*;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -1534,7 +1536,7 @@ public class ProxyTunTest {
             return false;
         });
     }
-    private static void recreateAndCheckPageViews(boolean nodes, boolean profiles) throws Exception {
+    private static void recreateMainActivity() throws Exception {
         MainActivity original = resumedActivity();
         assertNotNull("No Activity to recreate", original);
         long generation = MainActivity.diagnostics().optLong("ui_generation");
@@ -1544,10 +1546,17 @@ public class ProxyTunTest {
             return replacement != null && replacement != original;
         });
         waitForAppWindow();
+        await("Recreated Activity did not render a new UI", () -> {
+            JSONObject ui = MainActivity.diagnostics();
+            return ui.optBoolean("live") && ui.optLong("ui_generation") > generation;
+        });
+    }
+
+    private static void recreateAndCheckPageViews(boolean nodes, boolean profiles) throws Exception {
+        recreateMainActivity();
         await("Recreated UI did not restore both page views", () -> {
             JSONObject ui = MainActivity.diagnostics();
-            return ui.optBoolean("live") && ui.optLong("ui_generation") > generation
-                && ui.has("nodes_list") && ui.getBoolean("nodes_list") == nodes
+            return ui.has("nodes_list") && ui.getBoolean("nodes_list") == nodes
                 && ui.has("profiles_list") && ui.getBoolean("profiles_list") == profiles;
         });
     }
@@ -2428,9 +2437,18 @@ public class ProxyTunTest {
         String runtime=raw.replace("find-process-mode: off","find-process-mode: strict")
             .replace("find-process-mode: 'off'","find-process-mode: strict")
             .replace("find-process-mode: \"off\"","find-process-mode: strict");
+        Matcher rules = Pattern.compile("(?m)^rules: *(\\R)( *)(?=- )").matcher(runtime);
+        assertTrue("The application routing fixture needs a top-level rules list", rules.find());
+        String newline = rules.group(1);
+        String indent = rules.group(2);
         String effective="missing-node".equals(target) ? (rejectMissing ? "REJECT" : "") : target;
-        if (!effective.isEmpty()) runtime=runtime.replace("rules:\n","rules:\n- PROCESS-NAME,"+packageName+","+effective+"\n- PROCESS-NAME,"+packageName+",REJECT\n");
-        runtime=runtime.replace("rules:\n","rules:\n- PROCESS-NAME,cor-reject:"+packageName+",REJECT\n");
+        String added = indent + "- PROCESS-NAME,cor-reject:" + packageName + ",REJECT" + newline;
+        if (!effective.isEmpty()) {
+            added += indent + "- PROCESS-NAME," + packageName + "," + effective + newline
+                + indent + "- PROCESS-NAME," + packageName + ",REJECT" + newline;
+        }
+        int start = rules.start(2);
+        runtime = runtime.substring(0, start) + added + runtime.substring(start);
         return runtime+"\ncor-application-rules:\n  schema: 1\n  routes:\n"
             +"    - {package: "+packageName+", target: '"+target+"', reject_missing: "+rejectMissing+"}\n";
     }
@@ -2796,7 +2814,6 @@ public class ProxyTunTest {
                 new JSONObject(resumedActivity().request("{\"op\":\"diagnostics\"}"))
                     .getJSONObject("network").getJSONArray("physical_networks").length() > 0);
             measureDiagnosticGroup();
-            measureDiagnosticGroup();
             JSONObject direct = exportMeasurementReport(directory, "without-vpn");
             assertMixedMeasurement(direct, false);
             if (VpnService.prepare(context) != null) grantVpnConsent(context, 105);
@@ -2812,11 +2829,26 @@ public class ProxyTunTest {
                 vpn.getJSONObject("data").getJSONObject("core_logs").getString("contents").contains("[observed_at="));
             TunnelService.stop(context);
             awaitDirectRecovery(connectivity);
-            String rejected = raw.replaceFirst("(?m)^secret:.*$", "secret: ci-controller-rejected");
-            assertNotEquals("No controller secret was changed for the isolated failure", raw, rejected);
-            CoreBridge.reload(context,rejected);
-            measureDiagnostic(true);
-            JSONObject authentication = exportMeasurementReport(directory, "controller-authentication");
+            var settingsPath = new File(context.getFilesDir(), "client/settings.json").toPath();
+            byte[] savedSettings = Files.readAllBytes(settingsPath);
+            JSONObject rejected = new JSONObject(new String(savedSettings, StandardCharsets.UTF_8));
+            assertTrue("The fixture must start with the running controller's credential",
+                secret.equals(rejected.getString("secret")));
+            rejected.put("secret", "ci-controller-rejected");
+            long coreGeneration = CoreBridge.generation();
+            JSONObject authentication;
+            try {
+                // The controller credential is fixed at core startup. Reattach only the UI client.
+                Files.write(settingsPath, rejected.toString().getBytes(StandardCharsets.UTF_8));
+                recreateMainActivity();
+                assertEquals("Changing the UI credential reloaded the core", coreGeneration, CoreBridge.generation());
+                assertTrue("The running controller configuration changed", raw.equals(CoreBridge.config()));
+                measureDiagnostic(true);
+                authentication = exportMeasurementReport(directory, "controller-authentication");
+            } finally {
+                Files.write(settingsPath, savedSettings);
+                recreateMainActivity();
+            }
             JSONObject failed = latestMeasurement(authentication);
             assertFalse(failed.getBoolean("completed"));
             assertEquals("all", failed.getString("scope"));
@@ -2825,8 +2857,9 @@ public class ProxyTunTest {
             assertEquals("controller_authentication", failed.getJSONObject("failure").getString("code"));
             assertEquals(401, failed.getJSONObject("failure").getInt("http_status"));
             assertEquals(0, failed.getInt("node_failures"));
-            CoreBridge.reload(context,raw);
-            measureDiagnosticGroup();
+            assertEquals("Restoring the UI credential reloaded the core", coreGeneration, CoreBridge.generation());
+            // The measurement buffer belongs to the recreated client. Fill it past its capacity.
+            for (int index = 0; index < 5; index++) measureDiagnosticGroup();
             JSONObject recovered = exportMeasurementReport(directory, "recovered");
             assertMixedMeasurement(recovered, false);
             assertEquals(4, recovered.getJSONObject("data").getJSONObject("context")
@@ -2841,7 +2874,6 @@ public class ProxyTunTest {
             java.nio.file.Files.write(new File(directory, "result.json").toPath(),
                 receipt.toString().getBytes(StandardCharsets.UTF_8));
         } finally {
-            CoreBridge.reload(context,raw);
             TunnelService.stop(context);
         }
     }
