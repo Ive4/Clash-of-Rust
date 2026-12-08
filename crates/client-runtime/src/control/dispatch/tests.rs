@@ -3,6 +3,69 @@ use crate::claude_check::protection::{Previous, Protection};
 use crate::config::Store;
 
 #[tokio::test]
+async fn backup_wire_reports_expired_ticket() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::at(root.path().join("state")).unwrap();
+    let engine = crate::engine::test_support::fixture(store.clone());
+    let shared = Arc::new(Mutex::new(engine));
+    crate::control::serve(&shared, Owner::Daemon).await.unwrap();
+    let remote = crate::control::Remote::discover(&store, std::time::Duration::from_secs(2))
+        .unwrap()
+        .unwrap();
+    let error = remote
+        .request::<Value>(Command::BackupApply {
+            ticket: uuid::Uuid::new_v4(),
+            expected: 0,
+        })
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("预览已失效"), "{error:#}");
+    assert!(!store.root.join("profiles.json").exists());
+}
+
+#[tokio::test]
+async fn backup_wire_round_trip_does_not_replace_an_existing_archive() {
+    use crate::config::backup::RestoreScope;
+    use crate::engine::RestorePreview;
+
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::at(root.path().join("state")).unwrap();
+    let engine = crate::engine::test_support::fixture(store.clone());
+    let shared = Arc::new(Mutex::new(engine));
+    crate::control::serve(&shared, Owner::Daemon).await.unwrap();
+    let remote = crate::control::Remote::discover(&store, std::time::Duration::from_secs(3))
+        .unwrap()
+        .unwrap();
+    let path = root.path().join("fixture.zip");
+    let export = Command::BackupCreate { path: path.clone() };
+    let _: Value = remote.request(export.clone()).await.unwrap();
+    let exported = std::fs::read(&path).unwrap();
+    let no_clobber = remote.request::<Value>(export).await.unwrap_err();
+    assert!(
+        no_clobber
+            .to_string()
+            .contains(crate::messages::backup_destination_exists(
+                shared.lock().await.settings.language.resolve_desktop(),
+            ))
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), exported);
+    let preview = Command::BackupPreview {
+        path,
+        scope: RestoreScope::ProfilesOnly,
+    };
+    let first: RestorePreview = remote.request(preview.clone()).await.unwrap();
+    let second: RestorePreview = remote.request(preview).await.unwrap();
+    let apply = |preview: RestorePreview| Command::BackupApply {
+        ticket: preview.ticket,
+        expected: preview.base_revision,
+    };
+    assert!(remote.request::<Value>(apply(first)).await.is_err());
+    let _: Value = remote.request(apply(second)).await.unwrap();
+    assert!(!store.root.join("settings.json").exists());
+    assert!(!store.root.join("profiles.json").exists());
+}
+
+#[tokio::test]
 async fn protection_transition_cannot_overlap_a_login_service_change() {
     let root = tempfile::tempdir().unwrap();
     let store = Store::at(root.path().into()).unwrap();

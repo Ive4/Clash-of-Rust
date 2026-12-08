@@ -213,6 +213,18 @@ pub(super) async fn execute(
         .await?;
         return Ok(json!(imported).into());
     }
+    match operation {
+        Command::BackupCreate { path } => {
+            Engine::create_backup_file(shared, path).await?;
+            return Ok(Value::Null.into());
+        }
+        Command::BackupPreview { path, scope } => {
+            return json_payload(
+                Engine::preview_backup_file(shared, path, scope, disconnected).await?,
+            );
+        }
+        _ => {}
+    }
     // GUI actions already return their fresh models. Console mutations also
     // invalidate attached views, without copying full lists on every tick.
     let changes_view = matches!(
@@ -344,6 +356,8 @@ pub(super) async fn execute(
         Command::EditProfile { id, name, source } => engine.edit_profile(&id, &name, &source)?,
         Command::Activate { id } => engine.activate(id).await?,
         Command::DeleteProfile { id } => engine.delete_profile(&id).await?,
+        Command::BackupApply { ticket, expected } => engine.apply_restore(ticket, expected).await?,
+        Command::BackupCreate { .. } | Command::BackupPreview { .. } => unreachable!(),
         Command::RuleSetList => {
             return json_payload(engine.rule_set_list().await?);
         }

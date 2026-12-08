@@ -340,6 +340,7 @@ pub async fn serve(engine: &Arc<Mutex<Engine>>, owner: Owner) -> Result<()> {
                         | Command::SubscriptionSource { .. }
                         | Command::CheckGlobalOverride { .. }
                         | Command::SaveGlobalOverride { .. }
+                        | Command::BackupApply { .. }
                 );
                 let (result, disconnected) = if matches!(
                     &operation,
@@ -351,6 +352,7 @@ pub async fn serve(engine: &Arc<Mutex<Engine>>, owner: Owner) -> Result<()> {
                         | Command::RuleSetRefresh { .. }
                         | Command::Import { .. }
                         | Command::SubscriptionSource { .. }
+                        | Command::BackupPreview { .. }
                 ) {
                     let (cancellation, disconnected) = watch::channel(false);
                     until_disconnect(

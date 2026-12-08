@@ -39,6 +39,7 @@ pub(crate) fn fixture(store: Store) -> Engine {
         node_root: Mutex::new(None),
         rule_shortcut_cache: None,
         private_rule_sets: None,
+        restore: Default::default(),
         protection_guard: None,
         _instance_lock: None,
         remote: None,

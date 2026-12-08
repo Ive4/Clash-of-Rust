@@ -117,6 +117,17 @@ pub enum Command {
     DeleteProfile {
         id: String,
     },
+    BackupCreate {
+        path: PathBuf,
+    },
+    BackupPreview {
+        path: PathBuf,
+        scope: crate::config::backup::RestoreScope,
+    },
+    BackupApply {
+        ticket: uuid::Uuid,
+        expected: u64,
+    },
     PacStatus,
     PacSetSource {
         source: PacSource,
@@ -295,6 +306,30 @@ async fn desktop_json_request<T: serde::de::DeserializeOwned + Send + 'static>(
     }
 }
 
+/// Backup commands carry a local file path or an owner-issued restore ticket.
+pub async fn desktop_backup_request(
+    shared: &std::sync::Arc<tokio::sync::Mutex<crate::engine::Engine>>,
+    operation: Command,
+) -> anyhow::Result<Value> {
+    anyhow::ensure!(
+        matches!(
+            operation,
+            Command::BackupCreate { .. }
+                | Command::BackupPreview { .. }
+                | Command::BackupApply { .. }
+        ),
+        "not a backup control operation"
+    );
+    let remote = shared.lock().await.remote.clone();
+    if let Some(remote) = remote {
+        return remote.request(operation).await;
+    }
+    match dispatch::execute(shared, operation, Owner::Gui, None).await? {
+        Payload::Json(value) => Ok(value),
+        _ => unreachable!("backup control operations return JSON"),
+    }
+}
+
 impl Command {
     pub(crate) fn check_protection(&self, settings: &Settings) -> anyhow::Result<()> {
         match self {
@@ -337,6 +372,9 @@ impl Command {
             | Self::EditProfile { .. }
             | Self::Activate { .. }
             | Self::DeleteProfile { .. }
+            | Self::BackupCreate { .. }
+            | Self::BackupPreview { .. }
+            | Self::BackupApply { .. }
             | Self::PacSetSource { .. }
             | Self::PacRefresh
             | Self::RuleSetImport { .. }

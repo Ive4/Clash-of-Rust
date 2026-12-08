@@ -176,7 +176,7 @@ impl Engine {
                 transaction,
                 &payload,
                 self.settings.active_profile.as_deref(),
-                None,
+                super::ProfileCommitMode::Ordinary(None),
                 previous,
                 next,
             )

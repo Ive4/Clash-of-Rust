@@ -8,6 +8,7 @@ impl Engine {
 
     pub fn invalidate_views(&mut self) {
         self.view_revision = self.view_revision.wrapping_add(1);
+        self.restore = Default::default();
         self.unreachable_recovery.cancel();
     }
 
@@ -64,6 +65,7 @@ impl Engine {
             node_root: Mutex::new(None),
             rule_shortcut_cache: None,
             private_rule_sets: None,
+            restore: Default::default(),
             protection_guard: None,
             _instance_lock: None,
             remote: Some(remote),

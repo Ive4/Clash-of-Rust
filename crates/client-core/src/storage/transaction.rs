@@ -4,6 +4,7 @@ use crate::config::{atomic_write, persist_file, remove_file};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeSet,
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -21,6 +22,8 @@ struct Entry {
 struct Journal {
     directory: String,
     entries: Vec<Entry>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    restore: bool,
 }
 
 pub struct Transaction {
@@ -31,6 +34,47 @@ pub struct Transaction {
     prepared: bool,
 }
 const MAX_ENTRIES: usize = 5; // Removing a bound active profile stages its catalog, profile, index, settings and runtime.
+const MAX_JOURNAL_BYTES: u64 = 64 * 1024;
+// A backup contains the manifest plus profiles and optional override. The
+// restore additionally publishes its index, settings and runtime config.
+const MAX_RESTORE_ENTRIES: usize = crate::config::backup::MAX_ENTRIES + 2;
+const MAX_RESTORE_JOURNAL_BYTES: u64 = 256 * 1024;
+
+impl Journal {
+    fn entry_limit(&self) -> usize {
+        if self.restore {
+            MAX_RESTORE_ENTRIES
+        } else {
+            MAX_ENTRIES
+        }
+    }
+
+    fn byte_limit(&self) -> u64 {
+        if self.restore {
+            MAX_RESTORE_JOURNAL_BYTES
+        } else {
+            MAX_JOURNAL_BYTES
+        }
+    }
+
+    fn permits(&self, path: &Path, remove: bool) -> bool {
+        if !allowed(path) {
+            return false;
+        }
+        if !self.restore {
+            return true;
+        }
+        !remove
+            && path != Path::new("rule-sets.json")
+            && (path.parent() != Some(Path::new("profiles"))
+                || path
+                    .file_stem()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| {
+                        uuid::Uuid::parse_str(name).is_ok_and(|id| id.to_string() == name)
+                    }))
+    }
+}
 
 fn allowed(path: &Path) -> bool {
     if [
@@ -62,10 +106,15 @@ fn copy_atomic(source: &Path, target: &Path) -> Result<()> {
 }
 impl Transaction {
     pub fn new(root: &Path) -> Result<Self> {
-        ensure!(
-            !root.join(JOURNAL).exists(),
-            "上次配置提交未恢复，请重新启动客户端"
-        );
+        Self::create(root, false)
+    }
+
+    pub fn new_restore(root: &Path) -> Result<Self> {
+        Self::create(root, true)
+    }
+
+    fn create(root: &Path, restore: bool) -> Result<Self> {
+        ensure!(!pending(root)?, "上次配置提交未恢复，请重新启动客户端");
         let temporary = tempfile::Builder::new()
             .prefix(".profile-transaction-")
             .tempdir_in(root)?;
@@ -77,6 +126,7 @@ impl Transaction {
                 .to_string_lossy()
                 .into_owned(),
             entries: vec![],
+            restore,
         };
         Ok(Self {
             root: root.into(),
@@ -97,7 +147,10 @@ impl Transaction {
         let relative = target
             .strip_prefix(&self.root)
             .context("配置路径不在数据目录内")?;
-        ensure!(allowed(relative), "无效的配置事务目标");
+        ensure!(
+            self.journal.permits(relative, bytes.is_none()),
+            "无效的配置事务目标"
+        );
         ensure!(
             !self
                 .journal
@@ -106,9 +159,20 @@ impl Transaction {
                 .any(|entry| entry.target == relative),
             "重复的配置事务目标"
         );
-        ensure!(self.journal.entries.len() < MAX_ENTRIES, "配置事务目标过多");
+        ensure!(
+            self.journal.entries.len() < self.journal.entry_limit(),
+            "配置事务目标过多"
+        );
         fs::create_dir_all(target.parent().context("无效配置路径")?)?;
-        let existed = match fs::metadata(target) {
+        if self.journal.restore {
+            check_restore_parent(&self.root, target)?;
+        }
+        let metadata = if self.journal.restore {
+            fs::symlink_metadata(target)
+        } else {
+            fs::metadata(target)
+        };
+        let existed = match metadata {
             Ok(metadata) => {
                 ensure!(metadata.is_file(), "配置目标不是普通文件");
                 true
@@ -143,16 +207,23 @@ impl Transaction {
             "无效的配置事务"
         );
         // Record recovery before any live file or running core is changed.
-        atomic_write(
-            &self.root.join(JOURNAL),
-            &serde_json::to_vec(&self.journal)?,
-        )?;
+        let bytes = serde_json::to_vec(&self.journal)?;
+        ensure!(
+            bytes.len() as u64 <= self.journal.byte_limit(),
+            "配置恢复记录超过限制"
+        );
+        atomic_write(&self.root.join(JOURNAL), &bytes)?;
         self.directory = self.temporary.take().unwrap().keep();
         self.prepared = true;
         Ok(())
     }
     pub fn commit(&mut self) -> Result<()> {
         ensure!(self.prepared, "配置事务未准备");
+        if self.journal.restore {
+            for entry in &self.journal.entries {
+                check_restore_parent(&self.root, &self.root.join(&entry.target))?;
+            }
+        }
         for (index, entry) in self.journal.entries.iter().enumerate() {
             if entry.remove {
                 remove_if_present(&self.root.join(&entry.target))?;
@@ -198,9 +269,17 @@ fn remove_if_present(path: &Path) -> Result<()> {
 fn restore(root: &Path, directory: &Path, journal: &Journal) -> Result<()> {
     // Check recovery sources before modifying any target.
     for (index, entry) in journal.entries.iter().enumerate() {
+        if journal.restore {
+            check_restore_parent(root, &root.join(&entry.target))?;
+        }
         if entry.existed {
+            let path = directory.join(format!("{index}.old"));
             ensure!(
-                directory.join(format!("{index}.old")).is_file(),
+                if journal.restore {
+                    fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file())
+                } else {
+                    path.is_file()
+                },
                 "配置恢复文件缺失"
             );
         }
@@ -215,6 +294,17 @@ fn restore(root: &Path, directory: &Path, journal: &Journal) -> Result<()> {
     }
     Ok(())
 }
+
+fn check_restore_parent(root: &Path, target: &Path) -> Result<()> {
+    let relative = target.strip_prefix(root)?;
+    let parent = relative.parent().context("无效配置路径")?;
+    let canonical = root.canonicalize()?;
+    ensure!(
+        root.join(parent).canonicalize()? == canonical.join(parent),
+        "配置事务目录不能使用链接"
+    );
+    Ok(())
+}
 pub fn recover(root: &Path) -> Result<bool> {
     let path = root.join(JOURNAL);
     let file = match fs::File::open(&path) {
@@ -225,8 +315,12 @@ pub fn recover(root: &Path) -> Result<bool> {
         }
     };
     let mut bytes = Vec::new();
-    file.take(64 * 1024 + 1).read_to_end(&mut bytes)?;
-    ensure!(bytes.len() <= 64 * 1024, "配置恢复记录超过限制");
+    file.take(MAX_RESTORE_JOURNAL_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() as u64 <= MAX_RESTORE_JOURNAL_BYTES,
+        "配置恢复记录超过限制"
+    );
     let journal: Journal = serde_json::from_slice(&bytes)?;
     ensure!(
         journal.directory.starts_with(".profile-transaction-")
@@ -234,11 +328,25 @@ pub fn recover(root: &Path) -> Result<bool> {
         "配置恢复目录无效"
     );
     ensure!(
-        (1..=MAX_ENTRIES).contains(&journal.entries.len())
-            && journal.entries.iter().all(|entry| allowed(&entry.target)),
+        bytes.len() as u64 <= journal.byte_limit()
+            && (1..=journal.entry_limit()).contains(&journal.entries.len())
+            && journal
+                .entries
+                .iter()
+                .all(|entry| journal.permits(&entry.target, entry.remove))
+            && journal
+                .entries
+                .iter()
+                .map(|entry| &entry.target)
+                .collect::<BTreeSet<_>>()
+                .len()
+                == journal.entries.len(),
         "配置恢复目标无效"
     );
     let directory = root.join(&journal.directory);
+    if journal.restore {
+        check_restore_parent(root, &directory.join("0.old"))?;
+    }
     restore(root, &directory, &journal).context("恢复上次中断的订阅提交失败")?;
     remove_file(&path).with_context(|| format!("无法删除配置恢复记录：{}", path.display()))?;
     let _ = fs::remove_dir_all(directory);
@@ -356,6 +464,37 @@ mod tests {
         assert!(!root.join("profiles.json").exists());
         assert!(!recover(root).unwrap());
     }
+    #[test]
+    fn interrupted_bulk_restore_recovers_after_the_old_journal_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let mut tx = Transaction::new_restore(root).unwrap();
+        tx.stage(&root.join("settings.json"), b"new settings")
+            .unwrap();
+        let paths: Vec<_> = (0..1024_u128)
+            .map(|index| {
+                root.join("profiles")
+                    .join(format!("{}.yaml", uuid::Uuid::from_u128(index)))
+            })
+            .collect();
+        fs::create_dir(root.join("profiles")).unwrap();
+        fs::write(&paths[0], b"old profile").unwrap();
+        for path in &paths {
+            tx.stage(path, b"new profile").unwrap();
+        }
+        tx.prepare().unwrap();
+        assert!(fs::metadata(root.join(JOURNAL)).unwrap().len() > 64 * 1024);
+        fs::write(&paths[0], b"partial profile").unwrap();
+        fs::write(&paths[1], b"partial added profile").unwrap();
+        fs::write(root.join("settings.json"), b"partial settings").unwrap();
+        drop(tx);
+        assert!(recover(root).unwrap());
+        assert!(!root.join("settings.json").exists());
+        assert_eq!(fs::read(&paths[0]).unwrap(), b"old profile");
+        assert!(paths[1..].iter().all(|path| !path.exists()));
+        assert!(!pending(root).unwrap());
+    }
+
     #[test]
     fn failed_commit_keeps_recovery_material_and_can_roll_back() {
         let tmp = tempfile::tempdir().unwrap();

@@ -1,3 +1,5 @@
+mod backup;
+pub use backup::RestorePreview;
 mod control;
 pub(crate) mod downloads;
 mod pac;
@@ -239,6 +241,7 @@ pub struct Engine {
     version: String,
     node_root: Mutex<Option<String>>,
     private_rule_sets: Option<rule_sets::PrivateRuleSets>,
+    restore: backup::RestoreSession,
     rule_shortcut_cache: Option<([u8; 32], crate::rule_manager::ShortcutStatus)>,
     protection_guard: Option<crate::claude_check::guard::Guard>,
     // Held for the entire application lifetime; prevents two clients racing on recovery.
@@ -257,6 +260,11 @@ struct RestartState {
     mode: String,
     proxy_mode: ProxyMode,
     selectors: Vec<(String, String)>,
+}
+
+enum ProfileCommitMode<'a> {
+    Ordinary(Option<&'a overrides::Change>),
+    BackupRestore,
 }
 
 impl Engine {
@@ -409,6 +417,7 @@ impl Engine {
             node_root: Mutex::new(None),
             rule_shortcut_cache: None,
             private_rule_sets: None,
+            restore: Default::default(),
             protection_guard: None,
             _instance_lock: Some(instance),
             remote: None,
@@ -494,12 +503,15 @@ impl Engine {
     fn validation_command(&self) -> Result<Command> {
         // Configuration checks do not create TUN interfaces. Keep them away
         // from privilege launchers on every platform, including root CLI use.
-        let mut command = Command::new(self.core()?);
+        Ok(Self::validation_for_core(&self.core()?))
+    }
+    fn validation_for_core(core: &std::path::Path) -> Command {
+        let mut command = Command::new(core);
         command.arg("--no-external-plugins");
         command.kill_on_drop(true);
         #[cfg(windows)]
         command.creation_flags(0x08000000);
-        Ok(command)
+        command
     }
     async fn validate(&self, payload: &str) -> Result<()> {
         self.validate_in(payload, &self.store.runtime()).await
@@ -516,31 +528,8 @@ impl Engine {
         directory: &std::path::Path,
         private: bool,
     ) -> Result<()> {
-        use std::io::Write;
-
-        let mut candidate = tempfile::Builder::new()
-            .prefix(".candidate-")
-            .suffix(".yaml")
-            .tempfile_in(directory)?;
-        candidate.write_all(payload.as_bytes())?;
-        let mut child = self
-            .validation_command()?
-            .arg("-t")
-            .arg("-d")
-            .arg(directory)
-            .arg("-f")
-            .arg(candidate.path())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .with_context(|| format!("无法启动内核校验程序：{}", self.resources.display()))?;
-        let stdout = child.stdout.take().context("无法读取校验输出")?;
-        let stderr = child.stderr.take().context("无法读取校验错误输出")?;
-        let (status, stdout, stderr) = tokio::time::timeout(Duration::from_secs(30), async {
-            tokio::try_join!(child.wait(), capture_output(stdout), capture_output(stderr))
-        })
-        .await
-        .context("内核配置校验超时")??;
+        let (status, stdout, stderr) =
+            Self::run_validation(self.validation_command()?, payload, directory, directory).await?;
         if !status.success() {
             ensure!(!private, "内核拒绝全局覆写，请检查规则和规则集配置");
             let error = format!(
@@ -559,6 +548,39 @@ impl Engine {
             bail!("Meow 配置校验失败（{status}）：\n{detail}");
         }
         Ok(())
+    }
+
+    async fn run_validation(
+        mut command: Command,
+        payload: &str,
+        runtime: &std::path::Path,
+        scratch: &std::path::Path,
+    ) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>)> {
+        use std::io::Write;
+
+        let mut candidate = tempfile::Builder::new()
+            .prefix(".candidate-")
+            .suffix(".yaml")
+            .tempfile_in(scratch)?;
+        candidate.write_all(payload.as_bytes())?;
+        let mut child = command
+            .arg("-t")
+            .arg("-d")
+            .arg(runtime)
+            .arg("-f")
+            .arg(candidate.path())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .context("无法启动内核校验程序")?;
+        let stdout = child.stdout.take().context("无法读取校验输出")?;
+        let stderr = child.stderr.take().context("无法读取校验错误输出")?;
+        tokio::time::timeout(Duration::from_secs(30), async {
+            tokio::try_join!(child.wait(), capture_output(stdout), capture_output(stderr))
+        })
+        .await
+        .context("内核配置校验超时")?
+        .map_err(Into::into)
     }
     async fn healthy(&self) -> Result<String> {
         let version: Value = self.api.get("version").await?;
@@ -1794,7 +1816,7 @@ impl Engine {
             transaction,
             payload,
             active,
-            override_change,
+            ProfileCommitMode::Ordinary(override_change),
             &catalog,
             &catalog,
         )
@@ -1806,11 +1828,16 @@ impl Engine {
         mut transaction: crate::profile_transaction::Transaction,
         payload: &str,
         active: Option<&str>,
-        override_change: Option<&overrides::Change>,
+        mode: ProfileCommitMode<'_>,
         previous_catalog: &crate::config::rule_sets::Catalog,
         next_catalog: &crate::config::rule_sets::Catalog,
     ) -> Result<()> {
-        let private = override_change.is_some() || self.settings.global_override_enabled;
+        let backup = matches!(mode, ProfileCommitMode::BackupRestore);
+        let override_change = match mode {
+            ProfileCommitMode::Ordinary(change) => change,
+            ProfileCommitMode::BackupRestore => None,
+        };
+        let private = backup || override_change.is_some() || self.settings.global_override_enabled;
         let running = active.is_some() && self.running();
         if running && let Some(profile) = active {
             ensure!(
@@ -1842,13 +1869,21 @@ impl Engine {
                     .bindings
                     .is_empty(),
             )?;
-            self.validate_candidate(&next, &self.store.runtime(), private)
-                .await?;
+            if backup {
+                self.validate_private_backup_payload(&next).await?;
+            } else {
+                self.validate_candidate(&next, &self.store.runtime(), private)
+                    .await?;
+            }
             transaction.stage(&path, next.as_bytes())?;
             (Some(previous), Some(next))
         } else {
-            self.validate_candidate(payload, &self.store.runtime(), private)
-                .await?;
+            if backup {
+                self.validate_private_backup_payload(payload).await?;
+            } else {
+                self.validate_candidate(payload, &self.store.runtime(), private)
+                    .await?;
+            }
             (None, None)
         };
         if let Some(change) = override_change {
@@ -1887,7 +1922,7 @@ impl Engine {
                 Ok(())
             };
             let disk = transaction.rollback();
-            if override_change.is_some() {
+            if backup || override_change.is_some() {
                 return Err(Recovery::after_attempt(disk.is_ok(), runtime.is_ok())
                     .with_failure(stage, &error));
             }

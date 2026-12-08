@@ -28,12 +28,15 @@ use zip::{
     write::SimpleFileOptions,
 };
 
+mod restore;
+pub use restore::RestorePlan;
+
 const VERSION: u32 = 1;
 const MANIFEST: &str = "manifest.json";
 const GLOBAL_OVERRIDE: &str = "merge.yaml";
 const MAX_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_EXPANDED_BYTES: u64 = 128 * 1024 * 1024;
-const MAX_ENTRIES: usize = 2048;
+pub(crate) const MAX_ENTRIES: usize = 2048;
 const ARCHIVE_LIMIT: &str = "备份归档超过 64 MiB 限制";
 const EXPANDED_LIMIT: &str = "备份解压总量超过 128 MiB 限制";
 const ENTRY_LIMIT: &str = "备份归档最多允许 2048 个条目";
