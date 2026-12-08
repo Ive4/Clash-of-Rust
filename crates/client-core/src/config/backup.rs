@@ -1,0 +1,1060 @@
+//! Portable backup v1. Archive names are independent of subscription IDs and paths.
+use super::{AccentColor, LanguagePreference, Settings, Store, ThemeMode, overrides, read_profile};
+use crate::{file_hash::hex, rule_manager::ProfileRules};
+use anyhow::{Context, Result, anyhow, ensure};
+use reqwest::Url;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    borrow::Cow,
+    collections::BTreeSet,
+    fmt, fs,
+    io::{self, Read, Seek, SeekFrom, Write},
+};
+use uuid::Uuid;
+use zip::{
+    CompressionMethod, ZipArchive, ZipWriter,
+    read::{ArchiveOffset, Config},
+    write::SimpleFileOptions,
+};
+
+const VERSION: u32 = 1;
+const MANIFEST: &str = "manifest.json";
+const GLOBAL_OVERRIDE: &str = "merge.yaml";
+const MAX_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_EXPANDED_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_ENTRIES: usize = 2048;
+const ARCHIVE_LIMIT: &str = "备份归档超过 64 MiB 限制";
+const EXPANDED_LIMIT: &str = "备份解压总量超过 128 MiB 限制";
+const ENTRY_LIMIT: &str = "备份归档最多允许 2048 个条目";
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct PortableSnapshot {
+    pub profiles: Vec<PortableProfile>,
+    pub settings: Option<PortableSettings>,
+    pub global_override: Option<String>,
+}
+
+impl fmt::Debug for PortableSnapshot {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("PortableSnapshot")
+            .field("profile_count", &self.profiles.len())
+            .field("has_settings", &self.settings.is_some())
+            .field("has_global_override", &self.global_override.is_some())
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct PortableProfile {
+    pub profile_id: String,
+    pub name: String,
+    pub remote_url: Option<Url>,
+    pub source_yaml: String,
+    pub rules: Option<ProfileRules>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RestoreScope {
+    ProfilesOnly,
+    PortableSettingsAndProfiles,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PortableSettings {
+    pub language: LanguagePreference,
+    pub dark: bool,
+    pub theme_mode: Option<ThemeMode>,
+    pub accent_color: AccentColor,
+    pub text_scale: u16,
+    pub ipv6: bool,
+    pub udp: bool,
+    pub dns_override: bool,
+    pub fake_ip: bool,
+    pub fake_ip_exclusions: Vec<String>,
+    pub fake_ip_disabled_defaults: Vec<String>,
+    pub subscription_update_interval_minutes: u32,
+}
+
+impl PortableSnapshot {
+    /// Capture user subscriptions and saved override text from the store.
+    pub fn from_store(store: &Store, settings: &Settings) -> Result<Self> {
+        let global_override = match overrides::read_draft(&store.root.join(GLOBAL_OVERRIDE)) {
+            Ok(text) => Some(text),
+            Err(error)
+                if error
+                    .downcast_ref::<io::Error>()
+                    .is_some_and(|error| error.kind() == io::ErrorKind::NotFound) =>
+            {
+                None
+            }
+            Err(error) => return Err(error),
+        };
+        let mut remaining = MAX_EXPANDED_BYTES;
+        if let Some(text) = &global_override {
+            debit_expanded(&mut remaining, text.len() as u64)?;
+        }
+        let mut count = 1 + usize::from(global_override.is_some());
+        let mut ids = BTreeSet::new();
+        let mut profiles = Vec::new();
+        for profile in store
+            .profiles()?
+            .into_iter()
+            .filter(|profile| !profile.is_default())
+        {
+            validate_identity(&profile.id, &profile.name, &mut ids)?;
+            let rules = ProfileRules::for_profile(settings, &profile.id, false);
+            let rules = (settings.rule_profiles.contains_key(&profile.id)
+                || rules.enabled.contains(&true))
+            .then(|| rules.as_ref().clone());
+            count += 1 + usize::from(rules.is_some());
+            ensure!(count <= MAX_ENTRIES, ENTRY_LIMIT);
+            let path = store.profile_path(&profile.id)?;
+            ensure!(
+                fs::symlink_metadata(&path)?.is_file(),
+                "备份订阅源必须是普通文件"
+            );
+            let source_yaml = read_profile(&path)?;
+            debit_expanded(&mut remaining, source_yaml.len() as u64)?;
+            profiles.push(PortableProfile {
+                profile_id: profile.id,
+                name: profile.name,
+                remote_url: Url::parse(&profile.source).ok().filter(is_remote_url),
+                source_yaml,
+                rules,
+            });
+        }
+        Ok(Self {
+            profiles,
+            settings: Some(PortableSettings::from(settings)),
+            global_override,
+        })
+    }
+}
+
+impl From<&Settings> for PortableSettings {
+    fn from(settings: &Settings) -> Self {
+        Self {
+            language: settings.language,
+            dark: settings.dark,
+            theme_mode: settings.theme_mode,
+            accent_color: settings.accent_color,
+            text_scale: settings.text_scale,
+            ipv6: settings.ipv6,
+            udp: settings.udp,
+            dns_override: settings.dns_override,
+            fake_ip: settings.fake_ip,
+            fake_ip_exclusions: settings.fake_ip_exclusions.clone(),
+            fake_ip_disabled_defaults: settings.fake_ip_disabled_defaults.clone(),
+            subscription_update_interval_minutes: settings.subscription_update_interval_minutes,
+        }
+    }
+}
+
+impl PortableSettings {
+    pub fn apply_to(&self, settings: &mut Settings) {
+        settings.language = self.language;
+        settings.dark = self.dark;
+        settings.theme_mode = self.theme_mode;
+        settings.accent_color = self.accent_color;
+        settings.text_scale = self.text_scale;
+        settings.ipv6 = self.ipv6;
+        settings.udp = self.udp;
+        settings.dns_override = self.dns_override;
+        settings.fake_ip = self.fake_ip;
+        settings
+            .fake_ip_exclusions
+            .clone_from(&self.fake_ip_exclusions);
+        settings
+            .fake_ip_disabled_defaults
+            .clone_from(&self.fake_ip_disabled_defaults);
+        settings.subscription_update_interval_minutes = self.subscription_update_interval_minutes;
+    }
+
+    fn validate(&self) -> Result<()> {
+        let mut settings = Settings::default();
+        self.apply_to(&mut settings);
+        settings.validate()
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Manifest<'a> {
+    version: u32,
+    profiles: Vec<ManifestProfile<'a>>,
+    settings: Option<Cow<'a, PortableSettings>>,
+    global_override_sha256: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ManifestProfile<'a> {
+    profile_id: Cow<'a, str>,
+    name: Cow<'a, str>,
+    remote_url: Option<Cow<'a, str>>,
+    source_sha256: String,
+    rules_sha256: Option<String>,
+}
+
+fn source_name(index: usize) -> String {
+    format!("profiles/{index}.yaml")
+}
+
+fn rules_name(index: usize) -> String {
+    format!("rules/{index}.json")
+}
+
+fn validate_identity(id: &str, name: &str, ids: &mut BTreeSet<Uuid>) -> Result<()> {
+    let uuid = Uuid::parse_str(id).map_err(|_| anyhow!("备份订阅 ID 无效"))?;
+    ensure!(uuid.to_string() == id, "备份订阅 ID 必须使用标准 UUID 格式");
+    ensure!(ids.insert(uuid), "备份订阅 ID 重复");
+    ensure!(!name.trim().is_empty(), "备份订阅名称不能为空");
+    Ok(())
+}
+
+fn is_remote_url(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https") && url.has_host()
+}
+
+fn validate_rules(rules: &ProfileRules) -> Result<()> {
+    rules.validate().map_err(|_| anyhow!("备份订阅规则无效"))
+}
+
+fn debit_expanded(remaining: &mut u64, len: u64) -> Result<()> {
+    *remaining = remaining.checked_sub(len).context(EXPANDED_LIMIT)?;
+    Ok(())
+}
+
+/// Write a backup to an empty sink. The caller owns disposal of incomplete output.
+pub fn write_zip<W: Write + Seek>(mut writer: W, snapshot: &PortableSnapshot) -> Result<()> {
+    let count = 1
+        + snapshot.profiles.len()
+        + snapshot
+            .profiles
+            .iter()
+            .filter(|profile| profile.rules.is_some())
+            .count()
+        + usize::from(snapshot.global_override.is_some());
+    ensure!(count <= MAX_ENTRIES, ENTRY_LIMIT);
+    if let Some(settings) = &snapshot.settings {
+        settings.validate()?;
+    }
+    let mut ids = BTreeSet::new();
+    for profile in &snapshot.profiles {
+        validate_identity(&profile.profile_id, &profile.name, &mut ids)?;
+        ensure!(
+            profile.remote_url.as_ref().is_none_or(is_remote_url),
+            "备份订阅地址必须使用 HTTP 或 HTTPS"
+        );
+        if let Some(rules) = &profile.rules {
+            validate_rules(rules)?;
+        }
+    }
+    ensure!(writer.seek(SeekFrom::End(0))? == 0, "备份输出必须为空");
+
+    let mut zip = ZipWriter::new(ArchiveWriter {
+        inner: writer,
+        position: 0,
+    });
+    let mut remaining = MAX_EXPANDED_BYTES;
+    let mut profiles = Vec::with_capacity(snapshot.profiles.len());
+    for (index, profile) in snapshot.profiles.iter().enumerate() {
+        let source_sha256 = write_entry(&mut zip, &source_name(index), &mut remaining, |writer| {
+            Ok(writer.write_all(profile.source_yaml.as_bytes())?)
+        })?;
+        let rules_sha256 = profile
+            .rules
+            .as_ref()
+            .map(|rules| {
+                write_entry(&mut zip, &rules_name(index), &mut remaining, |writer| {
+                    Ok(serde_json::to_writer(writer, rules)?)
+                })
+            })
+            .transpose()?;
+        profiles.push(ManifestProfile {
+            profile_id: Cow::Borrowed(&profile.profile_id),
+            name: Cow::Borrowed(&profile.name),
+            remote_url: profile
+                .remote_url
+                .as_ref()
+                .map(|url| Cow::Borrowed(url.as_str())),
+            source_sha256,
+            rules_sha256,
+        });
+    }
+    let global_override_sha256 = snapshot
+        .global_override
+        .as_ref()
+        .map(|text| {
+            write_entry(&mut zip, GLOBAL_OVERRIDE, &mut remaining, |writer| {
+                Ok(writer.write_all(text.as_bytes())?)
+            })
+        })
+        .transpose()?;
+    let manifest = Manifest {
+        version: VERSION,
+        profiles,
+        settings: snapshot.settings.as_ref().map(Cow::Borrowed),
+        global_override_sha256,
+    };
+    write_entry(&mut zip, MANIFEST, &mut remaining, |writer| {
+        Ok(serde_json::to_writer(writer, &manifest)?)
+    })?;
+    zip.finish()?.flush()?;
+    Ok(())
+}
+
+fn write_entry<W: Write + Seek>(
+    zip: &mut ZipWriter<W>,
+    name: &str,
+    remaining: &mut u64,
+    write: impl FnOnce(&mut dyn Write) -> Result<()>,
+) -> Result<String> {
+    zip.start_file(
+        name,
+        SimpleFileOptions::default().compression_method(CompressionMethod::Deflated),
+    )?;
+    let mut entry = EntryWriter {
+        inner: zip,
+        remaining,
+        hash: Sha256::new(),
+    };
+    write(&mut entry)?;
+    Ok(hex(entry.hash.finalize()))
+}
+
+struct EntryWriter<'a, W> {
+    inner: &'a mut W,
+    remaining: &'a mut u64,
+    hash: Sha256,
+}
+
+impl<W: Write> Write for EntryWriter<'_, W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.len() as u64 > *self.remaining {
+            return Err(io::Error::new(io::ErrorKind::FileTooLarge, EXPANDED_LIMIT));
+        }
+        let written = self.inner.write(bytes)?;
+        self.hash.update(&bytes[..written]);
+        *self.remaining -= written as u64;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+struct ArchiveWriter<W> {
+    inner: W,
+    position: u64,
+}
+
+impl<W: Write> Write for ArchiveWriter<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.position.saturating_add(bytes.len() as u64) > MAX_ARCHIVE_BYTES {
+            return Err(io::Error::new(io::ErrorKind::FileTooLarge, ARCHIVE_LIMIT));
+        }
+        let written = self.inner.write(bytes)?;
+        self.position += written as u64;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+impl<W: Seek> Seek for ArchiveWriter<W> {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        self.position = self.inner.seek(pos)?;
+        Ok(self.position)
+    }
+}
+
+/// Decode and verify a candidate without reading from or writing to a store.
+pub fn read_zip<R: Read + Seek>(reader: R) -> Result<PortableSnapshot> {
+    let (reader, count) = preflight_zip(reader)?;
+    let directory_start = reader.directory_start;
+    let config = Config {
+        archive_offset: ArchiveOffset::Known(0),
+    };
+    let mut zip =
+        ZipArchive::with_config(config, reader).map_err(|_| anyhow!("备份 ZIP 中央目录无效"))?;
+    zip.validate_header_consistency()
+        .map_err(|_| anyhow!("备份 ZIP 文件头不一致或条目重复、重叠"))?;
+    ensure!(
+        zip.len() == count && zip.central_directory_start() == directory_start,
+        "备份 ZIP 中央目录不一致"
+    );
+    for index in 0..zip.len() {
+        let file = zip
+            .by_index_raw(index)
+            .map_err(|_| anyhow!("备份 ZIP 条目无效"))?;
+        ensure!(
+            file.is_file()
+                && file.external_attributes() & 0x18 == 0
+                && file
+                    .unix_mode()
+                    .is_none_or(|mode| matches!(mode & 0o170000, 0 | 0o100000)),
+            "备份条目必须是普通文件"
+        );
+        ensure!(
+            !file.encrypted()
+                && matches!(
+                    file.compression(),
+                    CompressionMethod::Stored | CompressionMethod::Deflated
+                ),
+            "备份 ZIP 条目的压缩格式无效"
+        );
+        ensure!(
+            file.data_start()
+                .and_then(|start| start.checked_add(file.compressed_size()))
+                .is_some_and(|end| end <= directory_start),
+            "备份 ZIP 条目超出数据区"
+        );
+    }
+
+    let mut remaining = MAX_EXPANDED_BYTES;
+    let manifest: Manifest<'_> = {
+        let bytes = read_entry(&mut zip, MANIFEST, &mut remaining, None)?;
+        serde_json::from_slice(&bytes).map_err(|_| anyhow!("备份清单格式无效"))?
+    };
+    ensure!(manifest.version == VERSION, "不支持此备份格式版本");
+    let expected_count = 1
+        + manifest.profiles.len()
+        + manifest
+            .profiles
+            .iter()
+            .filter(|profile| profile.rules_sha256.is_some())
+            .count()
+        + usize::from(manifest.global_override_sha256.is_some());
+    ensure!(expected_count == count, "备份条目与清单不一致");
+    let settings = manifest.settings.map(Cow::into_owned);
+    if let Some(settings) = &settings {
+        settings.validate()?;
+    }
+    let mut ids = BTreeSet::new();
+    let mut profiles = Vec::with_capacity(manifest.profiles.len());
+    for (index, profile) in manifest.profiles.into_iter().enumerate() {
+        validate_identity(&profile.profile_id, &profile.name, &mut ids)?;
+        let remote_url = profile
+            .remote_url
+            .as_deref()
+            .map(|value| {
+                let url = Url::parse(value).map_err(|_| anyhow!("备份订阅地址无效"))?;
+                ensure!(is_remote_url(&url), "备份订阅地址必须使用 HTTP 或 HTTPS");
+                Ok(url)
+            })
+            .transpose()?;
+        let source = read_entry(
+            &mut zip,
+            &source_name(index),
+            &mut remaining,
+            Some(&profile.source_sha256),
+        )?;
+        let rules = profile
+            .rules_sha256
+            .as_deref()
+            .map(|hash| {
+                let bytes = read_entry(&mut zip, &rules_name(index), &mut remaining, Some(hash))?;
+                let rules =
+                    serde_json::from_slice(&bytes).map_err(|_| anyhow!("备份订阅规则格式无效"))?;
+                validate_rules(&rules)?;
+                Ok::<_, anyhow::Error>(rules)
+            })
+            .transpose()?;
+        profiles.push(PortableProfile {
+            profile_id: profile.profile_id.into_owned(),
+            name: profile.name.into_owned(),
+            remote_url,
+            source_yaml: String::from_utf8(source)
+                .map_err(|_| anyhow!("备份订阅源必须使用 UTF-8"))?,
+            rules,
+        });
+    }
+    let global_override = manifest
+        .global_override_sha256
+        .as_deref()
+        .map(|hash| {
+            let bytes = read_entry(&mut zip, GLOBAL_OVERRIDE, &mut remaining, Some(hash))?;
+            String::from_utf8(bytes).map_err(|_| anyhow!("备份全局覆写必须使用 UTF-8"))
+        })
+        .transpose()?;
+    Ok(PortableSnapshot {
+        profiles,
+        settings,
+        global_override,
+    })
+}
+
+fn read_entry<R: Read + Seek>(
+    zip: &mut ZipArchive<R>,
+    name: &str,
+    remaining: &mut u64,
+    digest: Option<&str>,
+) -> Result<Vec<u8>> {
+    let file = zip
+        .by_name(name)
+        .map_err(|_| anyhow!("备份缺少清单要求的条目"))?;
+    let declared = file.size();
+    ensure!(declared <= *remaining, EXPANDED_LIMIT);
+    let mut bytes = Vec::new();
+    file.take(declared + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| anyhow!("备份条目读取或解压失败"))?;
+    let actual = bytes.len() as u64;
+    debit_expanded(remaining, actual)?;
+    ensure!(actual == declared, "备份条目解压大小与文件头不一致");
+    if let Some(digest) = digest {
+        ensure!(
+            hex(Sha256::digest(&bytes)) == digest,
+            "备份条目 SHA-256 校验失败"
+        );
+    }
+    Ok(bytes)
+}
+
+// V1 uses plain ZIP32 with compact central records. Keep the checked metadata so
+// ZipArchive builds its directory from those exact bytes even if the input changes.
+fn preflight_zip<R: Read + Seek>(mut reader: R) -> Result<(CheckedZip<R>, usize)> {
+    const FOOTER_BYTES: u64 = 22;
+    const CENTRAL_HEADER_BYTES: usize = 46;
+    const MAX_NAME_BYTES: usize = "profiles/2047.yaml".len();
+    let length = reader.seek(SeekFrom::End(0))?;
+    ensure!(length <= MAX_ARCHIVE_BYTES, ARCHIVE_LIMIT);
+    let end = length
+        .checked_sub(FOOTER_BYTES)
+        .context("备份 ZIP 文件头不完整")?;
+    reader.seek(SeekFrom::Start(end))?;
+    let mut footer = [0; FOOTER_BYTES as usize];
+    reader.read_exact(&mut footer)?;
+    ensure!(
+        footer[..4] == *b"PK\x05\x06" && footer[20..] == [0; 2],
+        "备份 ZIP 末尾格式无效"
+    );
+
+    let count = usize::from(u16::from_le_bytes([footer[10], footer[11]]));
+    ensure!((1..=MAX_ENTRIES).contains(&count), ENTRY_LIMIT);
+    ensure!(
+        footer[4..8] == [0; 4] && footer[8..10] == footer[10..12],
+        "备份 ZIP 必须为单卷归档"
+    );
+    let directory_size = u32::from_le_bytes(footer[12..16].try_into()?) as usize;
+    let directory_start = u64::from(u32::from_le_bytes(footer[16..20].try_into()?));
+    ensure!(
+        directory_start + directory_size as u64 == end
+            && directory_size <= count * (CENTRAL_HEADER_BYTES + MAX_NAME_BYTES),
+        "备份 ZIP 中央目录范围无效"
+    );
+
+    let mut metadata = vec![0; directory_size + footer.len()];
+    let (directory, metadata_footer) = metadata.split_at_mut(directory_size);
+    reader.seek(SeekFrom::Start(directory_start))?;
+    reader.read_exact(directory)?;
+    metadata_footer.copy_from_slice(&footer);
+
+    let mut entries = &*directory;
+    let mut expanded = MAX_EXPANDED_BYTES;
+    for _ in 0..count {
+        let (header, rest) = entries
+            .split_at_checked(CENTRAL_HEADER_BYTES)
+            .context("备份 ZIP 中央目录条目数不一致")?;
+        ensure!(
+            header[..4] == *b"PK\x01\x02" && header[30..36] == [0; 6],
+            "备份 ZIP 中央目录条目无效"
+        );
+        let name_len = usize::from(u16::from_le_bytes([header[28], header[29]]));
+        ensure!(
+            (1..=MAX_NAME_BYTES).contains(&name_len),
+            "备份 ZIP 条目名称无效"
+        );
+        entries = rest.get(name_len..).context("备份 ZIP 条目名称无效")?;
+        let local_start = u64::from(u32::from_le_bytes(header[42..46].try_into()?));
+        let compressed = u64::from(u32::from_le_bytes(header[20..24].try_into()?));
+        ensure!(
+            local_start + 30 + compressed <= directory_start,
+            "备份 ZIP 条目超出数据区"
+        );
+        let size = u64::from(u32::from_le_bytes(header[24..28].try_into()?));
+        debit_expanded(&mut expanded, size)?;
+    }
+    ensure!(entries.is_empty(), "备份 ZIP 中央目录条目数不一致");
+    Ok((
+        CheckedZip {
+            reader,
+            metadata,
+            directory_start,
+            position: length,
+        },
+        count,
+    ))
+}
+
+struct CheckedZip<R> {
+    reader: R,
+    metadata: Vec<u8>,
+    directory_start: u64,
+    position: u64,
+}
+
+impl<R: Read> Read for CheckedZip<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let length = if let Some(offset) = self.position.checked_sub(self.directory_start) {
+            let offset = offset.min(self.metadata.len() as u64) as usize;
+            (&self.metadata[offset..]).read(buffer)?
+        } else {
+            let limit = buffer
+                .len()
+                .min((self.directory_start - self.position) as usize);
+            self.reader.read(&mut buffer[..limit])?
+        };
+        self.position += length as u64;
+        Ok(length)
+    }
+}
+
+impl<R: Seek> Seek for CheckedZip<R> {
+    fn seek(&mut self, origin: SeekFrom) -> io::Result<u64> {
+        let position = match origin {
+            SeekFrom::Start(position) => Some(position),
+            SeekFrom::Current(delta) => self.position.checked_add_signed(delta),
+            SeekFrom::End(delta) => {
+                (self.directory_start + self.metadata.len() as u64).checked_add_signed(delta)
+            }
+        }
+        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+        if position < self.directory_start && position != self.position {
+            self.reader.seek(SeekFrom::Start(position))?;
+        }
+        self.position = position;
+        Ok(position)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{config::Profile, model::ProxyMode};
+    use serde_json::json;
+    use sha2::{Digest, Sha256};
+    use std::{
+        fs,
+        io::{self, Cursor},
+    };
+    use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
+
+    const FIRST_ID: &str = "f5fee701-ac53-4914-a95b-c912d26537ac";
+    const SECOND_ID: &str = "f5fee701-ac53-4914-a95b-c912d26537ad";
+    const BUILTIN_ID: &str = "f5fee701-ac53-4914-a95b-c912d26537ae";
+    const SOURCE: &str = "# 原样保留\r\nproxies: []\r\n";
+
+    #[test]
+    fn backup_round_trip_excludes_device_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(dir.path().into()).unwrap();
+        let profiles = [
+            (
+                FIRST_ID,
+                "https://example.invalid/sub?token=fixture",
+                SOURCE,
+                false,
+            ),
+            (
+                SECOND_ID,
+                "C:/local-import-fixture/private.yaml",
+                "proxies: []\n",
+                false,
+            ),
+            (
+                BUILTIN_ID,
+                "default.yaml",
+                "# builtin-content-fixture\nproxies: []\n",
+                true,
+            ),
+        ]
+        .map(|(id, source, raw, builtin)| {
+            fs::write(store.profile_path(id).unwrap(), raw).unwrap();
+            Profile {
+                id: id.into(),
+                name: format!("订阅 {id}"),
+                source: source.into(),
+                updated: 1234,
+                usage: Some("usage-fixture".into()),
+                builtin,
+            }
+        });
+        store.save_profiles(&profiles).unwrap();
+        let mut settings = Settings {
+            secret: "local-controller-secret-fixture".into(),
+            active_profile: Some(FIRST_ID.into()),
+            proxy_mode: ProxyMode::System,
+            global_override_enabled: true,
+            dark: false,
+            theme_mode: Some(ThemeMode::Light),
+            language: LanguagePreference::English,
+            accent_color: AccentColor::Purple,
+            text_scale: 125,
+            ipv6: false,
+            udp: false,
+            fake_ip: false,
+            fake_ip_exclusions: vec!["fixtures.example.invalid".into()],
+            fake_ip_disabled_defaults: vec![crate::config::DEFAULT_FAKE_IP_EXCLUSIONS[0].into()],
+            subscription_update_interval_minutes: 42,
+            ..Settings::default()
+        };
+        settings.rule_overrides.enabled[0] = true;
+        settings.rule_profiles.insert(
+            FIRST_ID.into(),
+            ProfileRules {
+                enabled: [false, true, false, false, false],
+                ..ProfileRules::default()
+            }
+            .into(),
+        );
+        store.save_settings(&settings).unwrap();
+        let merge = "prepend-rules: ['DOMAIN,fixture.example.invalid,DIRECT']\n";
+        fs::write(store.root.join("merge.yaml"), merge).unwrap();
+        fs::write(store.runtime().join("device-state-fixture"), b"unchanged").unwrap();
+        let tracked = [
+            "profiles.json",
+            "settings.json",
+            "merge.yaml",
+            "runtime/device-state-fixture",
+        ];
+        let before = tracked.map(|name| fs::read(store.root.join(name)).unwrap());
+
+        let snapshot = PortableSnapshot::from_store(&store, &settings).unwrap();
+        let mut archive = fs::OpenOptions::new()
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .open(store.root.join("backup.zip"))
+            .unwrap();
+        write_zip(&mut archive, &snapshot).unwrap();
+        let decoded = read_zip(&mut archive).unwrap();
+        assert_eq!(decoded, snapshot);
+        assert_eq!(decoded.profiles.len(), 2);
+        assert_eq!(decoded.profiles[0].profile_id, FIRST_ID);
+        assert_eq!(decoded.profiles[0].source_yaml, SOURCE);
+        assert_eq!(
+            decoded.profiles[0].remote_url.as_ref().unwrap().query(),
+            Some("token=fixture")
+        );
+        assert_eq!(decoded.profiles[1].remote_url, None);
+        assert!(decoded.profiles[0].rules.as_ref().unwrap().enabled[1]);
+        assert!(decoded.profiles[1].rules.as_ref().unwrap().enabled[0]);
+        assert_eq!(decoded.global_override.as_deref(), Some(merge));
+
+        let mut zip = ZipArchive::new(&mut archive).unwrap();
+        let mut manifest_text = String::new();
+        zip.by_name("manifest.json")
+            .unwrap()
+            .read_to_string(&mut manifest_text)
+            .unwrap();
+        for excluded in [
+            BUILTIN_ID,
+            "local-import-fixture",
+            "local-controller-secret-fixture",
+            "usage-fixture",
+            "active_profile",
+            "proxy_mode",
+            "global_override_enabled",
+            "controller_port",
+        ] {
+            assert!(
+                !manifest_text.contains(excluded),
+                "manifest contains {excluded}"
+            );
+        }
+        assert_eq!(zip.len(), 6);
+        let mut target = Settings {
+            secret: "target-controller-fixture".into(),
+            dns_override: false,
+            ..Settings::default()
+        };
+        decoded.settings.unwrap().apply_to(&mut target);
+        assert_eq!(target.secret, "target-controller-fixture");
+        assert_eq!(target.proxy_mode, ProxyMode::Off);
+        assert_eq!(target.active_profile, None);
+        assert!(!target.global_override_enabled);
+        assert_eq!(target.text_scale, 125);
+        assert!(!target.dark);
+        assert_eq!(target.theme_mode, Some(ThemeMode::Light));
+        assert_eq!(target.language, LanguagePreference::English);
+        assert_eq!(target.accent_color, AccentColor::Purple);
+        assert!(!target.ipv6 && !target.udp);
+        assert!(target.dns_override);
+        assert!(!target.fake_ip);
+        assert_eq!(target.fake_ip_exclusions, ["fixtures.example.invalid"]);
+        assert_eq!(
+            target.fake_ip_disabled_defaults,
+            settings.fake_ip_disabled_defaults
+        );
+        assert_eq!(target.subscription_update_interval_minutes, 42);
+        assert_eq!(
+            tracked.map(|name| fs::read(store.root.join(name)).unwrap()),
+            before
+        );
+    }
+
+    fn manifest(source: &[u8]) -> serde_json::Value {
+        json!({"version": 1, "profiles": [{
+            "profile_id": FIRST_ID, "name": "Fixture", "remote_url": null,
+            "source_sha256": crate::file_hash::hex(Sha256::digest(source)), "rules_sha256": null
+        }], "settings": null, "global_override_sha256": null})
+    }
+
+    fn fixture_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+        for &(name, data) in entries {
+            zip.start_file(
+                name,
+                SimpleFileOptions::default().compression_method(CompressionMethod::Stored),
+            )
+            .unwrap();
+            zip.write_all(data).unwrap();
+        }
+        zip.finish().unwrap().into_inner()
+    }
+
+    fn entry_offsets(bytes: &[u8], name: &str) -> (usize, usize) {
+        let mut zip = ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let index = zip.index_for_name(name).unwrap();
+        let entry = zip.by_index_raw(index).unwrap();
+        (
+            entry.header_start() as usize,
+            entry.central_header_start() as usize,
+        )
+    }
+
+    fn assert_rejected(bytes: Vec<u8>) {
+        assert!(read_zip(Cursor::new(bytes)).is_err());
+    }
+
+    #[test]
+    fn backup_keeps_the_checked_zip_footer() {
+        struct ChangingFooter(Cursor<Vec<u8>>);
+
+        impl Read for ChangingFooter {
+            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+                let footer = self.0.get_ref().len() - 22;
+                let start = self.0.position();
+                let length = self.0.read(buffer)?;
+                if start == footer as u64 && length == 22 {
+                    self.0.get_mut()[footer..].fill(0);
+                }
+                Ok(length)
+            }
+        }
+
+        impl Seek for ChangingFooter {
+            fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+                self.0.seek(position)
+            }
+        }
+
+        let manifest = serde_json::to_vec(&manifest(SOURCE.as_bytes())).unwrap();
+        let data = fixture_zip(&[
+            ("manifest.json", &manifest),
+            ("profiles/0.yaml", SOURCE.as_bytes()),
+        ]);
+        let snapshot = read_zip(ChangingFooter(Cursor::new(data))).unwrap();
+        assert_eq!(snapshot.profiles[0].source_yaml, SOURCE);
+    }
+
+    #[test]
+    fn backup_rejects_inconsistent_manifest_and_budget() {
+        let source = SOURCE.as_bytes();
+        let manifest_json = manifest(source);
+        let encoded = serde_json::to_vec(&manifest_json).unwrap();
+        let valid = fixture_zip(&[("manifest.json", &encoded), ("profiles/0.yaml", source)]);
+        assert_eq!(
+            read_zip(Cursor::new(&valid)).unwrap().profiles[0].source_yaml,
+            SOURCE
+        );
+
+        for wrong_name in [
+            "../outside.yaml",
+            "profiles/00.yaml",
+            "profiles\\0.yaml",
+            "profiles/0.yaml/",
+        ] {
+            assert_rejected(fixture_zip(&[
+                ("manifest.json", &encoded),
+                (wrong_name, source),
+            ]));
+        }
+        assert_rejected(fixture_zip(&[
+            ("manifest.json", &encoded),
+            ("profiles/0.yaml", b"tampered"),
+        ]));
+        let mut duplicate = fixture_zip(&[
+            ("manifest.json", &encoded),
+            ("profiles/0.yaml", source),
+            ("profiles/1.yaml", source),
+        ]);
+        assert_rejected(duplicate.clone());
+        let (local, central) = entry_offsets(&duplicate, "profiles/1.yaml");
+        duplicate[local + 30 + "profiles/".len()] = b'0';
+        duplicate[central + 46 + "profiles/".len()] = b'0';
+        assert_rejected(duplicate);
+
+        let (local, central) = entry_offsets(&valid, "profiles/0.yaml");
+        let mut malformed = valid.clone();
+        malformed[local + 30] = b'x';
+        assert_rejected(malformed);
+        let mut malformed = valid.clone();
+        malformed[local + 30] = 0xff;
+        malformed[central + 46] = 0xff;
+        assert_rejected(malformed);
+        let mut malformed = valid.clone();
+        malformed[central + 5] = 3; // Unix producer
+        malformed[central + 38..central + 42].copy_from_slice(&(0o010644_u32 << 16).to_le_bytes());
+        assert_rejected(malformed);
+        let mut malformed = valid.clone();
+        malformed[central + 34] = 1;
+        assert_rejected(malformed);
+        let mut malformed = valid.clone();
+        let footer = malformed.len() - 22;
+        malformed[footer + 4] = 1;
+        malformed[footer + 6] = 1;
+        assert_rejected(malformed);
+
+        let mut malformed = valid;
+        malformed[local + 22..local + 26].copy_from_slice(&1_u32.to_le_bytes());
+        malformed[central + 24..central + 28].copy_from_slice(&1_u32.to_le_bytes());
+        assert_rejected(malformed);
+        let invalid_utf8 = [0xff];
+        let encoded = serde_json::to_vec(&manifest(&invalid_utf8)).unwrap();
+        assert_rejected(fixture_zip(&[
+            ("manifest.json", &encoded),
+            ("profiles/0.yaml", &invalid_utf8),
+        ]));
+
+        for (key, value) in [
+            ("profile_id", json!("../settings")),
+            (
+                "profile_id",
+                json!("urn:uuid:f5fee701-ac53-4914-a95b-c912d26537ac"),
+            ),
+            (
+                "remote_url",
+                json!("file:///C:/local-import-fixture/private.yaml"),
+            ),
+        ] {
+            let mut malformed = manifest_json.clone();
+            malformed["profiles"][0][key] = value;
+            let encoded = serde_json::to_vec(&malformed).unwrap();
+            assert_rejected(fixture_zip(&[
+                ("manifest.json", &encoded),
+                ("profiles/0.yaml", source),
+            ]));
+        }
+
+        let mut malformed = manifest_json.clone();
+        let profile = malformed["profiles"][0].clone();
+        malformed["profiles"].as_array_mut().unwrap().push(profile);
+        let encoded = serde_json::to_vec(&malformed).unwrap();
+        assert_rejected(fixture_zip(&[
+            ("manifest.json", &encoded),
+            ("profiles/0.yaml", source),
+            ("profiles/1.yaml", source),
+        ]));
+
+        let settings = serde_json::to_value(PortableSettings::from(&Settings::default())).unwrap();
+        for (key, value) in [("text_scale", json!(151)), ("secret", json!("fixture"))] {
+            let mut malformed = manifest_json.clone();
+            malformed["settings"] = settings.clone();
+            malformed["settings"][key] = value;
+            let encoded = serde_json::to_vec(&malformed).unwrap();
+            assert_rejected(fixture_zip(&[
+                ("manifest.json", &encoded),
+                ("profiles/0.yaml", source),
+            ]));
+        }
+
+        let rules = br#"{"order":["duplicate","duplicate"]}"#;
+        let mut malformed = manifest_json;
+        malformed["profiles"][0]["rules_sha256"] = json!(hex(Sha256::digest(rules)));
+        let encoded = serde_json::to_vec(&malformed).unwrap();
+        assert_rejected(fixture_zip(&[
+            ("manifest.json", &encoded),
+            ("profiles/0.yaml", source),
+            ("rules/0.json", rules),
+        ]));
+
+        let file = tempfile::tempfile().unwrap();
+        file.set_len(64 * 1024 * 1024 + 1).unwrap();
+        assert!(read_zip(file).unwrap_err().to_string().contains("64 MiB"));
+        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+        for index in 0..=2048 {
+            zip.start_file(
+                format!("profiles/{index}.yaml"),
+                SimpleFileOptions::default(),
+            )
+            .unwrap();
+        }
+        assert!(
+            read_zip(zip.finish().unwrap())
+                .unwrap_err()
+                .to_string()
+                .contains("2048")
+        );
+
+        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+        for index in 0..2 {
+            zip.start_file(
+                format!("profiles/{index}.yaml"),
+                SimpleFileOptions::default().compression_method(CompressionMethod::Deflated),
+            )
+            .unwrap();
+            io::copy(&mut io::repeat(b'a').take(64 * 1024 * 1024), &mut zip).unwrap();
+        }
+        zip.start_file("manifest.json", SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(b"{}").unwrap();
+        assert!(
+            read_zip(zip.finish().unwrap())
+                .unwrap_err()
+                .to_string()
+                .contains("128 MiB")
+        );
+    }
+
+    #[test]
+    fn backup_writer_limits_compressed_output() {
+        // Printable ASCII with enough entropy to exceed the compressed budget.
+        let mut seed = 0x1234_5678_u32;
+        let raw = (0..88 * 1024 * 1024)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                b' ' + (seed % 95) as u8
+            })
+            .collect::<Vec<_>>();
+        let snapshot = PortableSnapshot {
+            profiles: vec![PortableProfile {
+                profile_id: FIRST_ID.into(),
+                name: "Fixture".into(),
+                source_yaml: String::from_utf8(raw).unwrap(),
+                remote_url: None,
+                rules: None,
+            }],
+            settings: None,
+            global_override: None,
+        };
+        let mut file = tempfile::tempfile().unwrap();
+        assert!(
+            write_zip(&mut file, &snapshot)
+                .unwrap_err()
+                .to_string()
+                .contains("64 MiB")
+        );
+        assert!(file.metadata().unwrap().len() <= 64 * 1024 * 1024);
+    }
+}

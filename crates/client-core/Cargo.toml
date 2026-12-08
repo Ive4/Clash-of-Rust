@@ -6,7 +6,7 @@ license.workspace = true
 description = "Shared configuration, rules and network diagnostics for Clash of Rust"
 
 [features]
-theme-packs = ["dep:resvg", "dep:roxmltree", "dep:zip"]
+theme-packs = ["dep:resvg", "dep:roxmltree"]
 
 [dependencies]
 anyhow = { workspace = true }
@@ -34,7 +34,7 @@ bytes = "1"
 semver = { workspace = true }
 resvg = { version = "0.49", default-features = false, optional = true }
 roxmltree = { version = "0.21", default-features = false, features = ["std"], optional = true }
-zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2-zlib-rs"], optional = true }
+zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "linux")))'.dependencies]
 sys-locale = "0.3.2"

@@ -8,6 +8,7 @@ use std::{
 };
 use yaml_serde::{Mapping, Value};
 
+pub mod backup;
 mod dns;
 pub use dns::{DEFAULT_DNS_NAMESERVERS, DEFAULT_FAKE_IP_EXCLUSIONS, DNS_UPSTREAM_FIELDS};
 pub mod documents;
