@@ -58,7 +58,7 @@ export async function requestVpnStop(): Promise<void> {
     await vpnExtension.stopVpnExtensionAbility({ bundleName: BUNDLE, abilityName: EXTENSION });
   } catch (error) {
     if ((error as BusinessError).code !== ABILITY_NOT_FOUND) {
-      throw error;
+      throw new Error('VPN Extension stop was rejected');
     }
   }
 }

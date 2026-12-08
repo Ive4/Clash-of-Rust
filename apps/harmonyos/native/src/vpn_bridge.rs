@@ -102,7 +102,7 @@ struct State {
     root: PathBuf,
     lease: Lease,
     core: NativeCore<Meow, File>,
-    prepared: Option<(String, bool)>,
+    prepared_ipv6: Option<bool>,
 }
 
 impl Session {
@@ -179,7 +179,7 @@ extern "C" fn cor_harmony_vpn_begin(root: *const c_char, generation: *const c_ch
                 root,
                 lease,
                 core: NativeCore::new(Arc::new(Meow), cancelled),
-                prepared: None,
+                prepared_ipv6: None,
             }),
         }));
         Ok(0)
@@ -203,7 +203,9 @@ extern "C" fn cor_harmony_vpn_prepare(generation: *const c_char, token: *const c
         // The VPN Extension queues this work only after protectProcessNet resolves.
         state.core.connect(&home, input(token)?, true)?;
         state.core.validate_config(&path)?;
-        state.prepared = Some((yaml, ipv6));
+        // Provider and Geo preparation must finish before the OS installs the VPN routes.
+        state.core.apply_config(&yaml)?;
+        state.prepared_ipv6 = Some(ipv6);
         Ok(c_int::from(ipv6))
     })
 }
@@ -222,14 +224,16 @@ extern "C" fn cor_harmony_vpn_attach(generation: *const c_char, fd: c_int) -> c_
             state.lease.phase() == Phase::Starting,
             "VPN is not starting"
         );
-        let (yaml, ipv6) = state.prepared.take().context("Missing validated profile")?;
+        let ipv6 = state
+            .prepared_ipv6
+            .take()
+            .context("Missing active profile")?;
         let options = if ipv6 {
             r#"{"address":"198.18.0.1/30,fdfe:dcba:9876::1/126","dns":"0.0.0.0,::","mtu":1500}"#
         } else {
             r#"{"address":"198.18.0.1/30","dns":"0.0.0.0","mtu":1500}"#
         };
         state.core.start_tun(original, fd, options)?;
-        state.core.apply_config(&yaml)?;
         let _ready = session.publish_ready.lock().unwrap();
         ensure!(
             state.core.is_running() && Meow::active(),
@@ -260,7 +264,7 @@ extern "C" fn cor_harmony_vpn_stop(generation: *const c_char) -> c_int {
             state.lease.publish(Phase::Stopping)
         };
         state.core.request_stop();
-        state.prepared.take();
+        state.prepared_ipv6.take();
         let _ = std::fs::remove_file(state.root.join("runtime/profile-prepared.yaml"));
         receipt?;
         Ok(0)

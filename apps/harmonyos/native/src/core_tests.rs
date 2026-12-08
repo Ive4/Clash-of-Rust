@@ -18,6 +18,7 @@ enum Failure {
     EarlyExit,
     Auth,
     Config,
+    Apply,
     Attach,
 }
 
@@ -63,7 +64,10 @@ impl CoreAbi for Boundary {
             let call: Value = serde_json::from_slice(&body)?;
             let result = match call["method"].as_str().unwrap() {
                 "initClash" | "startListener" => json!(true),
-                "validateConfig" if self.failure == Failure::Config => {
+                method
+                    if (method == "validateConfig" && self.failure == Failure::Config)
+                        || (method == "setupConfig" && self.failure == Failure::Apply) =>
+                {
                     frame(
                         &mut stream,
                         &serde_json::to_vec(
@@ -116,6 +120,7 @@ fn harmony_core_lifecycle_does_not_leak_tun() {
         (Failure::EarlyExit, true, true, vec!["run"]),
         (Failure::Auth, true, true, vec!["run"]),
         (Failure::Config, true, true, vec!["run", "exit"]),
+        (Failure::Apply, true, true, vec!["run", "exit"]),
         (Failure::None, true, false, vec!["run", "exit"]),
         (
             Failure::Attach,
@@ -153,11 +158,11 @@ fn harmony_core_lifecycle_does_not_leak_tun() {
         let ready = (|| -> Result<()> {
             core.connect(root.path(), &"a".repeat(64), protected)?;
             core.validate_config(&prepared)?;
+            core.apply_config("rules: [MATCH,DIRECT]\n")?;
             if !create {
                 bail!("system could not create the interface")
             }
             core.start_tun(Descriptor(actions.clone(), "original closed"), 42, "{}")?;
-            core.apply_config("rules: [MATCH,DIRECT]\n")?;
             Ok(())
         })();
         assert_eq!(

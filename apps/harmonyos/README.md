@@ -27,7 +27,7 @@ hvigorw assembleHap --mode module -p product=default -p module=entry@default \
 
 ## H1 VPN 候选
 
-VPN Extension 要求 API 22 的 `VpnConnection.protectProcessNet()`。它取得出站保护后在同一进程启动内核，从 `profiles/imported.yaml` 准备私有 `runtime/profile-prepared.yaml`，通过认证回环连接校验文件并启用完整配置。内核的配置和 `providers/` 缓存位于应用私有 `runtime/` 中。VPN Extension 管理系统接口和原始描述符，Meow 管理用于读写的副本。停止时先停读写并释放描述符，再销毁系统 VPN 并等待内核退出。
+VPN Extension 要求 API 22 的 `VpnConnection.protectProcessNet()`。它取得出站保护后在同一进程启动内核，从 `profiles/imported.yaml` 准备私有 `runtime/profile-prepared.yaml`，通过认证回环连接校验文件并启用完整配置。配置和所需资源准备完成后，Extension 才请求系统创建 VPN。内核的配置和 `providers/` 缓存位于应用私有 `runtime/` 中。VPN Extension 管理系统接口和原始描述符，Meow 管理用于读写的副本。停止时先停读写并释放描述符，再销毁系统 VPN 并等待内核退出。
 
 H1 准备配置时省略共享运行时生成的 `dns.ipv6-timeout` 默认值。订阅显式提供的值交给 Meow 校验，已保存的 YAML 原文保留。
 
