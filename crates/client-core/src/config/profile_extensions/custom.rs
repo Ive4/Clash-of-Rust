@@ -76,6 +76,7 @@ pub fn compile_custom(
     let mut proxies = Vec::new();
     let mut source_groups = Vec::new();
     let mut members_by_source = BTreeMap::new();
+    let explicit_targets: BTreeSet<_> = profile.dialers.values().map(String::as_str).collect();
     for (index, provider) in profile.providers.iter().enumerate() {
         let path = format!("providers[{}]", index + 1);
         let snapshot = sources
@@ -86,6 +87,7 @@ pub fn compile_custom(
             snapshot,
             &path,
             &profile.dialers,
+            &explicit_targets,
             &mut proxies,
             &mut source_groups,
         )?;
@@ -222,6 +224,7 @@ fn collect_source(
     snapshot: &Mapping,
     path: &str,
     dialers: &BTreeMap<String, String>,
+    explicit_targets: &BTreeSet<&str>,
     proxies: &mut Vec<Value>,
     groups: &mut Vec<Value>,
 ) -> Result<Vec<String>> {
@@ -251,7 +254,15 @@ fn collect_source(
             .any(|name| source.group_names.contains_key(name)),
         "{path} 的节点与策略组名称重复"
     );
-    let mut pending = VecDeque::new();
+    let mut pending: VecDeque<_> = source
+        .group_names
+        .iter()
+        .filter_map(|(&name, &index)| {
+            explicit_targets
+                .contains(provider.member_name(name).as_str())
+                .then_some(index)
+        })
+        .collect();
     let mut members = Vec::with_capacity(source_proxies.len());
     for (index, proxy) in source.proxies.iter().enumerate() {
         let node_path = format!("{proxy_path}[{}]", index + 1);
@@ -511,6 +522,50 @@ proxy-groups:
             "[entry] 00000000-0000-0000-0000-000000000001"
         );
         assert_eq!(map["proxy-groups"].as_sequence().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn custom_imports_source_groups_referenced_by_explicit_dialers() {
+        for inherited in [false, true] {
+            let (mut profile, mut sources) = fixture();
+            let local = &profile.providers[0];
+            let remote = &profile.providers[1];
+            sources.insert(
+                local.id,
+                yaml_serde::from_str(
+                    r#"
+proxies:
+  - {name: edge, type: socks5, server: 192.0.2.1, port: 1080}
+  - {name: entry, type: socks5, server: 192.0.2.3, port: 1080}
+proxy-groups:
+  - {name: front, type: select, proxies: [entry]}
+  - {name: unused, type: select, use: [missing-provider]}
+"#,
+                )
+                .unwrap(),
+            );
+            let dialer_index = if inherited {
+                sources.get_mut(&local.id).unwrap()["proxies"][0]["dialer-proxy"] =
+                    Value::from("front");
+                0
+            } else {
+                2
+            };
+            let node = if inherited { local } else { remote };
+            let front = local.member_name("front");
+            profile
+                .dialers
+                .insert(node.member_name("edge"), front.clone());
+
+            let map = compiled(&profile, &sources);
+            assert_eq!(map["proxies"][dialer_index]["dialer-proxy"], front);
+            assert_eq!(map["proxy-groups"][1]["name"], front);
+            assert_eq!(
+                map["proxy-groups"][1]["proxies"][0],
+                local.member_name("entry")
+            );
+            assert_eq!(map["proxy-groups"].as_sequence().unwrap().len(), 2);
+        }
     }
 
     #[test]
