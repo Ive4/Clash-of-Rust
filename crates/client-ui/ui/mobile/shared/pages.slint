@@ -428,50 +428,53 @@ export component MobileSubscriptions inherits PageSurface {
 component RequestDiagnosticsControls inherits VerticalLayout {
     spacing: MobileTypography.small-gap;
     property <bool> changeable: MobileData.core-running && !MobileData.working
-        && !MobileData.protected && !MobileData.protection-pending;
+        && !MobileData.protected && !MobileData.protection-pending && MobileData.request-diagnostics-core-generation != "";
     property <bool> recording: MobileData.request-diagnostics-status == RequestDiagnosticsStatus.enabled;
-    if root.recording: GridLayout {
+    GridLayout {
         spacing: MobileTypography.small-gap;
-        property <bool> narrow: root.width < 300px || Theme.text-scale > 1.25;
+        property <bool> narrow: root.width < 430px * Theme.text-scale;
         MSelect {
             col: 0; row: 0;
             geometry-key: "request-diagnostics-view";
-            keyed-options: [
+            property <int> option-index: root.recording ? MobileView.request-diagnostics-view
+                : MobileView.request-diagnostics-view == 3 ? 1 : 0;
+            keyed-options: root.recording ? [
                 { id: "0", label: @tr("实时连接") },
                 { id: "1", label: @tr("最近结束") },
                 { id: "2", label: @tr("失败连接") },
                 { id: "3", label: @tr("DNS 缓存") },
+            ] : [
+                { id: "0", label: @tr("实时连接") },
+                { id: "3", label: @tr("DNS 缓存") },
             ];
-            value: "" + MobileView.request-diagnostics-view;
-            value-label: self.keyed-options[MobileView.request-diagnostics-view].label;
-            selected(index, value) => { MobileView.select-request-diagnostics-view(index); }
+            value: self.keyed-options[self.option-index].id;
+            value-label: self.keyed-options[self.option-index].label;
+            selected(index, value) => { MobileView.select-request-diagnostics-view(value == "3" ? 3 : index); }
         }
-        MButton {
+        if root.recording: MButton {
             col: parent.narrow ? 0 : 1; row: parent.narrow ? 1 : 0;
             text: @tr("停用并清空诊断"); enabled: root.changeable;
             geometry-key: "request-diagnostics-disable";
             clicked => {
                 MobileView.select-request-diagnostics-view(0);
-                MobileActions.request(MobileIntent.request-diagnostics, "false", "");
+                MobileActions.request(MobileIntent.request-diagnostics, "false", MobileData.request-diagnostics-core-generation);
+            }
+        }
+        if MobileData.request-diagnostics-status == RequestDiagnosticsStatus.disabled: MButton {
+            col: parent.narrow ? 0 : 1; row: parent.narrow ? 1 : 0;
+            text: @tr("启用本次运行的诊断"); enabled: root.changeable;
+            geometry-key: "request-diagnostics-enable";
+            clicked => {
+                MobileView.select-request-diagnostics-view(0);
+                MobileActions.request(MobileIntent.request-diagnostics, "true", MobileData.request-diagnostics-core-generation);
             }
         }
     }
-    if MobileData.request-diagnostics-status == RequestDiagnosticsStatus.disabled: MButton {
-        text: @tr("启用本次运行的诊断"); enabled: root.changeable;
-        geometry-key: "request-diagnostics-enable";
-        clicked => {
-            MobileView.select-request-diagnostics-view(0);
-            MobileActions.request(MobileIntent.request-diagnostics, "true", "");
-        }
-    }
     if MobileData.request-diagnostics-status == RequestDiagnosticsStatus.unsupported: MSmall {
-        text: @tr("当前内核仅支持实时连接。"); wrap: word-wrap;
+        text: @tr("当前内核不支持请求记录。"); wrap: word-wrap;
     }
     if MobileData.request-diagnostics-status == RequestDiagnosticsStatus.unavailable: MSmall {
         text: @tr("请求诊断暂不可用。"); wrap: word-wrap;
-    }
-    if !root.recording && MobileView.request-diagnostics-view != 0: MButton {
-        text: @tr("实时连接"); clicked => { MobileView.select-request-diagnostics-view(0); }
     }
 }
 
@@ -481,7 +484,9 @@ component ConnectionsToolbar inherits VerticalLayout {
     if MobileData.request-diagnostics-controls && MobileData.core-running && !MobileData.protected && !MobileData.protection-pending: RequestDiagnosticsControls { }
     MField {
         GeometryTarget { key: "connections-search"; bounds: [parent.absolute-position.x, parent.absolute-position.y, parent.width, parent.height]; }
-        placeholder: @tr("搜索域名、IP、规则或线路"); text <=> MobileView.query; edited(value) => { MobileActions.request(MobileIntent.query, "connections", value); }
+        placeholder: MobileData.request-diagnostics-status == RequestDiagnosticsStatus.enabled
+            ? @tr("搜索应用、域名、IP、协议、规则或线路") : @tr("搜索域名、IP、规则或线路");
+        text <=> MobileView.query; edited(value) => { MobileActions.request(MobileIntent.query, "connections", value); }
     }
     GridLayout { spacing: MobileTypography.small-gap;
         property <bool> narrow: root.width - 24px < 300px || Theme.text-scale > 1.25;
@@ -709,10 +714,12 @@ component RequestDiagnosticsList inherits Panel {
                     item: MobileData.request-diagnostics-rows[index - 1];
                 }
                 if index == 1 && MobileData.request-diagnostics-rows.length == 0
-                    && (MobileData.request-diagnostics-status == RequestDiagnosticsStatus.enabled
+                    && (root.dns || MobileData.request-diagnostics-status == RequestDiagnosticsStatus.enabled
                         || MobileData.request-diagnostics-status == RequestDiagnosticsStatus.checking): MSmall {
-                    text: MobileData.request-diagnostics-snapshot-status == RequestDiagnosticsSnapshotStatus.checking ? @tr("正在读取诊断记录…")
-                        : MobileData.request-diagnostics-snapshot-status == RequestDiagnosticsSnapshotStatus.unavailable ? @tr("请求诊断暂不可用。")
+                    text: MobileData.request-diagnostics-snapshot-status == RequestDiagnosticsSnapshotStatus.checking
+                        ? (root.dns ? @tr("正在读取 DNS 缓存…") : @tr("正在读取诊断记录…"))
+                        : MobileData.request-diagnostics-snapshot-status == RequestDiagnosticsSnapshotStatus.unavailable
+                        ? (root.dns ? @tr("DNS 缓存暂不可用。") : @tr("请求诊断暂不可用。"))
                         : root.dns ? @tr("没有匹配的 DNS 缓存结果") : @tr("没有匹配的诊断记录");
                     height: 64px; horizontal-alignment: center;
                 }
@@ -726,7 +733,7 @@ component RequestDiagnosticsList inherits Panel {
             alignment: start; spacing: MobileTypography.small-gap; padding: 12px;
             RequestDiagnosticsControls { }
             MField {
-                placeholder: root.dns ? @tr("搜索缓存域名") : @tr("搜索应用、域名、协议、规则、策略或出口");
+                placeholder: root.dns ? @tr("搜索 DNS 缓存") : @tr("搜索应用、域名、协议、规则、策略或出口");
                 text <=> MobileView.request-diagnostics-query;
                 edited(value) => { MobileView.refresh-request-diagnostics-view(); }
             }
@@ -737,7 +744,7 @@ component RequestDiagnosticsList inherits Panel {
 export component MobileConnections inherits PageSurface {
     property <bool> show-diagnostics: MobileData.request-diagnostics-controls && MobileData.core-running
         && !MobileData.protected && !MobileData.protection-pending && MobileView.request-diagnostics-view != 0
-        && (MobileData.request-diagnostics-status == RequestDiagnosticsStatus.enabled
+        && (MobileView.request-diagnostics-view == 3 || MobileData.request-diagnostics-status == RequestDiagnosticsStatus.enabled
             || MobileData.request-diagnostics-status == RequestDiagnosticsStatus.unavailable
             || MobileData.request-diagnostics-status == RequestDiagnosticsStatus.checking);
     if root.show-diagnostics: RequestDiagnosticsList { width: parent.width; height: parent.height; }

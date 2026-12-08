@@ -1,5 +1,4 @@
 use crate::{connection_detail, messages};
-use anyhow::{Context, Result};
 use clash_mobile_runtime::core::{
     api::{
         Api, ConnectionDiagnostic, ConnectionOutcome, DnsCacheRecord, HistoryPage, HistoryQuery,
@@ -87,6 +86,10 @@ impl CoreContext {
     pub(crate) fn permits(self, captured: Self) -> bool {
         self.ready() && self == captured
     }
+
+    pub(crate) fn permits_switch(self, rendered_generation: &str) -> bool {
+        self.ready() && rendered_generation.parse().ok() == Some(self.generation)
+    }
 }
 
 pub(crate) struct CoreContextChange<'a>(&'a watch::Sender<CoreContext>);
@@ -115,6 +118,21 @@ pub(crate) struct Sample {
 }
 
 impl Sample {
+    #[cfg(all(test, not(target_os = "android"), feature = "mobile-ui-tests"))]
+    pub(crate) fn dns_fixture(name: &str) -> Self {
+        Self {
+            status: Status::Disabled,
+            snapshot: SnapshotStatus::Ready,
+            dns: vec![DnsCacheRecord {
+                name: name.into(),
+                ips: Vec::new(),
+                from_server: None,
+                ttl: 30,
+            }],
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn retain_confirmed_status(&mut self, previous: &Status) {
         if self.status == Status::Unavailable
             && matches!(
@@ -194,38 +212,67 @@ pub(crate) struct Row {
 pub(crate) async fn read(api: &Api, request: &Request, active: Option<&str>) -> Sample {
     let deadline = Instant::now() + Duration::from_secs(3);
     let records = matches!(request.view, View::Recent | View::Failed);
-    let mut page = match timeout_at(
+    let history = timeout_at(
         deadline,
         api.connection_history(HistoryQuery {
             before: None,
             limit: if records { PAGE_LIMIT } else { 1 },
         }),
-    )
-    .await
-    {
-        Ok(Ok(Some(page))) => page,
-        Ok(Ok(None)) => {
-            return Sample {
+    );
+    let (history, dns) = if request.view == View::Dns {
+        let search = request.search.trim();
+        let (history, dns) = tokio::join!(
+            history,
+            timeout_at(
+                deadline,
+                api.dns_cache((!search.is_empty()).then_some(search), PAGE_LIMIT),
+            ),
+        );
+        (history, Some(dns))
+    } else {
+        (history.await, None)
+    };
+    let (page, mut sample) = match history {
+        Ok(Ok(Some(page))) => {
+            let status = Status::from_page(&page);
+            (
+                Some(page),
+                Sample {
+                    status,
+                    snapshot: SnapshotStatus::Ready,
+                    ..Sample::default()
+                },
+            )
+        }
+        Ok(Ok(None)) => (
+            None,
+            Sample {
                 status: Status::Unsupported,
                 ..Sample::default()
-            };
-        }
-        _ => {
-            return Sample {
+            },
+        ),
+        _ => (
+            None,
+            Sample {
                 status: Status::Unavailable,
                 snapshot: SnapshotStatus::Unavailable,
                 ..Sample::default()
-            };
+            },
+        ),
+    };
+    if let Some(dns) = dns {
+        match dns {
+            Ok(Ok(dns)) => {
+                sample.dns = dns;
+                sample.snapshot = SnapshotStatus::Ready;
+            }
+            _ => sample.snapshot = SnapshotStatus::Unavailable,
         }
-    };
-    let mut sample = Sample {
-        status: Status::from_page(&page),
-        snapshot: SnapshotStatus::Ready,
-        ..Sample::default()
-    };
-    if !matches!(sample.status, Status::Enabled(_)) {
         return sample;
     }
+    let Some(mut page) = page.filter(|_| matches!(sample.status, Status::Enabled(_))) else {
+        return sample;
+    };
     if records {
         if let Some(before) = page.next_before {
             let Ok(Ok(Some(next))) = timeout_at(
@@ -256,17 +303,6 @@ pub(crate) async fn read(api: &Api, request: &Request, active: Option<&str>) -> 
             .into_iter()
             .filter(|record| record_matches(record, request.view, &search))
             .collect();
-    } else if request.view == View::Dns {
-        let search = request.search.trim();
-        match timeout_at(
-            deadline,
-            api.dns_cache((!search.is_empty()).then_some(search), PAGE_LIMIT),
-        )
-        .await
-        {
-            Ok(Ok(dns)) => sample.dns = dns,
-            _ => sample.snapshot = SnapshotStatus::Unavailable,
-        }
     } else if let Some(id) = active {
         match timeout_at(deadline, api.connection_diagnostic(id)).await {
             Ok(Ok(active)) => sample.active = Some(active),
@@ -308,29 +344,6 @@ fn record_matches(record: &RecordedConnection, view: View, search: &str) -> bool
     ]
     .into_iter()
     .any(|value| contains_query(value, search))
-}
-
-pub(crate) async fn set_enabled(api: &Api, enabled: bool) -> Result<Status> {
-    if tokio::time::timeout(Duration::from_secs(2), api.set_request_diagnostics(enabled))
-        .await
-        .is_ok_and(|result| result.is_ok_and(|actual| actual == enabled))
-    {
-        return Ok(if enabled {
-            Status::Enabled(None)
-        } else {
-            Status::Disabled
-        });
-    }
-    let page = api
-        .connection_history(HistoryQuery {
-            before: None,
-            limit: 1,
-        })
-        .await?;
-    let page = page
-        .filter(|page| page.enabled == Some(enabled))
-        .context("Meow did not confirm the request diagnostics switch")?;
-    Ok(Status::from_page(&page))
 }
 
 #[cfg(any(target_os = "android", all(test, feature = "mobile-ui-tests")))]
@@ -413,6 +426,11 @@ pub(crate) mod ui {
             let current_view = current && should_publish(ui, self.revision);
             if current_view && *native_context == self.context {
                 let data = ui.global::<MobileData>();
+                data.set_request_diagnostics_core_generation(if context_current {
+                    self.context.generation.to_string().into()
+                } else {
+                    "".into()
+                });
                 data.set_request_diagnostics_status(self.status);
                 data.set_request_diagnostics_rows(stable(
                     data.get_request_diagnostics_rows(),
@@ -435,6 +453,7 @@ mod tests {
     use super::*;
     use clash_mobile_runtime::core::{api::Connections, config::Settings};
     use serde_json::{Value, json};
+    use std::collections::VecDeque;
     use tokio::{
         io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
         net::TcpListener,
@@ -460,11 +479,19 @@ mod tests {
         })
         .unwrap();
         let server = tokio::spawn(async move {
-            for (index, Response(request, status, body)) in responses.into_iter().enumerate() {
+            let mut pending = VecDeque::from_iter(responses.into_iter().enumerate());
+            while let Some((_, first)) = pending.front() {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 let mut reader = BufReader::new(&mut stream);
                 let mut line = String::new();
                 reader.read_line(&mut line).await.unwrap();
+                // DNS and the recording status are requested concurrently.
+                let dns_first = first.0 == "GET /connections/history?limit=1 HTTP/1.1"
+                    && pending.get(1).is_some_and(|(_, response)| {
+                        response.0.starts_with("GET /dns/results?") && line.trim_end() == response.0
+                    });
+                let (index, Response(request, status, body)) =
+                    pending.remove(usize::from(dns_first)).unwrap();
                 assert_eq!(line.trim_end(), request);
                 let mut authenticated = false;
                 let mut length = 0;
@@ -604,6 +631,8 @@ mod tests {
     async fn results_follow_confirmed_session_switch_and_keep_dns_cache_separate() {
         let (api, server) = controller(vec![
             Response("GET /connections/history?limit=1 HTTP/1.1", "200 OK", page(EPOCH, false, vec![], None)),
+            Response("GET /dns/results?limit=128&search=fixture.test HTTP/1.1", "200 OK",
+                json!([{"name":"fixture.test", "ips":["192.0.2.2"], "ttl":5}])),
             Response("PATCH /connections/history HTTP/1.1", "200 OK", json!({"requested":true, "enabled":true, "epoch":NEXT_EPOCH})),
             Response("GET /connections/history?limit=128 HTTP/1.1", "200 OK", page(NEXT_EPOCH, true, entries((1..=2).rev()), None)),
             Response("GET /connections/history?limit=1 HTTP/1.1", "200 OK", page(NEXT_EPOCH, true, vec![], None)),
@@ -612,9 +641,10 @@ mod tests {
             Response("GET /connections/history?limit=1 HTTP/1.1", "200 OK", page(NEXT_EPOCH, true, vec![], None)),
             Response("GET /connections/live HTTP/1.1", "200 OK",
                 json!({"id":"live", "diagnostic":{"outcome":"connected", "outbound":"live-node", "dns":null}})),
-            Response("PATCH /connections/history HTTP/1.1", "503 Service Unavailable", json!({"requested":false})),
+            Response("PATCH /connections/history HTTP/1.1", "200 OK", json!({"requested":false, "enabled":false, "epoch":EPOCH})),
             Response("GET /connections/history?limit=1 HTTP/1.1", "200 OK", page(EPOCH, false, vec![], None)),
-            Response("GET /connections/history?limit=1 HTTP/1.1", "200 OK", page(EPOCH, false, vec![], None)),
+            Response("GET /dns/results?limit=128&search=fixture.test HTTP/1.1", "200 OK",
+                json!([{"name":"fixture.test", "ips":["192.0.2.2"], "ttl":5, "from_server":"resolver.test"}])),
         ]).await;
         let dns = Request {
             view: View::Dns,
@@ -622,7 +652,7 @@ mod tests {
             ..Request::default()
         };
         assert_eq!(read(&api, &dns, None).await.status, Status::Disabled);
-        set_enabled(&api, true).await.unwrap();
+        assert!(api.set_request_diagnostics(true).await.unwrap());
         let failed = Request {
             view: View::Failed,
             search: "FIXTURE.APP".into(),
@@ -644,14 +674,68 @@ mod tests {
             .unwrap();
         assert_eq!(active.outbound.as_deref(), Some("live-node"));
         assert!(active.dns.is_none());
-        set_enabled(&api, false).await.unwrap();
-        assert!(
-            read(&api, &dns, None)
-                .await
-                .rows(Language::English)
-                .is_empty()
-        );
+        assert!(!api.set_request_diagnostics(false).await.unwrap());
+        let after_off = read(&api, &dns, None).await;
+        assert_eq!(after_off.status, Status::Disabled);
+        assert!(after_off.records.is_empty());
+        assert_eq!(after_off.rows(Language::English), cache);
         server.await.unwrap();
+    }
+
+    #[test]
+    fn rendered_switches_require_the_same_ready_core_generation() {
+        let (context, _) = watch::channel(CoreContext::default());
+        assert!(context.borrow().permits_switch("0"));
+        assert!(!context.borrow().permits_switch(""));
+        let change = CoreContext::begin_change(&context);
+        assert!(!context.borrow().permits_switch("0"));
+        assert!(!context.borrow().permits_switch("1"));
+        drop(change);
+        assert!(!context.borrow().permits_switch("0"));
+        assert!(context.borrow().permits_switch("1"));
+    }
+
+    #[tokio::test]
+    async fn dns_cache_filters_even_when_history_is_off_or_cannot_be_read() {
+        for (http, history, expected) in [
+            ("200 OK", page(EPOCH, false, vec![], None), Status::Disabled),
+            (
+                "400 Bad Request",
+                json!({"message":"Body invalid"}),
+                Status::Unsupported,
+            ),
+            (
+                "503 Service Unavailable",
+                json!({"message":"History temporarily unavailable"}),
+                Status::Unavailable,
+            ),
+        ] {
+            let (api, server) = controller(vec![
+                Response("GET /connections/history?limit=1 HTTP/1.1", http, history),
+                Response(
+                    "GET /dns/results?limit=128&search=192.0.2.42 HTTP/1.1",
+                    "200 OK",
+                    json!([{"name":"cache.fixture.test","ips":["192.0.2.42"],"ttl":30}]),
+                ),
+            ])
+            .await;
+            let sample = read(
+                &api,
+                &Request {
+                    view: View::Dns,
+                    search: " 192.0.2.42 ".into(),
+                    ..Request::default()
+                },
+                None,
+            )
+            .await;
+            assert_eq!(sample.status, expected);
+            assert_eq!(sample.snapshot, SnapshotStatus::Ready);
+            let rows = sample.rows(Language::English);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].title, "cache.fixture.test");
+            server.await.unwrap();
+        }
     }
 
     #[tokio::test]
@@ -687,8 +771,11 @@ mod tests {
         assert_eq!(sample.status, Status::Enabled(Some(EPOCH.into())));
         assert_eq!(sample.snapshot, SnapshotStatus::Unavailable);
         assert!(sample.rows(Language::English).is_empty());
-        set_enabled(&api, false).await.unwrap();
-        assert_eq!(read(&api, &request, None).await.status, Status::Disabled);
+        assert!(!api.set_request_diagnostics(false).await.unwrap());
+        assert_eq!(
+            read(&api, &Request::default(), None).await.status,
+            Status::Disabled
+        );
         server.await.unwrap();
     }
 

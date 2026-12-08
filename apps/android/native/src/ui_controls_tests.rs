@@ -181,6 +181,109 @@ fn a_queued_diagnostic_frame_cannot_restore_rows_or_record_details_after_reload(
 }
 
 #[test]
+fn request_diagnostics_toggle_carries_the_core_context_from_the_visible_frame() {
+    use crate::request_diagnostics::{CoreContext, SnapshotStatus, Status};
+    use clash_mobile_runtime::core::config::Language;
+    use tokio::sync::watch;
+
+    let controls = AndroidControls::new(3);
+    let ui = &controls.window;
+    let data = ui.global::<MobileData>();
+    let view = ui.global::<MobileView>();
+    data.set_core_running(true);
+    data.set_request_diagnostics_controls(true);
+    let original = CoreContext::default();
+    let (native, updates) = watch::channel(original);
+    let project = |status, context| {
+        let mut sample = crate::request_diagnostics::Sample::default();
+        sample.status = status;
+        sample.snapshot = SnapshotStatus::Ready;
+        crate::request_diagnostics::ui::Projection::new(
+            &sample,
+            view.get_request_diagnostics_revision(),
+            context,
+            Language::English,
+        )
+        .apply(ui, true, &updates, None);
+        controls.render();
+    };
+
+    project(Status::Disabled, original);
+    let replacement = CoreContext::begin_change(&native);
+    controls.click("request-diagnostics-enable", None);
+    assert!(controls.requests.borrow().contains(&(
+        MobileIntent::RequestDiagnostics,
+        "true".into(),
+        "0".into(),
+    )));
+    drop(replacement);
+
+    let current = *updates.borrow();
+    project(Status::Enabled(None), current);
+    controls.click("request-diagnostics-disable", None);
+    assert!(controls.requests.borrow().contains(&(
+        MobileIntent::RequestDiagnostics,
+        "false".into(),
+        "1".into(),
+    )));
+}
+
+#[test]
+fn request_diagnostics_dns_view_is_available_with_recording_off() {
+    use crate::request_diagnostics::{CoreContext, Sample, ui::Projection};
+    use clash_mobile_runtime::core::config::Language;
+    use tokio::sync::watch;
+
+    let controls = AndroidControls::new(3);
+    let ui = &controls.window;
+    let data = ui.global::<MobileData>();
+    let view = ui.global::<MobileView>();
+    data.set_core_running(true);
+    data.set_request_diagnostics_controls(true);
+    data.set_request_diagnostics_status(RequestDiagnosticsStatus::Disabled);
+    controls.render();
+    controls.click("request-diagnostics-view", None);
+    controls.click(
+        "option:request-diagnostics-view/1",
+        Some("popup:request-diagnostics-view"),
+    );
+    assert_eq!(view.get_request_diagnostics_view(), 3);
+    assert!(!controls.targets.borrow().contains_key("connections-search"));
+
+    let context = CoreContext::default();
+    let (_native, contexts) = watch::channel(context);
+    let previous = Projection::new(
+        &Sample::dns_fixture("old-cache.fixture.test"),
+        view.get_request_diagnostics_revision(),
+        context,
+        Language::English,
+    );
+    view.set_request_diagnostics_query("new-cache".into());
+    view.invoke_refresh_request_diagnostics_view();
+    previous.apply(ui, true, &contexts, None);
+    assert_eq!(data.get_request_diagnostics_rows().row_count(), 0);
+
+    Projection::new(
+        &Sample::dns_fixture("new-cache.fixture.test"),
+        view.get_request_diagnostics_revision(),
+        context,
+        Language::English,
+    )
+    .apply(ui, true, &contexts, None);
+    assert_eq!(
+        data.get_request_diagnostics_rows()
+            .row_data(0)
+            .unwrap()
+            .title,
+        "new-cache.fixture.test"
+    );
+    assert_eq!(
+        data.get_request_diagnostics_status(),
+        RequestDiagnosticsStatus::Disabled
+    );
+}
+
+#[test]
 fn a_failed_dns_snapshot_keeps_the_recording_off_control() {
     use crate::request_diagnostics;
     use clash_mobile_runtime::core::config::Language;
@@ -216,7 +319,7 @@ fn a_failed_dns_snapshot_keeps_the_recording_off_control() {
     assert!(controls.requests.borrow().contains(&(
         MobileIntent::RequestDiagnostics,
         "false".into(),
-        String::new()
+        "0".into()
     )));
 }
 
@@ -233,6 +336,7 @@ fn connection_diagnostics_only_apply_to_the_current_view_and_recorded_details_ca
     data.set_request_diagnostics_controls(true);
     data.set_connection_detail_snapshots(true);
     data.set_request_diagnostics_status(RequestDiagnosticsStatus::Enabled);
+    data.set_request_diagnostics_core_generation("0".into());
     view.invoke_select_request_diagnostics_view(1);
     let recent = view.get_request_diagnostics_revision();
     assert!(should_publish(ui, recent));
@@ -291,7 +395,7 @@ fn connection_diagnostics_only_apply_to_the_current_view_and_recorded_details_ca
     assert!(controls.requests.borrow().contains(&(
         MobileIntent::RequestDiagnostics,
         "false".into(),
-        String::new()
+        "0".into()
     )));
 
     data.set_request_diagnostics_status(RequestDiagnosticsStatus::Unsupported);

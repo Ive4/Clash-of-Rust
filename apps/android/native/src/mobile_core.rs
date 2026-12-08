@@ -335,9 +335,36 @@ pub(crate) fn diagnostics_context_current(captured: CoreContext) -> bool {
     DIAGNOSTICS_CONTEXT.borrow().permits(captured)
 }
 
+pub(crate) fn diagnostics_switch_current(rendered_generation: &str) -> bool {
+    DIAGNOSTICS_CONTEXT
+        .borrow()
+        .permits_switch(rendered_generation)
+}
+
+pub(crate) async fn set_request_diagnostics(
+    rendered_generation: &str,
+    enabled: bool,
+) -> Result<bool> {
+    let core = tokio::time::timeout(std::time::Duration::from_secs(3), CORE.lock()).await?;
+    let Some(current) = core
+        .as_ref()
+        .filter(|_| READY.load(Acquire) && diagnostics_switch_current(rendered_generation))
+    else {
+        return Ok(false);
+    };
+    // Core replacement and resolver/TUN changes use this same lock.
+    current
+        .engine
+        .state
+        .tunnel
+        .set_session_connection_notes(enabled);
+    Ok(true)
+}
+
 pub(crate) async fn suspend_request_diagnostics() -> Result<Option<RecordingSuspension>> {
     let core = tokio::time::timeout(std::time::Duration::from_secs(3), CORE.lock()).await?;
     let current = core.as_ref().context("Android core is not running")?;
+    let _context_change = CoreContext::begin_change(&DIAGNOSTICS_CONTEXT);
     let tunnel = &current.engine.state.tunnel;
     let suspended = RecordingSuspension::capture(
         &current.engine,

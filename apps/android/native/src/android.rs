@@ -599,6 +599,12 @@ fn run(app: slint::android::AndroidApp) -> Result<()> {
         .global::<MobileActions>()
         .on_request(move |intent, a, b| {
             let Some(ui) = weak.upgrade() else { return };
+            if intent == MobileIntent::RequestDiagnostics
+                && (ui.get_current_page() != CONNECTIONS_PAGE
+                    || !crate::mobile_core::diagnostics_switch_current(b.as_str()))
+            {
+                return;
+            }
             let mut startup_retry = false;
             if !startup_recovery.ready() {
                 match intent {
@@ -1377,7 +1383,10 @@ async fn run_loop(
                     if let Some(job) = subscription_job.take() { job.abort(); let _ = job.await; }
                 }
                 immediate = true;
-                if matches!(intent, MobileIntent::RequestDiagnostics | MobileIntent::ClaudeProtection) {
+                let current_diagnostics_switch = intent == MobileIntent::RequestDiagnostics
+                    && diagnostics_visible(&state, *visibility.borrow())
+                    && crate::mobile_core::diagnostics_switch_current(&request.b);
+                if intent == MobileIntent::ClaudeProtection || current_diagnostics_switch {
                     invalidate_diagnostics(&mut state, &mut diagnostics_job, &diagnostics_generation);
                     diagnostics_requested = true;
                 }
@@ -1679,7 +1688,7 @@ async fn run_loop(
                     if state.page == 8 && state.claude_browser_status.retryable() {
                         claude_jobs.start_browser(&mut state, updates.clone());
                     }
-                } else {
+                } else if intent != MobileIntent::RequestDiagnostics || current_diagnostics_switch {
                     state.notice_error = false;
                     state.notice_critical = false;
                     state.notice_followup = matches!(intent, MobileIntent::ExportDiagnostics | MobileIntent::CopyDiagnostics | MobileIntent::ReportIssue | MobileIntent::ExportThemePrompt);
@@ -3885,21 +3894,17 @@ async fn handle(state: &mut State, request: Request, updates: &mpsc::Sender<Upda
             state.connection_detail = Some(detail);
         }
         MobileIntent::RequestDiagnostics => {
-            ensure!(
-                session.running,
-                "{}",
-                language.text("请先启动内核", "Start the core first")
-            );
             let enabled: bool = a.parse()?;
-            state.diagnostics.status = request_diagnostics::Status::Checking;
-            state.diagnostics.status = tokio::time::timeout(
-                Duration::from_secs(3),
-                request_diagnostics::set_enabled(&session.api, enabled),
-            )
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .with_context(|| crate::messages::connection_diagnostic_toggle_failed(language))?;
+            if crate::mobile_core::set_request_diagnostics(&b, enabled)
+                .await
+                .with_context(|| crate::messages::connection_diagnostic_toggle_failed(language))?
+            {
+                state.diagnostics.status = if enabled {
+                    request_diagnostics::Status::Enabled(None)
+                } else {
+                    request_diagnostics::Status::Disabled
+                };
+            }
         }
         MobileIntent::Copy => {
             let key = a.clone();
@@ -4674,6 +4679,10 @@ fn project(state: &mut State, appearance: config::appearance::Appearance) -> Pro
         },
         &query,
         list_presentation::connection_sort(&state.connection_sort),
+        matches!(
+            state.diagnostics.status,
+            request_diagnostics::Status::Enabled(_)
+        ) && crate::mobile_core::diagnostics_context_current(state.diagnostics_context),
     );
     let connection_page = (connections.index, connections.total);
     let connections = connections.items.into_iter().cloned().collect();

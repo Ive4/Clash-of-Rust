@@ -123,10 +123,21 @@ impl ConnectionPager {
         connections: &'a [Connection],
         lower_query: &str,
         sort: Sort,
+        recording: bool,
     ) -> Page<&'a Connection> {
         let mut matches: Vec<_> = connections
             .iter()
-            .filter(|row| matches_query(row, lower_query))
+            .filter(|row| {
+                if recording {
+                    lower_query.split_whitespace().all(|word| {
+                        matches_query(row, word)
+                            || contains_query(&row.metadata.process, word)
+                            || contains_query(row.metadata.network.as_str(), word)
+                    })
+                } else {
+                    matches_query(row, lower_query)
+                }
+            })
             .collect();
         matches.sort_by(|left, right| sort.compare(left, right));
         let page = page(matches, self.cursor.index, CONNECTION_PAGE_SIZE, true);
@@ -586,35 +597,67 @@ mod tests {
             .collect();
         let sort = connection_sort("默认顺序");
         let mut pager = ConnectionPager::default();
-        let first = pager.project(&rows, "", sort);
+        let first = pager.project(&rows, "", sort, false);
         assert_eq!((first.index, first.total, first.items.len()), (0, 125, 50));
         let first_cursor = pager.cursor();
         pager.turn(first_cursor, 1);
         pager.turn(first_cursor, 1);
-        assert_eq!(pager.project(&rows, "", sort).index, 1);
+        assert_eq!(pager.project(&rows, "", sort, false).index, 1);
         pager.turn(pager.cursor(), 1);
-        assert_eq!(pager.project(&rows, "", sort).items[0].id.as_ref(), "100");
+        assert_eq!(
+            pager.project(&rows, "", sort, false).items[0].id.as_ref(),
+            "100"
+        );
 
         let old_display = pager.cursor();
-        let shrunk = pager.project(&rows[..65], "", sort);
+        let shrunk = pager.project(&rows[..65], "", sort, false);
         assert_eq!(
             (shrunk.index, shrunk.total, shrunk.items.len()),
             (1, 65, 15)
         );
         assert_eq!(pager.cursor().index, shrunk.index);
         pager.turn(old_display, -1);
-        assert_eq!(pager.project(&rows[..65], "", sort).index, 1);
+        assert_eq!(pager.project(&rows[..65], "", sort, false).index, 1);
 
         let shrunk_display = pager.cursor();
         pager.turn(shrunk_display, -1);
-        let previous = pager.project(&rows[..65], "", sort);
+        let previous = pager.project(&rows[..65], "", sort, false);
         assert_eq!(previous.index, 0);
         assert_eq!(previous.items[0].id.as_ref(), "0");
 
         pager.turn(pager.cursor(), 1);
-        assert_eq!(pager.project(&rows[..65], "", sort).index, 1);
-        assert_eq!(pager.project(&[], "", sort).index, 0);
-        assert_eq!(pager.project(&rows, "", sort).index, 0);
+        assert_eq!(pager.project(&rows[..65], "", sort, false).index, 1);
+        assert_eq!(pager.project(&[], "", sort, false).index, 0);
+        assert_eq!(pager.project(&rows, "", sort, false).index, 0);
+    }
+
+    #[test]
+    fn request_diagnostics_live_search_includes_application_and_protocol_only_while_recording() {
+        let connections: Vec<Connection> = serde_json::from_value(serde_json::json!([
+            {
+                "id":"target",
+                "metadata":{"host":"endpoint.test","process":"com.fixture.app","network":"udp"}
+            },
+            {
+                "id":"other",
+                "metadata":{"host":"endpoint.test","process":"com.fixture.app","network":"tcp"}
+            },
+        ]))
+        .unwrap();
+        let mut pager = ConnectionPager::default();
+        let sort = connection_sort("默认顺序");
+        let filter = "endpoint.test com.fixture.app udp";
+        assert_eq!(
+            pager
+                .project(&connections, "endpoint.test", sort, false)
+                .total,
+            2
+        );
+        assert_eq!(pager.project(&connections, filter, sort, false).total, 0);
+        let active = pager.project(&connections, filter, sort, true);
+        assert_eq!(active.total, 1);
+        assert_eq!(active.items[0].id.as_ref(), "target");
+        assert_eq!(pager.project(&connections, filter, sort, false).total, 0);
     }
 
     #[test]
@@ -638,29 +681,29 @@ mod tests {
         rows.reverse();
         let mut pager = ConnectionPager::default();
         let original = connection_sort("默认顺序");
-        assert_eq!(pager.project(&rows, "", original).index, 0);
+        assert_eq!(pager.project(&rows, "", original, false).index, 0);
         pager.turn(pager.cursor(), 1);
-        assert_eq!(pager.project(&rows, "", original).index, 1);
+        assert_eq!(pager.project(&rows, "", original, false).index, 1);
         let before_query = pager.cursor();
 
         pager.reset();
         pager.turn(before_query, 1);
-        let filtered = pager.project(&rows, "match.test", original);
+        let filtered = pager.project(&rows, "match.test", original, false);
         assert_eq!((filtered.index, filtered.total), (0, 124));
         assert_eq!(filtered.items[0].id.as_ref(), "123");
         pager.turn(pager.cursor(), 1);
-        assert_eq!(pager.project(&rows, "match.test", original).index, 1);
+        assert_eq!(pager.project(&rows, "match.test", original, false).index, 1);
         let before_sort = pager.cursor();
 
         pager.reset();
         pager.turn(before_sort, 1);
         let ascending = connection_sort("下载量 ↑");
-        let sorted = pager.project(&rows, "match.test", ascending);
+        let sorted = pager.project(&rows, "match.test", ascending, false);
         assert_eq!((sorted.index, sorted.total), (0, 124));
         assert_eq!(sorted.items[0].id.as_ref(), "0");
         pager.turn(pager.cursor(), 1);
         assert_eq!(
-            pager.project(&rows, "match.test", ascending).items[0]
+            pager.project(&rows, "match.test", ascending, false).items[0]
                 .id
                 .as_ref(),
             "50"
