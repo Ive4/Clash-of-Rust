@@ -18,6 +18,7 @@
 - [循环审查](loop-workflow.md)统领功能、兼容、性能与文档检查。正式版上线后按[网站循环审查](loop-website.md)复核官网。
 - [权限与更新信任边界](security-boundaries.md) · [内核备选评估](core-alternatives.md) · [主题与 Slint 扩展评估](ui-theme-extensions.md)
 - [跨平台应用代理设计与实施计划](superpowers/specs/2026-12-07-cross-platform-application-routing-design.md)
+- [FlClashX 功能设计与实施计划](superpowers/specs/2026-12-07-flclashx-feature-adoption.md)
 
 ## 构建、缓存与发布
 
