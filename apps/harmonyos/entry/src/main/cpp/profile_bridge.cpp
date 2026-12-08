@@ -11,6 +11,7 @@
 
 extern "C" int cor_harmony_import_profile(const char *root, int owned_fd);
 extern "C" int cor_harmony_saved_profile(const char *root);
+void define_vpn_exports(napi_env env, napi_value exports);
 
 namespace {
 struct ProfileWork {
@@ -119,6 +120,7 @@ napi_value init(napi_env env, napi_value exports) {
         {"savedProfile", nullptr, saved_profile, nullptr, nullptr, nullptr, napi_default, nullptr},
     };
     napi_define_properties(env, exports, sizeof(properties) / sizeof(properties[0]), properties);
+    define_vpn_exports(env, exports);
     return exports;
 }
 

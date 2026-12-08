@@ -9,6 +9,10 @@ const IMPORTED_PROFILE: &str = "profiles/imported.yaml";
 
 /// Compile a local profile without starting the core or accessing the network.
 pub fn prepare_profile_yaml(source: &str, prefs: &Settings) -> Result<String> {
+    prepare_profile(source, prefs, false)
+}
+
+fn prepare_profile(source: &str, prefs: &Settings, private_control: bool) -> Result<String> {
     let mut candidate = crate::profile_yaml::parse(source)?;
     let map = candidate
         .as_mapping_mut()
@@ -20,7 +24,7 @@ pub fn prepare_profile_yaml(source: &str, prefs: &Settings) -> Result<String> {
     prefs.direct_download_port = 0;
     prefs.claude_protection = None;
     let runtime = config::runtime_config(&yaml_serde::to_string(&candidate)?, &prefs)?;
-    crate::profile_yaml::render(&config::mobile_safe_config(&runtime)?)
+    crate::profile_yaml::render(&config::mobile_safe_config(&runtime)?, private_control)
 }
 
 fn validate_file_references(map: &mut Mapping) -> Result<()> {
@@ -285,6 +289,14 @@ pub fn saved_profile(root: &Path) -> Result<bool> {
     let store = Store::at(root.to_owned())?;
     prepare_profile_yaml(&raw, &profile_settings(&store)?)?;
     Ok(true)
+}
+
+#[cfg(any(target_env = "ohos", test))]
+pub(crate) fn prepare_saved_for_core(root: &Path) -> Result<(String, bool)> {
+    let store = Store::at(root.to_owned())?;
+    let prefs = profile_settings(&store)?;
+    let raw = config::read_profile(&store.root.join(IMPORTED_PROFILE))?;
+    Ok((prepare_profile(&raw, &prefs, true)?, prefs.ipv6))
 }
 
 fn profile_settings(store: &Store) -> Result<Settings> {

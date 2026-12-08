@@ -23,4 +23,12 @@ hvigorw assembleHap --mode module -p product=default -p module=entry@default \
   -p buildMode=debug --type-check --no-daemon
 ```
 
-默认产物为 `entry/build/default/outputs/default/entry-default-unsigned.hap`。模块包含 VPN Extension 声明，VPN 生命周期、应用名单查询和签名设备验证由后续实现接通。应用图标沿用仓库的 [Clash of Rust 图标](../../resources/icons/app.png)。
+默认产物为 `entry/build/default/outputs/default/entry-default-unsigned.hap`。应用图标沿用仓库的 [Clash of Rust 图标](../../resources/icons/app.png)。
+
+## H1 VPN 候选
+
+VPN Extension 要求 API 22 的 `VpnConnection.protectProcessNet()`。它取得出站保护后在同一进程启动内核，从 `profiles/imported.yaml` 准备私有 `runtime/profile-prepared.yaml`，通过认证回环连接校验文件并启用完整配置。内核的配置和 `providers/` 缓存位于应用私有 `runtime/` 中。VPN Extension 管理系统接口和原始描述符，Meow 管理用于读写的副本。停止时先停读写并释放描述符，再销毁系统 VPN 并等待内核退出。
+
+本地 H1 候选包在独立构建目录的 `entry/libs/arm64-v8a/` 额外放入已核对来源提交和 SHA-256 的 `libflclash_rust.so`。内核须同时导出 `FlClashRunH1`、`FlClashStartTunH1` 和 `FlClashTunActiveH1`，普通导入包可独立构建。H1 会话跳过连接归属查询。核验候选包时，核对 HAP 内 ARM64 库与输入的哈希一致。
+
+在可用的 H1 候选包中导入配置后，可从首页为全部应用连接或断开 VPN。`vpnReceipt(filesDir)` 返回 VPN Extension 发布的代次与状态。首页收到当前代次的 `ready` 才显示已连接，运行锁随进程退出而释放。`stopped` 和 `failed` 是本代次清理后的结果。应用名单、签名设备、支持的系统版本和真实流量仍待相应验收。

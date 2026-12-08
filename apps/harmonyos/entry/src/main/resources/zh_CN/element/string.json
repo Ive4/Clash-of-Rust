@@ -8,6 +8,17 @@
     { "name": "profile_import_error", "value": "无法导入文件。请选择不超过 10 MiB 的有效 UTF-8 YAML 文件。" },
     { "name": "profile_import", "value": "导入 YAML" },
     { "name": "profile_importing", "value": "正在导入…" },
-    { "name": "yaml_file_filter", "value": "YAML 配置|.yaml,.yml" }
+    { "name": "yaml_file_filter", "value": "YAML 配置|.yaml,.yml" },
+    { "name": "vpn_heading", "value": "全部应用 VPN" },
+    { "name": "vpn_checking", "value": "正在检查 VPN 状态…" },
+    { "name": "vpn_starting", "value": "正在连接…" },
+    { "name": "vpn_connected", "value": "已连接" },
+    { "name": "vpn_stopping", "value": "正在断开…" },
+    { "name": "vpn_stopped", "value": "已断开" },
+    { "name": "vpn_failed", "value": "VPN 连接失败。" },
+    { "name": "vpn_read_error", "value": "无法检查 VPN 状态。" },
+    { "name": "vpn_stop_error", "value": "无法请求断开 VPN。" },
+    { "name": "vpn_connect", "value": "连接" },
+    { "name": "vpn_disconnect", "value": "断开" }
   ]
 }

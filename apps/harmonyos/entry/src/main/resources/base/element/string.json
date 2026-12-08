@@ -8,6 +8,17 @@
     { "name": "profile_import_error", "value": "Could not import the file. Choose a valid UTF-8 YAML file up to 10 MiB." },
     { "name": "profile_import", "value": "Import YAML" },
     { "name": "profile_importing", "value": "Importing…" },
-    { "name": "yaml_file_filter", "value": "YAML configuration|.yaml,.yml" }
+    { "name": "yaml_file_filter", "value": "YAML configuration|.yaml,.yml" },
+    { "name": "vpn_heading", "value": "VPN for all apps" },
+    { "name": "vpn_checking", "value": "Checking VPN status…" },
+    { "name": "vpn_starting", "value": "Connecting…" },
+    { "name": "vpn_connected", "value": "Connected" },
+    { "name": "vpn_stopping", "value": "Disconnecting…" },
+    { "name": "vpn_stopped", "value": "Disconnected" },
+    { "name": "vpn_failed", "value": "VPN connection failed." },
+    { "name": "vpn_read_error", "value": "Could not check VPN status." },
+    { "name": "vpn_stop_error", "value": "Could not request VPN disconnection." },
+    { "name": "vpn_connect", "value": "Connect" },
+    { "name": "vpn_disconnect", "value": "Disconnect" }
   ]
 }
