@@ -20,6 +20,19 @@ export enum VpnPhase {
   Failed = 'failed'
 }
 
+export enum VpnAvailability {
+  Available,
+  RequiresApi22,
+  CoreUnavailable
+}
+
+export enum StopAction {
+  Stale,
+  Request,
+  Waiting,
+  Stopped
+}
+
 export interface VpnReceipt extends ScopeCandidate {
   generation: string;
   phase: VpnPhase;
@@ -29,8 +42,11 @@ export function supportsProcessProtection(): boolean {
   return deviceInfo.sdkApiVersion >= 22;
 }
 
-export function canRequestVpn(): boolean {
-  return supportsProcessProtection() && native.vpnAvailable();
+export function vpnAvailability(): VpnAvailability {
+  if (!supportsProcessProtection()) {
+    return VpnAvailability.RequiresApi22;
+  }
+  return native.vpnAvailable() ? VpnAvailability.Available : VpnAvailability.CoreUnavailable;
 }
 
 export function createVpnGeneration(): string {
@@ -46,7 +62,7 @@ export function vpnGeneration(want: Want): string | undefined {
 }
 
 export function requestVpnStart(generation: string): Promise<void> {
-  if (!canRequestVpn() || !GENERATION_FORMAT.test(generation)) {
+  if (vpnAvailability() !== VpnAvailability.Available || !GENERATION_FORMAT.test(generation)) {
     throw new Error('VPN cannot be requested');
   }
   return vpnExtension.startVpnExtensionAbility({
@@ -54,7 +70,11 @@ export function requestVpnStart(generation: string): Promise<void> {
   });
 }
 
-export async function requestVpnStop(): Promise<void> {
+export async function requestVpnStop(control: object, generation: string, failedOnly: boolean): Promise<StopAction> {
+  const action = await native.vpnPrepareStop(control, generation, failedOnly);
+  if (action !== StopAction.Request) {
+    return action;
+  }
   try {
     await vpnExtension.stopVpnExtensionAbility({ bundleName: BUNDLE, abilityName: EXTENSION });
   } catch (error) {
@@ -62,6 +82,7 @@ export async function requestVpnStop(): Promise<void> {
       throw new Error('VPN Extension stop was rejected');
     }
   }
+  return native.vpnFinishStop(control, generation);
 }
 
 export async function readVpnReceipt(filesDir: string): Promise<VpnReceipt | undefined> {

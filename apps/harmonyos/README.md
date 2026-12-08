@@ -33,10 +33,10 @@ H1 准备配置时省略共享运行时生成的 `dns.ipv6-timeout` 默认值。
 
 本地 H1 候选包在独立构建目录的 `entry/libs/arm64-v8a/` 额外放入已核对来源提交和 SHA-256 的 `libflclash_rust.so`。内核须同时导出 `FlClashRunH1`、`FlClashStartTunH1` 和 `FlClashTunActiveH1`，普通导入包可独立构建。H1 会话跳过连接归属查询。核验候选包时，核对 HAP 内 ARM64 库与输入的哈希一致。
 
-在可用的 H1 候选包中导入配置后，可从首页连接、断开和编辑应用分流。选择全部应用、仅选中或排除选中。应用范围独立于 YAML 保存在应用私有目录中的 `application-scope.json`。未保存的编辑可以撤销。编辑器显示应用名和包名，支持搜索已知条目和查找完整包名。
+在可用的 H1 候选包中导入配置后，可从首页连接和断开 VPN。进入「设置 → 应用分流」可选择全部应用、仅选中或排除选中。API 版本或内核不满足 VPN 要求时，设置仍可编辑草稿。应用范围独立于 YAML 保存在应用私有目录中的 `application-scope.json`。未保存的编辑可以撤销。若另一窗口已保存更新，编辑器保留当前编辑，确认后才能基于新的保存版本提交。编辑器支持按本地化应用名和包名搜索已知条目，也可查找完整包名。无法读取应用标签时显示包名。 [华为 ApplicationInfo](https://developer.huawei.com/consumer/en/doc/harmonyos-references/js-apis-bundlemanager-applicationinfo/)
 
 普通手机构建通过 Bundle Manager 读取自身和可见的已知包名。其他应用的身份核验取决于系统授予的可见权限。目录不完整时可编辑或移除已有条目，反选和依赖完整目录的转换不可用。权限不足或查询缺失时标为身份未核实，保存草稿后仍须核实才能连接。授权查询确认卸载的条目保留在草稿，连接时从候选中滤除。「仅选中」至少须有一个可用应用。API 22 名单至多 64 个包名，API 23 起至多 256 个。「仅选中」只传入允许名单，「排除选中」只传入非空的排除名单。全部应用和空排除名单均省略两种名单。 [华为 Bundle Manager](https://developer.huawei.com/consumer/cn/doc/harmonyos-references/js-apis-bundlemanager/) · [华为 Launcher Bundle Manager](https://developer.huawei.com/consumer/en/doc/harmonyos-references/js-apis-launcherbundlemanager/)
 
-连接期间可保存新范围，当前代次继续使用其生效范围。用户断开后，新范围在下次连接时重新核验。首页将候选绑定到登记的启动代次，Extension 在创建系统接口前再次核验，包括先前已确认卸载的条目。系统启动请求确认后，首页等待最多 15 秒取得 Extension 回执。只有持有运行锁的 `ready` 代次可以显示已连接和生效范围，重开应用时从回执恢复。授权拒绝、创建失败或进程退出后保留草稿。失败代次须经首页发起系统停止并确认原生会话已经释放，才能再次连接。
+连接期间可保存新范围，当前代次继续使用其生效范围。用户断开后，新范围在下次连接时重新核验。首页按已保存的范围版本绑定候选和启动代次，其他窗口在核验期间保存时须重新核对后连接。Extension 在创建系统接口前再次核验，包括先前已确认卸载的条目。系统启动请求确认后，首页等待最多 15 秒取得 Extension 回执。只有持有运行锁的 `ready` 代次可以显示已连接和生效范围，重开应用时从回执恢复。授权拒绝、创建失败或进程退出后保留草稿。各窗口共用启动和停止权限，发起系统停止后须等系统确认及原生会话释放，才能再次连接。
 
 从 `apps/harmonyos` 执行 `ohpm install --all` 后，可用 `hvigorw test -p module=entry -p coverage=false` 运行本地 Hypium 回归。测试注入目录核验结果，系统权限、实际可见范围、VPN 接口和流量仍需在授权隔离设备上验收。普通签名包的应用目录权限和活跃连接安全替换尚无真机回执。

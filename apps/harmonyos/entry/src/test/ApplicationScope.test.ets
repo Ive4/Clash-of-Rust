@@ -1,7 +1,7 @@
 import { describe, expect, it } from '@ohos/hypium';
 import {
   ApplicationDirectory, ApplicationIdentity, Scope, ScopeMode, ScopeEvidence, collectScopeEvidence,
-  sameScope, sourceScope, toVpnApplicationLists
+  matchesApplicationSearch, sameScope, sourceScope, toVpnApplicationLists
 } from '../main/ets/vpn/ApplicationScope';
 
 class TestDirectory implements ApplicationDirectory {
@@ -25,6 +25,15 @@ class TestDirectory implements ApplicationDirectory {
 
 export default function applicationScope(): void {
   describe('applicationScope', () => {
+    it('scopeSearchMatchesLocalizedNameAndBundle', 0, () => {
+      const label = '浏览器';
+      const bundle = 'org.example.browser';
+      expect(matchesApplicationSearch(label, bundle, '浏览')).assertTrue();
+      expect(matchesApplicationSearch(label, bundle, '  EXAMPLE.BROWSER ')).assertTrue();
+      expect(matchesApplicationSearch(bundle, bundle, 'example')).assertTrue();
+      expect(matchesApplicationSearch(label, bundle, '$string:app_name')).assertFalse();
+    });
+
     it('scopeConfigEmitsOnlyOneList', 0, () => {
       const appIds: string[] = [];
       for (let index = 0; index < 256; index++) {

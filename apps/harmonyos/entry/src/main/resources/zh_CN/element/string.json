@@ -20,6 +20,10 @@
     { "name": "vpn_stop_error", "value": "无法请求断开 VPN。" },
     { "name": "vpn_connect", "value": "连接" },
     { "name": "vpn_disconnect", "value": "断开" },
+    { "name": "vpn_requires_api", "value": "保护 VPN 出站连接需要 HarmonyOS API 22 或更高版本。" },
+    { "name": "vpn_core_unavailable", "value": "此安装包缺少可用的 VPN 内核。" },
+    { "name": "settings_heading", "value": "设置" },
+    { "name": "settings_back", "value": "返回首页" },
     { "name": "scope_heading", "value": "应用分流" },
     { "name": "scope_all", "value": "全部应用" },
     { "name": "scope_only", "value": "仅选中" },
@@ -39,6 +43,9 @@
     { "name": "scope_read_error", "value": "无法读取已保存的应用范围。" },
     { "name": "scope_retry", "value": "重新读取应用范围" },
     { "name": "scope_save_error", "value": "无法保存应用范围。" },
+    { "name": "scope_edit_conflict", "value": "另一窗口已保存更改。当前编辑仍保留，请核对后再保存。" },
+    { "name": "scope_keep_edits", "value": "保留我的编辑" },
+    { "name": "scope_connect_changed", "value": "连接时已保存的应用范围发生变化。请在设置中核对后再连接。" },
     { "name": "scope_applied", "value": "当前生效范围" },
     { "name": "scope_pending", "value": "已保存的范围待应用，连接时会重新核验。" }
   ]

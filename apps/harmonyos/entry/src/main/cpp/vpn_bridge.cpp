@@ -12,10 +12,14 @@
 
 extern "C" int cor_harmony_vpn_available();
 extern "C" int cor_harmony_scope_read(const char *root, char *output, size_t capacity);
-extern "C" int cor_harmony_scope_save(const char *root, const char *draft);
+extern "C" int cor_harmony_scope_save(const void *control, const char *draft, char *output, size_t capacity);
 extern "C" int cor_harmony_scope_resolve(const char *evidence, char *output, size_t capacity);
-extern "C" int cor_harmony_vpn_reserve(const char *root, const char *generation, const char *scope);
-extern "C" int cor_harmony_vpn_retire(const char *root, const char *generation, int failed);
+extern "C" int cor_harmony_vpn_control(const char *root, const void **output);
+extern "C" void cor_harmony_vpn_control_retain(const void *control);
+extern "C" void cor_harmony_vpn_control_release(const void *control);
+extern "C" int cor_harmony_vpn_reserve(const void *control, const char *generation, const char *scope);
+extern "C" int cor_harmony_vpn_prepare_stop(const void *control, const char *generation, int failed_only);
+extern "C" int cor_harmony_vpn_finish_stop(const void *control, const char *generation);
 extern "C" int cor_harmony_vpn_begin(const char *root, const char *generation, char *output, size_t capacity);
 extern "C" int cor_harmony_vpn_prepare(const char *generation, const char *token);
 extern "C" int cor_harmony_vpn_attach(const char *generation, int owned_fd);
@@ -69,12 +73,20 @@ const MeowSymbols &meow() {
 }
 
 enum class Action {
-    Reserve, Retire, Begin, Prepare, Attach, Stop, Finish, Running, Receipt,
+    Control, Reserve, PrepareStop, FinishStop, Begin, Prepare, Attach, Stop, Finish, Running, Receipt,
     ScopeRead, ScopeSave, ScopeResolve
 };
 
 // A receipt can contain two 256-entry scopes; the extra byte terminates the JSON.
 constexpr size_t JSON_CAPACITY = 72 * 1024 + 1;
+
+struct ReleaseControl {
+    void operator()(const void *control) const {
+        cor_harmony_vpn_control_release(control);
+    }
+};
+using NativeControl = std::unique_ptr<const void, ReleaseControl>;
+constexpr napi_type_tag CONTROL_TAG {0xe3a3515f0a0b4e91, 0x94d3cefaa170e954};
 
 struct VpnWork {
     Action action;
@@ -82,6 +94,7 @@ struct VpnWork {
     char second[65] = {};
     std::unique_ptr<char[]> payload;
     std::unique_ptr<char[]> output;
+    NativeControl control;
     int fd = -1;
     bool failed = false;
     int result = -1;
@@ -108,13 +121,59 @@ bool string_arg(napi_env env, napi_value value, char *out, size_t capacity) {
         std::strlen(out) == length;
 }
 
+NativeControl *control_arg(napi_env env, napi_value value) {
+    bool tagged = false;
+    void *handle = nullptr;
+    if (napi_check_object_type_tag(env, value, &CONTROL_TAG, &tagged) != napi_ok ||
+        !tagged || napi_unwrap(env, value, &handle) != napi_ok) {
+        return nullptr;
+    }
+    return static_cast<NativeControl *>(handle);
+}
+
+void finalize_control(napi_env, void *data, void *) {
+    delete static_cast<NativeControl *>(data);
+}
+
+napi_status control_result(napi_env env, VpnWork &work, napi_value *value) {
+    if (!work.control) {
+        return napi_get_null(env, value);
+    }
+    auto handle = std::unique_ptr<NativeControl>(new (std::nothrow) NativeControl(std::move(work.control)));
+    if (!handle) {
+        return napi_generic_failure;
+    }
+    napi_status status = napi_create_object(env, value);
+    if (status == napi_ok) {
+        status = napi_type_tag_object(env, *value, &CONTROL_TAG);
+    }
+    if (status == napi_ok) {
+        status = napi_wrap(env, *value, handle.get(), finalize_control, nullptr, nullptr);
+        if (status == napi_ok) {
+            handle.release();
+        }
+    }
+    return status;
+}
+
 void execute(napi_env, void *data) {
     auto &work = *static_cast<VpnWork *>(data);
     switch (work.action) {
-        case Action::Reserve:
-            work.result = cor_harmony_vpn_reserve(work.first, work.second, work.payload.get());
+        case Action::Control: {
+            const void *control = nullptr;
+            work.result = cor_harmony_vpn_control(work.first, &control);
+            work.control.reset(control);
             break;
-        case Action::Retire: work.result = cor_harmony_vpn_retire(work.first, work.second, work.failed); break;
+        }
+        case Action::Reserve:
+            work.result = cor_harmony_vpn_reserve(work.control.get(), work.second, work.payload.get());
+            break;
+        case Action::PrepareStop:
+            work.result = cor_harmony_vpn_prepare_stop(work.control.get(), work.second, work.failed);
+            break;
+        case Action::FinishStop:
+            work.result = cor_harmony_vpn_finish_stop(work.control.get(), work.second);
+            break;
         case Action::Begin:
             work.result = cor_harmony_vpn_begin(work.first, work.second, work.output.get(), JSON_CAPACITY);
             break;
@@ -130,7 +189,8 @@ void execute(napi_env, void *data) {
             work.result = cor_harmony_scope_read(work.first, work.output.get(), JSON_CAPACITY);
             break;
         case Action::ScopeSave:
-            work.result = cor_harmony_scope_save(work.first, work.payload.get());
+            work.result = cor_harmony_scope_save(work.control.get(), work.payload.get(),
+                work.output.get(), JSON_CAPACITY);
             break;
         case Action::ScopeResolve:
             work.result = cor_harmony_scope_resolve(work.payload.get(), work.output.get(), JSON_CAPACITY);
@@ -143,14 +203,23 @@ void complete(napi_env env, napi_status status, void *data) {
     napi_value value = nullptr;
     if (status == napi_ok && work->result >= 0) {
         switch (work->action) {
+            case Action::Control:
+                status = control_result(env, *work, &value);
+                break;
+            case Action::PrepareStop:
+            case Action::FinishStop:
+                status = napi_create_int32(env, work->result, &value);
+                break;
             case Action::Begin:
             case Action::Receipt:
             case Action::ScopeRead:
+            case Action::ScopeSave:
             case Action::ScopeResolve:
                 status = napi_create_string_utf8(env, work->output.get(), NAPI_AUTO_LENGTH, &value);
                 break;
             case Action::Prepare:
             case Action::Running:
+            case Action::Reserve:
                 status = napi_get_boolean(env, work->result != 0, &value);
                 break;
             default:
@@ -174,14 +243,16 @@ void complete(napi_env env, napi_status status, void *data) {
 
 template<Action action>
 napi_value queue(napi_env env, napi_callback_info info) {
-    constexpr bool two_strings = action == Action::Begin || action == Action::Prepare ||
-        action == Action::Reserve || action == Action::Retire;
+    constexpr bool uses_control = action == Action::Reserve || action == Action::PrepareStop ||
+        action == Action::FinishStop || action == Action::ScopeSave;
+    constexpr bool second_string = action == Action::Begin || action == Action::Prepare ||
+        action == Action::Reserve || action == Action::PrepareStop || action == Action::FinishStop;
     constexpr bool reads_json = action == Action::Begin || action == Action::Receipt ||
-        action == Action::ScopeRead || action == Action::ScopeResolve;
+        action == Action::ScopeRead || action == Action::ScopeSave || action == Action::ScopeResolve;
     constexpr bool sends_json = action == Action::Reserve || action == Action::ScopeSave ||
         action == Action::ScopeResolve;
-    constexpr size_t expected = action == Action::Retire || action == Action::Reserve ? 3 :
-        (two_strings || action == Action::Attach || action == Action::Finish || action == Action::ScopeSave ? 2 : 1);
+    constexpr size_t expected = action == Action::PrepareStop || action == Action::Reserve ? 3 :
+        (second_string || action == Action::Attach || action == Action::Finish || action == Action::ScopeSave ? 2 : 1);
     size_t count = 4;
     napi_value args[4];
     if (napi_get_cb_info(env, info, &count, args, nullptr, nullptr) != napi_ok || count < expected) {
@@ -208,17 +279,24 @@ napi_value queue(napi_env env, napi_callback_info info) {
     if (count != expected) {
         return fail(env);
     }
-    if constexpr (action != Action::ScopeResolve) {
+    if constexpr (uses_control) {
+        auto *handle = control_arg(env, args[0]);
+        if (handle == nullptr || !*handle) {
+            return fail(env);
+        }
+        cor_harmony_vpn_control_retain(handle->get());
+        work->control.reset(handle->get());
+    } else if constexpr (action != Action::ScopeResolve) {
         if (!string_arg(env, args[0], work->first, sizeof(work->first))) {
             return fail(env);
         }
     }
-    if constexpr (two_strings) {
+    if constexpr (second_string) {
         if (!string_arg(env, args[1], work->second, sizeof(work->second))) {
             return fail(env);
         }
     }
-    if constexpr (action == Action::Finish || action == Action::Retire) {
+    if constexpr (action == Action::Finish || action == Action::PrepareStop) {
         if (napi_get_value_bool(env, args[expected - 1], &work->failed) != napi_ok) {
             return fail(env);
         }
@@ -248,6 +326,22 @@ napi_value queue(napi_env env, napi_callback_info info) {
     }
     work.release();
     return promise;
+}
+
+napi_value release_control(napi_env env, napi_callback_info info) {
+    size_t count = 1;
+    napi_value arg;
+    napi_value value;
+    if (napi_get_cb_info(env, info, &count, &arg, nullptr, nullptr) != napi_ok || count != 1 ||
+        napi_get_undefined(env, &value) != napi_ok) {
+        return fail(env);
+    }
+    auto *handle = control_arg(env, arg);
+    if (handle == nullptr) {
+        return fail(env);
+    }
+    handle->reset();
+    return value;
 }
 
 napi_value available(napi_env env, napi_callback_info) {
@@ -285,8 +379,11 @@ extern "C" void cor_harmony_meow_free(char *value) { meow().free_result(value); 
 void define_vpn_exports(napi_env env, napi_value exports) {
     const napi_property_descriptor properties[] = {
         {"vpnAvailable", nullptr, available, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"vpnControl", nullptr, queue<Action::Control>, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"vpnReleaseControl", nullptr, release_control, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"vpnReserve", nullptr, queue<Action::Reserve>, nullptr, nullptr, nullptr, napi_default, nullptr},
-        {"vpnRetire", nullptr, queue<Action::Retire>, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"vpnPrepareStop", nullptr, queue<Action::PrepareStop>, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"vpnFinishStop", nullptr, queue<Action::FinishStop>, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"vpnBegin", nullptr, queue<Action::Begin>, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"vpnPrepare", nullptr, queue<Action::Prepare>, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"vpnAttach", nullptr, queue<Action::Attach>, nullptr, nullptr, nullptr, napi_default, nullptr},

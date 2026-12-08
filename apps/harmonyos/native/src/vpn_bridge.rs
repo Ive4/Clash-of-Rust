@@ -1,7 +1,7 @@
 use crate::{
     core::{CoreAbi, NativeCore},
     profile::prepare_saved_for_core,
-    receipt::{self, Lease, Phase},
+    receipt::{self, Control, Lease, Phase},
     scope,
 };
 use anyhow::{Context, Result, ensure};
@@ -180,13 +180,51 @@ extern "C" fn cor_harmony_scope_read(
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn cor_harmony_scope_save(root: *const c_char, draft: *const c_char) -> c_int {
+extern "C" fn cor_harmony_vpn_control(root: *const c_char, output: *mut *const Control) -> c_int {
     ffi(|| {
-        scope::save_draft(
-            Path::new(input(root)?),
-            &serde_json::from_str(input(draft)?)?,
-        )?;
-        Ok(0)
+        ensure!(!output.is_null(), "Missing VPN controller output");
+        let control = Control::acquire(Path::new(input(root)?))?.map(Arc::new);
+        let opened = control.is_some();
+        // SAFETY: The N-API worker passes a writable pointer slot and owns the Arc returned here.
+        unsafe { *output = control.map_or(std::ptr::null(), Arc::into_raw) };
+        Ok(c_int::from(opened))
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn cor_harmony_vpn_control_retain(control: *const Control) {
+    // SAFETY: N-API retains a live reference before lending the controller to a worker.
+    unsafe { Arc::increment_strong_count(control) };
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn cor_harmony_vpn_control_release(control: *const Control) {
+    // SAFETY: Each non-null owned N-API reference is released exactly once.
+    unsafe { Arc::decrement_strong_count(control) };
+}
+
+fn control_ref<'a>(control: *const Control) -> Result<&'a Control> {
+    // SAFETY: The N-API worker holds its owned reference through this call.
+    unsafe { control.as_ref() }.context("Missing VPN controller")
+}
+
+#[derive(Deserialize)]
+struct ScopeEdit {
+    revision: String,
+    scope: Scope,
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn cor_harmony_scope_save(
+    control: *const Control,
+    draft: *const c_char,
+    output: *mut c_char,
+    capacity: usize,
+) -> c_int {
+    ffi(|| {
+        let edit: ScopeEdit = serde_json::from_str(input(draft)?)?;
+        let saved = control_ref(control)?.save_scope(&edit.revision, &edit.scope)?;
+        output_json(&saved, output, capacity)
     })
 }
 
@@ -215,30 +253,41 @@ extern "C" fn cor_harmony_vpn_available() -> c_int {
 
 #[unsafe(no_mangle)]
 extern "C" fn cor_harmony_vpn_reserve(
-    root: *const c_char,
+    control: *const Control,
     generation: *const c_char,
     candidate: *const c_char,
 ) -> c_int {
+    #[derive(Deserialize)]
+    struct Reservation {
+        revision: String,
+        candidate: scope::ScopeCandidate,
+    }
+
     ffi(|| {
-        receipt::reserve(
-            Path::new(input(root)?),
+        let reservation: Reservation = serde_json::from_str(input(candidate)?)?;
+        Ok(c_int::from(control_ref(control)?.reserve(
             input(generation)?,
-            serde_json::from_str(input(candidate)?)?,
-        )?;
-        Ok(0)
+            &reservation.revision,
+            reservation.candidate,
+        )?))
     })
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn cor_harmony_vpn_retire(
-    root: *const c_char,
+extern "C" fn cor_harmony_vpn_prepare_stop(
+    control: *const Control,
     generation: *const c_char,
-    failed: c_int,
+    failed_only: c_int,
 ) -> c_int {
-    ffi(|| {
-        receipt::retire(Path::new(input(root)?), input(generation)?, failed != 0)?;
-        Ok(0)
-    })
+    ffi(|| Ok(control_ref(control)?.prepare_stop(input(generation)?, failed_only != 0)? as c_int))
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn cor_harmony_vpn_finish_stop(
+    control: *const Control,
+    generation: *const c_char,
+) -> c_int {
+    ffi(|| Ok(control_ref(control)?.finish_stop(input(generation)?)? as c_int))
 }
 
 #[unsafe(no_mangle)]

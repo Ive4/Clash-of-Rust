@@ -14,6 +14,16 @@ export interface ScopeCheck {
   candidate?: ScopeCandidate;
 }
 
+export interface ScopeDraft {
+  revision: string;
+  scope: Scope;
+}
+
+export interface ScopeReservation {
+  revision: string;
+  candidate: ScopeCandidate;
+}
+
 interface ScopeVerification {
   scope: Scope;
   verified: string[];

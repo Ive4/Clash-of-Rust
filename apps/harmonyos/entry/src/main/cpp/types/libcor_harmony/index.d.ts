@@ -2,10 +2,13 @@ export function importProfile(filesDir: string, fd: number): Promise<boolean>;
 export function savedProfile(filesDir: string): Promise<boolean>;
 export function vpnAvailable(): boolean;
 export function scopeRead(filesDir: string): Promise<string>;
-export function scopeSave(filesDir: string, draft: string): Promise<void>;
+export function scopeSave(control: object, draft: string): Promise<string>;
 export function scopeResolve(evidence: string): Promise<string>;
-export function vpnReserve(filesDir: string, generation: string, candidate: string): Promise<void>;
-export function vpnRetire(filesDir: string, generation: string, failed: boolean): Promise<void>;
+export function vpnControl(filesDir: string): Promise<object | null>;
+export function vpnReleaseControl(control: object): void;
+export function vpnReserve(control: object, generation: string, candidate: string): Promise<boolean>;
+export function vpnPrepareStop(control: object, generation: string, failedOnly: boolean): Promise<number>;
+export function vpnFinishStop(control: object, generation: string): Promise<number>;
 /** Returns the exact scope bound to the reserved generation as JSON. */
 export function vpnBegin(filesDir: string, generation: string): Promise<string>;
 export function vpnPrepare(generation: string, token: string): Promise<boolean>;

@@ -20,6 +20,10 @@
     { "name": "vpn_stop_error", "value": "Could not request VPN disconnection." },
     { "name": "vpn_connect", "value": "Connect" },
     { "name": "vpn_disconnect", "value": "Disconnect" },
+    { "name": "vpn_requires_api", "value": "VPN needs HarmonyOS API 22 or later for protected outbound connections." },
+    { "name": "vpn_core_unavailable", "value": "The compatible VPN core is unavailable in this installation." },
+    { "name": "settings_heading", "value": "Settings" },
+    { "name": "settings_back", "value": "Back to home" },
     { "name": "scope_heading", "value": "App routing" },
     { "name": "scope_all", "value": "All apps" },
     { "name": "scope_only", "value": "Only selected apps" },
@@ -39,6 +43,9 @@
     { "name": "scope_read_error", "value": "Could not read the saved app scope." },
     { "name": "scope_retry", "value": "Read app scope again" },
     { "name": "scope_save_error", "value": "Could not save the app scope." },
+    { "name": "scope_edit_conflict", "value": "Another window saved changes. Your edits are still here. Review them before saving." },
+    { "name": "scope_keep_edits", "value": "Keep my edits" },
+    { "name": "scope_connect_changed", "value": "The saved app scope changed while connecting. Review it in Settings before connecting again." },
     { "name": "scope_applied", "value": "Active app scope" },
     { "name": "scope_pending", "value": "Saved changes will be checked when you connect again." }
   ]

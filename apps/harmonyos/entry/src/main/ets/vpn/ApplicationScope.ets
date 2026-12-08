@@ -90,3 +90,8 @@ export function sourceScope(candidate: ScopeCandidate): Scope {
     app_ids: candidate.scope.app_ids.concat(candidate.confirmedAbsent ?? [])
   };
 }
+
+export function matchesApplicationSearch(label: string, bundleName: string, query: string): boolean {
+  const term = query.trim().toLowerCase();
+  return label.toLowerCase().includes(term) || bundleName.toLowerCase().includes(term);
+}

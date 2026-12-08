@@ -32,6 +32,16 @@ pub(crate) struct ScopeCandidate {
 
 #[cfg(any(target_env = "ohos", test))]
 impl ScopeCandidate {
+    pub(crate) fn matches_draft(&self, scope: &Scope) -> bool {
+        self.scope.mode == scope.mode
+            && (scope.mode == ScopeMode::All
+                || self
+                    .scope
+                    .app_ids
+                    .union(&self.confirmed_absent)
+                    .eq(scope.app_ids.iter()))
+    }
+
     pub(crate) fn resolve(
         scope: &Scope,
         verified: &BTreeSet<String>,
@@ -67,6 +77,14 @@ impl ScopeCandidate {
     }
 }
 
+#[cfg(any(target_env = "ohos", test))]
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ScopeDraft {
+    pub(crate) revision: String,
+    pub(crate) scope: Scope,
+}
+
 /// Check the candidate system list after resolving the saved identities.
 pub fn verified_scope(
     scope: &Scope,
@@ -92,26 +110,43 @@ pub fn verified_scope(
 }
 
 #[cfg(any(target_env = "ohos", test))]
-pub(crate) fn read_draft(root: &Path) -> Result<Scope> {
+pub(crate) fn read_draft(root: &Path) -> Result<ScopeDraft> {
     ensure!(root.is_absolute(), "Missing application files directory");
     let file = match File::open(root.join(DRAFT)) {
         Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Scope::default()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(ScopeDraft {
+                revision: "0".into(),
+                scope: Scope::default(),
+            });
+        }
         Err(error) => return Err(error.into()),
     };
     let mut bytes = Vec::new();
     file.take(MAX_SCOPE_BYTES + 1).read_to_end(&mut bytes)?;
     ensure!(bytes.len() as u64 <= MAX_SCOPE_BYTES, "Oversized VPN scope");
-    let scope = serde_json::from_slice(&bytes)?;
-    validate_draft(&scope)?;
-    Ok(scope)
+    let value: serde_json::Value = serde_json::from_slice(&bytes)?;
+    ensure!(value.is_object(), "Invalid stored VPN scope");
+    let draft = if value.get("scope").is_some() || value.get("revision").is_some() {
+        serde_json::from_value(value)?
+    } else {
+        ScopeDraft {
+            revision: "0".into(),
+            scope: serde_json::from_value(value)?,
+        }
+    };
+    ensure!(
+        draft.revision.parse::<u64>()?.to_string() == draft.revision,
+        "Invalid stored scope revision"
+    );
+    validate_draft(&draft.scope)?;
+    Ok(draft)
 }
 
 #[cfg(any(target_env = "ohos", test))]
-pub(crate) fn save_draft(root: &Path, scope: &Scope) -> Result<()> {
-    ensure!(root.is_absolute(), "Missing application files directory");
-    validate_draft(scope)?;
-    atomic_write(&root.join(DRAFT), &serde_json::to_vec(scope)?)
+pub(crate) fn write_draft(root: &Path, draft: &ScopeDraft) -> Result<()> {
+    validate_draft(&draft.scope)?;
+    atomic_write(&root.join(DRAFT), &serde_json::to_vec(draft)?)
 }
 
 #[cfg(any(target_env = "ohos", test))]

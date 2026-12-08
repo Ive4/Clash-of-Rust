@@ -1,7 +1,170 @@
-use crate::receipt::{self, Lease, Phase};
-use crate::scope::{ScopeCandidate, read_draft, save_draft, verified_scope};
+use crate::receipt::{self, Control, Lease, Phase, StopAction};
+use crate::scope::{ScopeCandidate, read_draft, verified_scope};
 use clash_client_core::application_scope::{Scope, ScopeMode};
 use std::collections::BTreeSet;
+
+#[test]
+fn harmony_scope_rejects_stale_edits_and_reservations() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path();
+    let all = Scope::default();
+    let only = Scope {
+        mode: ScopeMode::Only,
+        app_ids: BTreeSet::from(["org.example.one".into()]),
+    };
+    std::fs::write(
+        path.join("application-scope.json"),
+        serde_json::to_vec(&all).unwrap(),
+    )
+    .unwrap();
+    let first_window = read_draft(path).unwrap();
+    let second_window = read_draft(path).unwrap();
+    assert_eq!(first_window.scope, all);
+
+    let control = Control::acquire(path).unwrap().unwrap();
+    let saved = control
+        .save_scope(&second_window.revision, &only)
+        .unwrap()
+        .unwrap();
+    assert!(
+        control
+            .save_scope(&first_window.revision, &all)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        !control
+            .reserve(
+                &"a".repeat(32),
+                &first_window.revision,
+                ScopeCandidate::default()
+            )
+            .unwrap()
+    );
+    assert!(receipt::read_receipt(path).unwrap().is_none());
+    assert!(
+        control
+            .reserve(&"a".repeat(32), &saved.revision, ScopeCandidate::default())
+            .is_err()
+    );
+    let verified = ScopeCandidate::resolve(&only, &only.app_ids, &BTreeSet::new(), 26).unwrap();
+    assert!(
+        control
+            .reserve(&"b".repeat(32), &saved.revision, verified)
+            .unwrap()
+    );
+
+    assert!(Control::acquire(path).unwrap().is_none());
+    drop(control);
+    let other = Control::acquire(path).unwrap().unwrap();
+    assert!(other.save_scope(&saved.revision, &all).unwrap().is_some());
+    let lease = Lease::begin(path, &"b".repeat(32)).unwrap();
+    assert_eq!(lease.candidate().scope, only);
+}
+
+#[test]
+fn harmony_scope_stop_authority_covers_os_ack_and_native_teardown() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path();
+    let first = "a".repeat(32);
+    let second = "b".repeat(32);
+    let draft = read_draft(path).unwrap();
+    let control = Control::acquire(path).unwrap().unwrap();
+    assert!(
+        control
+            .reserve(&first, &draft.revision, ScopeCandidate::default())
+            .unwrap()
+    );
+    let mut lease = Lease::begin(path, &first).unwrap();
+    lease.publish(Phase::Ready).unwrap();
+    assert_eq!(
+        control.prepare_stop(&first, true).unwrap(),
+        StopAction::Stale
+    );
+    assert_eq!(
+        control.prepare_stop(&first, false).unwrap(),
+        StopAction::Request
+    );
+    assert!(Control::acquire(path).unwrap().is_none());
+    assert_eq!(control.finish_stop(&first).unwrap(), StopAction::Waiting);
+    drop(control);
+    let other = Control::acquire(path).unwrap().unwrap();
+    assert_eq!(
+        other.prepare_stop(&first, false).unwrap(),
+        StopAction::Waiting
+    );
+    assert_eq!(
+        receipt::read_receipt(path).unwrap().unwrap().phase,
+        Phase::Stopping
+    );
+    assert!(
+        other
+            .reserve(&second, &draft.revision, ScopeCandidate::default())
+            .is_err()
+    );
+    lease.publish(Phase::Stopping).unwrap();
+    lease.publish(Phase::Stopped).unwrap();
+    drop(lease);
+    assert!(
+        other
+            .reserve(&second, &draft.revision, ScopeCandidate::default())
+            .unwrap()
+    );
+    assert_eq!(
+        other.prepare_stop(&first, false).unwrap(),
+        StopAction::Stale
+    );
+    assert_eq!(
+        receipt::read_receipt(path).unwrap().unwrap().generation,
+        second
+    );
+}
+
+#[test]
+fn harmony_scope_recovers_unacknowledged_stop_after_controller_exit() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path();
+    let first = "a".repeat(32);
+    let second = "b".repeat(32);
+    let draft = read_draft(path).unwrap();
+    let control = Control::acquire(path).unwrap().unwrap();
+    assert!(
+        control
+            .reserve(&first, &draft.revision, ScopeCandidate::default())
+            .unwrap()
+    );
+    let mut lease = Lease::begin(path, &first).unwrap();
+    lease.publish(Phase::Ready).unwrap();
+    assert_eq!(
+        control.prepare_stop(&first, false).unwrap(),
+        StopAction::Request
+    );
+    drop(control);
+    lease.publish(Phase::Stopping).unwrap();
+    lease.publish(Phase::Stopped).unwrap();
+    drop(lease);
+
+    let reopened = Control::acquire(path).unwrap().unwrap();
+    assert_eq!(
+        receipt::read_receipt(path).unwrap().unwrap().phase,
+        Phase::Failed
+    );
+    assert!(
+        reopened
+            .reserve(&second, &draft.revision, ScopeCandidate::default())
+            .is_err()
+    );
+    assert_eq!(
+        reopened.prepare_stop(&first, true).unwrap(),
+        StopAction::Request
+    );
+    assert_eq!(reopened.finish_stop(&first).unwrap(), StopAction::Stopped);
+    assert!(
+        reopened
+            .reserve(&second, &draft.revision, ScopeCandidate::default())
+            .unwrap()
+    );
+}
 
 #[test]
 fn harmony_scope_validates_bundle_names_and_limits_for_the_running_api() {
@@ -77,16 +240,21 @@ fn harmony_scope_reconnect_keeps_last_applied_on_failure() {
     let absent = BTreeSet::from(["org.example.removed".into()]);
     let candidate = ScopeCandidate::resolve(&draft, &verified, &absent, 26).unwrap();
 
-    assert_eq!(read_draft(dir).unwrap(), previous);
+    assert_eq!(read_draft(dir).unwrap().scope, previous);
     receipt::reserve(dir, &first, ScopeCandidate::default()).unwrap();
     let mut lease = Lease::begin(dir, &first).unwrap();
     lease.publish(Phase::Ready).unwrap();
-    save_draft(dir, &draft).unwrap();
+    Control::acquire(dir)
+        .unwrap()
+        .unwrap()
+        .save_scope("0", &draft)
+        .unwrap()
+        .unwrap();
     assert!(receipt::reserve(dir, &cancelled, candidate.clone()).is_err());
     let active = receipt::read_receipt(dir).unwrap().unwrap();
     assert_eq!(active.phase, Phase::Ready);
     assert_eq!(active.last_applied.unwrap().generation, first);
-    assert_eq!(read_draft(dir).unwrap(), draft);
+    assert_eq!(read_draft(dir).unwrap().scope, draft);
 
     // An explicit disconnect has completed; authorization rejects the first retry.
     lease.publish(Phase::Stopping).unwrap();
@@ -110,7 +278,7 @@ fn harmony_scope_reconnect_keeps_last_applied_on_failure() {
     let applied = failed.last_applied.unwrap();
     assert_eq!(applied.generation, first);
     assert_eq!(applied.scope, previous);
-    assert_eq!(read_draft(dir).unwrap(), draft);
+    assert_eq!(read_draft(dir).unwrap().scope, draft);
     assert!(receipt::reserve(dir, &restored, ScopeCandidate::default()).is_err());
     receipt::retire(dir, &rejected, false).unwrap();
 
@@ -134,5 +302,5 @@ fn harmony_scope_reconnect_keeps_last_applied_on_failure() {
         .unwrap();
     assert_eq!(applied.generation, restored);
     assert_eq!(applied.scope, previous);
-    assert_eq!(read_draft(dir).unwrap(), draft);
+    assert_eq!(read_draft(dir).unwrap().scope, draft);
 }

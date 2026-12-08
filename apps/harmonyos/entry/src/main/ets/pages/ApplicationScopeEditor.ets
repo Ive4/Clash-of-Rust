@@ -1,6 +1,6 @@
 import { LengthMetrics } from '@kit.ArkUI';
 import { ApplicationRow, SystemApplicationDirectory } from '../vpn/ApplicationDirectory';
-import { ApplicationIdentity, Scope, ScopeMode, sameScope } from '../vpn/ApplicationScope';
+import { ApplicationIdentity, Scope, ScopeMode, matchesApplicationSearch, sameScope } from '../vpn/ApplicationScope';
 
 export function scopeModeLabel(mode: ScopeMode): Resource {
   switch (mode) {
@@ -13,19 +13,23 @@ export function scopeModeLabel(mode: ScopeMode): Resource {
 @Component
 export struct ApplicationScopeEditor {
   @Prop savedScope: Scope = { mode: ScopeMode.All, app_ids: [] };
+  @Prop savedRevision: string = '0';
   @Prop saving: boolean = false;
-  onSave: (scope: Scope) => Promise<boolean> = async (): Promise<boolean> => false;
+  onSave: (scope: Scope, revision: string) => Promise<boolean> = async (): Promise<boolean> => false;
   @State private edit: Scope = { mode: ScopeMode.All, app_ids: [] };
+  @State private editRevision: string = '0';
   @State private editing: boolean = false;
   @State private discovering: boolean = false;
   @State private finding: boolean = false;
   @State private search: string = '';
   @State private rows: ApplicationRow[] = [];
-  private readonly directory: SystemApplicationDirectory = new SystemApplicationDirectory();
+  private directory: SystemApplicationDirectory = new SystemApplicationDirectory();
   private directoryRevision: number = 0;
 
   private async open(): Promise<void> {
     this.edit = { mode: this.savedScope.mode, app_ids: this.savedScope.app_ids.slice() };
+    this.editRevision = this.savedRevision;
+    this.directory = new SystemApplicationDirectory(this.getUIContext().getHostContext()?.resourceManager);
     this.search = '';
     this.editing = true;
     this.finding = false;
@@ -88,13 +92,12 @@ export struct ApplicationScopeEditor {
   }
 
   private visibleRows(): ApplicationRow[] {
-    const term = this.search.trim().toLowerCase();
     return this.rows.filter((row) => this.edit.app_ids.includes(row.bundleName) ||
-      row.bundleName.toLowerCase().includes(term) || row.label.toLowerCase().includes(term));
+      matchesApplicationSearch(row.label, row.bundleName, this.search));
   }
 
   private async save(): Promise<void> {
-    if (await this.onSave(this.edit)) {
+    if (await this.onSave(this.edit, this.editRevision)) {
       this.close();
     }
   }
@@ -167,9 +170,17 @@ export struct ApplicationScopeEditor {
         if (this.edit.mode === ScopeMode.Only && this.edit.app_ids.length === 0) {
           Text($r('app.string.scope_need_app')).fontSize(14)
         }
+        if (this.editRevision !== this.savedRevision) {
+          Text($r('app.string.scope_edit_conflict')).fontSize(14)
+          Button($r('app.string.scope_keep_edits'))
+            .buttonStyle(ButtonStyleMode.NORMAL)
+            .enabled(!this.saving)
+            .onClick(() => { this.editRevision = this.savedRevision; })
+        }
         Row({ space: 8 }) {
           Button($r('app.string.scope_save'))
-            .enabled(!this.saving && !sameScope(this.edit, this.savedScope))
+            .enabled(!this.saving && this.editRevision === this.savedRevision &&
+              !sameScope(this.edit, this.savedScope))
             .onClick(() => { this.save(); })
           Button($r('app.string.scope_undo'))
             .buttonStyle(ButtonStyleMode.NORMAL)

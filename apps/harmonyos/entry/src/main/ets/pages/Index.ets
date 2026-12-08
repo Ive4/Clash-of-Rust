@@ -5,9 +5,9 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import profile from 'libcor_harmony.so';
 import { SystemApplicationDirectory } from '../vpn/ApplicationDirectory';
 import { Scope, ScopeMode, sameScope, sourceScope } from '../vpn/ApplicationScope';
-import { ScopeIssue, checkApplicationScope } from '../vpn/ScopeStore';
-import { VpnPhase, VpnReceipt, canRequestVpn, createVpnGeneration, readVpnReceipt, requestVpnStart,
-  requestVpnStop } from '../vpn/VpnRequest';
+import { ScopeDraft, ScopeIssue, ScopeReservation, checkApplicationScope } from '../vpn/ScopeStore';
+import { StopAction, VpnAvailability, VpnPhase, VpnReceipt, createVpnGeneration, readVpnReceipt, requestVpnStart,
+  requestVpnStop, vpnAvailability } from '../vpn/VpnRequest';
 import { ApplicationScopeEditor, scopeModeLabel } from './ApplicationScopeEditor';
 
 const FIRST_RECEIPT_TIMEOUT_MS = 15000;
@@ -24,36 +24,37 @@ struct Index {
   @State private busy: boolean = true;
   @State private importing: boolean = false;
   @State private saved: boolean = false;
-  @State private vpnSupported: boolean = false;
+  @State private availability: VpnAvailability = VpnAvailability.CoreUnavailable;
+  @State private settingsOpen: boolean = false;
   @State private vpnPhase: VpnPhase = VpnPhase.Stopped;
   @State private vpnStatusKnown: boolean = false;
   @State private vpnReadError: boolean = false;
   @State private vpnStopError: boolean = false;
   @State private vpnActionPending: boolean = false;
-  @State private savedScope: Scope = { mode: ScopeMode.All, app_ids: [] };
+  @State private savedDraft: ScopeDraft = { revision: '0', scope: { mode: ScopeMode.All, app_ids: [] } };
   @State private appliedReceipt: VpnReceipt | undefined = undefined;
   @State private scopeLoaded: boolean = false;
   @State private scopeReadError: boolean = false;
   @State private scopeSaveError: boolean = false;
+  @State private scopeConnectChanged: boolean = false;
   @State private scopeSaving: boolean = false;
   @State private scopeIssue: ScopeIssue = ScopeIssue.None;
   private readonly directory: SystemApplicationDirectory = new SystemApplicationDirectory();
   private generation: string | undefined;
   private firstReceiptDeadline: number | undefined;
-  private retiredGeneration: string | undefined;
-  private stopAccepted: boolean = false;
+  private failedGeneration: string | undefined;
   private pollPending: boolean = false;
   private pollTimer: number = -1;
   private pollRevision: number = 0;
 
   aboutToAppear(): void {
     this.loadProfile();
-    this.loadScope();
   }
 
   onPageShow(): void {
-    this.vpnSupported = canRequestVpn();
-    if (this.vpnSupported && this.pollTimer < 0) {
+    this.loadScope();
+    this.availability = vpnAvailability();
+    if (this.availability === VpnAvailability.Available && this.pollTimer < 0) {
       this.vpnStatusKnown = false;
       this.pollTimer = setInterval(() => { this.refreshVpn(); }, 500);
       this.refreshVpn();
@@ -89,37 +90,64 @@ struct Index {
 
   private async loadScope(): Promise<void> {
     try {
-      const saved: Scope = JSON.parse(await profile.scopeRead(this.getContext().filesDir));
-      this.savedScope = saved;
-      this.scopeLoaded = true;
-      this.scopeReadError = false;
+      const saved: ScopeDraft = JSON.parse(await profile.scopeRead(this.getContext().filesDir));
+      this.observeDraft(saved);
     } catch {
       this.scopeReadError = true;
     }
   }
 
-  private async saveScope(scope: Scope): Promise<boolean> {
+  private observeDraft(draft: ScopeDraft): void {
+    const previous = this.savedDraft.revision;
+    const latest = draft.revision;
+    if (!this.scopeLoaded || latest.length > previous.length ||
+      (latest.length === previous.length && latest >= previous)) {
+      if (latest !== previous) {
+        this.scopeIssue = ScopeIssue.None;
+      }
+      this.savedDraft = draft;
+    }
+    this.scopeLoaded = true;
+    this.scopeReadError = false;
+  }
+
+  private async saveScope(scope: Scope, revision: string): Promise<boolean> {
     if (this.scopeSaving || this.vpnActionPending) {
       return false;
     }
     this.scopeSaving = true;
     this.scopeSaveError = false;
+    let control: object | null = null;
     try {
       const checked = await checkApplicationScope(scope, this.directory);
-      await profile.scopeSave(this.getContext().filesDir, JSON.stringify(scope));
-      this.savedScope = scope;
+      control = await profile.vpnControl(this.getContext().filesDir);
+      if (control === null) {
+        this.scopeSaveError = true;
+        return false;
+      }
+      const edit: ScopeDraft = { revision: revision, scope: scope };
+      const saved: ScopeDraft | null = JSON.parse(await profile.scopeSave(control, JSON.stringify(edit)));
+      if (saved === null) {
+        await this.loadScope();
+        return false;
+      }
+      this.observeDraft(saved);
       this.scopeIssue = checked.issue;
+      this.scopeConnectChanged = false;
       return true;
     } catch {
       this.scopeSaveError = true;
       return false;
     } finally {
+      if (control !== null) {
+        profile.vpnReleaseControl(control);
+      }
       this.scopeSaving = false;
     }
   }
 
   private emptyOnly(): boolean {
-    return this.savedScope.mode === ScopeMode.Only && this.savedScope.app_ids.length === 0;
+    return this.savedDraft.scope.mode === ScopeMode.Only && this.savedDraft.scope.app_ids.length === 0;
   }
 
   private scopeProblem(): Resource {
@@ -134,8 +162,8 @@ struct Index {
 
   private scopePending(applied: VpnReceipt): boolean {
     const source = sourceScope(applied);
-    return this.savedScope.mode === ScopeMode.All ? source.mode !== ScopeMode.All :
-      !sameScope(this.savedScope, source);
+    return this.savedDraft.scope.mode === ScopeMode.All ? source.mode !== ScopeMode.All :
+      !sameScope(this.savedDraft.scope, source);
   }
 
   private async importProfile(): Promise<void> {
@@ -176,45 +204,23 @@ struct Index {
     }
   }
 
-  private clearGeneration(phase: VpnPhase): void {
-    this.generation = undefined;
-    this.firstReceiptDeadline = undefined;
-    this.stopAccepted = false;
-    this.vpnStopError = false;
-    this.vpnPhase = phase;
-    this.appliedReceipt = undefined;
-  }
-
-  private async retireGeneration(generation: string): Promise<boolean> {
-    if (this.retiredGeneration !== generation) {
-      try {
-        // Retiring under the native lease also rejects a delayed onCreate.
-        await profile.vpnRetire(this.getContext().filesDir, generation, true);
-      } catch {
-        return false;
-      }
-      this.retiredGeneration = generation;
-    }
-    this.firstReceiptDeadline = undefined;
-    return true;
-  }
-
-  private async finishFailedGeneration(generation: string): Promise<boolean> {
-    if (!await this.retireGeneration(generation)) {
-      return false;
-    }
-    this.vpnPhase = VpnPhase.Failed;
+  private async stopGeneration(generation: string, failedOnly: boolean): Promise<void> {
+    let control: object | null = null;
+    this.vpnActionPending = true;
     try {
-      if (!this.stopAccepted) {
-        await requestVpnStop();
-        this.stopAccepted = true;
+      control = await profile.vpnControl(this.getContext().filesDir);
+      if (control === null) {
+        return;
       }
-      await profile.vpnRetire(this.getContext().filesDir, generation, false);
-      this.clearGeneration(VpnPhase.Failed);
-      return true;
+      this.vpnStopError = false;
+      await requestVpnStop(control, generation, failedOnly);
     } catch {
       this.vpnStopError = true;
-      return false;
+    } finally {
+      if (control !== null) {
+        profile.vpnReleaseControl(control);
+      }
+      this.vpnActionPending = false;
     }
   }
 
@@ -231,50 +237,35 @@ struct Index {
       }
       this.vpnStatusKnown = true;
       this.vpnReadError = false;
-      if (this.generation !== undefined && this.generation === this.retiredGeneration) {
+      if (this.generation !== receipt?.generation) {
+        this.generation = receipt?.generation;
+        this.firstReceiptDeadline = undefined;
+        this.vpnStopError = false;
+      }
+      if (receipt === undefined) {
+        this.appliedReceipt = undefined;
+        this.vpnPhase = VpnPhase.Stopped;
         return;
       }
-      if (receipt !== undefined && receipt.generation !== this.retiredGeneration &&
-        (receipt.generation === this.generation || this.generation === undefined)) {
-        if (receipt.phase === VpnPhase.Stopped) {
-          if (receipt.generation === this.generation) {
-            this.clearGeneration(VpnPhase.Stopped);
-          }
-          return;
-        }
-        this.generation = receipt.generation;
-        if (receipt.phase === VpnPhase.Requested) {
-          this.firstReceiptDeadline ??= uptimeMs() + FIRST_RECEIPT_TIMEOUT_MS;
-          this.vpnPhase = this.stopAccepted ? VpnPhase.Stopping : VpnPhase.Starting;
-        } else {
-          this.firstReceiptDeadline = undefined;
-          this.vpnPhase = this.stopAccepted ? VpnPhase.Stopping : receipt.phase;
-          if (this.vpnPhase !== VpnPhase.Ready) {
-            this.appliedReceipt = undefined;
-          } else if (this.appliedReceipt?.generation !== receipt.generation) {
-            this.appliedReceipt = receipt;
-          }
-          if (receipt.phase === VpnPhase.Failed) {
-            this.vpnActionPending = true;
-            try {
-              await this.finishFailedGeneration(receipt.generation);
-            } finally {
-              this.vpnActionPending = false;
-            }
-          }
-          return;
-        }
+      this.vpnPhase = receipt.phase === VpnPhase.Stopped && this.failedGeneration === receipt.generation ?
+        VpnPhase.Failed : receipt.phase;
+      if (receipt.phase !== VpnPhase.Ready) {
+        this.appliedReceipt = undefined;
+      } else if (this.appliedReceipt?.generation !== receipt.generation) {
+        this.appliedReceipt = receipt;
       }
-      if (this.generation !== undefined && this.firstReceiptDeadline !== undefined &&
-        uptimeMs() >= this.firstReceiptDeadline) {
-        this.vpnActionPending = true;
-        try {
-          await this.finishFailedGeneration(this.generation);
-        } finally {
-          this.vpnActionPending = false;
+      if (receipt.phase === VpnPhase.Requested) {
+        this.vpnPhase = VpnPhase.Starting;
+        this.firstReceiptDeadline ??= uptimeMs() + FIRST_RECEIPT_TIMEOUT_MS;
+        if (uptimeMs() >= this.firstReceiptDeadline) {
+          await this.stopGeneration(receipt.generation, true);
         }
-      } else if (this.generation !== undefined && this.firstReceiptDeadline === undefined) {
-        this.clearGeneration(VpnPhase.Stopped);
+      } else {
+        this.firstReceiptDeadline = undefined;
+        if (receipt.phase === VpnPhase.Failed && !this.vpnStopError) {
+          this.failedGeneration = receipt.generation;
+          await this.stopGeneration(receipt.generation, true);
+        }
       }
     } catch {
       if (revision === this.pollRevision) {
@@ -286,47 +277,62 @@ struct Index {
   }
 
   private async connectVpn(): Promise<void> {
-    const previous = this.generation;
-    if (this.vpnActionPending || (previous !== undefined && previous !== this.retiredGeneration) ||
-      !this.saved || this.busy ||
-      !this.vpnStatusKnown || this.vpnReadError || !this.scopeLoaded || this.scopeSaving || this.emptyOnly()) {
+    if (this.vpnActionPending || (this.vpnPhase !== VpnPhase.Stopped && this.vpnPhase !== VpnPhase.Failed) ||
+      !this.saved || this.busy || !this.vpnStatusKnown || this.vpnReadError || this.scopeSaving) {
       return;
     }
     ++this.pollRevision;
     this.vpnActionPending = true;
-    let reserved: string | undefined;
+    this.scopeConnectChanged = false;
+    let control: object | null = null;
     try {
-      const checked = await checkApplicationScope(this.savedScope, this.directory);
+      const filesDir = this.getContext().filesDir;
+      const draft: ScopeDraft = JSON.parse(await profile.scopeRead(filesDir));
+      this.observeDraft(draft);
+      const checked = await checkApplicationScope(draft.scope, this.directory);
       this.scopeIssue = checked.issue;
       if (checked.candidate === undefined) {
         return;
       }
-      if (previous !== undefined && !await this.finishFailedGeneration(previous)) {
+      control = await profile.vpnControl(filesDir);
+      if (control === null) {
         return;
       }
+      const previous = this.generation;
+      if (previous !== undefined && this.vpnPhase === VpnPhase.Failed) {
+        if (await requestVpnStop(control, previous, true) !== StopAction.Stopped) {
+          return;
+        }
+      }
       const generation = createVpnGeneration();
-      await profile.vpnReserve(this.getContext().filesDir, generation, JSON.stringify(checked.candidate));
-      reserved = generation;
+      const reservation: ScopeReservation = { revision: draft.revision, candidate: checked.candidate };
+      if (!await profile.vpnReserve(control, generation, JSON.stringify(reservation))) {
+        this.scopeConnectChanged = true;
+        await this.loadScope();
+        return;
+      }
       this.generation = generation;
       this.vpnPhase = VpnPhase.Starting;
-      await requestVpnStart(generation);
-      this.firstReceiptDeadline = uptimeMs() + FIRST_RECEIPT_TIMEOUT_MS;
-    } catch {
-      if (reserved !== undefined) {
-        if (!await this.finishFailedGeneration(reserved) && this.retiredGeneration !== reserved) {
-          // If the Extension won admission before rejection, wait for its lease to stop.
-          try {
-            await requestVpnStop();
-            this.stopAccepted = true;
-            this.vpnPhase = VpnPhase.Stopping;
-          } catch {
-            this.vpnStopError = true;
-          }
+      this.failedGeneration = undefined;
+      this.vpnStopError = false;
+      try {
+        await requestVpnStart(generation);
+        this.firstReceiptDeadline = uptimeMs() + FIRST_RECEIPT_TIMEOUT_MS;
+      } catch {
+        this.failedGeneration = generation;
+        this.vpnPhase = VpnPhase.Failed;
+        try {
+          await requestVpnStop(control, generation, false);
+        } catch {
+          this.vpnStopError = true;
         }
-      } else {
-        this.clearGeneration(VpnPhase.Failed);
       }
+    } catch {
+      this.vpnPhase = VpnPhase.Failed;
     } finally {
+      if (control !== null) {
+        profile.vpnReleaseControl(control);
+      }
       this.vpnActionPending = false;
       this.refreshVpn();
     }
@@ -334,33 +340,18 @@ struct Index {
 
   private async disconnectVpn(): Promise<void> {
     const generation = this.generation;
-    if (this.vpnActionPending || generation === undefined || this.stopAccepted) {
+    if (this.vpnActionPending || generation === undefined || this.vpnPhase === VpnPhase.Stopping ||
+      this.vpnPhase === VpnPhase.Stopped || this.vpnPhase === VpnPhase.Failed) {
       return;
     }
     ++this.pollRevision;
-    this.vpnActionPending = true;
-    this.vpnStopError = false;
-    try {
-      if (this.firstReceiptDeadline !== undefined && await this.retireGeneration(generation)) {
-        this.vpnPhase = VpnPhase.Stopping;
-      }
-      await requestVpnStop();
-      this.stopAccepted = true;
-      if (generation === this.retiredGeneration) {
-        await profile.vpnRetire(this.getContext().filesDir, generation, false);
-        this.clearGeneration(VpnPhase.Stopped);
-      } else {
-        this.vpnPhase = VpnPhase.Stopping;
-      }
-    } catch {
-      if (generation === this.retiredGeneration) {
-        this.vpnPhase = VpnPhase.Failed;
-      }
-      this.vpnStopError = true;
-    } finally {
-      this.vpnActionPending = false;
-      this.refreshVpn();
-    }
+    await this.stopGeneration(generation, false);
+    this.refreshVpn();
+  }
+
+  private availabilityMessage(): Resource {
+    return this.availability === VpnAvailability.RequiresApi22 ?
+      $r('app.string.vpn_requires_api') : $r('app.string.vpn_core_unavailable');
   }
 
   private vpnStatus(): Resource {
@@ -379,71 +370,115 @@ struct Index {
     }
   }
 
+  onBackPress(): boolean {
+    if (!this.settingsOpen || this.scopeSaving) {
+      return this.settingsOpen;
+    }
+    this.settingsOpen = false;
+    return true;
+  }
+
+  @Builder
+  private settings() {
+    Button($r('app.string.settings_back'))
+      .buttonStyle(ButtonStyleMode.NORMAL)
+      .enabled(!this.scopeSaving)
+      .onClick(() => { this.settingsOpen = false; })
+    Text($r('app.string.settings_heading')).fontSize(32).fontWeight(FontWeight.Bold)
+    if (this.scopeLoaded) {
+      ApplicationScopeEditor({
+        savedScope: this.savedDraft.scope, savedRevision: this.savedDraft.revision,
+        saving: this.scopeSaving || this.vpnActionPending,
+        onSave: (scope: Scope, revision: string): Promise<boolean> => this.saveScope(scope, revision)
+      })
+    } else if (this.scopeReadError) {
+      Text($r('app.string.scope_read_error')).fontSize(14)
+      Button($r('app.string.scope_retry')).onClick(() => { this.loadScope(); })
+    }
+    if (this.scopeSaveError) {
+      Text($r('app.string.scope_save_error')).fontSize(14)
+    }
+    if (this.emptyOnly() || this.scopeIssue !== ScopeIssue.None) {
+      Text(this.scopeProblem()).fontSize(14)
+    }
+    if (this.availability !== VpnAvailability.Available) {
+      Text(this.availabilityMessage()).fontSize(14)
+    }
+  }
+
   build() {
     Scroll() {
       Column({ space: 18 }) {
-        Text($r('app.string.app_name'))
-          .fontSize(32)
-          .fontWeight(FontWeight.Bold)
-          .accessibilityGroup(true)
-        Column({ space: 12 }) {
-          Text($r('app.string.profile_heading')).fontSize(22).fontWeight(FontWeight.Medium)
-          Text(this.status).fontSize(16)
-          Button(this.importing ? $r('app.string.profile_importing') : $r('app.string.profile_import'))
-            .enabled(!this.busy)
-            .onClick(() => { this.importProfile(); })
-          if (this.importError) {
-            Text($r('app.string.profile_import_error')).fontSize(16)
-          }
-        }
-        .width('100%')
-        .alignItems(HorizontalAlign.Start)
-        if (this.vpnSupported) {
+        if (this.settingsOpen) {
+          this.settings()
+        } else {
+          Text($r('app.string.app_name'))
+            .fontSize(32)
+            .fontWeight(FontWeight.Bold)
+            .accessibilityGroup(true)
+          Button($r('app.string.settings_heading'))
+            .buttonStyle(ButtonStyleMode.NORMAL)
+            .onClick(() => {
+              this.scopeSaveError = false;
+              this.settingsOpen = true;
+              this.loadScope();
+            })
           Column({ space: 12 }) {
-            Text($r('app.string.vpn_heading')).fontSize(22).fontWeight(FontWeight.Medium)
-            Text(this.vpnStatus()).fontSize(16)
-            if (this.vpnPhase === VpnPhase.Stopped || this.vpnPhase === VpnPhase.Failed) {
-              Button($r('app.string.vpn_connect'))
-                .enabled(this.saved && !this.busy && this.vpnStatusKnown && !this.vpnReadError &&
-                  !this.vpnActionPending && this.scopeLoaded && !this.scopeSaving && !this.emptyOnly())
-                .onClick(() => { this.connectVpn(); })
-            } else {
-              Button($r('app.string.vpn_disconnect'))
-                .enabled(this.vpnPhase !== VpnPhase.Stopping && !this.vpnActionPending)
-                .onClick(() => { this.disconnectVpn(); })
-            }
-            if (this.vpnStopError) {
-              Text($r('app.string.vpn_stop_error')).fontSize(16)
-            }
-            if (this.vpnStatusKnown && !this.vpnReadError && this.vpnPhase === VpnPhase.Ready &&
-              this.appliedReceipt !== undefined) {
-              Text($r('app.string.scope_applied')).fontSize(14)
-              Text(scopeModeLabel(this.appliedReceipt.scope.app_ids.length === 0 ?
-                ScopeMode.All : this.appliedReceipt.scope.mode)).fontSize(16)
-              if (this.appliedReceipt.scope.app_ids.length > 0) {
-                Text(this.appliedReceipt.scope.app_ids.join('\n')).fontSize(14).wordBreak(WordBreak.BREAK_ALL)
-              }
-              if (this.scopeLoaded && this.scopePending(this.appliedReceipt)) {
-                Text($r('app.string.scope_pending')).fontSize(14)
-              }
+            Text($r('app.string.profile_heading')).fontSize(22).fontWeight(FontWeight.Medium)
+            Text(this.status).fontSize(16)
+            Button(this.importing ? $r('app.string.profile_importing') : $r('app.string.profile_import'))
+              .enabled(!this.busy)
+              .onClick(() => { this.importProfile(); })
+            if (this.importError) {
+              Text($r('app.string.profile_import_error')).fontSize(16)
             }
           }
           .width('100%')
           .alignItems(HorizontalAlign.Start)
-          if (this.scopeLoaded) {
-            ApplicationScopeEditor({
-              savedScope: this.savedScope, saving: this.scopeSaving || this.vpnActionPending,
-              onSave: (scope: Scope): Promise<boolean> => this.saveScope(scope)
-            })
-          } else if (this.scopeReadError) {
-            Text($r('app.string.scope_read_error')).fontSize(14)
-            Button($r('app.string.scope_retry')).onClick(() => { this.loadScope(); })
-          }
-          if (this.scopeSaveError) {
-            Text($r('app.string.scope_save_error')).fontSize(14)
-          }
-          if (this.emptyOnly() || this.scopeIssue !== ScopeIssue.None) {
-            Text(this.scopeProblem()).fontSize(14)
+          if (this.availability === VpnAvailability.Available) {
+            Column({ space: 12 }) {
+              Text($r('app.string.vpn_heading')).fontSize(22).fontWeight(FontWeight.Medium)
+              Text(this.vpnStatus()).fontSize(16)
+              if (this.vpnPhase === VpnPhase.Stopped || this.vpnPhase === VpnPhase.Failed) {
+                Button($r('app.string.vpn_connect'))
+                  .enabled(this.saved && !this.busy && this.vpnStatusKnown && !this.vpnReadError &&
+                    !this.vpnActionPending && this.scopeLoaded && !this.scopeSaving && !this.emptyOnly())
+                  .onClick(() => { this.connectVpn(); })
+              } else {
+                Button($r('app.string.vpn_disconnect'))
+                  .enabled(this.vpnPhase !== VpnPhase.Stopping && !this.vpnActionPending)
+                  .onClick(() => { this.disconnectVpn(); })
+              }
+              if (this.vpnStopError) {
+                Text($r('app.string.vpn_stop_error')).fontSize(16)
+              }
+              if (this.vpnStatusKnown && !this.vpnReadError && this.vpnPhase === VpnPhase.Ready &&
+                this.appliedReceipt !== undefined) {
+                Text($r('app.string.scope_applied')).fontSize(14)
+                Text(scopeModeLabel(this.appliedReceipt.scope.app_ids.length === 0 ?
+                  ScopeMode.All : this.appliedReceipt.scope.mode)).fontSize(16)
+                if (this.appliedReceipt.scope.app_ids.length > 0) {
+                  Text(this.appliedReceipt.scope.app_ids.join('\n')).fontSize(14).wordBreak(WordBreak.BREAK_ALL)
+                }
+                if (this.scopeLoaded && this.scopePending(this.appliedReceipt)) {
+                  Text($r('app.string.scope_pending')).fontSize(14)
+                }
+              }
+            }
+            .width('100%')
+            .alignItems(HorizontalAlign.Start)
+            if (this.scopeReadError) {
+              Text($r('app.string.scope_read_error')).fontSize(14)
+              Button($r('app.string.scope_retry')).onClick(() => { this.loadScope(); })
+            }
+            if (this.scopeConnectChanged) {
+              Text($r('app.string.scope_connect_changed')).fontSize(14)
+            }
+            if (this.emptyOnly() || this.scopeIssue !== ScopeIssue.None) {
+              Text(this.scopeProblem()).fontSize(14)
+            }
+          } else {
+            Text(this.availabilityMessage()).fontSize(16)
           }
         }
       }

@@ -1,4 +1,4 @@
-use crate::scope::{ScopeCandidate, validate_candidate};
+use crate::scope::{ScopeCandidate, ScopeDraft, read_draft, validate_candidate, write_draft};
 use anyhow::{Context, Result, ensure};
 use clash_client_core::application_scope::Scope;
 use clash_client_core::config::atomic_write;
@@ -10,6 +10,7 @@ use std::{
 };
 
 const RECEIPT: &str = "receipt.json";
+const STOP_REQUEST: &str = "stop-request.json";
 const MAX_RECEIPT: u64 = 72 * 1024;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
@@ -53,6 +54,134 @@ pub(crate) struct Lease {
     _exclusive: File,
 }
 
+pub(crate) struct Control {
+    root: PathBuf,
+    _exclusive: File,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i32)]
+pub(crate) enum StopAction {
+    Stale = 0,
+    Request = 1,
+    Waiting = 2,
+    Stopped = 3,
+}
+
+#[derive(Deserialize, Serialize)]
+struct StopRequest {
+    generation: String,
+    acknowledged: bool,
+}
+
+impl Control {
+    pub(crate) fn acquire(root: &Path) -> Result<Option<Self>> {
+        ensure!(root.is_absolute(), "Missing application files directory");
+        let dir = root.join("vpn");
+        fs::create_dir_all(&dir)?;
+        let Some(exclusive) = try_lock(&dir.join("controller.lock"))? else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            root: root.into(),
+            _exclusive: exclusive,
+        }))
+    }
+
+    pub(crate) fn save_scope(&self, expected: &str, scope: &Scope) -> Result<Option<ScopeDraft>> {
+        let current = read_draft(&self.root)?;
+        if current.revision != expected {
+            return Ok(None);
+        }
+        let revision = current
+            .revision
+            .parse::<u64>()?
+            .checked_add(1)
+            .context("Scope revision exhausted")?;
+        let draft = ScopeDraft {
+            revision: revision.to_string(),
+            scope: scope.clone(),
+        };
+        write_draft(&self.root, &draft)?;
+        Ok(Some(draft))
+    }
+
+    pub(crate) fn reserve(
+        &self,
+        generation: &str,
+        expected: &str,
+        candidate: ScopeCandidate,
+    ) -> Result<bool> {
+        let draft = read_draft(&self.root)?;
+        if draft.revision != expected {
+            return Ok(false);
+        }
+        ensure!(
+            candidate.matches_draft(&draft.scope),
+            "VPN candidate does not match the stored scope"
+        );
+        reserve(&self.root, generation, candidate)?;
+        Ok(true)
+    }
+
+    pub(crate) fn prepare_stop(&self, generation: &str, failed_only: bool) -> Result<StopAction> {
+        ensure!(valid_generation(generation), "Invalid VPN generation");
+        let dir = self.root.join("vpn");
+        let Some(current) =
+            read_receipt(&self.root)?.filter(|receipt| receipt.generation == generation)
+        else {
+            return Ok(StopAction::Stale);
+        };
+        let requested = read_stop_request(&dir, generation)?;
+        if requested.as_ref().is_some_and(|stop| stop.acknowledged) {
+            return self.settle_stop(generation);
+        }
+        if current.phase == Phase::Stopped {
+            return Ok(StopAction::Stopped);
+        }
+        if failed_only && !matches!(current.phase, Phase::Requested | Phase::Failed) {
+            return Ok(StopAction::Stale);
+        }
+        if current.phase == Phase::Requested {
+            if let Some(_extension) = try_lock(&dir.join("extension.lock"))? {
+                let mut current = read_record(&dir)?.context("Missing VPN reservation")?;
+                if current.phase == Phase::Requested {
+                    // Fence delayed onCreate before sending an unqualified stop.
+                    current.phase = Phase::Failed;
+                    current.candidate = ScopeCandidate::default();
+                    write_record(&dir, &current)?;
+                } else if failed_only {
+                    return Ok(StopAction::Stale);
+                }
+            } else if failed_only {
+                return Ok(StopAction::Stale);
+            }
+        }
+        write_stop_request(&dir, generation, false)?;
+        Ok(StopAction::Request)
+    }
+
+    pub(crate) fn finish_stop(&self, generation: &str) -> Result<StopAction> {
+        let dir = self.root.join("vpn");
+        ensure!(
+            read_stop_request(&dir, generation)?.is_some()
+                && read_record(&dir)?.is_some_and(|receipt| receipt.generation == generation),
+            "VPN stop is no longer current"
+        );
+        write_stop_request(&dir, generation, true)?;
+        self.settle_stop(generation)
+    }
+
+    fn settle_stop(&self, generation: &str) -> Result<StopAction> {
+        let dir = self.root.join("vpn");
+        let Some(_extension) = try_lock(&dir.join("extension.lock"))? else {
+            return Ok(StopAction::Waiting);
+        };
+        retire_record(&dir, generation, Phase::Stopped)?;
+        Ok(StopAction::Stopped)
+    }
+}
+
 pub(crate) fn reserve(root: &Path, generation: &str, candidate: ScopeCandidate) -> Result<()> {
     candidate.validate()?;
     let (dir, _exclusive) = lock_extension(root, generation)?;
@@ -63,6 +192,12 @@ pub(crate) fn reserve(root: &Path, generation: &str, candidate: ScopeCandidate) 
         }),
         "The previous VPN request needs cleanup"
     );
+    if let Some(previous) = &previous {
+        ensure!(
+            read_stop_request(&dir, &previous.generation)?.is_none_or(|stop| stop.acknowledged),
+            "The platform VPN stop still needs confirmation"
+        );
+    }
     if let Some(previous) = &previous {
         let _ = fs::remove_file(live_path(&dir, &previous.generation));
     }
@@ -77,23 +212,28 @@ pub(crate) fn reserve(root: &Path, generation: &str, candidate: ScopeCandidate) 
     )
 }
 
+#[cfg(test)]
 pub(crate) fn retire(root: &Path, generation: &str, failed: bool) -> Result<()> {
     let (dir, _exclusive) = lock_extension(root, generation)?;
-    let mut current = read_record(&dir)?
-        .filter(|record| record.generation == generation)
-        .context("VPN generation changed")?;
     let phase = if failed {
         Phase::Failed
     } else {
         Phase::Stopped
     };
+    retire_record(&dir, generation, phase)
+}
+
+fn retire_record(dir: &Path, generation: &str, phase: Phase) -> Result<()> {
+    let mut current = read_record(dir)?
+        .filter(|record| record.generation == generation)
+        .context("VPN generation changed")?;
     ensure!(
-        current.phase != Phase::Stopped || !failed,
+        current.phase != Phase::Stopped || phase == Phase::Stopped,
         "VPN cleanup already confirmed"
     );
     current.phase = phase;
     current.candidate = ScopeCandidate::default();
-    write_record(&dir, &current)
+    write_record(dir, &current)
 }
 
 impl Lease {
@@ -168,21 +308,27 @@ pub(crate) fn read_receipt(root: &Path) -> Result<Option<Receipt>> {
     let Some(mut record) = read_record(&dir)? else {
         return Ok(None);
     };
-    if record.phase.terminal() || record.phase == Phase::Requested {
-        return Ok(Some(record));
+    if !record.phase.terminal() && record.phase != Phase::Requested {
+        let live = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(live_path(&dir, &record.generation));
+        match live {
+            Ok(file) => match file.try_lock() {
+                Ok(()) => record.phase = Phase::Failed,
+                Err(TryLockError::WouldBlock) => {}
+                Err(TryLockError::Error(error)) => return Err(error.into()),
+            },
+            Err(error) if error.kind() == io::ErrorKind::NotFound => record.phase = Phase::Failed,
+            Err(error) => return Err(error.into()),
+        }
     }
-    let live = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(live_path(&dir, &record.generation));
-    match live {
-        Ok(file) => match file.try_lock() {
-            Ok(()) => record.phase = Phase::Failed,
-            Err(TryLockError::WouldBlock) => {}
-            Err(TryLockError::Error(error)) => return Err(error.into()),
-        },
-        Err(error) if error.kind() == io::ErrorKind::NotFound => record.phase = Phase::Failed,
-        Err(error) => return Err(error.into()),
+    if let Some(stop) = read_stop_request(&dir, &record.generation)? {
+        if stop.acknowledged && !record.phase.terminal() {
+            record.phase = Phase::Stopping;
+        } else if !stop.acknowledged && record.phase == Phase::Stopped {
+            record.phase = Phase::Failed;
+        }
     }
     Ok(Some(record))
 }
@@ -205,14 +351,47 @@ fn lock_extension(root: &Path, generation: &str) -> Result<(PathBuf, File)> {
     );
     let dir = root.join("vpn");
     fs::create_dir_all(&dir)?;
-    let lock = OpenOptions::new()
+    let lock = try_lock(&dir.join("extension.lock"))?.context("VPN Extension is already active")?;
+    Ok((dir, lock))
+}
+
+fn try_lock(path: &Path) -> Result<Option<File>> {
+    let file = OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(dir.join("extension.lock"))?;
-    lock.try_lock().context("VPN Extension is already active")?;
-    Ok((dir, lock))
+        .open(path)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(error)) => Err(error.into()),
+    }
+}
+
+fn write_stop_request(dir: &Path, generation: &str, acknowledged: bool) -> Result<()> {
+    let request = StopRequest {
+        generation: generation.into(),
+        acknowledged,
+    };
+    atomic_write(&dir.join(STOP_REQUEST), &serde_json::to_vec(&request)?)
+}
+
+fn read_stop_request(dir: &Path, generation: &str) -> Result<Option<StopRequest>> {
+    let file = match File::open(dir.join(STOP_REQUEST)) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let mut bytes = Vec::new();
+    file.take(513).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() <= 512, "Oversized VPN stop request");
+    let request: StopRequest = serde_json::from_slice(&bytes)?;
+    ensure!(
+        valid_generation(&request.generation),
+        "Invalid VPN stop request"
+    );
+    Ok((request.generation == generation).then_some(request))
 }
 
 fn write_record(dir: &Path, record: &Receipt) -> Result<()> {
