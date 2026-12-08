@@ -55,6 +55,18 @@ GUI、CLI 与 TUI 的网络工具、参数、平台限制和错误结果见[网�
 
 保护开启会强制 TUN、UDP、加密 DNS 及广泛的 Claude 关联规则，可能影响共享服务；关闭按现有保护恢复机制还原此前配置。操作系统授权仍需用户同意。保护状态持久保存，重启后按原有机制恢复；节点、模式和网络覆盖设置在保护期间保持锁定。
 
+## 本地备份
+
+备份命令通过当前账户正在运行的后台操作。可打开桌面客户端，也可在另一终端执行 `cor run --no-core`。
+
+~~~sh
+cor backup export cor-backup.zip
+cor backup preview cor-backup.zip --scope profiles
+cor backup restore cor-backup.zip --scope portable
+~~~
+
+`profiles` 恢复订阅和单订阅规则，`portable` 同时恢复可移植设置和归档中的全局覆写。预览输出新增、更新和冲突信息。恢复命令重新生成预览，并在终端等待确认。非交互执行需明确传入 `--yes`，可用 `--json` 读取结构化结果。预览过期时重新执行恢复。导出的文件可能含节点凭据，已有导出文件会保留。[备份内容与大小限制](../subscriptions.md#本地备份)
+
 ## 维护与后台自启
 
 | 命令 | 作用 |

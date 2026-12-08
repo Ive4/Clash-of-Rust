@@ -12,6 +12,10 @@ fn append_notice_text(notice: &mut String, text: &str) {
 }
 
 pub(super) fn localize_notice(text: &str, error: bool, language: Language) -> Cow<'_, str> {
+    let backup = clash_of_rust::engine::localize_backup_message(text, language);
+    if backup != text {
+        return Cow::Borrowed(backup);
+    }
     #[cfg(target_os = "macos")]
     if let Some(translated) = mac_desktop::DockFailure::translate(text, language) {
         return Cow::Borrowed(translated);

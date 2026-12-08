@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 const PROXY_MODES: &[&str] = &["system", "tun", "pac", "off"];
+const BACKUP_SCOPES: &[&str] = &["profiles", "portable"];
 
 pub struct Spec {
     pub path: &'static str,
@@ -40,6 +41,7 @@ impl Spec {
                 ("behavior", "BEHAVIOR"),
             ],
             "rule-set bind" => &[("profile", "PROFILE")],
+            "backup preview" | "backup restore" => &[("scope", "SCOPE")],
             "profile import" => &[("name", "NAME")],
             "logs export" | "update download" => &[("output", "FILE")],
             _ => &[],
@@ -59,6 +61,30 @@ macro_rules! command {
     };
 }
 pub static COMMANDS: &[Spec] = &[
+    command!(
+        "backup export",
+        help_describe_backup_export,
+        "backup export FILE",
+        1,
+        1,
+        ""
+    ),
+    command!(
+        "backup preview",
+        help_describe_backup_preview,
+        "backup preview FILE --scope profiles|portable",
+        1,
+        1,
+        "scope"
+    ),
+    command!(
+        "backup restore",
+        help_describe_backup_restore,
+        "backup restore FILE --scope profiles|portable [--yes]",
+        1,
+        1,
+        "scope yes"
+    ),
     command!("ui", help_describe_ui, "ui [--demo]", 0, 0, "demo"),
     command!("run", help_describe_run, "run [--no-core]", 0, 0, "no-core"),
     command!("start", help_describe_start, "start", 0, 0, ""),
@@ -837,7 +863,7 @@ pub static COMMANDS: &[Spec] = &[
 
 const GLOBAL: &str =
     "help version json jsonl timeout data-dir resources user yes show-secrets quiet no-color lang";
-pub(crate) const VALUES: &str = "timeout data-dir resources user lang filter name source output sort limit offset group profile position interval level shell url host category count interval-ms seconds max-bytes max-hops type method view revision state format behavior target";
+pub(crate) const VALUES: &str = "timeout data-dir resources user lang filter name source output sort limit offset group profile position interval level shell url host category count interval-ms seconds max-bytes max-hops type method view revision state format behavior target scope";
 
 #[derive(Debug)]
 pub struct Usage(pub String);
@@ -991,6 +1017,9 @@ fn validate(args: &Args) -> Result<()> {
         Ok(())
     };
     match args.path.as_str() {
+        "backup preview" | "backup restore" => {
+            enum_value(args.get("scope").unwrap_or_default(), BACKUP_SCOPES)?;
+        }
         "pac set" => {
             ensure!(
                 clash_client_runtime::engine::PacSource::subscription(&args.positional[0], true)
@@ -1410,6 +1439,7 @@ fn option_help(key: &str, command: &str, language: Language) -> String {
         "format" => messages::help_option_rule_set_format(language),
         "behavior" => messages::help_option_rule_set_behavior(language),
         "target" => messages::help_option_rule_set_target(language),
+        "scope" => messages::help_option_backup_scope(language),
         "unbind" => messages::help_option_rule_set_unbind(language),
         "position" => messages::help_option_position(language),
         "disabled" => messages::help_option_disabled(language),
@@ -1610,6 +1640,7 @@ fn attached_option(word: &str) -> Option<(&str, &str)> {
 
 pub(crate) fn option_values(path: &str, option: &str) -> &'static [&'static str] {
     match option {
+        "scope" => BACKUP_SCOPES,
         "format" if path == "rule-set import" => &["yaml", "text", "mrs"],
         "behavior" if path == "rule-set import" => &["domain", "ipcidr", "classical"],
         "view" if path == "profile source" => &["original", "runtime"],
@@ -1909,6 +1940,19 @@ mod tests {
             assert!(candidates.lines().any(|candidate| candidate == tool.id()));
         }
     }
+    #[test]
+    fn backup_commands_require_preview_and_confirmation() {
+        let check = |input: &str| parse(input.split_whitespace().map(str::to_owned));
+        assert!(check("backup export sample.zip").is_ok());
+        assert!(check("backup preview sample.zip --scope profiles").is_ok());
+        assert!(check("backup restore sample.zip --scope portable --yes").is_ok());
+        assert!(check("backup preview sample.zip").is_err());
+        assert!(check("backup restore sample.zip --yes").is_err());
+        assert!(check("backup restore sample.zip --scope device --yes").is_err());
+        let words = ["backup", "restore", "sample.zip", "--scope", "po"].map(str::to_owned);
+        assert_eq!(complete(&words), "portable\n");
+    }
+
     #[test]
     fn pac_commands_parse_and_report_errors() {
         let check = |input: &str| parse(input.split_whitespace().map(str::to_owned));

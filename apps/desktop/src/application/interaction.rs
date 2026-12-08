@@ -33,6 +33,7 @@ impl CopyFeedback {
 pub(crate) enum Pending {
     Delete(String),
     RemoveRuleSet(clash_client_core::config::rule_sets::RuleSetId, u64),
+    RestoreBackup(uuid::Uuid, u64),
     CloseProfile,
     CloseImport,
     Rules(rules_view::Event),
@@ -326,6 +327,9 @@ impl App {
                             clash_client_runtime::control::Command::RuleSetRemove { id, expected },
                         ))
                     }
+                    Some(Pending::RestoreBackup(ticket, expected)) => {
+                        self.dispatch(Action::RestoreBackup { ticket, expected })
+                    }
                     Some(Pending::Delete(id)) => self.dispatch(Action::DeleteProfile(id)),
                     Some(Pending::CloseImport) => {
                         self.import_open = false;
@@ -437,15 +441,29 @@ impl App {
                     ))
                 }
             }
-            Message::PickFile(_) | Message::PickTheme => {
+            Message::PickFile(_) | Message::PickTheme | Message::PickBackup(_) => {
+                use clash_of_rust::file_dialog::Kind;
                 if self.picking_file || self.exiting || self.working {
                     return Some(none());
                 }
                 if matches!(message, Message::PickTheme) && !self.theme_packages_available() {
                     return Some(none());
                 }
+                if matches!(message, Message::PickBackup(_))
+                    && (self.page != Page::Settings
+                        || self.confirmation.is_some()
+                        || !self.backup_available())
+                {
+                    return Some(none());
+                }
+                let kind = match message {
+                    Message::PickTheme => Kind::Theme,
+                    Message::PickBackup(true) => Kind::SaveBackup,
+                    Message::PickBackup(false) => Kind::OpenBackup,
+                    _ => Kind::Profile,
+                };
                 self.picking_file = true;
-                self.picking_theme = matches!(message, Message::PickTheme);
+                self.picking_kind = kind;
                 let edit = matches!(message, Message::PickFile(true));
                 self.picking_profile = if edit {
                     self.profile_editor.as_ref().map(|p| p.id.clone())
@@ -453,22 +471,16 @@ impl App {
                     None
                 };
                 #[cfg(target_os = "macos")]
-                let task = {
-                    let theme = self.picking_theme;
-                    runtime::native::call(move |host| match host.pick_file(theme) {
-                        Ok(receiver) => Message::FilePickStarted(
-                            edit,
-                            Arc::new(std::sync::Mutex::new(Some(receiver))),
-                        ),
-                        Err(error) => Message::FilePicked(edit, Err(error)),
-                    })
-                };
+                let task = runtime::native::call(move |host| match host.pick_file(kind) {
+                    Ok(receiver) => Message::FilePickStarted(
+                        edit,
+                        Arc::new(std::sync::Mutex::new(Some(receiver))),
+                    ),
+                    Err(error) => Message::FilePicked(edit, Err(error)),
+                });
                 #[cfg(not(target_os = "macos"))]
                 let task = Task::perform(
-                    clash_of_rust::file_dialog::choose(
-                        self.presentation_language,
-                        self.picking_theme,
-                    ),
+                    clash_of_rust::file_dialog::choose(self.presentation_language, kind),
                     move |r| Message::FilePicked(edit, r),
                 );
                 task
@@ -491,15 +503,29 @@ impl App {
                 }
             }
             Message::FilePicked(edit, result) => {
+                use clash_of_rust::file_dialog::Kind;
                 self.picking_file = false;
                 let target = self.picking_profile.take();
-                if std::mem::take(&mut self.picking_theme) {
+                let kind = std::mem::take(&mut self.picking_kind);
+                if kind == Kind::Theme {
                     if let Ok(Some(path)) = result {
                         return Some(self.install_theme(path.clone()));
                     } else if let Err(error) = result {
                         self.show_notice(error.clone(), true);
                     }
                     return Some(none());
+                }
+                if matches!(kind, Kind::OpenBackup | Kind::SaveBackup) {
+                    return Some(match result {
+                        Ok(Some(path)) => {
+                            self.request_backup_file(path.clone(), kind == Kind::SaveBackup)
+                        }
+                        Ok(None) => none(),
+                        Err(error) => {
+                            self.show_notice(error.clone(), true);
+                            none()
+                        }
+                    });
                 }
                 match result {
                     Ok(Some(path)) => {

@@ -95,6 +95,43 @@ export component SettingsPage inherits PageSurface {
                         }
                     }
                 }
+                SettingsSection {
+                    title: @tr("本地备份");
+                    ListPanel {
+                        FormRow {
+                            title: @tr("备份文件");
+                            hint: @tr("包含订阅、规则、覆写和可移植设置，可能含节点凭据。");
+                            ActionButton {
+                                geometry-key: "backup-export";
+                                text: @tr("导出备份"); compact: true; enabled: UiData.backup-available;
+                                clicked => { UiActions.dispatch(Intent.backup-export, "", ""); }
+                            }
+                        }
+                        Divider { }
+                        FormRow {
+                            title: @tr("恢复范围");
+                            Select {
+                                geometry-key: "backup-scope";
+                                options: ["profiles", "portable"];
+                                width: 218px * Theme.text-scale; horizontal-stretch: 0;
+                                value: UiData.backup-portable ? "portable" : "profiles";
+                                display-value(scope) => { scope == "portable" ? @tr("订阅与可移植设置") : @tr("仅订阅") }
+                                enabled: UiData.backup-available;
+                                selected(index, scope) => { UiActions.dispatch(Intent.backup-scope, scope, ""); }
+                            }
+                        }
+                        Divider { }
+                        FormRow {
+                            title: @tr("恢复备份");
+                            hint: UiData.backup-busy ? @tr("正在处理本地备份…") : "";
+                            ActionButton {
+                                geometry-key: "backup-preview";
+                                text: @tr("选择备份文件"); compact: true; enabled: UiData.backup-available;
+                                clicked => { UiActions.dispatch(Intent.backup-preview, "", ""); }
+                            }
+                        }
+                    }
+                }
                 network-section := SettingsSection {
                     title: @tr("网络");
                     ListPanel {

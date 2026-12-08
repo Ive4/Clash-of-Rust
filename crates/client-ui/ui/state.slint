@@ -35,6 +35,7 @@ export enum Intent {
     reset-window, interval-input, save-interval, subscription-interval-input, save-subscription-interval, update-geo,
     update-interval-input, save-update-interval,
     check-update, install-update, cancel-update, open-release, update-prereleases, open-guide,
+    backup-scope, backup-export, backup-preview,
     confirm, cancel-confirm, close-detail, copy, escape, focus-search, quit, rule-drop,
     overview-refresh, overview-privacy, group-pagination, profile-pagination,
     dismiss-seasonal-greeting, open-website, import-theme, remove-theme, export-theme-prompt,
@@ -109,6 +110,9 @@ export global UiData {
     in-out property <int> page;
     in-out property <string> version;
     in-out property <bool> ready;
+    in-out property <bool> backup-available;
+    in-out property <bool> backup-busy;
+    in-out property <bool> backup-portable;
     in-out property <bool> running;
     in-out property <string> network-alert;
     in-out property <bool> working;

@@ -1683,6 +1683,166 @@ async fn rule_set_cli_uses_catalog_generation_and_reports_pending_activation() {
 }
 
 #[tokio::test]
+async fn backup_commands_require_preview_and_confirmation() {
+    use serde_json::{Value, json};
+    use std::sync::{Arc, Mutex};
+
+    let root = tempfile::tempdir().unwrap();
+    let absent = root.path().join("untouched");
+    let unavailable = cor()
+        .args(["--lang=en", "--data-dir"])
+        .arg(&absent)
+        .args(["backup", "preview", "fixture.zip", "--scope", "profiles"])
+        .output()
+        .unwrap();
+    assert_eq!(unavailable.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&unavailable.stderr).contains("cor run --no-core"));
+    assert!(!absent.exists());
+
+    let saved = root.path().join("settings.json");
+    std::fs::write(&saved, b"{}").unwrap();
+    let command = |path: &str, scope: Option<&str>, yes: bool| {
+        let mut command = cor();
+        command
+            .current_dir(root.path())
+            .args(["--lang", "en", "--timeout=2", "--data-dir"])
+            .arg(root.path())
+            .args(["backup", path, "fixture.zip"]);
+        if let Some(scope) = scope {
+            command.args(["--scope", scope]);
+        }
+        if yes {
+            command.arg("--yes");
+        }
+        tokio::process::Command::from(command)
+    };
+    let ticket = "57966172-f4b2-4c44-820f-5e54011c9946";
+    let operations = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let received = operations.clone();
+    let mut apply_calls = 0;
+    let server = mock_control_backend(root.path(), move |operation| {
+        match operation["command"].as_str() {
+            Some("meta") => json!({"result": {
+                "profiles": [], "settings": {}, "running": false,
+                "geo": {"version": "test", "updated": 0, "files": []},
+                "version": "test", "owner": "daemon", "executable": "",
+            }}),
+            Some(path) => {
+                received.lock().unwrap().push(operation.clone());
+                match path {
+                    "backup-create" => json!({"result": null}),
+                    "backup-preview" => json!({"result": {
+                        "ticket": ticket, "base_revision": 17, "profiles_to_add": 2,
+                        "profiles_to_update": 1, "renamed": ["Sample (2)"],
+                        "warnings": ["归档未包含本地提供者文件或订阅扩展"],
+                    }}),
+                    "backup-apply" => {
+                        apply_calls += 1;
+                        if apply_calls == 1 {
+                            json!({"result": null})
+                        } else {
+                            json!({"result": null, "error": "恢复预览已失效，请重新打开备份"})
+                        }
+                    }
+                    _ => panic!("unexpected backend operation {path}"),
+                }
+            }
+            None => panic!("missing backend command"),
+        }
+    })
+    .await;
+
+    let preview = command("preview", Some("profiles"), false)
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        preview.status.success(),
+        "{}",
+        String::from_utf8_lossy(&preview.stderr)
+    );
+    let preview = String::from_utf8(preview.stdout).unwrap();
+    assert!(preview.contains("Subscriptions only"), "{preview}");
+    assert!(preview.contains("Sample (2)"), "{preview}");
+    assert!(
+        preview.contains("The archive does not include local provider files"),
+        "{preview}"
+    );
+
+    let denied = command("restore", Some("portable"), false)
+        .output()
+        .await
+        .unwrap();
+    assert!(!denied.status.success());
+    let denied = String::from_utf8(denied.stderr).unwrap();
+    assert!(
+        denied.contains("Subscriptions and portable settings"),
+        "{denied}"
+    );
+    assert!(denied.contains("--yes"), "{denied}");
+    assert_eq!(std::fs::read(&saved).unwrap(), b"{}");
+    assert_eq!(operations.lock().unwrap().len(), 2);
+
+    let restored = command("restore", Some("portable"), true)
+        .arg("--json")
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        restored.status.success(),
+        "{}",
+        String::from_utf8_lossy(&restored.stderr)
+    );
+    let restored: Value = serde_json::from_slice(&restored.stdout).unwrap();
+    assert_eq!(restored["data"]["restored"], true);
+    assert_eq!(restored["data"]["scope"], "portable");
+    assert_eq!(restored["data"]["profiles_to_add"], 2);
+    assert_eq!(restored["data"]["profiles_to_update"], 1);
+    assert!(restored["data"].get("ticket").is_none());
+
+    let exported = command("export", None, false).output().await.unwrap();
+    assert!(
+        exported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&exported.stderr)
+    );
+    assert!(
+        String::from_utf8(exported.stdout)
+            .unwrap()
+            .contains("node credentials")
+    );
+
+    let stale = command("restore", Some("profiles"), true)
+        .output()
+        .await
+        .unwrap();
+    assert!(!stale.status.success());
+    assert!(stale.stdout.is_empty());
+    let stale = String::from_utf8(stale.stderr).unwrap();
+    assert!(
+        stale.contains("The restore preview has expired. Open the backup again"),
+        "{stale}"
+    );
+
+    let commands = operations.lock().unwrap();
+    assert_eq!(commands.len(), 7);
+    assert_eq!(commands[0]["scope"], "ProfilesOnly");
+    assert_eq!(commands[1]["scope"], "PortableSettingsAndProfiles");
+    assert_eq!(commands[2]["scope"], "PortableSettingsAndProfiles");
+    assert_eq!(
+        commands[3],
+        json!({"command":"backup-apply", "ticket":ticket, "expected":17})
+    );
+    assert_eq!(commands[4]["command"], "backup-create");
+    assert_eq!(commands[5]["scope"], "ProfilesOnly");
+    assert_eq!(commands[6]["command"], "backup-apply");
+    for index in [0, 1, 2, 4] {
+        assert!(std::path::Path::new(commands[index]["path"].as_str().unwrap()).is_absolute());
+    }
+    server.abort();
+}
+
+#[tokio::test]
 async fn pac_commands_parse_and_report_errors_through_authenticated_control() {
     use serde_json::{Value, json};
 

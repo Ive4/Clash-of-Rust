@@ -1,4 +1,5 @@
 //! Application state and effects, independent of a GUI framework.
+mod backup;
 mod commands;
 mod connection_lookup;
 mod runtime;
@@ -38,7 +39,7 @@ use clash_client_core::model::contains_query;
 use clash_of_rust::{
     config::{
         AccentColor, Language, LanguagePreference, Profile, Settings, Store, ThemeMode,
-        parse_fake_ip_exclusions,
+        backup::RestoreScope, parse_fake_ip_exclusions,
     },
     connection::{self, Field as ConnectionField, Sort as ConnectionSort},
     engine::{Engine, ProxyMode, Scope, Snapshot},
@@ -326,7 +327,9 @@ enum Message {
     AccentDialog(bool),
     PickFile(bool),
     PickTheme,
+    PickBackup(bool),
     FilePicked(bool, Result<Option<std::path::PathBuf>, String>),
+    BackupDone(backup::Reply),
     ThemeInstalled(Result<String, String>),
     #[cfg(target_os = "macos")]
     FilePickStarted(bool, FilePickSession),
@@ -494,7 +497,9 @@ struct App {
     connection_diagnostics: request_diagnostics::State,
     picking_file: bool,
     picking_profile: Option<String>,
-    picking_theme: bool,
+    picking_kind: clash_of_rust::file_dialog::Kind,
+    backup_scope: RestoreScope,
+    backup_busy: bool,
     theme_pack_revision: i32,
     system_dark: bool,
     engine: Option<Arc<Mutex<Engine>>>,
@@ -749,7 +754,9 @@ impl App {
             connection_diagnostics: request_diagnostics::State::default(),
             picking_file: false,
             picking_profile: None,
-            picking_theme: false,
+            picking_kind: Default::default(),
+            backup_scope: RestoreScope::ProfilesOnly,
+            backup_busy: false,
             theme_pack_revision: 0,
             system_dark: settings.dark,
             rule_state: rules_view::State::default(),
@@ -1197,6 +1204,7 @@ impl App {
             | Message::AccentDialog(_)
             | Message::PickFile(_)
             | Message::PickTheme
+            | Message::PickBackup(_)
             | Message::FilePicked(..)
             | Message::ThemeInstalled(..) => {}
             #[cfg(target_os = "macos")]
@@ -2934,6 +2942,7 @@ impl App {
                 return task;
             }
             Message::PacSettingsDone(reply) => self.pac_settings.accept(*reply),
+            Message::BackupDone(reply) => self.finish_backup(reply),
             Message::ProbeDone(generation, result) => {
                 if generation != self.network_test_generation || self.page != Page::Tests {
                     return Task::none();

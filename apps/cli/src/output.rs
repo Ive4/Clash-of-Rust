@@ -27,6 +27,11 @@ pub(crate) fn localized_error(error: &anyhow::Error, language: Language) -> Stri
         .chain()
         .map(|cause| {
             let message = cause.to_string();
+            let translated =
+                clash_client_runtime::engine::localize_backup_message(&message, language);
+            if translated != message {
+                return translated.to_owned();
+            }
             let translated = clash_client_core::error_message::localize(&message, language);
             if translated != message {
                 translated.into_owned()

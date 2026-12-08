@@ -11,6 +11,7 @@ pub(super) enum Action {
     SaveRules(String, ProfileRules, Arc<ProfileRules>),
     LoadRules(String),
     RuleLibrary(Command),
+    RestoreBackup { ticket: uuid::Uuid, expected: u64 },
     Appearance(ThemeMode),
     ThemeChoice(clash_client_core::config::appearance::ThemeChoice),
     HideSeasonalGreeting,
@@ -172,6 +173,7 @@ pub(super) async fn execute(
             | Action::Mode(_)
             | Action::Select(..)
             | Action::SaveRules(..)
+            | Action::RestoreBackup { .. }
     );
     let start_requested = matches!(action, Action::Start);
     let include_profiles = !matches!(action, Action::Refresh | Action::LoadRules(_));
@@ -267,6 +269,10 @@ pub(super) async fn execute(
                 Ok(messages::action_port_saved(language).into())
             }
             Action::LoadRules(_) => Ok(String::new()),
+            Action::RestoreBackup { ticket, expected } => {
+                engine.apply_restore(ticket, expected).await?;
+                Ok(language.text("备份已恢复", "Backup restored").into())
+            }
             Action::RuleLibrary(command) => {
                 match command {
                     Command::RuleSetPreview {

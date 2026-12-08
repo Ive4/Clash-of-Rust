@@ -796,8 +796,8 @@ fn packet(bytes: &[u8]) {
                     data.set_focus_target(target.into());
                     data.set_focus_revision(data.get_focus_revision().wrapping_add(1));
                 }
-                WindowCommand::PickFile { id, theme } => {
-                    pick_file(id, theme, &front.window, &front.output)
+                WindowCommand::PickFile { id, kind } => {
+                    pick_file(id, kind, &front.window, &front.output)
                 }
             },
             HostPacket::Open { .. } => {
@@ -807,13 +807,25 @@ fn packet(bytes: &[u8]) {
     });
 }
 #[cfg(target_os = "macos")]
-fn pick_file(id: u64, theme: bool, window: &AppWindow, output: &mpsc::Sender<UiEvent>) {
+fn pick_file(
+    id: u64,
+    kind: clash_desktop_protocol::FilePicker,
+    window: &AppWindow,
+    output: &mpsc::Sender<UiEvent>,
+) {
     use clash_client_core::config::LanguagePreference;
     use clash_desktop_shell::file_dialog;
     let language = LanguagePreference::from_tag(window.global::<UiData>().get_language().as_str())
         .unwrap_or_default()
         .resolve_desktop();
-    match file_dialog::begin(language, theme) {
+    use clash_desktop_protocol::FilePicker;
+    let kind = match kind {
+        FilePicker::Profile => file_dialog::Kind::Profile,
+        FilePicker::Theme => file_dialog::Kind::Theme,
+        FilePicker::OpenBackup => file_dialog::Kind::OpenBackup,
+        FilePicker::SaveBackup => file_dialog::Kind::SaveBackup,
+    };
+    match file_dialog::begin(language, kind) {
         Ok(receiver) => {
             let output = output.clone();
             std::thread::spawn(move || {
@@ -833,7 +845,12 @@ fn pick_file(id: u64, theme: bool, window: &AppWindow, output: &mpsc::Sender<UiE
     }
 }
 #[cfg(not(target_os = "macos"))]
-fn pick_file(id: u64, _: bool, _: &AppWindow, output: &mpsc::Sender<UiEvent>) {
+fn pick_file(
+    id: u64,
+    _: clash_desktop_protocol::FilePicker,
+    _: &AppWindow,
+    output: &mpsc::Sender<UiEvent>,
+) {
     send(
         output,
         UiEvent::FilePicked {

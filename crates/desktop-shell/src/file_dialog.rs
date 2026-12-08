@@ -2,6 +2,17 @@
 use crate::{config::Language, messages};
 use std::path::PathBuf;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Kind {
+    #[default]
+    Profile,
+    Theme,
+    OpenBackup,
+    SaveBackup,
+}
+
+const BACKUP_NAME: &str = "clash-of-rust-backup.zip";
+
 #[cfg(target_os = "macos")]
 pub type Session = tokio::sync::oneshot::Receiver<Result<Option<PathBuf>, String>>;
 
@@ -11,18 +22,26 @@ pub fn closed_message(language: Language) -> &'static str {
 }
 
 #[cfg(target_os = "macos")]
-pub fn begin(language: Language, theme: bool) -> Result<Session, String> {
+pub fn begin(language: Language, kind: Kind) -> Result<Session, String> {
     use objc2::Message;
-    use objc2_app_kit::{NSApplication, NSModalResponseOK, NSOpenPanel};
+    use objc2_app_kit::{NSApplication, NSModalResponseOK, NSOpenPanel, NSSavePanel};
     use objc2_foundation::{MainThreadMarker, NSString};
     let mtm = MainThreadMarker::new().ok_or(messages::file_dialog_main_thread(language))?;
-    let panel = NSOpenPanel::openPanel(mtm);
-    if theme {
-        panel.setMessage(Some(&NSString::from_str(title(language, true))));
+    let panel = if kind == Kind::SaveBackup {
+        let panel = NSSavePanel::savePanel(mtm);
+        panel.setNameFieldStringValue(&NSString::from_str(BACKUP_NAME));
+        panel.setExtensionHidden(false);
+        panel
+    } else {
+        let panel = NSOpenPanel::openPanel(mtm);
+        panel.setCanChooseDirectories(false);
+        panel.setCanChooseFiles(true);
+        panel.setAllowsMultipleSelection(false);
+        panel.into_super()
+    };
+    if kind != Kind::Profile {
+        panel.setMessage(Some(&NSString::from_str(title(language, kind))));
     }
-    panel.setCanChooseDirectories(false);
-    panel.setCanChooseFiles(true);
-    panel.setAllowsMultipleSelection(false);
     let app = NSApplication::sharedApplication(mtm);
     let window = app
         .windows()
@@ -36,8 +55,7 @@ pub fn begin(language: Language, theme: bool) -> Result<Session, String> {
     let block = block2::RcBlock::new(move |response: objc2_app_kit::NSModalResponse| {
         let result = if response == NSModalResponseOK {
             selected_panel
-                .URLs()
-                .firstObject()
+                .URL()
                 .and_then(|url| url.path())
                 .map(|path| Some(PathBuf::from(path.to_string())))
                 .ok_or_else(|| messages::file_dialog_path_unreadable(language).into())
@@ -55,21 +73,21 @@ pub fn begin(language: Language, theme: bool) -> Result<Session, String> {
 }
 
 #[cfg(windows)]
-pub async fn choose(language: Language, theme: bool) -> Result<Option<PathBuf>, String> {
-    tokio::task::spawn_blocking(move || windows_choose(language, theme))
+pub async fn choose(language: Language, kind: Kind) -> Result<Option<PathBuf>, String> {
+    tokio::task::spawn_blocking(move || windows_choose(language, kind))
         .await
         .map_err(|e| e.to_string())?
 }
 #[cfg(windows)]
-fn windows_choose(language: Language, theme: bool) -> Result<Option<PathBuf>, String> {
+fn windows_choose(language: Language, kind: Kind) -> Result<Option<PathBuf>, String> {
     use windows::Win32::{
         System::Com::{
             CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
             CoTaskMemFree, CoUninitialize,
         },
         UI::Shell::{
-            FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FileOpenDialog, IFileOpenDialog,
-            SIGDN_FILESYSPATH,
+            FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FileOpenDialog,
+            FileSaveDialog, IFileDialog, SIGDN_FILESYSPATH,
         },
     };
     // A new worker thread owns a single STA and balances initialization on all
@@ -87,18 +105,42 @@ fn windows_choose(language: Language, theme: bool) -> Result<Option<PathBuf>, St
             }
         }
         let _com = Com;
-        let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)
-            .map_err(|e| e.to_string())?;
-        let title: Vec<u16> = title(language, theme)
-            .encode_utf16()
-            .chain(std::iter::once(0))
-            .collect();
+        let saving = kind == Kind::SaveBackup;
+        let class = if saving {
+            &FileSaveDialog
+        } else {
+            &FileOpenDialog
+        };
+        let dialog: IFileDialog =
+            CoCreateInstance(class, None, CLSCTX_INPROC_SERVER).map_err(|e| e.to_string())?;
+        let wide = |text: &str| {
+            text.encode_utf16()
+                .chain(std::iter::once(0))
+                .collect::<Vec<_>>()
+        };
+        let title: Vec<u16> = wide(title(language, kind));
         dialog
             .SetTitle(windows::core::PCWSTR(title.as_ptr()))
             .map_err(|e| e.to_string())?;
         dialog
-            .SetOptions(FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM)
+            .SetOptions(
+                FOS_FORCEFILESYSTEM
+                    | if saving {
+                        FOS_PATHMUSTEXIST
+                    } else {
+                        FOS_FILEMUSTEXIST
+                    },
+            )
             .map_err(|e| e.to_string())?;
+        if saving {
+            let name = wide(BACKUP_NAME);
+            dialog
+                .SetFileName(windows::core::PCWSTR(name.as_ptr()))
+                .map_err(|e| e.to_string())?;
+            dialog
+                .SetDefaultExtension(windows::core::w!("zip"))
+                .map_err(|e| e.to_string())?;
+        }
         if let Err(error) = dialog.Show(None) {
             if error.code().0 as u32 == 0x800704c7 {
                 return Ok(None);
@@ -116,8 +158,8 @@ fn windows_choose(language: Language, theme: bool) -> Result<Option<PathBuf>, St
 }
 
 #[cfg(target_os = "linux")]
-pub async fn choose(language: Language, theme: bool) -> Result<Option<PathBuf>, String> {
-    async fn open(language: Language, theme: bool) -> anyhow::Result<Option<PathBuf>> {
+pub async fn choose(language: Language, kind: Kind) -> Result<Option<PathBuf>, String> {
+    async fn open(language: Language, kind: Kind) -> anyhow::Result<Option<PathBuf>> {
         use futures_util::StreamExt;
         use zbus::{OwnedObjectPath, OwnedVariant, Proxy, Variant};
         let connection = zbus::Connection::session().await?;
@@ -136,7 +178,7 @@ pub async fn choose(language: Language, theme: bool) -> Result<Option<PathBuf>, 
             "org.freedesktop.portal.Request",
         )
         .await?;
-        // Subscribe before OpenFile: a fast selection/cancel must not be lost.
+        // Subscribe before calling the chooser to receive fast selections and cancellations.
         let mut responses = request.receive_signal("Response").await?;
         let chooser = Proxy::new(
             &connection,
@@ -145,13 +187,18 @@ pub async fn choose(language: Language, theme: bool) -> Result<Option<PathBuf>, 
             "org.freedesktop.portal.FileChooser",
         )
         .await?;
-        let options = std::collections::HashMap::from([
-            ("handle_token", Variant::from(token.as_str())),
-            ("multiple", Variant::from(false)),
-            ("directory", Variant::from(false)),
-        ]);
+        let mut options =
+            std::collections::HashMap::from([("handle_token", Variant::from(token.as_str()))]);
+        let method = if kind == Kind::SaveBackup {
+            options.insert("current_name", Variant::from(BACKUP_NAME));
+            "SaveFile"
+        } else {
+            options.insert("multiple", Variant::from(false));
+            options.insert("directory", Variant::from(false));
+            "OpenFile"
+        };
         let handle: OwnedObjectPath = chooser
-            .call("OpenFile", &("", title(language, theme), options))
+            .call(method, &("", title(language, kind), options))
             .await?;
         anyhow::ensure!(
             handle.as_str() == path,
@@ -184,15 +231,16 @@ pub async fn choose(language: Language, theme: bool) -> Result<Option<PathBuf>, 
             .map_err(|_| anyhow::anyhow!(messages::file_dialog_requires_local_file(language)))?;
         Ok(Some(path))
     }
-    open(language, theme)
+    open(language, kind)
         .await
         .map_err(|error| messages::file_dialog_failed(language, format_args!("{error:#}")))
 }
 
-fn title(language: Language, theme: bool) -> &'static str {
-    if theme {
-        language.text("选择主题包", "Select theme package")
-    } else {
-        messages::file_dialog_title(language)
+fn title(language: Language, kind: Kind) -> &'static str {
+    match kind {
+        Kind::Profile => messages::file_dialog_title(language),
+        Kind::Theme => language.text("选择主题包", "Select theme package"),
+        Kind::OpenBackup => language.text("打开本地备份", "Open local backup"),
+        Kind::SaveBackup => language.text("保存本地备份", "Save local backup"),
     }
 }

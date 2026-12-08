@@ -90,7 +90,7 @@ impl<T: Clone> List<T> {
 }
 include!(concat!(env!("OUT_DIR"), "/contract.rs"));
 
-pub const PROTOCOL: u32 = 32;
+pub const PROTOCOL: u32 = 33;
 pub const LIMIT: usize = 8 * 1024 * 1024;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct Size {
@@ -121,6 +121,13 @@ pub struct Metrics {
     pub system_dark: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum FilePicker {
+    Profile,
+    Theme,
+    OpenBackup,
+    SaveBackup,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum WindowCommand {
     Show,
     Destroy,
@@ -132,7 +139,7 @@ pub enum WindowCommand {
     FocusInput(String),
     PickFile {
         id: u64,
-        theme: bool,
+        kind: FilePicker,
     },
     Yaml {
         id: i32,

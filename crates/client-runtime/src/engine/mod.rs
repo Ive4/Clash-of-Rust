@@ -1,5 +1,7 @@
 mod backup;
 pub use backup::RestorePreview;
+mod backup_text;
+pub use backup_text::{backup_export_note, describe_restore, localize_backup_message};
 mod control;
 pub(crate) mod downloads;
 mod pac;

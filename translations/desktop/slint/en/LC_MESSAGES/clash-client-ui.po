@@ -7,6 +7,36 @@ msgstr ""
 msgid "全局覆写"
 msgstr "Global override"
 
+msgid "本地备份"
+msgstr "Local backup"
+
+msgid "备份文件"
+msgstr "Backup file"
+
+msgid "包含订阅、规则、覆写和可移植设置，可能含节点凭据。"
+msgstr "Includes subscriptions, rules, overrides and portable settings. May contain node credentials."
+
+msgid "导出备份"
+msgstr "Export backup"
+
+msgid "恢复范围"
+msgstr "Restore scope"
+
+msgid "仅订阅"
+msgstr "Subscriptions only"
+
+msgid "订阅与可移植设置"
+msgstr "Subscriptions and portable settings"
+
+msgid "恢复备份"
+msgstr "Restore backup"
+
+msgid "正在处理本地备份…"
+msgstr "Processing local backup…"
+
+msgid "选择备份文件"
+msgstr "Choose backup file"
+
 msgid "外部编辑器"
 msgstr "External editor"
 

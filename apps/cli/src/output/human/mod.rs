@@ -23,6 +23,7 @@ pub(super) fn write(out: &mut dyn Write, args: &Args, value: &Value) -> Result<(
     let first = args.positional.first().map(String::as_str).unwrap_or("");
     let language = args.language();
     match args.path.as_str() {
+        path if path.starts_with("backup ") => backup(out, args, value),
         path if path.starts_with("pac ") => pac(out, language, value),
         "rule-set preview" => {
             for key in ["id", "format", "behavior", "bytes", "rule_count"] {
@@ -1055,6 +1056,49 @@ fn tun_configuration(value: &Value, language: Language) -> String {
     } else {
         parts.join(" · ")
     }
+}
+
+fn backup(out: &mut dyn Write, args: &Args, value: &Value) -> Result<()> {
+    use clash_client_runtime::{
+        config::backup::RestoreScope,
+        engine::{backup_export_note, describe_restore},
+    };
+    let language = args.language();
+    if args.path == "backup export" {
+        field_in(
+            out,
+            language.text("备份已导出", "Backup exported"),
+            &text_in(value, "path", language),
+            language,
+        )?;
+        return message(out, backup_export_note(language));
+    }
+    let scope = if value["scope"] == "portable" {
+        RestoreScope::PortableSettingsAndProfiles
+    } else {
+        RestoreScope::ProfilesOnly
+    };
+    let number = |key: &str| value[key].as_u64().unwrap_or_default() as usize;
+    let strings = |key: &str| {
+        value[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+    };
+    let description = describe_restore(
+        scope,
+        number("profiles_to_add"),
+        number("profiles_to_update"),
+        strings("renamed"),
+        strings("warnings"),
+        language,
+    );
+    message(out, &description)?;
+    if value["restored"] == true {
+        message(out, language.text("备份已恢复", "Backup restored"))?;
+    }
+    Ok(())
 }
 
 fn message(out: &mut dyn Write, message: &str) -> Result<()> {

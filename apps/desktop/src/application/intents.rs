@@ -144,6 +144,22 @@ impl App {
         }
         let boolean = |value: &str| value == "true";
         let message = match intent {
+            Intent::BackupExport => Message::PickBackup(true),
+            Intent::BackupPreview => Message::PickBackup(false),
+            Intent::BackupScope => {
+                if self.page == Page::Settings
+                    && !self.picking_file
+                    && !self.backup_busy
+                    && self.confirmation.is_none()
+                {
+                    match a {
+                        "profiles" => self.backup_scope = RestoreScope::ProfilesOnly,
+                        "portable" => self.backup_scope = RestoreScope::PortableSettingsAndProfiles,
+                        _ => {}
+                    }
+                }
+                return Task::none();
+            }
             Intent::PickFile => {
                 if !boolean(a) {
                     self.import_open = true;

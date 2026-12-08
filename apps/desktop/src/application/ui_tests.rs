@@ -7174,6 +7174,74 @@ fn library_recovery_failure_uses_the_desktop_critical_notice() {
 }
 
 #[test]
+fn local_backup_scope_is_visible_before_apply() {
+    use clash_client_runtime::{config::backup::RestoreScope, engine::RestorePreview};
+
+    ui_testing::initialize(950, 700);
+    let window = AppWindow::new().unwrap();
+    let data = window.global::<UiData>();
+    let mut models = ViewModels::default();
+    models.attach(&data);
+    let mut app = fixture(Page::Settings);
+    app.settings.language = LanguagePreference::English;
+    app.presentation_language = Language::English;
+    let settings = serde_json::to_value(&app.settings).unwrap();
+    app.present_slint(&data, &mut models);
+    assert!(!data.get_backup_portable());
+
+    let _ = app.ui_intent(Intent::BackupScope, "portable", "");
+    app.present_slint(&data, &mut models);
+    assert!(data.get_backup_portable());
+
+    let ticket = uuid::Uuid::new_v4();
+    let preview = || {
+        backup::Reply::Previewed(
+            RestoreScope::PortableSettingsAndProfiles,
+            Ok(RestorePreview {
+                ticket,
+                base_revision: 17,
+                profiles_to_add: 2,
+                profiles_to_update: 1,
+                renamed: vec!["Sample (2)".into()],
+                warnings: vec!["归档未包含本地提供者文件或订阅扩展".into()],
+            }),
+        )
+    };
+    let _ = app.update(Message::BackupDone(preview()));
+    app.present_slint(&data, &mut models);
+    let text = data.get_modal_description();
+    assert!(text.contains("Subscriptions and portable settings"));
+    assert!(text.contains("Subscriptions to add 2"));
+    assert!(text.contains("to update 1"));
+    assert!(text.contains("Sample (2)"));
+    assert!(text.contains("The archive does not include local provider files"));
+    assert!(app.queued_actions.is_empty());
+    let _ = app.update(Message::CancelConfirm);
+    let _ = app.update(Message::Confirm);
+    assert!(app.queued_actions.is_empty());
+    assert_eq!(serde_json::to_value(&app.settings).unwrap(), settings);
+
+    let _ = app.update(Message::BackupDone(preview()));
+    app.busy = true;
+    let _ = app.update(Message::Confirm);
+    assert!(matches!(
+        app.queued_actions.pop_front(),
+        Some(Action::RestoreBackup { ticket: applied, expected: 17 }) if applied == ticket
+    ));
+    assert!(app.confirmation.is_none());
+
+    let mut stale = synchronized_reply(&app);
+    stale.notice = Err("恢复预览已失效，请重新打开备份".into());
+    let _ = app.update(Message::Finished(Box::new(stale)));
+    app.present_slint(&data, &mut models);
+    assert!(app.confirmation.is_none());
+    assert!(
+        data.get_notice()
+            .contains("The restore preview has expired. Open the backup again")
+    );
+}
+
+#[test]
 fn pac_settings_shows_effective_revision() {
     use clash_of_rust::engine::{PacEffective, PacSource, PacStatus};
     ui_testing::initialize(950, 700);

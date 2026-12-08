@@ -548,6 +548,17 @@ impl App {
         set!(get_copy_revision, set_copy_revision, copy_revision);
         set!(get_page, set_page, self.page as i32);
         set!(get_ready, set_ready, self.engine.is_some());
+        set!(
+            get_backup_available,
+            set_backup_available,
+            self.backup_available()
+        );
+        set!(get_backup_busy, set_backup_busy, self.backup_busy);
+        set!(
+            get_backup_portable,
+            set_backup_portable,
+            self.backup_scope == RestoreScope::PortableSettingsAndProfiles
+        );
         set!(get_running, set_running, self.snapshot.running);
         text!(
             get_network_alert,
