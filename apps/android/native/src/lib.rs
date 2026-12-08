@@ -35,6 +35,8 @@ mod messages {
 mod network_probe;
 #[cfg(any(target_os = "android", test))]
 mod profile_picker;
+#[cfg(target_os = "android")]
+mod profile_script_worker;
 #[cfg(any(target_os = "android", all(test, feature = "mobile-ui-tests")))]
 mod protection_intent;
 #[cfg(any(target_os = "android", test))]
