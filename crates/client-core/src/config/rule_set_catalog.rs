@@ -370,3 +370,51 @@ impl Catalog {
         Ok(())
     }
 }
+
+pub async fn download_snapshot_route(
+    url: &reqwest::Url,
+    route: &crate::network::Route,
+    retry_slow: bool,
+) -> Result<Vec<u8>> {
+    let client = route
+        .apply(
+            crate::network::client_builder()
+                .https_only(true)
+                .connect_timeout(std::time::Duration::from_secs(5))
+                .read_timeout(std::time::Duration::from_secs(15))
+                .timeout(std::time::Duration::from_secs(30)),
+        )?
+        .build()?;
+    let mut response = client
+        .get(url.clone())
+        .send()
+        .await
+        .map_err(|e| e.without_url())?;
+    ensure!(
+        response.status().is_success(),
+        "规则集下载失败 HTTP {}",
+        response.status()
+    );
+    crate::download::require_complete_response(&response)?;
+    ensure!(
+        response
+            .content_length()
+            .is_none_or(|n| n <= SNAPSHOT_LIMIT as u64),
+        "规则集超过 8 MiB"
+    );
+    let mut bytes = Vec::new();
+    let mut watchdog = crate::download::Watchdog::new(retry_slow);
+    while let Some(chunk) = watchdog
+        .chunk(&mut response)
+        .await
+        .context("规则集传输失败")?
+    {
+        let chunk = chunk.as_ref();
+        ensure!(
+            chunk.len() <= SNAPSHOT_LIMIT - bytes.len(),
+            "规则集超过 8 MiB"
+        );
+        bytes.extend_from_slice(chunk);
+    }
+    Ok(bytes)
+}

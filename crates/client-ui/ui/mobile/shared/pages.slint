@@ -619,7 +619,66 @@ export component MobileConnections inherits PageSurface {
     }
 }
 
+component RuleSetPanel inherits VerticalLayout {
+    spacing: MobileTypography.small-gap;
+    property <string> set-id;
+    property <int> selected-index: -1;
+    property <bool> selected: root.selected-index >= 0 && root.selected-index < MobileData.rule-set-options.length
+        && MobileData.rule-set-options[root.selected-index].id == root.set-id;
+    property <string> format: "yaml";
+    property <string> behavior: "domain";
+    property <string> target: "DIRECT";
+    property <string> form: MobileData.rule-set-generation + "\n" + MobileData.rule-profile + "\n" + root.set-id + "\n" + name.text + "\n" + root.format + "\n" + root.behavior + "\n" + url.text + "\n" + root.target;
+    property <bool> mutable: !MobileData.protected && !MobileData.protection-pending && !MobileData.working && !MobileData.rule-set-pending && MobileData.rule-set-generation != "";
+    MSmall { text: @tr("绑定订阅") + " · " + MobileData.rule-profile-label; wrap: word-wrap; }
+    if MobileData.rule-set-pending: MSmall { text: @tr("正在读取规则集…"); wrap: word-wrap; }
+    if MobileData.rule-set-options.length == 0: MSmall { text: @tr("暂无规则集"); }
+    if MobileData.rule-set-error != "": MSmall { text: MobileData.rule-set-error; wrap: word-wrap; color: Theme.warning; }
+    MSelect { keyed-options: MobileData.rule-set-options; value: root.set-id; enabled: MobileData.rule-set-options.length > 0;
+        value-label: root.selected ? MobileData.rule-set-options[root.selected-index].label : @tr("选择规则集");
+        selected(index, value) => { root.set-id = value; root.selected-index = index; MobileData.rule-set-result-id = ""; } }
+    if root.selected: MSmall { text: MobileData.rule-set-details[root.selected-index]; wrap: word-wrap; }
+    HorizontalLayout { spacing: MobileTypography.small-gap;
+        MButton { text: @tr("预览"); enabled: root.selected; clicked => { MobileActions.request(MobileIntent.rule-set, "preview", root.form); } }
+        MButton { text: @tr("查看引用"); enabled: root.selected; clicked => { MobileActions.request(MobileIntent.rule-set, "references", root.form); } }
+    }
+    if root.selected && MobileData.rule-set-result-id == root.set-id && MobileData.rule-set-result-generation == MobileData.rule-set-generation: MCard {
+        MParagraph { text: MobileData.rule-set-result; wrap: word-wrap; }
+    }
+    MSelect { options: MobileData.rule-policies; value: root.target; enabled: root.mutable && root.selected; selected(index, value) => { root.target = value; } }
+    HorizontalLayout { spacing: MobileTypography.small-gap;
+        MButton { text: @tr("绑定"); enabled: root.mutable && root.selected; clicked => { MobileActions.request(MobileIntent.rule-set, "bind", root.form); } }
+        MButton { text: @tr("解除绑定"); enabled: root.mutable && root.selected; clicked => { MobileActions.request(MobileIntent.rule-set, "unbind", root.form); } }
+    }
+    HorizontalLayout { spacing: MobileTypography.small-gap;
+        MButton { text: @tr("刷新"); enabled: root.mutable && root.selected; clicked => { MobileActions.request(MobileIntent.rule-set, "refresh", root.form); } }
+        MButton { text: @tr("移除"); enabled: root.mutable && root.selected; clicked => { MobileActions.request(MobileIntent.rule-set, "remove", root.form); } }
+    }
+    MDivider { }
+    MHeading { text: @tr("导入规则集"); }
+    name := MField { placeholder: @tr("规则集名称"); }
+    MSelect { options: ["yaml", "text", "mrs"]; value: root.format; selected(index, value) => { root.format = value; } }
+    MSelect { options: root.format == "mrs" ? ["domain", "ipcidr"] : ["domain", "ipcidr", "classical"];
+        value: root.behavior; selected(index, value) => { root.behavior = value; } }
+    changed format => { if root.format == "mrs" && root.behavior == "classical" { root.behavior = "domain"; } }
+    url := MField { placeholder: "HTTPS URL"; }
+    HorizontalLayout { spacing: MobileTypography.small-gap;
+        MButton { text: @tr("导入 HTTPS"); enabled: root.mutable && url.text != "" && name.text != ""; clicked => { MobileActions.request(MobileIntent.rule-set, "https", root.form); } }
+        MButton { text: @tr("选择文档"); enabled: root.mutable && name.text != ""; clicked => { MobileActions.request(MobileIntent.rule-set, "document", root.form); } }
+    }
+}
+export component MobileRuleSetLibrary inherits PageSurface {
+    MScroll {
+        geometry-key: "rule-set-library-scroll";
+        VerticalLayout {
+            padding: MobileTypography.padding;
+            RuleSetPanel { }
+        }
+    }
+}
 component RulesToolbar inherits VerticalLayout {
+    in property <bool> rule-set-library-available;
+    callback open-rule-set-library();
     alignment: start; spacing: MobileTypography.gap; vertical-stretch: 0;
     HorizontalLayout { spacing: MobileTypography.small-gap;
         MSelect {
@@ -645,6 +704,11 @@ component RulesToolbar inherits VerticalLayout {
             clicked => { MobileView.selected-id = ""; MobileView.rule-kind = "DOMAIN-SUFFIX"; MobileView.rule-policy = "DIRECT"; MobileView.rule-position = "1";
                 MobileView.rule-payload = ""; MobileView.rule-raw = ""; MobileView.rule-text-mode = false; MobileView.rule-no-resolve = false; MobileView.rule-enabled = true; MobileView.draft-dirty = false; MobileView.detail = 2; }
         }
+    }
+    if root.rule-set-library-available: MButton {
+        text: @tr("规则集库");
+        enabled: !MobileData.working && !MobileView.draft-dirty;
+        clicked => { root.open-rule-set-library(); }
     }
     if MobileData.rule-warning != "": MCard {
         MSmall { text: MobileData.rule-warning; color: Theme.warning; wrap: word-wrap; }
@@ -737,6 +801,8 @@ component RulesFooter inherits GridLayout {
     }
 }
 export component MobileRules inherits PageSurface {
+    in property <bool> rule-set-library-available;
+    callback open-rule-set-library();
     motion-enabled: Motion.layout-active;
     property <RuleItem> drag-item;
     property <length> row-extent: measurement.height + Theme.content-gap;
@@ -795,7 +861,10 @@ export component MobileRules inherits PageSurface {
             header := ListHeader {
                 x: 0px; y: 0px; width: list.visible-width;
                 list-height: list.visible-height; list-content-height: list.content-height; content-y <=> list.content-y;
-                RulesToolbar { }
+                RulesToolbar {
+                    rule-set-library-available: root.rule-set-library-available;
+                    open-rule-set-library => { root.open-rule-set-library(); }
+                }
             }
             ListReorderPreview {
                 x: root.card-padding; y: 0px; width: list.visible-width - root.card-padding * 2; height: list.visible-height;

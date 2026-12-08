@@ -768,7 +768,7 @@ pub fn parse_profile(raw: &str) -> Result<Mapping> {
     parse_profile_yaml(raw, false)
 }
 
-fn parse_profile_yaml(raw: &str, managed: bool) -> Result<Mapping> {
+pub(crate) fn parse_profile_yaml(raw: &str, managed: bool) -> Result<Mapping> {
     if raw.len() > PROFILE_LIMIT {
         bail!("配置超过 10 MiB 限制");
     }

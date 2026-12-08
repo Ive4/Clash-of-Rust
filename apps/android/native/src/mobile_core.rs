@@ -322,8 +322,7 @@ struct RunningCore {
 }
 
 async fn apply(home: PathBuf, raw: &str) -> Result<()> {
-    let mut yaml: yaml_serde::Value = yaml_serde::from_str(raw)?;
-    yaml.apply_merge()?;
+    let yaml = clash_client_core::config::rule_sets::parse_compiled_payload(raw)?;
     let mut document = serde_json::to_value(yaml)?;
     let controller: SocketAddr = document["external-controller"]
         .as_str()

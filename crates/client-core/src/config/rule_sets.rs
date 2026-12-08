@@ -221,6 +221,17 @@ pub fn private_snapshot_payload(bytes: &[u8], original: &Path) -> Result<String>
     }
 }
 
+/// Parse the config at native engine ingress, after the host has compiled it.
+pub fn parse_compiled_payload(raw: &str) -> Result<Value> {
+    if raw.starts_with(MANAGED_HEADER) {
+        parse_managed_yaml(raw)
+    } else {
+        let mut value: Value = yaml_serde::from_str(raw)?;
+        value.apply_merge()?;
+        Ok(value)
+    }
+}
+
 pub fn is_snapshot_file(path: &Path) -> bool {
     if path.parent() != Some(Path::new("rule-sets"))
         || !matches!(

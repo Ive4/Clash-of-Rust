@@ -541,7 +541,11 @@ async fn download_https(
         for attempt in 0..2 {
             let retry_slow =
                 clash_client_core::download::monitor_slow(index + 1 < routes.len(), attempt);
-            match download_route(url, route, retry_slow).await {
+            match clash_client_core::config::rule_sets::download_snapshot_route(
+                url, route, retry_slow,
+            )
+            .await
+            {
                 Ok(bytes) => return Ok(bytes),
                 Err(error) => {
                     let retry = clash_client_core::download::retry_same_route(&error, attempt);
@@ -555,54 +559,6 @@ async fn download_https(
         }
     }
     Err(last.unwrap_or_else(|| anyhow::anyhow!("没有可用下载路由")))
-}
-
-async fn download_route(
-    url: &reqwest::Url,
-    route: &clash_client_core::network::Route,
-    retry_slow: bool,
-) -> Result<Vec<u8>> {
-    let client = route
-        .apply(
-            clash_client_core::network::client_builder()
-                .https_only(true)
-                .connect_timeout(Duration::from_secs(5))
-                .read_timeout(Duration::from_secs(15))
-                .timeout(Duration::from_secs(30)),
-        )?
-        .build()?;
-    let mut response = client
-        .get(url.clone())
-        .send()
-        .await
-        .map_err(|e| e.without_url())?;
-    ensure!(
-        response.status().is_success(),
-        "规则集下载失败 HTTP {}",
-        response.status()
-    );
-    clash_client_core::download::require_complete_response(&response)?;
-    ensure!(
-        response
-            .content_length()
-            .is_none_or(|n| n <= SNAPSHOT_LIMIT as u64),
-        "规则集超过 8 MiB"
-    );
-    let mut bytes = Vec::new();
-    let mut watchdog = clash_client_core::download::Watchdog::new(retry_slow);
-    while let Some(chunk) = watchdog
-        .chunk(&mut response)
-        .await
-        .context("规则集传输失败")?
-    {
-        let chunk = chunk.as_ref();
-        ensure!(
-            chunk.len() <= SNAPSHOT_LIMIT - bytes.len(),
-            "规则集超过 8 MiB"
-        );
-        bytes.extend_from_slice(chunk);
-    }
-    Ok(bytes)
 }
 
 #[cfg(test)]

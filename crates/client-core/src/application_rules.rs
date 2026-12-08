@@ -203,15 +203,16 @@ pub fn runtime(
         return Ok(raw.into());
     }
     validate(rules)?;
+    let managed = raw.starts_with(crate::config::rule_sets::MANAGED_HEADER);
     let present: Vec<_> = {
-        let source = parse_profile(source)?;
+        let source = crate::config::parse_profile_yaml(source, managed)?;
         let candidates = targets_from_profile(&source)?;
         rules
             .iter()
             .map(|rule| target_in_profile(&source, &candidates, &rule.target))
             .collect()
     };
-    let mut value = Value::Mapping(parse_profile(raw)?);
+    let mut value = Value::Mapping(crate::config::parse_profile_yaml(raw, managed)?);
     let mut routes = Vec::new();
     let mut predicates = Vec::new();
     let mut generated = BTreeSet::new();
@@ -300,7 +301,13 @@ pub fn runtime(
     value["find-process-mode"] = "strict".into();
     value["cor-application-rules"] =
         yaml_serde::to_value(serde_json::json!({"schema":1,"routes":routes}))?;
-    Ok(yaml_serde::to_string(&value)?)
+    if managed {
+        crate::config::rule_sets::emit_managed_payload(
+            value.as_mapping().context("Invalid runtime mapping")?,
+        )
+    } else {
+        Ok(yaml_serde::to_string(&value)?)
+    }
 }
 
 #[cfg(test)]

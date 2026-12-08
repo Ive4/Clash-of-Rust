@@ -24,6 +24,9 @@ pub(crate) fn check(
 }
 
 fn allowed(intent: MobileIntent, value: &str) -> bool {
+    if intent == MobileIntent::RuleSet {
+        return matches!(value, "preview" | "references");
+    }
     matches!(
         intent,
         MobileIntent::Navigate
@@ -98,6 +101,27 @@ fn allowed(intent: MobileIntent, value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rule_set_preview_and_references_remain_available_during_protection() {
+        for (configured, pending) in [(true, false), (false, true)] {
+            let check = |value| {
+                super::check(
+                    MobileIntent::RuleSet,
+                    value,
+                    configured,
+                    pending,
+                    Language::English,
+                )
+            };
+            for value in ["preview", "references"] {
+                assert!(check(value).is_ok());
+            }
+            for value in ["https", "document", "refresh", "bind", "unbind", "remove"] {
+                assert!(check(value).is_err());
+            }
+        }
+    }
 
     #[test]
     fn connection_close_is_blocked_while_protection_is_configured_or_changing() {
