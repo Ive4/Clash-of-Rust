@@ -170,7 +170,7 @@ fn mobile_backup_tracks_inactive_local_rule_provider_paths() {
     std::fs::write(&provider, "payload: ['DOMAIN,first.example.test']\n").unwrap();
     let source = "proxies: []\nrule-providers:\n  fixture: {type: file, path: rule-providers/fixture.yaml, behavior: classical}\nrules: ['RULE-SET,fixture,DIRECT', 'MATCH,DIRECT']\n";
     session
-        .save_profile_content(None, "Local", "", source.into(), None)
+        .save_profile_content(None, "Local", "", source.into(), None, None)
         .unwrap();
     let mut snapshot = archive(&session, INCOMING);
     snapshot.profiles.clear();
@@ -246,7 +246,7 @@ fn mobile_backup_preview_preserves_existing_configuration() {
     let host = Arc::new(Host::default());
     let mut session = Session::open(root.path().into(), host.clone()).unwrap();
     session
-        .save_profile_content(None, "Same", "", SOURCE.into(), None)
+        .save_profile_content(None, "Same", "", SOURCE.into(), None, None)
         .unwrap();
     let before = session.settings.clone();
     let added = session.store.profile_path(INCOMING).unwrap();
@@ -331,7 +331,7 @@ fn check_live_selection(reject: bool, rejected_writes: u64) {
     let mut session = Session::open(root.path().into(), host.clone()).unwrap();
     let source = "proxies: []\nprofile: {store-selected: false}\nproxy-groups: [{name: Keep, type: select, proxies: [DIRECT, REJECT]}]\nrules: ['MATCH,Keep']\n";
     session
-        .save_profile_content(None, "Same", "", source.into(), None)
+        .save_profile_content(None, "Same", "", source.into(), None, None)
         .unwrap();
     let id = session.profiles.last().unwrap().id.clone();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

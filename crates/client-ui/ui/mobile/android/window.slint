@@ -47,7 +47,7 @@ export component AndroidWindow inherits Window {
         if MobileView.notice != "" && MobileView.notice-error { MobileView.notice = ""; }
         else if surface.seasonal-greeting-open { surface.dismiss-seasonal-greeting(); }
         else if MobileView.shortcuts-open { MobileView.shortcuts-open = false; }
-        else if MobileView.keyboard-inset > 0 || MobileView.profile-name-focused || MobileView.profile-source-focused {
+        else if MobileView.keyboard-inset > 0 || MobileView.profile-name-focused || MobileView.profile-source-focused || MobileView.profile-age-key-focused {
             // The platform hides the IME on Back; do not also navigate away
             // from the editor or open its discard-draft dialog.
         }

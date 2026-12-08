@@ -1,7 +1,11 @@
 use super::*;
-use crate::{config::read_profile, engine::Engine};
+use crate::{
+    config::read_profile,
+    engine::{Engine, downloads::SubscriptionImport},
+};
 use anyhow::Result;
 use clash_client_core::api::HistoryQuery;
+use clash_client_core::subscription::AgeKeyUpdate;
 use serde_json::json;
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -195,22 +199,30 @@ pub(super) async fn execute(
         .await
         .map(Payload::from);
     }
-    if let Command::Import {
-        name,
-        source,
-        id,
-        expect_current,
-    } = &operation
-    {
-        let imported = Engine::import_cancellable(
-            shared,
-            name.clone(),
-            source.clone(),
-            id.clone(),
-            *expect_current,
-            disconnected,
-        )
-        .await?;
+    let import = match &operation {
+        Command::Import {
+            name,
+            source,
+            id,
+            expect_current,
+        } => Some(SubscriptionImport {
+            name: name.clone(),
+            source: source.clone(),
+            existing: id.clone(),
+            expect_current: *expect_current,
+            age_key: None,
+        }),
+        Command::ImportWithAge { name, source, key } => Some(SubscriptionImport {
+            name: name.clone(),
+            source: source.clone(),
+            existing: None,
+            expect_current: false,
+            age_key: Some(key.clone()),
+        }),
+        _ => None,
+    };
+    if let Some(import) = import {
+        let imported = Engine::import_cancellable(shared, import, disconnected).await?;
         return Ok(json!(imported).into());
     }
     match operation {
@@ -279,7 +291,6 @@ pub(super) async fn execute(
             | Command::RuleChange { .. }
             | Command::ActiveShortcut { .. }
             | Command::SaveRules { .. }
-            | Command::EditProfile { .. }
             | Command::Activate { .. }
             | Command::DeleteProfile { .. }
             | Command::Select { .. }
@@ -420,8 +431,21 @@ pub(super) async fn execute(
             .await?;
         }
         Command::Ports { mixed } => engine.save_ports(mixed).await?,
-        Command::Import { .. } => unreachable!("handled before locking the owner"),
+        Command::Import { .. } | Command::ImportWithAge { .. } => {
+            unreachable!("handled before locking the owner")
+        }
         Command::EditProfile { id, name, source } => engine.edit_profile(&id, &name, &source)?,
+        Command::EditProfileAge {
+            id,
+            name,
+            source,
+            key,
+        } => engine.edit_profile_with_age(
+            &id,
+            &name,
+            &source,
+            key.map_or(AgeKeyUpdate::Clear, AgeKeyUpdate::Set),
+        )?,
         Command::Activate { id } => engine.activate(id).await?,
         Command::DeleteProfile { id } => engine.delete_profile(&id).await?,
         Command::BackupApply { ticket, expected } => engine.apply_restore(ticket, expected).await?,

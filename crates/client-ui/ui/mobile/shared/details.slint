@@ -170,12 +170,15 @@ export component MobileDetails inherits PageSurface {
                 property <length> viewport-height: details-scroll.height;
                 property <bool> name-focused: MobileView.profile-name-focused;
                 property <bool> source-focused: MobileView.profile-source-focused;
+                property <bool> age-key-focused: MobileView.profile-age-key-focused;
                 function reveal-profile-field() {
                     if self.keyboard > 0px {
                         if self.name-focused {
                             details-scroll.reveal(name-field.absolute-position.y, name-field.height);
                         } else if self.source-focused {
                             details-scroll.reveal(source-field.absolute-position.y, source-field.height);
+                        } else if self.age-key-focused && MobileView.profile-age-key-target.length == 2 {
+                            details-scroll.reveal(MobileView.profile-age-key-target[0], MobileView.profile-age-key-target[1]);
                         }
                     }
                 }
@@ -183,6 +186,7 @@ export component MobileDetails inherits PageSurface {
                 changed viewport-height => { self.reveal-profile-field(); }
                 changed name-focused => { self.reveal-profile-field(); }
                 changed source-focused => { self.reveal-profile-field(); }
+                changed age-key-focused => { self.reveal-profile-field(); }
                 MSmall { text: @tr("名称"); }
                 name-field := MField { placeholder: @tr("输入名称"); enabled: !MobileData.profile-busy; text <=> MobileView.profile-name;
                     property <[length]> target: [self.absolute-position.x, self.absolute-position.y, self.width, self.height];
@@ -204,6 +208,25 @@ export component MobileDetails inherits PageSurface {
                     }
                     init => { MobileView.profile-source-target = self.target; MobileView.profile-source-focused = self.has-focus; }
                     edited(value) => { MobileView.draft-dirty = true; }
+                }
+                if !MobileData.profile-file-selected: VerticalLayout { spacing: MobileTypography.gap;
+                    MSmall { text: @tr("age 私钥（远程订阅可选）"); wrap: word-wrap; }
+                    MField {
+                        enabled: !MobileData.profile-busy && !MobileData.profile-file-pending && !MobileView.clear-profile-age-key;
+                        placeholder: MobileView.selected-id == "" ? "AGE-SECRET-KEY-…" : @tr("留空保留现有私钥");
+                        secret: true;
+                        text <=> MobileView.profile-age-key;
+                        property <[length]> target: [self.absolute-position.y, self.height];
+                        changed target => { MobileView.profile-age-key-target = self.target; }
+                        changed has-focus => { MobileView.profile-age-key-focused = self.has-focus; }
+                        init => { MobileView.profile-age-key-target = self.target; MobileView.profile-age-key-focused = self.has-focus; }
+                        edited(value) => { MobileView.draft-dirty = true; }
+                    }
+                }
+                if MobileView.selected-id != "": MSwitch {
+                    title: @tr("移除已保存的 age 私钥"); checked: MobileView.clear-profile-age-key;
+                    enabled: !MobileData.profile-busy;
+                    toggled(value) => { MobileView.clear-profile-age-key = value; MobileView.draft-dirty = true; }
                 }
                 if MobileView.selected-id == "": HorizontalLayout { spacing: MobileTypography.small-gap;
                     MButton { geometry-key: "profile-pick-file"; text: @tr("选择文件");

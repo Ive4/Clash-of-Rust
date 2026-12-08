@@ -111,6 +111,55 @@ async fn remote_backup_preview_expires_when_controller_port_changes_during_downl
 }
 
 #[tokio::test]
+async fn remote_backup_preview_expires_when_the_owner_edits_the_subscription_age_key() {
+    use age::secrecy::ExposeSecret;
+
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::at(root.path().join("state")).unwrap();
+    let mut engine = test_support::fixture(store.clone());
+    let id = Uuid::new_v4().to_string();
+    let name = "Encrypted subscription";
+    let source = "https://example.test/profile";
+    engine.profiles.push(Profile {
+        age_secret_key: None,
+        id: id.clone(),
+        name: name.into(),
+        source: source.into(),
+        updated: 0,
+        usage: None,
+        builtin: false,
+    });
+    store.save_profiles(&engine.profiles).unwrap();
+    let owner = Arc::new(tokio::sync::Mutex::new(engine));
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    crate::config::backup::write_zip(
+        &mut bytes,
+        &PortableSnapshot {
+            profiles: Vec::new(),
+            settings: None,
+            global_override: None,
+        },
+    )
+    .unwrap();
+    let identity = age::x25519::Identity::generate().to_string();
+    let key = AgeSecretKey::parse(identity.expose_secret()).unwrap();
+
+    let error =
+        Engine::preview_remote_backup_from(&owner, RestoreScope::ProfilesOnly, None, || async {
+            owner
+                .lock()
+                .await
+                .edit_profile_with_age(&id, name, source, AgeKeyUpdate::Set(key))?;
+            Ok(bytes.into_inner())
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), super::expired().to_string());
+    assert!(owner.lock().await.restore.pending.is_none());
+    assert!(store.profiles().unwrap()[0].age_secret_key.is_some());
+}
+
+#[tokio::test]
 async fn remote_backup_download_is_cancelled_when_updates_are_stopped() {
     let root = tempfile::tempdir().unwrap();
     let store = Store::at(root.path().join("state")).unwrap();
@@ -292,6 +341,7 @@ async fn backup_restore_binds_an_existing_inactive_provider_affected_by_portable
     );
     std::fs::write(&source, profile).unwrap();
     engine.profiles.push(Profile {
+        age_secret_key: None,
         id,
         name: "existing inactive subscription".into(),
         source: String::new(),
@@ -361,6 +411,7 @@ rules: ['MATCH,Keep']
         engine.settings.controller_port = listener.local_addr().unwrap().port();
         engine.api = Api::new(&engine.settings).unwrap();
         engine.profiles.push(Profile {
+            age_secret_key: None,
             id: id.clone(),
             name: "test subscription".into(),
             source: "".into(),
@@ -502,6 +553,7 @@ async fn restore_preview_and_commit_preserve_old_state_on_failure() {
     let old = "proxies: []\nrules: ['MATCH,DIRECT']\n";
     let restored = "proxies: []\nrules: ['DOMAIN,backup.example.test,DIRECT','MATCH,DIRECT']\n";
     engine.profiles.push(Profile {
+        age_secret_key: None,
         id: old_id.clone(),
         name: "测试订阅".into(),
         source: "https://old.example.test/profile".into(),

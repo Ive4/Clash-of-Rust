@@ -9,9 +9,9 @@ export enum Intent {
     node-sort, toggle-group, group-delay, group-page, select-node, node-delay,
     list-page, connection-sort, connection-detail, close-connection, close-all,
     connection-view, connection-recording, connection-filter, connection-records-refresh,
-    profile-name, profile-source, import-profile, pick-file, open-profiles,
+    profile-name, profile-source, profile-age-key, import-profile, pick-file, open-profiles,
     activate-profile, update-profile, delete-profile, edit-profile, add-profile,
-    edit-name, edit-source, save-profile, close-profile,
+    edit-name, edit-source, edit-age-key, clear-age-key, save-profile, close-profile,
     rule-profile, rule-confirm-profile, rule-cancel-profile,
     rule-set-toggle, rule-set-list, rule-set-select, rule-set-name, rule-set-source,
     rule-set-local, rule-set-format, rule-set-behavior, rule-set-import, rule-set-refresh,
@@ -268,6 +268,7 @@ export global UiData {
     in-out property <[Choice]> site-counts;
     in-out property <string> profile-name;
     in-out property <string> profile-source;
+    in-out property <int> import-age-key-reset;
     in-out property <string> test-url;
     in-out property <bool> probing;
     in-out property <int> appearance: 2;
@@ -319,6 +320,8 @@ export global UiData {
     in-out property <bool> import-open;
     in-out property <string> edit-name;
     in-out property <string> edit-source;
+    in-out property <int> edit-age-key-reset;
+    in-out property <bool> clear-age-key;
     in-out property <bool> rule-text-mode;
     in-out property <string> rule-raw;
     in-out property <string> rule-kind;

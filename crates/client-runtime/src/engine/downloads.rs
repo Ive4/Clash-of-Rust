@@ -24,6 +24,14 @@ pub(crate) struct UpdateJob {
     cancellation: watch::Receiver<u64>,
 }
 
+pub(crate) struct SubscriptionImport {
+    pub name: String,
+    pub source: String,
+    pub existing: Option<String>,
+    pub expect_current: bool,
+    pub age_key: Option<AgeSecretKey>,
+}
+
 impl UpdateGate {
     pub(crate) fn begin(&self, busy: &'static str) -> Result<UpdateJob> {
         let permit = self.slot.clone().try_acquire_owned().context(busy)?;
@@ -144,37 +152,67 @@ impl Engine {
         name: String,
         source: String,
         existing: Option<String>,
+        age_key: Option<AgeSecretKey>,
     ) -> Result<()> {
         let expect_current = existing.is_some();
-        Self::import_cancellable(shared, name, source, existing, expect_current, None)
-            .await
-            .map(|_| ())
+        Self::import_cancellable(
+            shared,
+            SubscriptionImport {
+                name,
+                source,
+                existing,
+                expect_current,
+                age_key,
+            },
+            None,
+        )
+        .await
+        .map(|_| ())
     }
 
     pub(crate) async fn import_cancellable(
         shared: &Arc<tokio::sync::Mutex<Self>>,
-        name: String,
-        source: String,
-        existing: Option<String>,
-        expect_current: bool,
+        request: SubscriptionImport,
         disconnected: Option<watch::Receiver<bool>>,
     ) -> Result<Option<String>> {
-        ensure!(!expect_current || existing.is_some(), "订阅不存在");
+        ensure!(
+            !request.expect_current || request.existing.is_some(),
+            "订阅不存在"
+        );
         let remote = shared.lock().await.remote.clone();
         if let Some(remote) = remote {
-            let imported = remote
-                .request(ControlCommand::Import {
+            let SubscriptionImport {
+                name,
+                source,
+                existing,
+                expect_current,
+                age_key,
+            } = request;
+            let command = if let Some(key) = age_key {
+                ensure!(existing.is_none(), "请在订阅编辑中更改 age 私钥");
+                ControlCommand::ImportWithAge { name, source, key }
+            } else {
+                ControlCommand::Import {
                     name,
                     source,
                     id: existing,
                     expect_current,
-                })
-                .await?;
+                }
+            };
+            let imported = remote.request(command).await?;
             let mut engine = shared.lock().await;
             engine.apply_meta(remote.request(ControlCommand::Meta).await?)?;
             return Ok(imported);
         }
-        if !(source.starts_with("https://") || source.starts_with("http://")) {
+        if !(request.source.starts_with("https://") || request.source.starts_with("http://")) {
+            let SubscriptionImport {
+                name,
+                source,
+                existing,
+                expect_current,
+                age_key,
+            } = request;
+            ensure!(age_key.is_none(), "age 私钥仅用于远程订阅");
             let mut engine = shared.lock().await;
             if expect_current {
                 let id = existing.as_deref().context("订阅不存在")?;
@@ -182,31 +220,29 @@ impl Engine {
             }
             return engine.import(name, source, existing).await.map(|()| None);
         }
-        Self::import_remote_with(
-            shared,
-            name,
-            source,
-            existing,
-            expect_current,
-            disconnected,
-            |url, port| async move { crate::subscription::download(&url, port).await },
-        )
+        Self::import_remote_with(shared, request, disconnected, |url, port, key| async move {
+            crate::subscription::download(&url, port, key.as_ref()).await
+        })
         .await
     }
 
     async fn import_remote_with<F, Fut>(
         shared: &Arc<tokio::sync::Mutex<Self>>,
-        name: String,
-        source: String,
-        existing: Option<String>,
-        expect_current: bool,
+        request: SubscriptionImport,
         mut disconnected: Option<watch::Receiver<bool>>,
         download: F,
     ) -> Result<Option<String>>
     where
-        F: FnOnce(reqwest::Url, Option<crate::network::DownloadPorts>) -> Fut,
+        F: FnOnce(reqwest::Url, Option<crate::network::DownloadPorts>, Option<AgeSecretKey>) -> Fut,
         Fut: Future<Output = Result<DownloadedSubscription>>,
     {
+        let SubscriptionImport {
+            name,
+            source,
+            existing,
+            expect_current,
+            age_key,
+        } = request;
         let url = reqwest::Url::parse(&source).context("订阅 URL 无效")?;
         let (mut job, pending, port) = {
             let engine = shared.lock().await;
@@ -237,8 +273,16 @@ impl Engine {
                 engine.running().then_some(engine.settings.download_ports()),
             )
         };
+        let age_key = age_key
+            .map_or(AgeKeyUpdate::Keep, AgeKeyUpdate::Set)
+            .resolve(
+                true,
+                pending
+                    .as_ref()
+                    .and_then(|pending| pending.profile.age_secret_key.clone()),
+            )?;
         let download = job
-            .download(download(url, port), &mut disconnected)
+            .download(download(url, port, age_key.clone()), &mut disconnected)
             .await
             .context(if existing.is_some() {
                 "订阅更新失败，已保留原配置与运行状态"
@@ -254,7 +298,7 @@ impl Engine {
             );
         }
         engine
-            .import_content(name, source, existing, download)
+            .import_content(name, source, existing, download, age_key)
             .await
     }
 
@@ -349,6 +393,7 @@ mod tests {
         let error = clash_client_core::subscription::download_routes(
             &url,
             &clash_client_core::network::routes(None, None),
+            None,
         )
         .await
         .unwrap_err()
@@ -391,12 +436,17 @@ mod tests {
         let shared = Arc::new(tokio::sync::Mutex::new(owner));
         let subscription = Engine::import_remote_with(
             &shared,
-            "Fixture".into(),
-            "https://example.test/sub".into(),
+            SubscriptionImport {
+                name: "Fixture".into(),
+                source: "https://example.test/sub".into(),
+                existing: None,
+                expect_current: false,
+                age_key: None,
+            },
             None,
-            false,
-            None,
-            |_, _| async { anyhow::bail!("protected subscription download reached the network") },
+            |_, _, _| async {
+                anyhow::bail!("protected subscription download reached the network")
+            },
         )
         .await
         .unwrap_err();
@@ -630,6 +680,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let store = Store::at(root.path().to_owned()).unwrap();
         let profile = Profile {
+            age_secret_key: None,
             builtin: false,
             id: uuid::Uuid::new_v4().to_string(),
             name: "Fixture".into(),
@@ -649,12 +700,15 @@ mod tests {
             let attempt_called = called.clone();
             let error = Engine::import_remote_with(
                 &shared,
-                profile.name.clone(),
-                "https://example.test/replacement".into(),
-                Some(profile.id.clone()),
-                expect_current,
+                SubscriptionImport {
+                    name: profile.name.clone(),
+                    source: "https://example.test/replacement".into(),
+                    existing: Some(profile.id.clone()),
+                    expect_current,
+                    age_key: None,
+                },
                 None,
-                move |_, _| async move {
+                move |_, _, _| async move {
                     attempt_called.store(true, Ordering::SeqCst);
                     bail!("HTTP 503")
                 },
@@ -677,6 +731,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let store = Store::at(root.path().to_owned()).unwrap();
         let profile = Profile {
+            age_secret_key: None,
             builtin: false,
             id: uuid::Uuid::new_v4().to_string(),
             name: "Fixture".into(),
@@ -697,12 +752,15 @@ mod tests {
         let task = tokio::spawn(async move {
             Engine::import_remote_with(
                 &running,
-                profile.name,
-                profile.source,
-                Some(profile.id),
-                true,
+                SubscriptionImport {
+                    name: profile.name,
+                    source: profile.source,
+                    existing: Some(profile.id),
+                    expect_current: true,
+                    age_key: None,
+                },
                 None,
-                |_, _| async move {
+                |_, _, _| async move {
                     started.send(()).unwrap();
                     resume.await.unwrap();
                     Ok(DownloadedSubscription {
@@ -735,6 +793,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let store = Store::at(root.path().to_owned()).unwrap();
         let profile = Profile {
+            age_secret_key: None,
             builtin: false,
             id: uuid::Uuid::new_v4().to_string(),
             name: "Fixture".into(),
@@ -757,12 +816,15 @@ mod tests {
         let manual = tokio::spawn(async move {
             Engine::import_remote_with(
                 &running,
-                manual_profile.name,
-                manual_profile.source,
-                Some(manual_profile.id),
-                true,
+                SubscriptionImport {
+                    name: manual_profile.name,
+                    source: manual_profile.source,
+                    existing: Some(manual_profile.id),
+                    expect_current: true,
+                    age_key: None,
+                },
                 None,
-                |_, _| async move {
+                |_, _, _| async move {
                     started.send(()).unwrap();
                     std::future::pending().await
                 },
@@ -803,12 +865,15 @@ mod tests {
         ready.await.unwrap();
         let error = Engine::import_remote_with(
             &shared,
-            profile.name,
-            profile.source,
-            Some(profile.id),
-            true,
+            SubscriptionImport {
+                name: profile.name,
+                source: profile.source,
+                existing: Some(profile.id),
+                expect_current: true,
+                age_key: None,
+            },
             None,
-            |_, _| async move { bail!("scheduled gate did not stop manual download") },
+            |_, _, _| async move { bail!("scheduled gate did not stop manual download") },
         )
         .await
         .unwrap_err();

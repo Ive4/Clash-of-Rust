@@ -686,6 +686,7 @@ mod tests {
             .into();
         let id = Uuid::new_v4().to_string();
         engine.profiles.push(Profile {
+            age_secret_key: None,
             id: id.clone(),
             name: "fixture".into(),
             source: "fixture.yaml".into(),

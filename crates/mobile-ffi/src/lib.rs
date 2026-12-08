@@ -6,9 +6,10 @@ use core::{
     config::{
         Profile, Settings, Store, atomic_write,
         documents::{ApplyStage, Recovery},
+        encode_profiles,
     },
     rule_manager::{CustomRule, Document, ProfileRules},
-    subscription::{DownloadedSubscription, UNNAMED_NAME},
+    subscription::{AgeKeyUpdate, AgeSecretKey, DownloadedSubscription, UNNAMED_NAME},
 };
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc, time::Instant};
@@ -202,6 +203,7 @@ impl Session {
             let mut tx = core::profile_transaction::Transaction::new(&store.root)?;
             let id = uuid::Uuid::new_v4().to_string();
             profiles.push(Profile {
+                age_secret_key: None,
                 builtin: true,
                 id: id.clone(),
                 name: "默认直连".into(),
@@ -218,7 +220,7 @@ impl Session {
             )?;
             tx.stage(
                 &store.root.join("profiles.json"),
-                &serde_json::to_vec_pretty(&profiles)?,
+                &encode_profiles(&profiles)?,
             )?;
             tx.stage(
                 &store.root.join("settings.json"),
@@ -967,9 +969,21 @@ impl Session {
         source: &str,
         content: Option<&str>,
     ) -> Result<()> {
+        self.save_profile_with_age(id, name, source, content, AgeKeyUpdate::Keep)
+            .await
+    }
+
+    pub async fn save_profile_with_age(
+        &mut self,
+        id: Option<&str>,
+        name: &str,
+        source: &str,
+        content: Option<&str>,
+        age: AgeKeyUpdate,
+    ) -> Result<()> {
         self.settings.require_mutable()?;
         if let (Some(id), None) = (id, content) {
-            return self.edit_profile(id, name, source);
+            return self.edit_profile_with_age(id, name, source, age);
         }
         let name = name.trim();
         let automatic = name.is_empty() && id.is_none() && content.is_none();
@@ -984,11 +998,13 @@ impl Session {
             );
         }
         if let Some(raw) = content {
-            return self.save_profile_content(id, name, source, raw.to_owned(), None);
+            age.resolve(false, None)?;
+            return self.save_profile_content(id, name, source, raw.to_owned(), None, None);
         }
         ensure!(!source.is_empty(), "本地配置需要导入文件");
+        let age_key = age.resolve(true, None)?;
         let download = self
-            .download_subscription(source)
+            .download_subscription(source, age_key.as_ref())
             .await
             .context("订阅下载失败")?;
         let name = if automatic {
@@ -996,7 +1012,7 @@ impl Session {
         } else {
             name.to_owned()
         };
-        self.save_profile_content(id, &name, source, download.raw, download.usage)
+        self.save_profile_content(id, &name, source, download.raw, download.usage, age_key)
     }
 
     pub fn unique_profile_name(&self, base: &str) -> String {
@@ -1009,7 +1025,11 @@ impl Session {
         name
     }
 
-    async fn download_subscription(&self, source: &str) -> Result<DownloadedSubscription> {
+    async fn download_subscription(
+        &self,
+        source: &str,
+        age_key: Option<&AgeSecretKey>,
+    ) -> Result<DownloadedSubscription> {
         let url = core::probe::validate_url(source)?;
         core::subscription::download_routes(
             &url,
@@ -1017,6 +1037,7 @@ impl Session {
                 self.running.then_some(self.settings.download_ports()),
                 None,
             ),
+            age_key,
         )
         .await
     }
@@ -1024,6 +1045,16 @@ impl Session {
     /// Editing subscription metadata never downloads or replaces the cached YAML.
     /// A changed source is loaded only by the explicit update action.
     pub fn edit_profile(&mut self, id: &str, name: &str, source: &str) -> Result<()> {
+        self.edit_profile_with_age(id, name, source, AgeKeyUpdate::Keep)
+    }
+
+    pub fn edit_profile_with_age(
+        &mut self,
+        id: &str,
+        name: &str,
+        source: &str,
+        age: AgeKeyUpdate,
+    ) -> Result<()> {
         self.ensure_storage_ready()?;
         self.require_unprotected_profile(id)?;
         let name = name.trim();
@@ -1045,15 +1076,17 @@ impl Session {
         if source.is_empty() && !profile.source.is_empty() {
             anyhow::bail!("配置名称与来源不能为空");
         }
-        if source.split_once(':').is_some_and(|(scheme, _)| {
+        let remote = source.split_once(':').is_some_and(|(scheme, _)| {
             scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
-        }) {
+        });
+        if remote {
             core::probe::validate_url(source).context("订阅 URL 无效")?;
         } else if source.contains("://") {
             anyhow::bail!("订阅链接仅支持 HTTP 或 HTTPS");
         }
         profile.name = name.to_owned();
         profile.source = source.to_owned();
+        profile.age_secret_key = age.resolve(remote, profile.age_secret_key.take())?;
         self.store.save_profiles(&profiles)?;
         self.profiles = profiles;
         Ok(())
@@ -1074,6 +1107,7 @@ impl Session {
             &pending.profile.source,
             raw,
             usage,
+            pending.profile.age_secret_key.clone(),
         )?;
         Ok(true)
     }
@@ -1085,6 +1119,7 @@ impl Session {
         source: &str,
         raw: String,
         usage: Option<String>,
+        age_secret_key: Option<AgeSecretKey>,
     ) -> Result<()> {
         self.ensure_storage_ready()?;
         self.settings.require_mutable()?;
@@ -1102,6 +1137,7 @@ impl Session {
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         let mut profiles = self.profiles.clone();
         let profile = Profile {
+            age_secret_key,
             builtin: false,
             id: id.clone(),
             name: name.trim().into(),
@@ -1155,7 +1191,7 @@ impl Session {
         tx.stage(&self.store.profile_path(&id)?, raw.as_bytes())?;
         tx.stage(
             &self.store.root.join("profiles.json"),
-            &serde_json::to_vec_pretty(&profiles)?,
+            &encode_profiles(&profiles)?,
         )?;
         if refreshed {
             tx.stage(
@@ -1217,7 +1253,7 @@ impl Session {
         ensure!(!profile.is_default(), "默认直连配置不能编辑");
         ensure!(!profile.is_local(), "本地配置没有更新地址");
         let download = self
-            .download_subscription(&profile.source)
+            .download_subscription(&profile.source, profile.age_secret_key.as_ref())
             .await
             .context("订阅更新失败，已保留原配置与运行状态")?;
         self.save_profile_content(
@@ -1226,6 +1262,7 @@ impl Session {
             &profile.source,
             download.raw,
             download.usage,
+            profile.age_secret_key,
         )
     }
     pub fn activate(&mut self, id: &str) -> Result<()> {
@@ -1335,7 +1372,7 @@ impl Session {
         tx.stage_remove(&self.store.profile_path(id)?)?;
         tx.stage(
             &self.store.root.join("profiles.json"),
-            &serde_json::to_vec_pretty(&profiles)?,
+            &encode_profiles(&profiles)?,
         )?;
         if let Some(raw) = &new_runtime {
             tx.stage(&self.store.runtime().join("config.yaml"), raw.as_bytes())?;
@@ -2439,7 +2476,7 @@ mod tests {
         let mut original = Session::open(root.path().into(), host.clone()).unwrap();
         let raw = "# user profile\nproxies: []\nrules: ['MATCH,DIRECT']\n";
         original
-            .save_profile_content(None, "Imported", "", raw.into(), None)
+            .save_profile_content(None, "Imported", "", raw.into(), None, None)
             .unwrap();
         let id = original.profiles.last().unwrap().id.clone();
         original.activate(&id).unwrap();
@@ -2883,6 +2920,7 @@ mod tests {
                 "https://old.example.test/sub",
                 original.into(),
                 Some("fixture usage".into()),
+                None,
             )
             .unwrap();
         let id = session.profiles[1].id.clone();

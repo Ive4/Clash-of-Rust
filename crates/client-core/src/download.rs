@@ -237,7 +237,7 @@ pub(crate) mod tests {
         .await;
         let url = reqwest::Url::parse(&origin).unwrap();
         let routes = crate::network::routes(None, Some(proxy));
-        let subscription = crate::subscription::download_routes(&url, &routes)
+        let subscription = crate::subscription::download_routes(&url, &routes, None)
             .await
             .unwrap();
         assert_eq!(subscription.raw, "proxies: []\nproxy-groups: []\n");
@@ -262,7 +262,7 @@ pub(crate) mod tests {
             let routes = crate::network::routes(None, Some(proxy));
             let subscription = tokio::time::timeout(
                 Duration::from_secs(5),
-                crate::subscription::download_routes(&url, &routes),
+                crate::subscription::download_routes(&url, &routes, None),
             )
             .await
             .unwrap()

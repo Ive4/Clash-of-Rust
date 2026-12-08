@@ -7,11 +7,11 @@
 | 命令 | 作用 |
 | --- | --- |
 | `profile list [--filter TEXT --all-users]` | 当前用户列表；Linux root 可只读查看[跨用户总览](linux-users.md#root-只读总览) |
-| `profile add [NAME] URL_OR_FILE` | 下载或导入 YAML 并校验。远程订阅省略名称时按[响应信息命名](../subscriptions.md#订阅操作) |
+| `profile add [NAME] URL_OR_FILE [--age-key-file FILE]` | 下载或导入 YAML 并校验。远程订阅省略名称时按[响应信息命名](../subscriptions.md#订阅操作) |
 | `profile import FILE --name NAME` | 文件导入；`FILE` 可为 `-`，从 stdin 读取 |
 | `profile update [PROFILE] [--all]` | 更新当前/指定/全部非内置订阅 |
 | `profile use PROFILE` | 切换当前订阅 |
-| `profile edit PROFILE [--name NAME] [--source SOURCE]` | 修改元数据；来源变更后执行 update 下载 |
+| `profile edit PROFILE [--name NAME] [--source SOURCE] [--age-key-file FILE \| --clear-age-key]` | 修改订阅元数据或私钥，执行 update 下载最新内容 |
 | `profile remove PROFILE --yes` | 删除；当前订阅会切回默认直连 |
 | `profile export PROFILE [-o FILE]` | 输出缓存 YAML，包含凭据的完整导出须加 `--show-secrets` |
 | `profile source [PROFILE] [--view original\|runtime]` | 分页查看原始或运行 YAML，默认为当前订阅的原始内容 |
@@ -26,6 +26,14 @@ cor profile export 本地订阅 --show-secrets -o backup.yaml
 ```
 
 stdin 导入保存在数据目录 `imports/`，作为可再次导入的本机来源；删除订阅不会删除用户原文件。端口、密钥和运行目录仍由客户端覆盖，不直接信任 YAML 的控制接口设置。
+
+对 [age 加密的远程订阅](../subscriptions.md#age-加密订阅)，使用 `--age-key-file` 读取最多 4 KiB 的本地文本密钥文件。导入和编辑保存的私钥会用于之后的更新。单独运行 `cor profile edit PROFILE --clear-age-key` 可清除私钥。TUI 的订阅新增和编辑表单提供同样的选项。
+
+```sh
+cor profile add 'https://example.invalid/subscription' --age-key-file subscription.key
+cor profile edit 订阅名称 --age-key-file replacement.key
+cor profile update 订阅名称
+```
 
 `profile source` 保留原始 YAML 的注释和顺序。运行视图区分内核已应用的文件和按已保存设置生成的预览，查看时不启动内核。源码默认隐藏凭据，`--show-secrets` 可显示订阅凭据，控制密钥始终遮盖。下一段传入上一页提示中的 `--offset` 和 `--revision`。JSON 输出使用 `end`、`total` 和 `revision` 分页，以 `applied` 区分已应用版本与预览。
 

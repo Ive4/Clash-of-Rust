@@ -26,7 +26,7 @@ mod ports;
 pub mod theme_pack;
 pub use ports::reserve_controller;
 mod profile;
-pub use profile::Profile;
+pub use profile::{Profile, encode_profiles};
 pub mod profile_extensions;
 
 pub const YAML_INDENT: &str = "    ";
@@ -673,7 +673,7 @@ impl Store {
     pub fn save_profiles(&self, profiles: &[Profile]) -> Result<()> {
         atomic_write(
             &self.root.join("profiles.json"),
-            &serde_json::to_vec_pretty(profiles)?,
+            &encode_profiles(profiles)?,
         )
     }
     pub fn profile_path(&self, id: &str) -> Result<PathBuf> {
@@ -1459,6 +1459,7 @@ mod tests {
             ("HTTPS://example.test/subscription", false),
         ] {
             let profile = Profile {
+                age_secret_key: None,
                 builtin: false,
                 id: "fixture".into(),
                 name: "Imported".into(),

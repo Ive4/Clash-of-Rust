@@ -160,6 +160,7 @@ fn subscription_documents_and_guide_have_direct_terminal_entries() {
     state.page = Page::Profiles;
     let profile = "test-profile";
     state.poll.as_mut().unwrap().meta.profiles = vec![clash_client_core::config::Profile {
+        age_secret_key: None,
         id: profile.into(),
         name: "Fixture subscription".into(),
         source: "https://example.test/sub".into(),
@@ -198,6 +199,7 @@ fn settings_and_operations_follow_the_shared_command_catalogue() {
     let mut state = State::new(true);
     state.page = Page::Settings;
     state.poll.as_mut().unwrap().meta.profiles = vec![clash_client_core::config::Profile {
+        age_secret_key: None,
         id: "test-profile".into(),
         name: "测试订阅".into(),
         source: "https://example.test/sub".into(),
@@ -713,6 +715,7 @@ fn profile_list_localizes_only_the_builtin_default_name() {
     ]
     .into_iter()
     .map(|(id, name, source, builtin)| Profile {
+        age_secret_key: None,
         id: id.into(),
         name: name.into(),
         source: source.into(),
@@ -800,6 +803,7 @@ fn profile_list_keeps_localized_usage_and_expiry_visible_beside_long_names() {
     ]
     .into_iter()
     .map(|(name, usage)| Profile {
+        age_secret_key: None,
         id: name.into(),
         name: name.into(),
         source: "https://example.test/sub".into(),
@@ -897,6 +901,7 @@ fn short_profile_list_keeps_partial_usage_expiry_and_update_visible() {
     let name = "Selected 跨地域远程线路".repeat(7);
     state.poll.as_mut().unwrap().meta.profiles = vec![
         Profile {
+            age_secret_key: None,
             id: "other".into(),
             name: "Other".into(),
             source: "https://example.test/other".into(),
@@ -905,6 +910,7 @@ fn short_profile_list_keeps_partial_usage_expiry_and_update_visible() {
             builtin: false,
         },
         Profile {
+            age_secret_key: None,
             id: "selected".into(),
             name: name.clone(),
             source: "https://example.test/selected".into(),
@@ -951,6 +957,7 @@ fn very_short_profile_list_prioritizes_expiry_over_update_after_language_switch(
     let name = "旅行🌍Travel".repeat(8);
     let usage = "expire=1813147200";
     let profiles = vec![Profile {
+        age_secret_key: None,
         id: "travel".into(),
         name: name.clone(),
         source: "https://example.test/travel".into(),
@@ -1030,6 +1037,7 @@ fn profile_scroll_never_displays_expiry_without_its_subscription_title() {
     ]
     .into_iter()
     .map(|(id, name, source, usage)| Profile {
+        age_secret_key: None,
         id: id.into(),
         name: name.into(),
         source: source.into(),
@@ -1085,6 +1093,7 @@ fn long_profile_node_and_connection_names_wrap_and_keep_the_original_target() {
             Page::Profiles => {
                 poll.meta.profiles = (0..50)
                     .map(|index| clash_client_core::config::Profile {
+                        age_secret_key: None,
                         id: format!("profile-{index}"),
                         name: format!("{index:03} {name}"),
                         source: "/tmp/example.yaml".into(),

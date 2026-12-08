@@ -777,6 +777,7 @@ impl App {
         );
         text!(get_profile_name, set_profile_name, &self.profile_name);
         text!(get_profile_source, set_profile_source, &self.profile_source);
+        data.set_import_age_key_reset(self.import_age_key_reset);
         text!(get_test_url, set_test_url, &self.test_url);
         set!(get_probing, set_probing, self.probing);
         set!(get_network_tool, set_network_tool, self.network_tool);
@@ -1610,6 +1611,12 @@ impl App {
             data.set_connection_details(model(data.get_connection_details(), Vec::new()));
         }
         let kind;
+        data.set_edit_age_key_reset(self.edit_age_key_reset);
+        data.set_clear_age_key(
+            self.profile_editor
+                .as_ref()
+                .is_some_and(|editor| editor.clear_age_key),
+        );
         if let Some(confirmation) = &self.confirmation {
             kind = 1;
             data.set_modal_title(confirmation.title.as_str().into());

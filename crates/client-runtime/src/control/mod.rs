@@ -19,6 +19,7 @@ use crate::{
         backup_remote::{BackupAuth, BackupDestination, BackupReceipt},
     },
 };
+use clash_client_core::subscription::AgeSecretKey;
 #[cfg(all(test, any(windows, target_os = "macos")))]
 pub(crate) use dispatch::prepare_update_handoff;
 pub use gui::{GuiSession, gui_exit_requested, gui_pid, request_gui_exit};
@@ -110,10 +111,21 @@ pub enum Command {
         #[serde(default)]
         expect_current: bool,
     },
+    ImportWithAge {
+        name: String,
+        source: String,
+        key: AgeSecretKey,
+    },
     EditProfile {
         id: String,
         name: String,
         source: String,
+    },
+    EditProfileAge {
+        id: String,
+        name: String,
+        source: String,
+        key: Option<AgeSecretKey>,
     },
     Activate {
         id: String,
@@ -435,7 +447,9 @@ impl Command {
             | Self::ActiveShortcut { .. }
             | Self::Ports { .. }
             | Self::Import { .. }
+            | Self::ImportWithAge { .. }
             | Self::EditProfile { .. }
+            | Self::EditProfileAge { .. }
             | Self::Activate { .. }
             | Self::DeleteProfile { .. }
             | Self::ProfileExtensionPreview { .. }
@@ -809,6 +823,7 @@ mod tests {
         engine.profiles = [first.clone(), second.clone()]
             .into_iter()
             .map(|id| Profile {
+                age_secret_key: None,
                 id,
                 name: "fixture".into(),
                 source: "fixture.yaml".into(),

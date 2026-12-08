@@ -828,6 +828,7 @@ mod tests {
                 updated: 1234,
                 usage: Some("usage-fixture".into()),
                 builtin,
+                age_secret_key: None,
             }
         });
         store.save_profiles(&profiles).unwrap();

@@ -42,7 +42,7 @@ use clash_of_rust::{
         backup::RestoreScope, parse_fake_ip_exclusions,
     },
     connection::{self, Field as ConnectionField, Sort as ConnectionSort},
-    engine::{Engine, ProxyMode, Scope, Snapshot},
+    engine::{CoreRecoveryStatus, Engine, ProxyMode, Scope, Snapshot},
     ip_check,
     ip_report::{self, CategoryFilter, RegionFilter, ResultSlot, Status, StatusFilter},
     network_tools, platform,
@@ -320,6 +320,8 @@ enum Message {
     EditProfile(String),
     EditName(String),
     EditSource(String),
+    EditAgeKey(String),
+    ClearAgeKey(bool),
     SaveProfileEdit,
     CloseProfileEdit,
     ImportProfile,
@@ -363,6 +365,7 @@ enum Message {
     ListPage(usize),
     ProfileName(String),
     ProfileSource(String),
+    ProfileAgeKey(String),
     MixedPort(String),
     SavePorts,
     Rules(rules_view::Event),
@@ -596,6 +599,9 @@ struct App {
     list_offset: usize,
     profile_name: String,
     profile_source: String,
+    profile_age_key: String,
+    import_age_key_reset: i32,
+    edit_age_key_reset: i32,
     mixed_port: String,
     window_width: String,
     window_height: String,
@@ -869,6 +875,9 @@ impl App {
             list_offset: 0,
             profile_name: String::new(),
             profile_source: String::new(),
+            profile_age_key: String::new(),
+            import_age_key_reset: 0,
+            edit_age_key_reset: 0,
             test_url: "https://www.gstatic.com/generate_204".into(),
             test_results: vec![],
             network_result: None,
@@ -1199,6 +1208,8 @@ impl App {
             | Message::EditProfile(_)
             | Message::EditName(_)
             | Message::EditSource(_)
+            | Message::EditAgeKey(_)
+            | Message::ClearAgeKey(_)
             | Message::SaveProfileEdit
             | Message::CloseProfileEdit
             | Message::ImportProfile
@@ -1760,6 +1771,7 @@ impl App {
             }
             Message::ProfileName(value) => self.profile_name = value,
             Message::ProfileSource(value) => self.profile_source = value,
+            Message::ProfileAgeKey(value) => self.profile_age_key = value,
             Message::MixedPort(value) => self.mixed_port = value,
             Message::Rules(event) => return self.update_rules(event),
             Message::WindowWidth(value) => {
@@ -2598,6 +2610,7 @@ impl App {
                     self.import_open = false;
                     self.profile_name.clear();
                     self.profile_source.clear();
+                    self.reset_import_age_key();
                 }
                 self.busy = false;
                 self.working = false;
@@ -2718,23 +2731,37 @@ impl App {
                     self.claude.close();
                     self.claude.status = claude_view::Status::CoreStopped;
                 }
-                let core_failed =
-                    !reply.running && (reply.start_requested || self.snapshot.running);
-                if reply.running {
+                let recovery = reply
+                    .snapshot
+                    .as_ref()
+                    .and_then(|snapshot| snapshot.core_recovery.as_ref());
+                let core_failed = match recovery {
+                    Some(CoreRecoveryStatus::Retrying) => false,
+                    Some(CoreRecoveryStatus::Failed(error)) => {
+                        self.core_failure.as_ref() != Some(error)
+                    }
+                    None => {
+                        !reply.running
+                            && (reply.start_requested
+                                || (self.snapshot.running && reply.notice.is_err()))
+                    }
+                };
+                if reply.running && recovery.is_none() {
                     if self.core_failure.is_some() && self.notice_critical {
                         self.dismiss_notice();
                         self.restore_update_failure();
                     }
                     self.core_failure = None;
                 } else if core_failed {
-                    self.core_failure = Some(
-                        reply
+                    self.core_failure = Some(match recovery {
+                        Some(CoreRecoveryStatus::Failed(error)) => error.clone(),
+                        _ => reply
                             .notice
                             .as_ref()
                             .err()
                             .cloned()
                             .unwrap_or_else(|| "内核已退出，请查看日志或重试启动。".into()),
-                    );
+                    });
                 }
                 self.snapshot.running = reply.running;
                 if reply.snapshot.is_none() && self.settings.claude_protection.is_some() {
@@ -2841,6 +2868,7 @@ impl App {
                 match reply.notice {
                     Ok(notice) => {
                         if reply.profile_edit {
+                            self.reset_edit_age_key();
                             self.profile_editor = None;
                         }
                         if let Some(error) = subscription_failure {

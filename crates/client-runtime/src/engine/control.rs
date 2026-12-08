@@ -48,6 +48,7 @@ impl Engine {
             subscription_failure_revision: 0,
             resources: resources.to_owned(),
             child: None,
+            core_recovery: None,
             pac_server: Mutex::default(),
             pac_state: Default::default(),
             #[cfg(windows)]

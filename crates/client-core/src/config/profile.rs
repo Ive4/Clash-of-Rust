@@ -1,5 +1,5 @@
 use super::Language;
-use crate::{messages, model::contains_query};
+use crate::{messages, model::contains_query, subscription::AgeSecretKey};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::path::Path;
 
@@ -13,6 +13,29 @@ pub struct Profile {
     pub updated: u64,
     pub usage: Option<String>,
     pub builtin: bool,
+    #[serde(skip_serializing)]
+    pub age_secret_key: Option<AgeSecretKey>,
+}
+
+/// Only the local index persists private keys. Ordinary profile serialization
+/// supplies metadata to other clients and diagnostic output.
+pub fn encode_profiles(profiles: &[Profile]) -> serde_json::Result<Vec<u8>> {
+    #[derive(Serialize)]
+    struct Stored<'a> {
+        #[serde(flatten)]
+        profile: &'a Profile,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        age_secret_key: Option<&'a AgeSecretKey>,
+    }
+
+    let records = profiles
+        .iter()
+        .map(|profile| Stored {
+            profile,
+            age_secret_key: profile.age_secret_key.as_ref(),
+        })
+        .collect::<Vec<_>>();
+    serde_json::to_vec_pretty(&records)
 }
 
 impl Profile {
@@ -48,6 +71,8 @@ impl<'de> Deserialize<'de> for Profile {
             updated: u64,
             usage: Option<String>,
             #[serde(default)]
+            age_secret_key: Option<AgeSecretKey>,
+            #[serde(default)]
             builtin: Option<bool>,
         }
         let record = Record::deserialize(deserializer)?;
@@ -58,6 +83,7 @@ impl<'de> Deserialize<'de> for Profile {
             updated: record.updated,
             usage: record.usage,
             builtin: record.builtin.unwrap_or(false),
+            age_secret_key: record.age_secret_key,
         };
         if record.builtin.is_none() {
             profile.builtin = profile.is_local()
@@ -73,6 +99,32 @@ impl<'de> Deserialize<'de> for Profile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn age_keys_survive_disk_roundtrips_and_stay_out_of_profile_metadata() {
+        use age::secrecy::ExposeSecret;
+
+        let secret = age::x25519::Identity::generate().to_string();
+        let profile = Profile {
+            id: "fixture".into(),
+            name: "Encrypted subscription".into(),
+            source: "https://example.invalid/subscription".into(),
+            updated: 0,
+            usage: None,
+            builtin: false,
+            age_secret_key: Some(AgeSecretKey::parse(secret.expose_secret()).unwrap()),
+        };
+        let index = encode_profiles(std::slice::from_ref(&profile)).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Vec<Profile>>(&index)
+                .unwrap()
+                .as_slice(),
+            std::slice::from_ref(&profile)
+        );
+        let metadata = serde_json::to_string(&profile).unwrap();
+        assert!(!metadata.contains("age_secret_key"));
+        assert!(!format!("{profile:?}").contains(secret.expose_secret()));
+    }
 
     #[test]
     fn legacy_identity_migrates_once_and_ignores_later_display_changes() {

@@ -49,6 +49,16 @@ fn legacy_message(message: &str, language: Language) -> Option<&'static str> {
         "订阅服务器返回客户端兼容提示节点，请选择 Mihomo/Clash Meta YAML 订阅" => {
             "The subscription server returned a compatibility notice; use a Mihomo/Clash Meta YAML subscription"
         }
+        "此订阅已使用 age 加密，请填写 age 私钥" => {
+            "This subscription is age encrypted. Enter its age secret key"
+        }
+        "age 订阅解密失败，请检查私钥和订阅内容" => {
+            "Could not decrypt the age subscription. Check the secret key and subscription content"
+        }
+        "age 私钥无效，请检查密钥格式" => "Invalid age secret key format",
+        "age 私钥仅用于远程订阅" => {
+            "An age secret key can only be used for a remote subscription"
+        }
         "订阅下载失败" => "Subscription download failed",
         "订阅下载超时" => "Subscription download timed out",
         "下载响应不完整（HTTP 206）" => "Incomplete download response (HTTP 206)",

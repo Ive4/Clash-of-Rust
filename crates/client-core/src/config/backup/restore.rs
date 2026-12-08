@@ -1,5 +1,5 @@
 use super::*;
-use crate::config::{PROFILE_LIMIT, Profile};
+use crate::config::{PROFILE_LIMIT, Profile, encode_profiles};
 use crate::profile_transaction::Transaction;
 
 /// Merge portable data with the receiving device's configuration. Preparing a
@@ -139,6 +139,13 @@ impl RestorePlan {
                 }
                 plan.renamed.push(display);
             }
+            let age_secret_key = previous
+                .filter(|profile| {
+                    item.remote_url.as_ref().is_some_and(|incoming| {
+                        Url::parse(&profile.source).is_ok_and(|current| current == *incoming)
+                    })
+                })
+                .and_then(|profile| profile.age_secret_key.clone());
             let source = item.remote_url.map_or_else(
                 || {
                     previous
@@ -156,6 +163,7 @@ impl RestorePlan {
                 source,
                 updated: now,
                 builtin: false,
+                age_secret_key,
             };
             if let Some(index) = position {
                 plan.profiles[index] = profile;
@@ -208,7 +216,7 @@ impl RestorePlan {
         if !self.sources.is_empty() {
             transaction.stage(
                 &store.root.join("profiles.json"),
-                &serde_json::to_vec_pretty(&self.profiles)?,
+                &encode_profiles(&self.profiles)?,
             )?;
         }
         if self.settings != *current {
@@ -241,6 +249,87 @@ mod tests {
     use super::*;
 
     #[test]
+    fn backup_keeps_matching_local_age_keys_and_excludes_them_from_the_archive() {
+        use crate::subscription::AgeSecretKey;
+        use age::secrecy::ExposeSecret;
+
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::at(directory.path().to_owned()).unwrap();
+        let settings = Settings::default();
+        let private = age::x25519::Identity::generate().to_string();
+        let key = AgeSecretKey::parse(private.expose_secret()).unwrap();
+        let profiles = ["same", "different", "untouched"].map(|name| Profile {
+            id: Uuid::new_v4().to_string(),
+            name: name.into(),
+            source: format!("HTTPS://example.invalid:443/{name}"),
+            updated: 0,
+            usage: None,
+            builtin: false,
+            age_secret_key: Some(key.clone()),
+        });
+        store.save_profiles(&profiles).unwrap();
+        for profile in &profiles {
+            fs::write(store.profile_path(&profile.id).unwrap(), "proxies: []\n").unwrap();
+        }
+        let mut snapshot = PortableSnapshot::from_store(&store, &settings).unwrap();
+        let mut archive = std::io::Cursor::new(Vec::new());
+        write_zip(&mut archive, &snapshot).unwrap();
+        let mut zip = zip::ZipArchive::new(archive).unwrap();
+        for index in 0..zip.len() {
+            let mut contents = String::new();
+            zip.by_index(index)
+                .unwrap()
+                .read_to_string(&mut contents)
+                .unwrap();
+            assert!(!contents.contains("age_secret_key"));
+            assert!(!contents.contains(private.expose_secret()));
+        }
+
+        snapshot.profiles.retain(|p| p.profile_id != profiles[2].id);
+        snapshot
+            .profiles
+            .iter_mut()
+            .find(|p| p.profile_id == profiles[1].id)
+            .unwrap()
+            .remote_url = Some(Url::parse("https://example.invalid/changed").unwrap());
+        let added_id = Uuid::new_v4().to_string();
+        snapshot.profiles.push(PortableProfile {
+            profile_id: added_id.clone(),
+            name: "added".into(),
+            remote_url: Some(Url::parse("https://example.invalid/added").unwrap()),
+            source_yaml: "proxies: []\n".into(),
+            rules: None,
+        });
+        let plan = RestorePlan::new(
+            snapshot,
+            RestoreScope::ProfilesOnly,
+            &settings,
+            &profiles,
+            1,
+        )
+        .unwrap();
+        let mut transaction = plan.stage(&store, &settings).unwrap();
+        transaction.prepare().unwrap();
+        transaction.commit().unwrap();
+
+        let restored = store.profiles().unwrap();
+        for (id, expected) in [
+            (&profiles[0].id, Some(&key)),
+            (&profiles[1].id, None),
+            (&profiles[2].id, Some(&key)),
+            (&added_id, None),
+        ] {
+            let profile = restored.iter().find(|profile| &profile.id == id).unwrap();
+            assert_eq!(
+                profile.age_secret_key.as_ref(),
+                expected,
+                "{}",
+                profile.name
+            );
+        }
+    }
+
+    #[test]
     fn backup_restore_keeps_receiving_local_paths_and_uses_snapshot_for_other_sources() {
         let mut profiles: Vec<_> = ["saved/local.yaml", "https://sender.example.test/profile"]
             .into_iter()
@@ -251,6 +340,7 @@ mod tests {
                 updated: 0,
                 usage: None,
                 builtin: false,
+                age_secret_key: None,
             })
             .collect();
         let mut snapshot = PortableSnapshot {
@@ -300,6 +390,7 @@ mod tests {
                 updated: 0,
                 usage: None,
                 builtin: false,
+                age_secret_key: None,
             })
             .collect();
         let incoming = |id, name: &str| PortableProfile {
@@ -373,6 +464,7 @@ mod tests {
             updated: 1,
             usage: None,
             builtin: false,
+            age_secret_key: None,
         };
         let mut portable = PortableSettings::from(&settings);
         portable.text_scale = 130;
@@ -417,6 +509,7 @@ mod tests {
         assert_eq!(all.global_override, snapshot.global_override);
         let builtin = Profile {
             builtin: true,
+            age_secret_key: None,
             ..profile
         };
         assert!(

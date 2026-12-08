@@ -67,6 +67,7 @@ async fn changed_subscription_shows_the_selected_language_in_shortcuts() {
     let mut poll = demo_poll();
     poll.meta.settings.active_profile = Some("selected-profile".into());
     poll.meta.profiles.push(Profile {
+        age_secret_key: None,
         id: "selected-profile".into(),
         name: "Example".into(),
         source: "https://example.test/sub".into(),
@@ -373,6 +374,7 @@ fn language_sync_retains_the_selected_subscription_when_display_matches_change()
     ]
     .into_iter()
     .map(|(id, name, builtin)| Profile {
+        age_secret_key: None,
         id: id.into(),
         name: name.into(),
         source: "default.yaml".into(),
@@ -510,6 +512,7 @@ fn shortcut_values_follow_the_active_profile_and_stale_profile_drafts_are_cancel
 
     let mut poll = demo_poll();
     poll.meta.profiles = vec![Profile {
+        age_secret_key: None,
         id: "test-profile".into(),
         name: "测试订阅".into(),
         source: "https://example.test/sub".into(),
@@ -825,6 +828,7 @@ fn subscription_list_selects_names_and_confirms_without_using_cli_text() {
         .into_iter()
         .enumerate()
         .map(|(index, name)| Profile {
+            age_secret_key: None,
             id: format!("profile-{index}"),
             name: name.into(),
             source: "/tmp/example.yaml".into(),
@@ -882,6 +886,7 @@ fn included_shortcuts_are_read_only_and_scoped_metadata_is_released_on_page_exit
     let mut state = State::new(false);
     let mut poll = demo_poll();
     poll.meta.profiles.push(Profile {
+        age_secret_key: None,
         id: "profile".into(),
         name: "包含快捷规则".into(),
         source: "/tmp/example.yaml".into(),

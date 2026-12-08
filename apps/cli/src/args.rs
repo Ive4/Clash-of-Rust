@@ -133,10 +133,10 @@ pub static COMMANDS: &[Spec] = &[
     command!(
         "profile add",
         help_describe_profile_add,
-        "profile add [NAME] SOURCE",
+        "profile add [NAME] SOURCE [--age-key-file FILE]",
         1,
         2,
-        ""
+        "age-key-file"
     ),
     command!(
         "profile import",
@@ -165,10 +165,10 @@ pub static COMMANDS: &[Spec] = &[
     command!(
         "profile edit",
         help_describe_profile_edit,
-        "profile edit PROFILE [--name NAME] [--source SOURCE]",
+        "profile edit PROFILE [--name NAME] [--source SOURCE] [--age-key-file FILE | --clear-age-key]",
         1,
         1,
-        "name source"
+        "name source age-key-file clear-age-key"
     ),
     command!(
         "profile remove",
@@ -863,7 +863,7 @@ pub static COMMANDS: &[Spec] = &[
 
 const GLOBAL: &str =
     "help version json jsonl timeout data-dir resources user yes show-secrets quiet no-color lang";
-pub(crate) const VALUES: &str = "timeout data-dir resources user lang filter name source output sort limit offset group profile position interval level shell url host category count interval-ms seconds max-bytes max-hops type method view revision state format behavior target scope";
+pub(crate) const VALUES: &str = "timeout data-dir resources user lang filter name source age-key-file output sort limit offset group profile position interval level shell url host category count interval-ms seconds max-bytes max-hops type method view revision state format behavior target scope";
 
 #[derive(Debug)]
 pub struct Usage(pub String);
@@ -1074,10 +1074,19 @@ fn validate(args: &Args) -> Result<()> {
                 enum_value(value, &["on", "off"])?;
             }
         }
-        "profile edit" => ensure!(
-            args.get("name").is_some() || args.get("source").is_some(),
-            messages::command_profile_edit_requires_changes(language)
-        ),
+        "profile edit" => {
+            ensure!(
+                args.get("name").is_some()
+                    || args.get("source").is_some()
+                    || args.get("age-key-file").is_some()
+                    || args.flag("clear-age-key"),
+                messages::command_profile_edit_requires_changes(language)
+            );
+            ensure!(
+                !(args.get("age-key-file").is_some() && args.flag("clear-age-key")),
+                messages::command_profile_age_options_conflict(language)
+            );
+        }
         "profile update" => ensure!(
             !(args.flag("all") && !args.positional.is_empty()),
             messages::command_profile_update_requires_one_selection(language)
@@ -1432,6 +1441,8 @@ fn option_help(key: &str, command: &str, language: Language) -> String {
         "name" if command == "rule-set import" => messages::help_option_rule_set_name(language),
         "name" => messages::help_option_name(language),
         "source" => messages::help_option_source(language),
+        "age-key-file" => messages::help_option_age_key_file(language),
+        "clear-age-key" => messages::help_option_clear_age_key(language),
         "all" => messages::help_option_all(language),
         "group" => messages::help_option_group(language),
         "profile" if command == "rule-set bind" => messages::help_option_rule_set_profile(language),

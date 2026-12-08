@@ -2,6 +2,7 @@ use super::*;
 use clash_client_core::config::profile_extensions::{
     ExtensionMode, ProfileExtension, StandardExtension,
 };
+use clash_client_core::subscription::schedule::PendingUpdate;
 use std::{
     collections::BTreeMap,
     sync::{
@@ -114,7 +115,14 @@ impl NativeHost for Host {
 fn active_profile(root: &std::path::Path, host: Arc<Host>) -> (Session, String) {
     let mut session = Session::open(root.into(), host).unwrap();
     session
-        .save_profile_content(None, "Example", "https://example.test", RAW.into(), None)
+        .save_profile_content(
+            None,
+            "Example",
+            "https://example.test",
+            RAW.into(),
+            None,
+            None,
+        )
         .unwrap();
     let id = session
         .profiles
@@ -188,15 +196,12 @@ async fn mobile_profile_extensions_confirm_snapshot_and_refresh_with_the_same_ap
     assert!(cold.contains("PROCESS-NAME,org.example.browser,cor-application-"));
 
     let new_raw = RAW.replace("192.0.2.1", "192.0.2.2");
-    session
-        .save_profile_content(
-            Some(&id),
-            "Example",
-            "https://example.test",
-            new_raw.clone(),
-            None,
-        )
-        .unwrap();
+    let update = PendingUpdate::capture(session.profile().clone(), &session.store).unwrap();
+    assert!(
+        session
+            .update_subscription(&update, new_raw.clone(), None)
+            .unwrap()
+    );
     assert_eq!(session.raw().unwrap(), new_raw);
     assert_eq!(session.settings.profile_extensions[&id].draft, draft);
     let (cold, _) = Session::cold_android_runtime(root.path(), true).unwrap();
@@ -219,15 +224,10 @@ async fn mobile_profile_extensions_confirm_snapshot_and_refresh_with_the_same_ap
     ));
     std::fs::remove_file(source_path).unwrap();
     let replacement = RAW.replace("192.0.2.1", "192.0.2.3");
+    let update = PendingUpdate::capture(session.profile().clone(), &session.store).unwrap();
     assert!(
         session
-            .save_profile_content(
-                Some(&id),
-                "Example",
-                "https://example.test",
-                replacement,
-                None
-            )
+            .update_subscription(&update, replacement, None)
             .is_err()
     );
     assert_eq!(session.raw().unwrap(), new_raw);

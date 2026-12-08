@@ -110,6 +110,53 @@ fn profile_extension_renderer_projects_only_reviewable_metadata() {
 }
 
 #[test]
+fn profile_age_key_drafts_are_absent_from_renderer_frames() {
+    let data = clash_desktop_protocol::UiData::default();
+    let mut models = clash_desktop_protocol::models::ViewModels::default();
+    models.attach(&data);
+    let mut app = fixture(Page::Profiles);
+
+    let _ = app.ui_intent(Intent::AddProfile, "", "");
+    let _ = app.ui_intent(Intent::ProfileAgeKey, "private-import-draft", "");
+    assert_eq!(app.profile_age_key, "private-import-draft");
+    app.present(&data, &mut models);
+    let frame = data.snapshot();
+    assert_eq!(frame.modal, 3);
+    assert!(
+        !serde_json::to_string(&frame)
+            .unwrap()
+            .contains("private-import-draft")
+    );
+    app.reset_import_age_key();
+    app.present(&data, &mut models);
+    assert_ne!(
+        data.snapshot().import_age_key_reset,
+        frame.import_age_key_reset
+    );
+    assert!(app.profile_age_key.is_empty());
+
+    app.import_open = false;
+    let _ = app.ui_intent(Intent::EditProfile, "fixture", "");
+    let _ = app.ui_intent(Intent::EditAgeKey, "private-edit-draft", "");
+    assert_eq!(
+        app.profile_editor.as_ref().unwrap().age_key,
+        "private-edit-draft"
+    );
+    app.present(&data, &mut models);
+    let frame = data.snapshot();
+    assert_eq!(frame.modal, 2);
+    assert!(
+        !serde_json::to_string(&frame)
+            .unwrap()
+            .contains("private-edit-draft")
+    );
+    app.reset_edit_age_key();
+    app.present(&data, &mut models);
+    assert_ne!(data.snapshot().edit_age_key_reset, frame.edit_age_key_reset);
+    assert!(app.profile_editor.as_ref().unwrap().age_key.is_empty());
+}
+
+#[test]
 fn network_report_is_replaced_and_late_results_cannot_reappear_after_navigation() {
     let report = || network_tools::Report {
         schema: 1,
@@ -2755,7 +2802,7 @@ fn profile_views_keep_local_actions_available_and_builtin_actions_disabled() {
     assert!(app.profile_editor.as_ref().unwrap().error.is_empty());
     assert!(app.queued_actions.iter().any(|action| matches!(
         action,
-        Action::EditProfile(id, name, source)
+        Action::EditProfile(id, name, source, clash_client_core::subscription::AgeKeyUpdate::Keep)
             if id == "fixture" && name == "Renamed local file" && source == "/fixture/imported.yaml"
     )));
     events.borrow_mut().clear();
@@ -2956,6 +3003,7 @@ pub(super) fn fixture(page: Page) -> App {
     app.updates.checking = false;
     app.settings.active_profile = Some("fixture".into());
     app.profiles.push(Profile {
+        age_secret_key: None,
         builtin: false,
         id: "fixture".into(),
         name: "Test subscription".into(),
@@ -4890,6 +4938,7 @@ fn profile_and_rule_source_popups_preserve_ids_and_filters() {
     let mut app = fixture(Page::Rules);
     app.busy = true;
     app.profiles.push(Profile {
+        age_secret_key: None,
         builtin: false,
         id: "second".into(),
         name: "Second subscription".into(),
@@ -5785,6 +5834,102 @@ fn synchronized_reply(app: &App) -> Reply {
         protection_changed: false,
         tray_nodes: None,
     }
+}
+
+#[test]
+fn core_recovery_shows_the_exit_reason_after_automatic_retries_end() {
+    let mut app = fixture(Page::Home);
+    app.dismiss_notice();
+    let mut retrying = synchronized_reply(&app);
+    retrying.running = false;
+    let snapshot = retrying.snapshot.as_mut().unwrap();
+    snapshot.running = false;
+    snapshot.core_recovery = Some(CoreRecoveryStatus::Retrying);
+    let _ = app.update(Message::Finished(Box::new(retrying)));
+    assert!(!app.snapshot.running && app.core_failure.is_none());
+    assert!(!app.notice_critical);
+
+    let mut failed = synchronized_reply(&app);
+    let error = "内核意外退出（7），自动恢复 3 次后仍不可用。";
+    failed.snapshot.as_mut().unwrap().core_recovery =
+        Some(CoreRecoveryStatus::Failed(error.into()));
+    let _ = app.update(Message::Finished(Box::new(failed)));
+    assert_eq!(app.core_failure.as_deref(), Some(error));
+    assert!(app.notice_visible && app.notice_critical);
+
+    let mut running = synchronized_reply(&app);
+    running.running = true;
+    let snapshot = running.snapshot.as_mut().unwrap();
+    snapshot.running = true;
+    snapshot.core_recovery = None;
+    let _ = app.update(Message::Finished(Box::new(running)));
+    assert!(app.snapshot.running && app.core_failure.is_none());
+    assert!(!app.notice_critical);
+}
+
+#[test]
+fn core_failure_is_absent_after_an_observed_normal_stop() {
+    let mut app = fixture(Page::Home);
+    app.dismiss_notice();
+    let mut stopped = synchronized_reply(&app);
+    stopped.running = false;
+    stopped.snapshot.as_mut().unwrap().running = false;
+    let _ = app.update(Message::Finished(Box::new(stopped)));
+    assert!(!app.snapshot.running);
+    assert!(app.core_failure.is_none());
+    assert!(!app.notice_visible);
+}
+
+#[test]
+fn confirmed_core_loss_preserves_the_failure() {
+    let mut app = fixture(Page::Home);
+    app.dismiss_notice();
+    let mut stopped = synchronized_reply(&app);
+    stopped.running = false;
+    stopped.snapshot = None;
+    let error = "共享后台在运行期间退出";
+    stopped.notice = Err(error.into());
+    let _ = app.update(Message::Finished(Box::new(stopped)));
+    assert_eq!(app.core_failure.as_deref(), Some(error));
+    assert!(app.notice_visible && app.notice_critical);
+}
+
+#[cfg(not(target_os = "macos"))]
+#[tokio::test]
+async fn core_failure_is_absent_when_a_snapshot_read_fails() {
+    let directory = tempfile::tempdir().unwrap();
+    let engine = inactive_engine(directory.path());
+    std::fs::write(engine.store.root.join("system-proxy.json"), b"{").unwrap();
+    let engine = Arc::new(Mutex::new(engine));
+    let context = commands::ViewContext {
+        revision: 0,
+        rule_profile: None,
+        active_profile: None,
+        protected: false,
+        editing_rules: false,
+        load_rule_library: false,
+    };
+
+    let reply = execute(
+        engine.clone(),
+        Action::Refresh,
+        Scope::Other,
+        false,
+        context,
+        Language::SimplifiedChinese,
+    )
+    .await;
+    assert!(reply.snapshot.is_none());
+    assert!(
+        engine
+            .lock()
+            .await
+            .log_snapshot()
+            .unwrap()
+            .iter()
+            .any(|line| { line.contains("代理恢复记录损坏") })
+    );
+    assert_eq!(reply.notice, Ok(String::new()));
 }
 
 #[test]

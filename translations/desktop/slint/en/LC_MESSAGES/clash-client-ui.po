@@ -1605,3 +1605,12 @@ msgstr "Extension changes"
 
 msgid "正在处理扩展设置…"
 msgstr "Processing extension settings…"
+
+msgid "age 私钥（远程订阅可选）"
+msgstr "age secret key (optional for remote subscriptions)"
+
+msgid "留空保留现有私钥"
+msgstr "Leave blank to keep the saved key"
+
+msgid "移除已保存的 age 私钥"
+msgstr "Remove saved age secret key"

@@ -352,6 +352,7 @@ pub async fn serve(engine: &Arc<Mutex<Engine>>, owner: Owner) -> Result<()> {
                         | Command::RuleSetImport { .. }
                         | Command::RuleSetRefresh { .. }
                         | Command::Import { .. }
+                        | Command::ImportWithAge { .. }
                         | Command::SubscriptionSource { .. }
                         | Command::BackupPreview { .. }
                         | Command::ProfileExtensionPreview { .. }
@@ -539,6 +540,7 @@ mod tests {
         let id = uuid::Uuid::new_v4().to_string();
         let mut engine = crate::engine::test_support::fixture(store.clone());
         engine.profiles.push(Profile {
+            age_secret_key: None,
             id: id.clone(),
             name: "fixture".into(),
             source: "not-saved.yaml".into(),
