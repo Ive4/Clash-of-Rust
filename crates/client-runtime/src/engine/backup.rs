@@ -110,8 +110,14 @@ fn open_backup_file(path: &Path) -> std::io::Result<File> {
 }
 
 fn backup_transfer_directory(language: Language) -> Result<tempfile::TempDir> {
-    tempfile::Builder::new()
-        .prefix("clash-remote-backup-")
+    let mut builder = tempfile::Builder::new();
+    let builder = builder.prefix("clash-remote-backup-");
+    #[cfg(unix)]
+    let builder = {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o700))
+    };
+    builder
         .tempdir()
         .map_err(|_| anyhow::anyhow!(messages::backup_write_failed(language)))
 }

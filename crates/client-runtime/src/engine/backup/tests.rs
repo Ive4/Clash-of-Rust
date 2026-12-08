@@ -5,6 +5,16 @@ use std::collections::BTreeMap;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use uuid::Uuid;
 
+#[cfg(unix)]
+#[test]
+fn remote_backup_staging_directory_is_private_at_creation() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let directory = super::backup_transfer_directory(crate::config::Language::English).unwrap();
+    let permissions = std::fs::metadata(directory.path()).unwrap().permissions();
+    assert_eq!(permissions.mode() & 0o077, 0);
+}
+
 #[tokio::test]
 async fn remote_backup_download_enters_preview_and_a_late_download_cannot_replace_it() {
     let root = tempfile::tempdir().unwrap();
