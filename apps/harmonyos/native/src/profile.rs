@@ -24,7 +24,24 @@ fn prepare_profile(source: &str, prefs: &Settings, private_control: bool) -> Res
     prefs.direct_download_port = 0;
     prefs.claude_protection = None;
     let runtime = config::runtime_config(&yaml_serde::to_string(&candidate)?, &prefs)?;
-    crate::profile_yaml::render(&config::mobile_safe_config(&runtime)?, private_control)
+    let mut prepared: Value = yaml_serde::from_str(&config::mobile_safe_config(&runtime)?)?;
+    if private_control {
+        let map = prepared
+            .as_mapping_mut()
+            .context("Expected a runtime profile mapping")?;
+        map.remove("external-controller");
+        map.remove("secret");
+        map.insert("mixed-port".into(), 0.into());
+        if candidate["dns"].get("ipv6-timeout").is_none() {
+            // The shared Mihomo fallback is unsupported by our Meow validator.
+            // Keep an explicit subscription value so Meow can validate it.
+            map.get_mut("dns")
+                .and_then(Value::as_mapping_mut)
+                .context("Expected runtime DNS configuration")?
+                .remove("ipv6-timeout");
+        }
+    }
+    crate::profile_yaml::render(&prepared)
 }
 
 fn validate_file_references(map: &mut Mapping) -> Result<()> {

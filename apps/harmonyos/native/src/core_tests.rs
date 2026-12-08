@@ -217,6 +217,17 @@ fn harmony_core_prepared_profile_uses_only_private_control() {
     assert!(document["secret"].is_null());
     assert_eq!(document["mixed-port"], 0);
     assert_eq!(document["dns"]["listen"], "127.0.0.1:0");
+    assert!(document["dns"]["ipv6-timeout"].is_null());
     assert_eq!(document["rules"][0], "RULE-SET,TRUE,DIRECT");
     assert_eq!(document["rule-providers"]["TRUE"]["type"], "inline");
+
+    for timeout in [100, 250] {
+        let raw = format!("proxies: []\ndns: {{ipv6-timeout: {timeout}}}\n");
+        let path = profiles.join("imported.yaml");
+        std::fs::write(&path, &raw).unwrap();
+        let (prepared, _) = prepare_saved_for_core(root.path()).unwrap();
+        let document: Value = yaml_serde::from_str(&prepared).unwrap();
+        assert_eq!(document["dns"]["ipv6-timeout"].as_u64(), Some(timeout));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
+    }
 }

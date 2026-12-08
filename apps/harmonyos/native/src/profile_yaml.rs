@@ -49,20 +49,11 @@ pub(crate) fn parse(source: &str) -> Result<Value> {
     Ok(parsed)
 }
 
-pub(crate) fn render(prepared: &str, private_control: bool) -> Result<String> {
+pub(crate) fn render(prepared: &Value) -> Result<String> {
     // Shared runtime transforms use yaml_serde. Emit with the core's quoting
     // rules so a string like TrUe or a literal << key keeps its meaning.
-    let mut value: Value = yaml_serde::from_str(prepared)?;
-    if private_control {
-        let map = value
-            .as_mapping_mut()
-            .context("Expected a runtime profile mapping")?;
-        map.remove("external-controller");
-        map.remove("secret");
-        map.insert("mixed-port".into(), 0.into());
-    }
     let options = serde_saphyr::ser_options! { folded_wrap_chars: usize::MAX };
-    Ok(serde_saphyr::to_string_with_options(&value, options)?)
+    Ok(serde_saphyr::to_string_with_options(prepared, options)?)
 }
 
 #[derive(Clone, Copy)]
