@@ -41,6 +41,8 @@ fn allowed_during_protection(intent: Intent, value: &str) -> bool {
             | Intent::ListPage
             | Intent::ConnectionSort
             | Intent::ConnectionDetail
+            | Intent::ConnectionView
+            | Intent::ConnectionFilter
             | Intent::OpenProfiles
             | Intent::CloseProfile
             | Intent::ExportLogs
@@ -228,8 +230,37 @@ impl App {
             Intent::NodeDelay => Message::Action(Action::Delay(a.into())),
             Intent::ListPage => Message::ListPage(a.parse().unwrap_or(0)),
             Intent::ConnectionDetail => Message::ConnectionDetail(a.into()),
-            Intent::CloseConnection => Message::Action(Action::Close(a.into())),
-            Intent::CloseAll => Message::Action(Action::CloseAll),
+            Intent::ConnectionView => {
+                return self.change_connection_view(request_diagnostics::View::from_key(a));
+            }
+            Intent::ConnectionFilter => {
+                self.set_connection_filter(a);
+                return Task::none();
+            }
+            Intent::ConnectionRecordsRefresh => return self.refresh_connection_records(),
+            Intent::ConnectionRecording => {
+                if self.page != Page::Connections || !self.can_read_connection_records() {
+                    return Task::none();
+                }
+                self.invalidate_connection_view();
+                Message::Action(Action::RequestDiagnostics(boolean(a)))
+            }
+            Intent::CloseConnection
+                if self.page == Page::Connections
+                    && self.live_connection_view()
+                    && self
+                        .snapshot
+                        .connections
+                        .connections
+                        .iter()
+                        .any(|connection| connection.id.as_ref() == a) =>
+            {
+                Message::Action(Action::Close(a.into()))
+            }
+            Intent::CloseAll if self.page == Page::Connections && self.live_connection_view() => {
+                Message::Action(Action::CloseAll)
+            }
+            Intent::CloseConnection | Intent::CloseAll => Message::Noop,
             Intent::ProfileName => Message::ProfileName(a.into()),
             Intent::ProfileSource => Message::ProfileSource(a.into()),
             Intent::ImportProfile => Message::ImportProfile,

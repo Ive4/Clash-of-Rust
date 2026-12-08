@@ -8,6 +8,7 @@ export enum Intent {
     navigate, query, dismiss-notice, system-notification, restart-core, mode, proxy-mode,
     node-sort, toggle-group, group-delay, group-page, select-node, node-delay,
     list-page, connection-sort, connection-detail, close-connection, close-all,
+    connection-view, connection-recording, connection-filter, connection-records-refresh,
     profile-name, profile-source, import-profile, pick-file, open-profiles,
     activate-profile, update-profile, delete-profile, edit-profile, add-profile,
     edit-name, edit-source, save-profile, close-profile,
@@ -39,6 +40,8 @@ export enum Intent {
     dismiss-seasonal-greeting, open-website, import-theme, remove-theme, export-theme-prompt,
 }
 export struct Choice { id: string, label: string }
+export struct ConnectionRecordItem { id: string, host: string, detail: string, outcome: string, rule: string, policy: string, outbound: string }
+export struct DnsCacheItem { host: string, answers: string, server: string, ttl: string }
 
 export global UiActions {
     in-out property <int> copy-request-revision;
@@ -80,6 +83,7 @@ export global UiData {
     in-out property <bool> theme-pack-enabled: true;
     in-out property <[DetailItem]> connection-details;
     in-out property <string> connection-selected-id;
+    in-out property <bool> connection-detail-recorded;
     in-out property <string> modal-copy;
     in-out property <string> copy-value;
     in-out property <bool> copy-failed;
@@ -124,6 +128,14 @@ export global UiData {
     in-out property <[GroupItem]> groups;
     in-out property <[ProfileItem]> profiles;
     in-out property <[ConnectionItem]> connections;
+    in-out property <int> connection-view;
+    in-out property <bool> connection-recording;
+    in-out property <bool> connection-recording-unconfirmed;
+    in-out property <bool> connection-diagnostics-available;
+    in-out property <string> connection-filter;
+    in-out property <int> connection-records-status;
+    in-out property <[ConnectionRecordItem]> connection-records;
+    in-out property <[DnsCacheItem]> dns-cache-items;
     in-out property <string> connection-sort;
     in-out property <bool> descending: true;
     in-out property <[RuleItem]> rules;

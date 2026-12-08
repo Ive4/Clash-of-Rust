@@ -810,6 +810,8 @@ mod tests {
         let generation = app.claude.generation;
         let _ = app.update(Message::Finished(Box::new(Reply {
             view_revision: 0,
+            request_diagnostics_enabled: false,
+            request_diagnostics_unconfirmed: None,
             remote: false,
             profile_import: false,
             profile_updated: false,

@@ -198,7 +198,7 @@ export component AppDialog inherits Rectangle {
                         enabled: root.kind != 10 || UiData.connection-details.length > 0;
                     }
                     Rectangle { horizontal-stretch: 1; }
-                    if root.kind == 10: ActionButton {
+                    if root.kind == 10 && !UiData.connection-detail-recorded: ActionButton {
                         geometry-key: "dialog-close-connection"; width: root.action-width;
                         modal-control: true; text: @tr("关闭连接"); danger: true;
                         enabled: UiData.connection-selected-id != "" && UiData.connection-details.length > 0 && !UiData.working && !UiData.protected && !UiData.protection-pending;

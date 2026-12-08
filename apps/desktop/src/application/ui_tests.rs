@@ -1498,6 +1498,8 @@ fn connection_sort_clicks_redraw_the_header_immediately_and_third_click_restores
             snapshot.connections.connections[0].download += 4096;
             let _ = app.update(Message::Finished(Box::new(Reply {
                 view_revision: 0,
+                request_diagnostics_enabled: false,
+                request_diagnostics_unconfirmed: None,
                 remote: false,
                 profile_edit: false,
                 profile_import: false,
@@ -1528,6 +1530,232 @@ fn connection_sort_clicks_redraw_the_header_immediately_and_third_click_restores
         "burst clicks must paint the final arrow"
     );
     window.hide().unwrap();
+}
+
+#[test]
+fn request_diagnostics_tabs_are_present_on_connections_page() {
+    for (width, height, language, scale) in [
+        (950, 700, Language::SimplifiedChinese, 100),
+        (800, 450, Language::English, 130),
+    ] {
+        ui_testing::initialize(width, height);
+        let mut app = fixture(Page::Connections);
+        app.presentation_language = language;
+        app.settings.text_scale = scale;
+        let window = AppWindow::new().unwrap();
+        slint::select_bundled_translation(language.text("", "en")).unwrap();
+        let data = window.global::<UiData>();
+        let mut models = ViewModels::default();
+        models.attach(&data);
+        app.present_slint(&data, &mut models);
+        track_targets(&window);
+        window.show().unwrap();
+        motion_frame(&window, 250);
+        for key in [
+            "connections-live",
+            "connections-recent",
+            "connections-failed",
+            "connections-dns",
+            "connections-recording",
+        ] {
+            let bounds = target_bounds(key);
+            assert!(
+                bounds[0] >= 0. && bounds[0] + bounds[2] <= width as f32,
+                "{key}: {bounds:?}"
+            );
+        }
+        window.hide().unwrap();
+    }
+}
+
+fn diagnostic_history_fixture() -> request_diagnostics::Contents {
+    request_diagnostics::Contents::History(serde_json::from_value(serde_json::json!([
+        {
+            "seq": 2,
+            "connection": {
+                "id": "failed", "start": "2026-12-07T01:00:00Z",
+                "metadata": {"host": "failed.test", "network": "tcp", "process": "browser"},
+                "rule": "DomainSuffix", "rulePayload": "failed.test", "chains": ["Proxy group"]
+            },
+            "diagnostic": {"outcome": "dialFailed", "policy": "Proxy group", "outbound": "节点 A"},
+            "end": "2026-12-07T01:00:00.150Z"
+        },
+        {
+            "seq": 1,
+            "connection": {"id": "connected", "rulePayload": "failed.test"},
+            "diagnostic": {"outcome": "connected"}
+        }
+    ])).unwrap())
+}
+
+#[test]
+fn failed_request_renders_known_outbound_and_unknown_dns() {
+    ui_testing::initialize(950, 700);
+    let mut app = fixture(Page::Connections);
+    let mut enabled = synchronized_reply(&app);
+    enabled.request_diagnostics_enabled = true;
+    let _ = app.update(Message::Finished(Box::new(enabled)));
+    let _ = app.ui_intent(Intent::ConnectionView, "failed", "");
+    let _ = app.update(Message::ConnectionRecordsLoaded(
+        app.connection_diagnostics.generation,
+        Ok(diagnostic_history_fixture()),
+    ));
+    let window = AppWindow::new().unwrap();
+    let events = pointer_events(&window);
+    let data = window.global::<UiData>();
+    let mut models = ViewModels::default();
+    models.attach(&data);
+    for (filter, matching, absent) in [
+        ("app", "browser", "other-browser"),
+        ("policy", "proxy group", "节点 A"),
+        ("outbound", "节点 A", "proxy group"),
+        ("protocol", "TCP", "udp"),
+        ("rule", "failed.test", "other.test"),
+    ] {
+        let _ = app.ui_intent(Intent::ConnectionFilter, filter, "");
+        let _ = app.ui_intent(Intent::Query, absent, "");
+        app.present_slint(&data, &mut models);
+        assert_eq!(data.get_connection_records().row_count(), 0, "{filter}");
+        let _ = app.ui_intent(Intent::Query, matching, "");
+        app.present_slint(&data, &mut models);
+        assert_eq!(data.get_connection_records().row_count(), 1, "{filter}");
+    }
+    track_targets(&window);
+    window.show().unwrap();
+    motion_frame(&window, 250);
+    click_target(&window, "connection-record:failed");
+    let (intent, id, argument) = events.borrow().last().cloned().unwrap();
+    assert_eq!(intent, Intent::ConnectionDetail);
+    let _ = app.ui_intent(intent, &id, &argument);
+    app.present_slint(&data, &mut models);
+    assert!(data.get_connection_detail_recorded());
+    let details = data.get_modal_copy();
+    for line in [
+        "请求结果：拨号失败",
+        "实际出口：节点 A",
+        "命中策略：Proxy group",
+        "连接 DNS：未知",
+        "耗时：150 ms",
+    ] {
+        assert!(details.contains(line), "{details}");
+    }
+    track_targets(&window);
+    motion_frame(&window, 500);
+    TARGETS.with(|targets| assert!(!targets.borrow().contains_key("dialog-close-connection")));
+    window.hide().unwrap();
+}
+
+#[test]
+fn request_diagnostics_ignores_late_history_after_navigation_profile_change_and_stop() {
+    let mut app = fixture(Page::Connections);
+    let mut enabled = synchronized_reply(&app);
+    enabled.request_diagnostics_enabled = true;
+    let _ = app.update(Message::Finished(Box::new(enabled)));
+    let _ = app.ui_intent(Intent::ConnectionView, "recent", "");
+    let _ = app.ui_intent(Intent::Query, "failed.test", "");
+    let initial = app.connection_diagnostics.generation;
+    let _ = app.update(Message::Navigate(Page::Home));
+    let _ = app.update(Message::Navigate(Page::Connections));
+    let _ = app.ui_intent(Intent::ConnectionView, "recent", "");
+    let _ = app.update(Message::ConnectionRecordsLoaded(
+        initial,
+        Ok(diagnostic_history_fixture()),
+    ));
+    assert!(app.connection_diagnostics.history().is_empty());
+    assert_eq!(app.connection_diagnostics.query(), "failed.test");
+
+    let before_profile = app.connection_diagnostics.generation;
+    let _ = app.update(Message::ConnectionRecordsLoaded(
+        before_profile,
+        Ok(diagnostic_history_fixture()),
+    ));
+    let _ = app.ui_intent(Intent::ConnectionDetail, "failed", "");
+    let mut profile = synchronized_reply(&app);
+    profile.settings.active_profile = Some("new-profile".into());
+    let _ = app.update(Message::Finished(Box::new(profile)));
+    let _ = app.update(Message::ConnectionRecordsLoaded(
+        before_profile,
+        Ok(diagnostic_history_fixture()),
+    ));
+    assert!(app.connection_diagnostics.history().is_empty());
+    assert!(app.connection_detail.is_none());
+
+    let before_stop = app.connection_diagnostics.generation;
+    let _ = app.update(Message::ConnectionRecordsLoaded(
+        before_stop,
+        Ok(diagnostic_history_fixture()),
+    ));
+    assert_eq!(app.connection_diagnostics.history().len(), 2);
+    let mut disabled = synchronized_reply(&app);
+    disabled.request_diagnostics_enabled = false;
+    let _ = app.update(Message::Finished(Box::new(disabled)));
+    let _ = app.update(Message::ConnectionRecordsLoaded(
+        before_stop,
+        Ok(diagnostic_history_fixture()),
+    ));
+    let _ = app.ui_intent(Intent::ConnectionView, "recent", "");
+    assert!(app.live_connection_view());
+    assert!(app.connection_diagnostics.history().is_empty());
+
+    let mut reenabled = synchronized_reply(&app);
+    reenabled.request_diagnostics_enabled = true;
+    let _ = app.update(Message::Finished(Box::new(reenabled)));
+    let _ = app.ui_intent(Intent::ConnectionView, "recent", "");
+    let before_restart = app.connection_diagnostics.generation;
+    let mut stopped = synchronized_reply(&app);
+    stopped.request_diagnostics_enabled = false;
+    stopped.running = false;
+    stopped.snapshot = Some(Snapshot::default());
+    let _ = app.update(Message::Finished(Box::new(stopped)));
+    let mut restarted = synchronized_reply(&app);
+    restarted.running = true;
+    restarted.snapshot = Some(Snapshot {
+        running: true,
+        ..Snapshot::default()
+    });
+    let _ = app.update(Message::Finished(Box::new(restarted)));
+    let _ = app.update(Message::ConnectionRecordsLoaded(
+        before_restart,
+        Ok(diagnostic_history_fixture()),
+    ));
+    assert!(app.live_connection_view());
+    assert!(app.connection_diagnostics.history().is_empty());
+}
+
+#[test]
+fn request_diagnostics_host_dns_cache_is_available_with_recording_off() {
+    let mut app = fixture(Page::Connections);
+    let _ = app.ui_intent(Intent::ConnectionView, "dns", "");
+    let cache = vec![clash_of_rust::api::DnsCacheRecord {
+        name: "cached.test".into(),
+        ips: vec!["203.0.113.4".parse().unwrap()],
+        from_server: None,
+        ttl: 45,
+    }];
+    let _ = app.update(Message::ConnectionRecordsLoaded(
+        app.connection_diagnostics.generation,
+        Ok(request_diagnostics::Contents::Dns(cache)),
+    ));
+    let data = clash_desktop_protocol::UiData::default();
+    app.present(
+        &data,
+        &mut clash_desktop_protocol::models::ViewModels::default(),
+    );
+    assert!(!data.get_connection_recording());
+    assert!(
+        data.get_connection_details()
+            .with_rows(|rows| rows.is_empty())
+    );
+    data.get_dns_cache_items().with_rows(|rows| {
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].host.as_str(), "cached.test");
+        assert_eq!(rows[0].answers.as_str(), "203.0.113.4");
+        assert_eq!(rows[0].server.as_str(), "未知");
+    });
+    let _ = app.ui_intent(Intent::ConnectionView, "live", "");
+    app.busy = true;
+    let _ = app.ui_intent(Intent::CloseConnection, "1", "");
+    assert!(matches!(app.queued_actions.front(), Some(Action::Close(id)) if id == "1"));
 }
 
 #[test]
@@ -1571,6 +1799,8 @@ fn connection_detail_exposes_all_fields_and_copies_the_same_values() {
     assert!(data.get_modal_copy().contains("进程：test-browser"));
     let _ = app.update(Message::Finished(Box::new(Reply {
         view_revision: 0,
+        request_diagnostics_enabled: false,
+        request_diagnostics_unconfirmed: None,
         remote: false,
         profile_edit: false,
         profile_import: false,
@@ -2677,6 +2907,8 @@ fn appearance_remains_interactive_while_geo_owns_the_engine_and_late_reply_canno
     assert_eq!(app.queued_actions.len(), 1, "rapid changes must coalesce");
     let _ = app.update(Message::Finished(Box::new(Reply {
         view_revision: 0,
+        request_diagnostics_enabled: false,
+        request_diagnostics_unconfirmed: None,
         remote: false,
         profile_edit: false,
         profile_import: false,
@@ -5185,6 +5417,8 @@ fn renderer_rejects_stale_frames_without_losing_newer_input_or_dropdown_state() 
 fn synchronized_reply(app: &App) -> Reply {
     Reply {
         view_revision: app.view_revision.wrapping_add(1),
+        request_diagnostics_enabled: app.connection_diagnostics.recording,
+        request_diagnostics_unconfirmed: None,
         remote: true,
         profile_edit: false,
         profile_import: false,

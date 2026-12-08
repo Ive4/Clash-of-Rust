@@ -254,13 +254,37 @@ pub async fn desktop_pac_request(
         ),
         "not a PAC control operation"
     );
+    desktop_json_request(shared, operation).await
+}
+
+/// Read diagnostics from the GUI owner or its already attached owner.
+pub async fn desktop_diagnostics_request<T: serde::de::DeserializeOwned + Send + 'static>(
+    shared: &std::sync::Arc<tokio::sync::Mutex<crate::engine::Engine>>,
+    operation: Command,
+) -> anyhow::Result<T> {
+    anyhow::ensure!(
+        matches!(
+            operation,
+            Command::ConnectionHistory { .. }
+                | Command::ConnectionDiagnostic { .. }
+                | Command::DnsCache { .. }
+        ),
+        "not a diagnostics read operation"
+    );
+    desktop_json_request(shared, operation).await
+}
+
+async fn desktop_json_request<T: serde::de::DeserializeOwned + Send + 'static>(
+    shared: &std::sync::Arc<tokio::sync::Mutex<crate::engine::Engine>>,
+    operation: Command,
+) -> anyhow::Result<T> {
     let remote = shared.lock().await.remote.clone();
     if let Some(remote) = remote {
         return remote.request(operation).await;
     }
     match dispatch::execute(shared, operation, Owner::Gui, None).await? {
-        Payload::Json(value) => Ok(value),
-        _ => unreachable!("PAC control operations return JSON"),
+        Payload::Json(value) => Ok(serde_json::from_value(value)?),
+        _ => unreachable!("desktop control operations return JSON"),
     }
 }
 

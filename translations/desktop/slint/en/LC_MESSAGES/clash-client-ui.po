@@ -1356,3 +1356,72 @@ msgstr "Domains are tested at the HTTPS root. Browsers may omit the path when ev
 
 msgid "正在处理 PAC 请求…"
 msgstr "Processing PAC request…"
+
+msgid "实时"
+msgstr "Live"
+
+msgid "近期"
+msgstr "Recent"
+
+msgid "失败"
+msgstr "Failed"
+
+msgid "DNS 缓存"
+msgstr "DNS cache"
+
+msgid "停用并清空记录"
+msgstr "Stop and clear"
+
+msgid "记录本次请求"
+msgstr "Record this session"
+
+msgid "请求记录状态未知"
+msgstr "Recording status unknown"
+
+msgid "应用程序"
+msgstr "Application"
+
+msgid "命中策略"
+msgstr "Matched policy"
+
+msgid "实际出口"
+msgstr "Actual outbound"
+
+msgid "协议"
+msgstr "Protocol"
+
+msgid "所有字段"
+msgstr "All fields"
+
+msgid "搜索缓存域名"
+msgstr "Search cached hostnames"
+
+msgid "筛选请求记录"
+msgstr "Filter requests"
+
+msgid "刷新"
+msgstr "Refresh"
+
+msgid "正在读取…"
+msgstr "Loading…"
+
+msgid "当前内核不支持请求历史"
+msgstr "Request history is unavailable on this core"
+
+msgid "读取失败，请刷新重试"
+msgstr "Could not load results. Refresh to retry."
+
+msgid "没有匹配的缓存条目"
+msgstr "No matching cache entries"
+
+msgid "没有匹配的请求记录"
+msgstr "No matching request records"
+
+msgid "缓存地址"
+msgstr "Cached addresses"
+
+msgid "请求结果"
+msgstr "Outcome"
+
+msgid "DNS 服务器"
+msgstr "DNS server"

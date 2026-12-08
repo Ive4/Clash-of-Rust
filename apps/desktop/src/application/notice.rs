@@ -378,6 +378,8 @@ mod tests {
         app.updates.started = true;
         let _ = app.update(Message::Finished(Box::new(Reply {
             view_revision: app.view_revision,
+            request_diagnostics_enabled: false,
+            request_diagnostics_unconfirmed: None,
             remote: false,
             profile_edit: false,
             profile_import: false,

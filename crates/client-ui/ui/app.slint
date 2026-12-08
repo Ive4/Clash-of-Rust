@@ -10,7 +10,7 @@ export { UiGeometry } from "components/geometry.slint";
 export { NetworkTools } from "components/network-tools.slint";
 export { IpStatusText } from "components/ip-status.slint";
 export { LanguageOptions } from "components/language-options.slint";
-export { UiData, UiActions, Intent, Choice, DetailItem, FakeIpExclusionItem, NodeItem, NodePair, GroupItem, ProfileItem, ConnectionItem, RuleItem, LogItem, ReportItem, OverviewItem, CategoryItem } from "state.slint";
+export { UiData, UiActions, Intent, Choice, DetailItem, FakeIpExclusionItem, NodeItem, NodePair, GroupItem, ProfileItem, ConnectionItem, ConnectionRecordItem, DnsCacheItem, RuleItem, LogItem, ReportItem, OverviewItem, CategoryItem } from "state.slint";
 import { PageScroll, Label, Caption, ContentPanel, Panel, ActionButton, Badge, Paragraph } from "components/controls.slint";
 import { NavigationItem } from "components/navigation.slint";
 import { BrandIcon, Wordmark, ConnectionPower } from "components/brand.slint";
@@ -214,7 +214,7 @@ export component AppWindow inherits Window {
                     }
                     Rectangle { horizontal-stretch: 1; }
                     if UiData.page == 2 && YamlDocument.mode == 0: ActionButton { text: @tr("打开目录"); quiet: true; compact: true; enabled: UiData.ready; clicked => { UiActions.dispatch(Intent.open-profiles, "", ""); } }
-                    if UiData.page == 3: ActionButton { text: @tr("关闭全部"); quiet: true; compact: true; danger: true; enabled: UiData.running && !UiData.working && !UiData.protected && !UiData.protection-pending; clicked => { UiActions.dispatch(Intent.close-all, "", ""); } }
+                    if UiData.page == 3 && UiData.connection-view == 0: ActionButton { text: @tr("关闭全部"); quiet: true; compact: true; danger: true; enabled: UiData.running && !UiData.working && !UiData.protected && !UiData.protection-pending; clicked => { UiActions.dispatch(Intent.close-all, "", ""); } }
                     if UiData.page == 5: ActionButton { text: @tr("导出"); quiet: true; compact: true; enabled: UiData.ready && !UiData.working; clicked => { UiActions.dispatch(Intent.export-logs, "", ""); } }
                     if UiData.page == 5: ActionButton { text: @tr("清空"); quiet: true; compact: true; enabled: UiData.ready && !UiData.working; clicked => { UiActions.dispatch(Intent.clear-logs, "", ""); } }
                     if UiData.page == 7: ActionButton { text: UiData.sites-busy ? @tr("取消") : UiData.sites-started ? @tr("重测") : @tr("一键检测"); compact: true; enabled: UiData.running && !UiData.working; clicked => { UiActions.dispatch(UiData.sites-busy ? Intent.site-cancel : Intent.site-all, "", ""); } }

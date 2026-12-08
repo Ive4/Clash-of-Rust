@@ -295,6 +295,10 @@ impl App {
                 self.accept_connection_addresses(*generation, result);
                 none()
             }
+            Message::ConnectionDiagnosticLoaded(generation, result) => {
+                self.accept_connection_diagnostic(*generation, result.clone());
+                none()
+            }
             Message::CloseConnectionDetail => {
                 self.clear_connection_detail();
                 none()

@@ -1,6 +1,9 @@
-//! Resolve only an open connection's missing address, with cancellation and no OS DNS.
+//! Live connection detail requests have the lifetime of the selected row.
 use super::*;
-use clash_of_rust::api::Connection;
+use clash_of_rust::{
+    api::{Connection, ConnectionDiagnostic},
+    control::{Command, desktop_diagnostics_request},
+};
 
 #[derive(Default)]
 pub(super) struct Lookup {
@@ -8,6 +11,7 @@ pub(super) struct Lookup {
     id: String,
     host: String,
     value: String,
+    pub(super) diagnostic: Option<ConnectionDiagnostic>,
     task: Option<AbortHandle>,
 }
 impl Lookup {
@@ -19,6 +23,7 @@ impl Lookup {
         self.id.clear();
         self.host.clear();
         self.value.clear();
+        self.diagnostic = None;
     }
     pub(super) fn addresses(&self, connection: &Connection) -> &str {
         if connection.id.as_ref() == self.id
@@ -49,6 +54,15 @@ impl App {
     }
     pub(super) fn open_connection_detail(&mut self, id: &str) -> Task<Message> {
         self.clear_connection_detail();
+        if !self.live_connection_view() {
+            self.connection_detail = self
+                .connection_diagnostics
+                .history()
+                .iter()
+                .any(|entry| entry.connection.id.as_ref() == id)
+                .then(|| id.into());
+            return Task::none();
+        }
         self.connection_detail = Some(id.into());
         let Some(connection) = self
             .snapshot
@@ -59,6 +73,32 @@ impl App {
         else {
             return Task::none();
         };
+        if self.connection_diagnostics.recording {
+            if !self.can_read_connection_records() {
+                return Task::none();
+            }
+            self.connection_lookup.id = id.into();
+            let Some(engine) = self.engine.clone() else {
+                return Task::none();
+            };
+            let id = id.to_owned();
+            let generation = self.connection_lookup.generation;
+            let (task, handle) = Task::perform(
+                async move {
+                    desktop_diagnostics_request(&engine, Command::ConnectionDiagnostic { id })
+                        .await
+                        .ok()
+                        .flatten()
+                },
+                move |result| Message::ConnectionDiagnosticLoaded(generation, result),
+            )
+            .abortable();
+            self.connection_lookup.task = Some(handle);
+            return task;
+        }
+        if self.connection_diagnostics.unconfirmed {
+            return Task::none();
+        }
         let host = hostname(connection).trim_end_matches('.');
         if !connection.metadata.destination_ip.is_empty() || host.is_empty() {
             return Task::none();
@@ -112,11 +152,49 @@ impl App {
         }
         self.connection_lookup.task = None;
     }
+
+    pub(super) fn accept_connection_diagnostic(
+        &mut self,
+        generation: u64,
+        result: Option<ConnectionDiagnostic>,
+    ) {
+        let lookup = &mut self.connection_lookup;
+        if generation == lookup.generation
+            && self.connection_detail.as_deref() == Some(lookup.id.as_str())
+        {
+            lookup.diagnostic = result;
+            lookup.task = None;
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn request_diagnostics_live_detail_expires_when_the_view_reopens() {
+        let mut app = ui_tests::fixture(Page::Connections);
+        app.connection_diagnostics.recording = true;
+        let _ = app.open_connection_detail("1");
+        let first = app.connection_lookup.generation;
+        let diagnostic =
+            serde_json::from_str(r#"{"outcome":"connected","outbound":"Node A"}"#).unwrap();
+        let _ = app.update(Message::ConnectionDiagnosticLoaded(first, Some(diagnostic)));
+        let data = clash_desktop_protocol::UiData::default();
+        let mut models = clash_desktop_protocol::models::ViewModels::default();
+        app.present(&data, &mut models);
+        assert!(data.get_modal_copy().as_str().contains("实际出口：Node A"));
+
+        let _ = app.update(Message::Navigate(Page::Home));
+        let _ = app.update(Message::Navigate(Page::Connections));
+        let _ = app.open_connection_detail("1");
+        let diagnostic =
+            serde_json::from_str(r#"{"outcome":"connected","outbound":"Late node"}"#).unwrap();
+        let _ = app.update(Message::ConnectionDiagnosticLoaded(first, Some(diagnostic)));
+        app.present(&data, &mut models);
+        assert!(data.get_modal_copy().as_str().contains("实际出口：未知"));
+    }
+
     #[test]
     fn closing_or_switching_details_rejects_late_dns_and_releases_the_request() {
         let mut app = App::initial_state(Err(anyhow::anyhow!("isolated")), None);

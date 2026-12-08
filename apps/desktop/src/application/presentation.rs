@@ -6,6 +6,9 @@ use clash_desktop_protocol::{
     models::{ViewModels, reconcile},
     *,
 };
+use clash_of_rust::api::{
+    Connection, ConnectionDiagnostic, ConnectionDns, ConnectionOutcome, RecordedConnection,
+};
 use std::borrow::Cow;
 
 pub(super) fn model<T: Clone + PartialEq>(old: ModelRc<T>, values: Vec<T>) -> ModelRc<T> {
@@ -96,21 +99,133 @@ fn claude_report_item(entry: claude_view::Entry<'_>, tone: i32, language: Langua
 }
 
 fn connection_details(
-    connection: &clash_of_rust::api::Connection,
+    connection: &Connection,
     resolved: &str,
     language: Language,
+    missing: &str,
 ) -> Vec<DetailItem> {
     connection::detail_values_in(connection, resolved, language)
         .into_iter()
         .map(|(label, value)| DetailItem {
             label: label.into(),
             value: if value.is_empty() {
-                "—".into()
+                missing.into()
             } else {
                 value.into()
             },
         })
         .collect()
+}
+
+fn outcome_label(outcome: ConnectionOutcome, language: Language) -> &'static str {
+    match outcome {
+        ConnectionOutcome::Routing => messages::connection_outcome_routing(language),
+        ConnectionOutcome::Dialing => messages::connection_outcome_dialing(language),
+        ConnectionOutcome::Connected => messages::connection_outcome_connected(language),
+        ConnectionOutcome::Rejected => messages::connection_outcome_rejected(language),
+        ConnectionOutcome::RouteFailed => messages::connection_outcome_route_failed(language),
+        ConnectionOutcome::DialFailed => messages::connection_outcome_dial_failed(language),
+        ConnectionOutcome::RelayFailed => messages::connection_outcome_relay_failed(language),
+        ConnectionOutcome::Cancelled => messages::connection_outcome_cancelled(language),
+    }
+}
+
+fn diagnostic_details(
+    diagnostic: Option<&ConnectionDiagnostic>,
+    elapsed: Option<Duration>,
+    language: Language,
+) -> Vec<DetailItem> {
+    let unknown = messages::connection_diagnostic_unknown(language);
+    let known = |value: Option<&str>| {
+        value
+            .filter(|item| !item.is_empty())
+            .unwrap_or(unknown)
+            .into()
+    };
+    let dns = match diagnostic.and_then(|value| value.dns.as_ref()) {
+        Some(ConnectionDns::Resolved { answers }) if !answers.is_empty() => answers
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+            .into(),
+        Some(ConnectionDns::NoAnswer) => messages::connection_dns_no_answer(language).into(),
+        Some(ConnectionDns::Failed) => messages::connection_dns_failed(language).into(),
+        _ => unknown.into(),
+    };
+    [
+        (
+            messages::connection_diagnostic_outcome(language),
+            diagnostic
+                .map_or(unknown, |value| outcome_label(value.outcome, language))
+                .into(),
+        ),
+        (
+            messages::connection_diagnostic_policy(language),
+            known(diagnostic.and_then(|value| value.policy.as_deref())),
+        ),
+        (
+            messages::connection_diagnostic_outbound(language),
+            known(diagnostic.and_then(|value| value.outbound.as_deref())),
+        ),
+        (messages::connection_diagnostic_dns(language), dns),
+        (
+            messages::connection_diagnostic_elapsed(language),
+            elapsed.map_or_else(
+                || unknown.into(),
+                |elapsed| format!("{} ms", elapsed.as_millis()).into(),
+            ),
+        ),
+    ]
+    .into_iter()
+    .map(|(label, value)| DetailItem {
+        label: label.into(),
+        value,
+    })
+    .collect()
+}
+
+fn connection_record_item(record: &RecordedConnection, language: Language) -> ConnectionRecordItem {
+    let connection = &record.connection;
+    let unknown = messages::connection_diagnostic_unknown(language);
+    let diagnostic = record.diagnostic.as_ref();
+    let rule = format!("{} {}", connection.rule, connection.rule_payload);
+    let host = connection::name(connection);
+    let network = connection.metadata.network.as_str();
+    let started = format::date_text(&connection.start);
+    ConnectionRecordItem {
+        id: connection.id.as_ref().into(),
+        host: if host.is_empty() { unknown } else { host }.into(),
+        detail: format!(
+            "{} · {}",
+            if network.is_empty() { unknown } else { network },
+            if started.is_empty() {
+                unknown
+            } else {
+                &started
+            },
+        )
+        .into(),
+        outcome: diagnostic
+            .map_or(unknown, |value| outcome_label(value.outcome, language))
+            .into(),
+        rule: if rule.trim().is_empty() {
+            unknown
+        } else {
+            rule.trim()
+        }
+        .into(),
+        policy: diagnostic
+            .and_then(|value| value.policy.as_deref())
+            .filter(|item| !item.is_empty())
+            .unwrap_or(unknown)
+            .into(),
+        outbound: diagnostic
+            .and_then(|value| value.outbound.as_deref())
+            .filter(|item| !item.is_empty())
+            .unwrap_or(unknown)
+            .into(),
+    }
 }
 
 impl App {
@@ -256,7 +371,13 @@ impl App {
                 .iter()
                 .enumerate()
                 .filter_map(|(index, connection)| {
-                    clash_client_core::connection::matches_query(connection, &query)
+                    query
+                        .split_whitespace()
+                        .all(|word| {
+                            connection::matches_query(connection, word)
+                                || contains_query(&connection.metadata.process, word)
+                                || contains_query(connection.metadata.network.as_str(), word)
+                        })
                         .then_some(index)
                 })
                 .collect();
@@ -327,6 +448,80 @@ impl App {
             )
             .into(),
         );
+    }
+
+    fn present_connection_records(&self, data: &UiData) {
+        use request_diagnostics::Contents;
+
+        let state = &self.connection_diagnostics;
+        let language = self.presentation_language;
+        data.set_connection_view(state.view as i32);
+        data.set_connection_recording(state.recording);
+        data.set_connection_recording_unconfirmed(state.unconfirmed);
+        data.set_connection_diagnostics_available(self.can_read_connection_records());
+        data.set_connection_filter(state.filter.as_str().into());
+        data.set_connection_records_status(match state.contents {
+            Contents::Loading => 1,
+            Contents::Unavailable => 2,
+            Contents::Failed => 3,
+            _ => 0,
+        });
+        let mut records = Vec::new();
+        let mut dns = Vec::new();
+        if let Contents::Dns(items) = &state.contents {
+            let query = state.query().to_lowercase();
+            let items: Vec<_> = items
+                .iter()
+                .filter(|item| contains_query(&item.name, &query))
+                .collect();
+            self.pager(data, items.len(), PAGE_SIZE);
+            let unknown = messages::connection_diagnostic_unknown(language);
+            dns = items
+                .into_iter()
+                .skip(data.get_page_offset() as usize)
+                .take(PAGE_SIZE)
+                .map(|item| {
+                    let answers = item
+                        .ips
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    DnsCacheItem {
+                        host: item.name.as_str().into(),
+                        answers: if answers.is_empty() {
+                            unknown
+                        } else {
+                            &answers
+                        }
+                        .into(),
+                        server: item
+                            .from_server
+                            .as_deref()
+                            .filter(|item| !item.is_empty())
+                            .unwrap_or(unknown)
+                            .into(),
+                        ttl: format!("{} s", item.ttl).into(),
+                    }
+                })
+                .collect();
+        } else if !self.live_connection_view() {
+            let query = state.query().to_lowercase();
+            let filtered: Vec<_> = state
+                .history()
+                .iter()
+                .filter(|record| state.show_record(record, &query))
+                .collect();
+            self.pager(data, filtered.len(), PAGE_SIZE);
+            records = filtered
+                .into_iter()
+                .skip(data.get_page_offset() as usize)
+                .take(PAGE_SIZE)
+                .map(|record| connection_record_item(record, language))
+                .collect();
+        }
+        data.set_connection_records(model(data.get_connection_records(), records));
+        data.set_dns_cache_items(model(data.get_dns_cache_items(), dns));
     }
 
     pub(super) fn present(&self, data: &UiData, models: &mut ViewModels) {
@@ -488,7 +683,15 @@ impl App {
                 .map_or(0.0, |started| started.elapsed().as_secs_f32())
         );
         text!(get_notice, set_notice, self.display_notice());
-        text!(get_query, set_query, &self.query);
+        text!(
+            get_query,
+            set_query,
+            if self.page == Page::Connections && !self.live_connection_view() {
+                self.connection_diagnostics.query()
+            } else {
+                &self.query
+            }
+        );
         text!(
             get_profile,
             set_profile,
@@ -844,7 +1047,10 @@ impl App {
         } else {
             reconcile(&models.profiles, Vec::new());
         }
-        if matches!(self.page, Page::Home | Page::Connections) {
+        self.present_connection_records(data);
+        if self.page == Page::Home
+            || (self.page == Page::Connections && self.live_connection_view())
+        {
             let (total, rows) = self.connection_rows();
             if self.page == Page::Connections {
                 self.pager(data, total, PAGE_SIZE);
@@ -1375,6 +1581,7 @@ impl App {
         data.set_modal_accept("".into());
         data.set_modal_danger(false);
         data.set_modal_can_accept(!self.working && !self.exiting);
+        data.set_connection_detail_recorded(false);
         if self.connection_detail.is_none() {
             data.set_connection_details(model(data.get_connection_details(), Vec::new()));
         }
@@ -1498,15 +1705,49 @@ impl App {
             kind = 10;
             data.set_connection_selected_id(id.as_str().into());
             data.set_modal_title(messages::connection_details_title(language).into());
-            let connection = self
-                .snapshot
-                .connections
-                .connections
+            let recorded = self
+                .connection_diagnostics
+                .history()
                 .iter()
-                .find(|connection| connection.id.as_ref() == id);
+                .find(|entry| entry.connection.id.as_ref() == id);
+            data.set_connection_detail_recorded(recorded.is_some());
+            let connection = if let Some(record) = recorded {
+                Some(&record.connection)
+            } else if self.live_connection_view() {
+                self.snapshot
+                    .connections
+                    .connections
+                    .iter()
+                    .find(|connection| connection.id.as_ref() == id)
+            } else {
+                None
+            };
             let rows = connection.map_or_else(Vec::new, |connection| {
-                let resolved = self.connection_lookup.addresses(connection);
-                connection_details(connection, resolved, language)
+                if self.connection_diagnostics.recording {
+                    let diagnostic = match recorded {
+                        Some(record) => record.diagnostic.as_ref(),
+                        None => self.connection_lookup.diagnostic.as_ref(),
+                    };
+                    let mut rows = diagnostic_details(
+                        diagnostic,
+                        recorded.and_then(RecordedConnection::elapsed),
+                        language,
+                    );
+                    rows.extend(connection_details(
+                        connection,
+                        "",
+                        language,
+                        messages::connection_diagnostic_unknown(language),
+                    ));
+                    rows
+                } else {
+                    connection_details(
+                        connection,
+                        self.connection_lookup.addresses(connection),
+                        language,
+                        "—",
+                    )
+                }
             });
             data.set_modal_copy(
                 rows.iter()

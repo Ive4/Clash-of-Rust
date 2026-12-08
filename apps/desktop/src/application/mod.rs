@@ -21,6 +21,7 @@ mod notice;
 mod overview;
 mod pac_settings;
 mod presentation;
+mod request_diagnostics;
 mod rule_library;
 mod rules;
 mod startup;
@@ -306,6 +307,8 @@ enum Message {
     LogDetail(String),
     CloseLogDetail,
     ConnectionResolved(u64, Result<String, String>),
+    ConnectionDiagnosticLoaded(u64, Option<clash_of_rust::api::ConnectionDiagnostic>),
+    ConnectionRecordsLoaded(u64, Result<request_diagnostics::Contents, String>),
     Copy(String),
     ExportDiagnostics(String),
     ReportIssue(String),
@@ -485,6 +488,7 @@ struct App {
     diagnosing: bool,
     issue_events: VecDeque<serde_json::Value>,
     connection_lookup: connection_lookup::Lookup,
+    connection_diagnostics: request_diagnostics::State,
     picking_file: bool,
     picking_profile: Option<String>,
     picking_theme: bool,
@@ -738,6 +742,7 @@ impl App {
             log_level: None,
             log_detail: None,
             connection_lookup: connection_lookup::Lookup::default(),
+            connection_diagnostics: request_diagnostics::State::default(),
             picking_file: false,
             picking_profile: None,
             picking_theme: false,
@@ -1010,6 +1015,10 @@ impl App {
                 | Action::Select(_, _)
         ) {
             self.reset_network_results();
+            self.invalidate_connection_view();
+        }
+        if matches!(action, Action::RequestDiagnostics(_)) {
+            self.invalidate_connection_view();
         }
         if matches!(
             action,
@@ -1157,6 +1166,7 @@ impl App {
             | Message::CancelConfirm
             | Message::ConnectionDetail(_)
             | Message::ConnectionResolved(..)
+            | Message::ConnectionDiagnosticLoaded(..)
             | Message::LogLevel(_)
             | Message::LogDetail(_)
             | Message::CloseLogDetail
@@ -1306,6 +1316,8 @@ impl App {
                 if !self.ready_to_retry() {
                     return Task::none();
                 }
+                self.update_connection_session(false, false);
+                self.connection_diagnostics.unconfirmed = false;
                 self.dismiss_notice();
                 self.restore_update_failure();
                 if self.engine.is_some() && !self.backend_remote {
@@ -1598,7 +1610,8 @@ impl App {
                 self.page = page;
                 self.focus_active_group = page == Page::Proxies;
                 self.log_detail = None;
-                self.clear_connection_detail();
+                self.invalidate_connection_view();
+                self.connection_diagnostics.view = request_diagnostics::View::Live;
                 self.query.clear();
                 self.list_offset = 0;
                 self.snapshot.retain_scope(page.scope());
@@ -1624,6 +1637,10 @@ impl App {
                 return refresh;
             }
             Message::Query(value) => {
+                if self.page == Page::Connections && !self.live_connection_view() {
+                    self.set_connection_records_query(value);
+                    return Task::none();
+                }
                 self.focus_active_group = false;
                 if self.page == Page::Rules {
                     self.rule_state.clear_selection();
@@ -1634,6 +1651,9 @@ impl App {
                 self.proxy_order.get_mut().clear();
                 *self.connection_order.get_mut() = None;
                 self.site_detail = None;
+            }
+            Message::ConnectionRecordsLoaded(generation, result) => {
+                self.accept_connection_records(generation, result);
             }
             Message::ConnectionSort(field) => {
                 self.connection_sort.toggle(field);
@@ -2505,6 +2525,26 @@ impl App {
                 }
                 let protection_changed = reply.protection_changed;
                 let external_change = self.view_revision != reply.view_revision;
+                let diagnostics_available =
+                    reply.running && reply.settings.claude_protection.is_none();
+                if external_change
+                    || protection_changed
+                    || reply.profile_updated
+                    || self.settings.active_profile != reply.settings.active_profile
+                    || self.snapshot.running != reply.running
+                    || self.backend_remote != reply.remote
+                    || self.connection_diagnostics.recording != reply.request_diagnostics_enabled
+                {
+                    self.update_connection_session(
+                        reply.request_diagnostics_enabled,
+                        diagnostics_available,
+                    );
+                }
+                if !diagnostics_available || reply.request_diagnostics_enabled {
+                    self.connection_diagnostics.unconfirmed = false;
+                } else if let Some(unconfirmed) = reply.request_diagnostics_unconfirmed {
+                    self.connection_diagnostics.unconfirmed = unconfirmed;
+                }
                 self.view_revision = reply.view_revision;
                 self.backend_remote = reply.remote;
                 if external_change {
@@ -2808,7 +2848,15 @@ impl App {
                 } else {
                     Task::none()
                 };
-                return Task::batch([update_task, next_task, protection_test]);
+                let connection_records = if matches!(
+                    self.connection_diagnostics.contents,
+                    request_diagnostics::Contents::Idle
+                ) {
+                    self.refresh_connection_records()
+                } else {
+                    Task::none()
+                };
+                return Task::batch([update_task, next_task, protection_test, connection_records]);
             }
             Message::NetworkTool(index) => {
                 self.pac_settings.open = false;
@@ -2904,6 +2952,7 @@ impl App {
                 let can_reopen = can_reopen || self.mac_reopen_ready;
                 if can_reopen {
                     self.visible = false;
+                    self.invalidate_connection_view();
                     if self.overview.busy() {
                         self.overview.invalidate();
                     }
@@ -3011,7 +3060,7 @@ impl App {
         }
         self.cancel_delay_checks();
         self.cancel_site_checks();
-        self.clear_connection_detail();
+        self.invalidate_connection_view();
         self.claude.shutdown();
         self.tray_startup = None;
         self.exiting = true;
@@ -3873,6 +3922,8 @@ mod async_state_tests {
         app.exiting = false;
         let _ = app.update(Message::Finished(Box::new(Reply {
             view_revision: 0,
+            request_diagnostics_enabled: false,
+            request_diagnostics_unconfirmed: None,
             remote: false,
             profile_edit: false,
             profile_import: false,
@@ -3906,6 +3957,8 @@ mod async_state_tests {
         app.core_failure = Some("内核程序被系统阻止".into());
         let _ = app.update(Message::Finished(Box::new(Reply {
             view_revision: 0,
+            request_diagnostics_enabled: false,
+            request_diagnostics_unconfirmed: None,
             remote: false,
             profile_edit: false,
             profile_import: false,
@@ -3931,6 +3984,8 @@ mod async_state_tests {
         assert!(!app.notice_critical);
         let _ = app.update(Message::Finished(Box::new(Reply {
             view_revision: 0,
+            request_diagnostics_enabled: false,
+            request_diagnostics_unconfirmed: None,
             remote: false,
             profile_edit: false,
             profile_import: false,

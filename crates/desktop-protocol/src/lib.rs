@@ -90,7 +90,7 @@ impl<T: Clone> List<T> {
 }
 include!(concat!(env!("OUT_DIR"), "/contract.rs"));
 
-pub const PROTOCOL: u32 = 29;
+pub const PROTOCOL: u32 = 30;
 pub const LIMIT: usize = 8 * 1024 * 1024;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct Size {
@@ -306,6 +306,18 @@ mod tests {
             .into(),
         );
         data.set_fake_ip_removed_defaults(2);
+        data.set_connection_recording(true);
+        data.set_connection_view(2);
+        data.set_connection_detail_recorded(true);
+        data.set_connection_records(
+            vec![ConnectionRecordItem {
+                id: "recorded-request".into(),
+                policy: "Proxy group".into(),
+                outbound: "节点 A".into(),
+                ..Default::default()
+            }]
+            .into(),
+        );
         models.logs.set_vec(vec![LogItem {
             message: "完整日志".into(),
             original: "原始日志".into(),
@@ -358,6 +370,13 @@ mod tests {
         assert_eq!(exclusion.domain, "localhost");
         assert_eq!(exclusion.source, "用户自定义、DNS 覆盖");
         assert_eq!(decoded.fake_ip_removed_defaults, 2);
+        assert!(decoded.connection_recording);
+        assert_eq!(decoded.connection_view, 2);
+        assert!(decoded.connection_detail_recorded);
+        let record = decoded.connection_records.row_data(0).unwrap();
+        assert_eq!(record.id, "recorded-request");
+        assert_eq!(record.policy, "Proxy group");
+        assert_eq!(record.outbound, "节点 A");
     }
     #[test]
     fn binary_codec_rejects_truncation_trailing_data_and_forged_allocations() {

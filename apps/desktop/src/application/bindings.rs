@@ -525,6 +525,7 @@ impl DesktopHost {
                         let _ = sender.send(Err("界面进程已退出".into()));
                     }
                     self.app.visible = false;
+                    self.app.invalidate_connection_view();
                     self.app.window_opening = false;
                     self.app.size_pending = false;
                     self.models = ViewModels::default();
@@ -566,6 +567,7 @@ impl DesktopHost {
             } => {
                 if protocol != wire::PROTOCOL || version != clash_of_rust::VERSION {
                     self.app.visible = false;
+                    self.app.invalidate_connection_view();
                     self.app
                         .show_notice("界面与后台版本不一致，请重新安装完整客户端。".into(), true);
                     if let Some(w) = self.window.as_mut() {
@@ -1052,6 +1054,7 @@ impl native::Host for DesktopHost {
             Ok(window) => self.window = Some(window),
             Err(error) => {
                 self.app.visible = false;
+                self.app.invalidate_connection_view();
                 self.app.window_opening = false;
                 self.app.size_pending = false;
                 self.app
