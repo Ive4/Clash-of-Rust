@@ -11,6 +11,13 @@
 #include <utility>
 
 extern "C" int cor_harmony_vpn_available();
+extern "C" int cor_harmony_owner_available();
+extern "C" int cor_harmony_rules_read(const char *root, char *output, size_t capacity);
+extern "C" int cor_harmony_rules_save(const char *root, const char *draft, char *output, size_t capacity);
+extern "C" int cor_harmony_vpn_prepare_owners(const char *generation, const char *token, const char *capability,
+    char *output, size_t capacity);
+extern "C" int cor_harmony_owner_take(const char *generation, char *output, size_t capacity);
+extern "C" int cor_harmony_owner_resolve(const char *generation, const char *answer);
 extern "C" int cor_harmony_scope_read(const char *root, char *output, size_t capacity);
 extern "C" int cor_harmony_scope_save(const void *control, const char *draft, char *output, size_t capacity);
 extern "C" int cor_harmony_scope_resolve(const char *evidence, char *output, size_t capacity);
@@ -35,6 +42,9 @@ using Cancelled = int (*)(const void *);
 struct MeowSymbols {
     char *(*run)(const char *, Cancelled, const void *) = nullptr;
     char *(*attach)(int, const char *) = nullptr;
+    char *(*attach_h2)(int, const char *, const char *) = nullptr;
+    char *(*take_owners_h2)(const char *) = nullptr;
+    void (*resolve_owner_h2)(const char *, uint32_t, int, const char *) = nullptr;
     int (*active)() = nullptr;
     void (*stop_tun)() = nullptr;
     void (*stop_core)() = nullptr;
@@ -63,6 +73,9 @@ MeowSymbols open_meow() {
         dlclose(library);
         return {};
     }
+    api.attach_h2 = symbol<decltype(api.attach_h2)>(library, "FlClashStartTunH2");
+    api.take_owners_h2 = symbol<decltype(api.take_owners_h2)>(library, "FlClashTakeOwnersH2");
+    api.resolve_owner_h2 = symbol<decltype(api.resolve_owner_h2)>(library, "FlClashResolveOwnerH2");
     // Meow's process-wide runtime retains its worker threads between VPN sessions.
     return api;
 }
@@ -74,11 +87,12 @@ const MeowSymbols &meow() {
 
 enum class Action {
     Control, Reserve, PrepareStop, FinishStop, Begin, Prepare, Attach, Stop, Finish, Running, Receipt,
-    ScopeRead, ScopeSave, ScopeResolve
+    ScopeRead, ScopeSave, ScopeResolve, RulesRead, RulesSave, PrepareOwners, OwnerTake, OwnerResolve
 };
 
 // A receipt can contain two 256-entry scopes; the extra byte terminates the JSON.
 constexpr size_t JSON_CAPACITY = 72 * 1024 + 1;
+constexpr size_t RULE_JSON_CAPACITY = 1024 * 1024 + 1;
 
 struct ReleaseControl {
     void operator()(const void *control) const {
@@ -98,6 +112,7 @@ struct VpnWork {
     int fd = -1;
     bool failed = false;
     int result = -1;
+    size_t capacity = JSON_CAPACITY;
     napi_deferred deferred = nullptr;
     napi_async_work work = nullptr;
 
@@ -195,6 +210,22 @@ void execute(napi_env, void *data) {
         case Action::ScopeResolve:
             work.result = cor_harmony_scope_resolve(work.payload.get(), work.output.get(), JSON_CAPACITY);
             break;
+        case Action::RulesRead:
+            work.result = cor_harmony_rules_read(work.first, work.output.get(), work.capacity);
+            break;
+        case Action::RulesSave:
+            work.result = cor_harmony_rules_save(work.first, work.payload.get(), work.output.get(), work.capacity);
+            break;
+        case Action::PrepareOwners:
+            work.result = cor_harmony_vpn_prepare_owners(work.first, work.second, work.payload.get(),
+                work.output.get(), work.capacity);
+            break;
+        case Action::OwnerTake:
+            work.result = cor_harmony_owner_take(work.first, work.output.get(), work.capacity);
+            break;
+        case Action::OwnerResolve:
+            work.result = cor_harmony_owner_resolve(work.first, work.payload.get());
+            break;
     }
 }
 
@@ -215,6 +246,10 @@ void complete(napi_env env, napi_status status, void *data) {
             case Action::ScopeRead:
             case Action::ScopeSave:
             case Action::ScopeResolve:
+            case Action::RulesRead:
+            case Action::RulesSave:
+            case Action::PrepareOwners:
+            case Action::OwnerTake:
                 status = napi_create_string_utf8(env, work->output.get(), NAPI_AUTO_LENGTH, &value);
                 break;
             case Action::Prepare:
@@ -246,13 +281,19 @@ napi_value queue(napi_env env, napi_callback_info info) {
     constexpr bool uses_control = action == Action::Reserve || action == Action::PrepareStop ||
         action == Action::FinishStop || action == Action::ScopeSave;
     constexpr bool second_string = action == Action::Begin || action == Action::Prepare ||
-        action == Action::Reserve || action == Action::PrepareStop || action == Action::FinishStop;
+        action == Action::Reserve || action == Action::PrepareStop || action == Action::FinishStop ||
+        action == Action::PrepareOwners;
+    constexpr bool rules_json = action == Action::RulesRead || action == Action::RulesSave;
     constexpr bool reads_json = action == Action::Begin || action == Action::Receipt ||
-        action == Action::ScopeRead || action == Action::ScopeSave || action == Action::ScopeResolve;
+        action == Action::ScopeRead || action == Action::ScopeSave || action == Action::ScopeResolve ||
+        rules_json || action == Action::PrepareOwners || action == Action::OwnerTake;
     constexpr bool sends_json = action == Action::Reserve || action == Action::ScopeSave ||
-        action == Action::ScopeResolve;
-    constexpr size_t expected = action == Action::PrepareStop || action == Action::Reserve ? 3 :
-        (second_string || action == Action::Attach || action == Action::Finish || action == Action::ScopeSave ? 2 : 1);
+        action == Action::ScopeResolve || action == Action::RulesSave || action == Action::PrepareOwners ||
+        action == Action::OwnerResolve;
+    constexpr size_t expected = action == Action::PrepareStop || action == Action::Reserve ||
+        action == Action::PrepareOwners ? 3 :
+        (second_string || action == Action::Attach || action == Action::Finish || action == Action::ScopeSave ||
+         action == Action::RulesSave || action == Action::OwnerResolve ? 2 : 1);
     size_t count = 4;
     napi_value args[4];
     if (napi_get_cb_info(env, info, &count, args, nullptr, nullptr) != napi_ok || count < expected) {
@@ -276,6 +317,7 @@ napi_value queue(napi_env env, napi_callback_info info) {
         return fail(env);
     }
     work->fd = owned_fd;
+    work->capacity = rules_json || action == Action::PrepareOwners ? RULE_JSON_CAPACITY : JSON_CAPACITY;
     if (count != expected) {
         return fail(env);
     }
@@ -302,13 +344,13 @@ napi_value queue(napi_env env, napi_callback_info info) {
         }
     }
     if constexpr (sends_json) {
-        work->payload.reset(new (std::nothrow) char[JSON_CAPACITY]);
-        if (!work->payload || !string_arg(env, args[expected - 1], work->payload.get(), JSON_CAPACITY)) {
+        work->payload.reset(new (std::nothrow) char[work->capacity]);
+        if (!work->payload || !string_arg(env, args[expected - 1], work->payload.get(), work->capacity)) {
             return fail(env);
         }
     }
     if constexpr (reads_json) {
-        work->output.reset(new (std::nothrow) char[JSON_CAPACITY]);
+        work->output.reset(new (std::nothrow) char[work->capacity]);
         if (!work->output) {
             return fail(env);
         }
@@ -352,6 +394,14 @@ napi_value available(napi_env env, napi_callback_info) {
     return value;
 }
 
+napi_value owners_available(napi_env env, napi_callback_info) {
+    napi_value value;
+    if (napi_get_boolean(env, cor_harmony_owner_available() != 0, &value) != napi_ok) {
+        return fail(env);
+    }
+    return value;
+}
+
 napi_value cancel(napi_env env, napi_callback_info info) {
     size_t count = 2;
     napi_value args[2];
@@ -371,6 +421,18 @@ extern "C" char *cor_harmony_meow_run(const char *settings, Cancelled cancelled,
     return meow().run(settings, cancelled, context);
 }
 extern "C" char *cor_harmony_meow_attach(int fd, const char *settings) { return meow().attach(fd, settings); }
+extern "C" int cor_harmony_meow_h2_available() {
+    return meow().attach_h2 && meow().take_owners_h2 && meow().resolve_owner_h2;
+}
+extern "C" char *cor_harmony_meow_attach_h2(int fd, const char *settings, const char *generation) {
+    return meow().attach_h2(fd, settings, generation);
+}
+extern "C" char *cor_harmony_meow_take_owners_h2(const char *generation) {
+    return meow().take_owners_h2(generation);
+}
+extern "C" void cor_harmony_meow_resolve_owner_h2(const char *generation, uint32_t id, int uid, const char *bundle) {
+    meow().resolve_owner_h2(generation, id, uid, bundle);
+}
 extern "C" int cor_harmony_meow_tun_active() { return meow().active(); }
 extern "C" void cor_harmony_meow_stop_tun() { meow().stop_tun(); }
 extern "C" void cor_harmony_meow_stop_core() { meow().stop_core(); }
@@ -395,6 +457,12 @@ void define_vpn_exports(napi_env env, napi_value exports) {
         {"scopeRead", nullptr, queue<Action::ScopeRead>, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"scopeSave", nullptr, queue<Action::ScopeSave>, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"scopeResolve", nullptr, queue<Action::ScopeResolve>, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"applicationRules", nullptr, queue<Action::RulesRead>, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"saveApplicationRules", nullptr, queue<Action::RulesSave>, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"vpnPrepareOwners", nullptr, queue<Action::PrepareOwners>, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"ownerAvailable", nullptr, owners_available, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"takeOwners", nullptr, queue<Action::OwnerTake>, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"resolveOwner", nullptr, queue<Action::OwnerResolve>, nullptr, nullptr, nullptr, napi_default, nullptr},
     };
     napi_define_properties(env, exports, sizeof(properties) / sizeof(properties[0]), properties);
 }

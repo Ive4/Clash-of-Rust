@@ -1,4 +1,5 @@
 import { Want } from '@kit.AbilityKit';
+import { systemDateTime } from '@kit.BasicServicesKit';
 import { VpnExtensionAbility, connection, vpnExtension } from '@kit.NetworkKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -7,6 +8,8 @@ import { SystemApplicationDirectory } from './ApplicationDirectory';
 import { Scope, ScopeCandidate, sameScope, sourceScope, toVpnApplicationLists } from './ApplicationScope';
 import { checkApplicationScope } from './ScopeStore';
 import { vpnGeneration } from './VpnRequest';
+import { OwnerAnswer, OwnerPreparation, OwnerRequest, OwnerResolver } from './OwnerResolution';
+import { SystemOwnerPlatform, qualifiedOwnerCapability, qualifiedUidDirectory } from './SystemOwnerPlatform';
 
 function defaultRoute(address: string, family: number): connection.RouteInfo {
   return {
@@ -50,6 +53,7 @@ async function authenticationToken(): Promise<string> {
 export default class ClashVpnExtension extends VpnExtensionAbility {
   private generation: string | undefined;
   private destroyed: boolean = false;
+  private ownerTimer: number = -1;
 
   onCreate(want: Want): void {
     const generation = vpnGeneration(want);
@@ -61,6 +65,7 @@ export default class ClashVpnExtension extends VpnExtensionAbility {
 
   onDestroy(): void {
     this.destroyed = true;
+    this.stopOwners();
     if (this.generation !== undefined) {
       native.vpnCancel(this.generation);
       this.stopNative(this.generation);
@@ -73,6 +78,51 @@ export default class ClashVpnExtension extends VpnExtensionAbility {
     } catch {
       // The run path also stops a generation that registers after onDestroy.
     }
+  }
+
+  private stopOwners(): void {
+    if (this.ownerTimer >= 0) {
+      clearTimeout(this.ownerTimer);
+      this.ownerTimer = -1;
+    }
+  }
+
+  private current(generation: string): boolean {
+    return !this.destroyed && this.generation === generation;
+  }
+
+  private async returnOwner(generation: string, resolver: OwnerResolver, request: OwnerRequest): Promise<void> {
+    const owner = await resolver.resolveOwner(request);
+    if (!this.current(generation) || this.ownerTimer < 0) {
+      return;
+    }
+    const reply: OwnerAnswer = { id: request.id, protocol: request.protocol, local: request.local,
+      remote: request.remote, uid: owner?.uid, bundle: owner?.bundle };
+    try {
+      await native.resolveOwner(generation, JSON.stringify(reply));
+    } catch {
+      // An expired request or stopped generation has no owner.
+    }
+  }
+
+  private pollOwners(generation: string, resolver: OwnerResolver): void {
+    if (!this.current(generation)) {
+      return;
+    }
+    this.ownerTimer = setTimeout(async () => {
+      try {
+        const requests: OwnerRequest[] = JSON.parse(await native.takeOwners(generation));
+        if (this.current(generation) && this.ownerTimer >= 0) {
+          requests.forEach((request: OwnerRequest) => { this.returnOwner(generation, resolver, request); });
+        }
+      } catch {
+        // No identity is attached if the broker becomes unavailable.
+      } finally {
+        if (this.ownerTimer >= 0) {
+          this.pollOwners(generation, resolver);
+        }
+      }
+    }, 20);
   }
 
   private async run(generation: string): Promise<void> {
@@ -98,7 +148,27 @@ export default class ClashVpnExtension extends VpnExtensionAbility {
       if (this.destroyed) {
         return;
       }
-      const ipv6 = await native.vpnPrepare(generation, token);
+      const directory = qualifiedUidDirectory(generation);
+      const capability = directory === undefined ? undefined :
+        await qualifiedOwnerCapability(native.ownerAvailable(), directory);
+      if (this.destroyed) {
+        return;
+      }
+      let ownerResolver: OwnerResolver | undefined;
+      let ipv6: boolean;
+      if (capability !== undefined && directory !== undefined) {
+        const prepared: OwnerPreparation =
+          JSON.parse(await native.vpnPrepareOwners(generation, token, JSON.stringify(capability)));
+        ipv6 = prepared.ipv6;
+        const policies = new Map<string, string>(Object.entries(prepared.ownerPolicies));
+        if (policies.size > 0) {
+          ownerResolver = new OwnerResolver(generation, new SystemOwnerPlatform(directory), policies,
+            (): boolean => this.current(generation) && this.ownerTimer >= 0,
+            (): number => systemDateTime.getUptime(systemDateTime.TimeType.STARTUP));
+        }
+      } else {
+        ipv6 = await native.vpnPrepare(generation, token);
+      }
       if (this.destroyed) {
         return;
       }
@@ -114,6 +184,9 @@ export default class ClashVpnExtension extends VpnExtensionAbility {
       acquired = true;
       // The native bridge takes the original even if creation completed after cancellation.
       await native.vpnAttach(generation, fd);
+      if (ownerResolver !== undefined) {
+        this.pollOwners(generation, ownerResolver);
+      }
       while (!this.destroyed) {
         await new Promise<void>((resolve) => { setTimeout(resolve, 500); });
         if (!this.destroyed && !await native.vpnRunning(generation)) {
@@ -123,6 +196,7 @@ export default class ClashVpnExtension extends VpnExtensionAbility {
     } catch {
       failed = !this.destroyed;
     } finally {
+      this.stopOwners();
       if (begun) {
         try {
           native.vpnCancel(generation);

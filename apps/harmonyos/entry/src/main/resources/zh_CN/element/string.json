@@ -47,6 +47,24 @@
     { "name": "scope_keep_edits", "value": "保留我的编辑" },
     { "name": "scope_connect_changed", "value": "连接时已保存的应用范围发生变化。请在设置中核对后再连接。" },
     { "name": "scope_applied", "value": "当前生效范围" },
-    { "name": "scope_pending", "value": "已保存的范围待应用，连接时会重新核验。" }
+    { "name": "scope_pending", "value": "已保存的范围待应用，连接时会重新核验。" },
+    { "name": "application_rules_heading", "value": "应用出口规则" },
+    { "name": "application_rules_api", "value": "应用归属需要 HarmonyOS API 23 或更高版本。仍可使用 VPN 应用范围。" },
+    { "name": "application_rules_limited", "value": "当前构建无法核实连接所属的应用。VPN 按订阅规则选路。" },
+    { "name": "application_rules_tcp_only", "value": "应用规则对已核实归属的 TCP 连接生效。UDP 按订阅规则选路。" },
+    { "name": "application_rules_pending", "value": "已保存规则与当前生效规则不同。重新连接后应用。" },
+    { "name": "application_rules_read_error", "value": "无法读取应用规则。" },
+    { "name": "application_rules_read_only", "value": "保护启用期间，应用规则为只读。" },
+    { "name": "application_rules_save_error", "value": "无法保存规则，草稿仍保留。" },
+    { "name": "application_rules_saved", "value": "规则已保存。连接具备应用归属能力时可应用。" },
+    { "name": "application_rules_invalid_package", "value": "请输入有效且未被其他规则使用的应用包名。" },
+    { "name": "application_rules_conflict", "value": "订阅或已保存规则已变化。请取消并重新打开规则后保存。" },
+    { "name": "application_rules_add", "value": "添加应用规则" },
+    { "name": "application_rules_package", "value": "应用包名" },
+    { "name": "application_rules_remove", "value": "删除" },
+    { "name": "application_rules_follow", "value": "跟随订阅" },
+    { "name": "application_rules_direct", "value": "直连" },
+    { "name": "application_rules_reject", "value": "拦截" },
+    { "name": "application_rules_reject_missing", "value": "出口失效时拦截" }
   ]
 }

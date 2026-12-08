@@ -1,4 +1,4 @@
-# HarmonyOS 本地构建与 H1 验收
+# HarmonyOS 本地构建与应用路由
 
 这个宿主目前提供本地 Clash YAML 导入。文件选择器打开用户授权的文件，Rust 在后台校验 UTF-8、10 MiB 上限和配置内容，再原子替换应用私有目录中的 `profiles/imported.yaml`。应用再次启动时从该目录读取并校验原文。导入失败会保留上次保存的文件。
 
@@ -40,6 +40,16 @@ Hvigor 会剥离 ARM64 动态库。用同一 SDK 的 `llvm-strip --keep-section=
 普通手机构建默认目录只读取自身，可按已知的完整包名查询其他应用。其他应用的身份核验取决于系统授予的可见权限。目录不完整时可编辑或移除已有条目，反选和依赖完整目录的转换不可用。权限不足或查询缺失时标为身份未核实，保存草稿后仍须核实才能连接。授权查询确认卸载的条目保留在草稿，连接时从候选中滤除。「仅选中」至少须有一个可用应用。API 22 名单至多 64 个包名，API 23 起至多 256 个。「仅选中」只传入允许名单，「排除选中」只传入非空的排除名单。全部应用和空排除名单均省略两种名单。 [华为 Bundle Manager](https://developer.huawei.com/consumer/cn/doc/harmonyos-references/js-apis-bundlemanager/) · [华为 Launcher Bundle Manager](https://developer.huawei.com/consumer/en/doc/harmonyos-references/js-apis-launcherbundlemanager/)
 
 连接期间可保存新范围，当前代次继续使用其生效范围。用户断开后，新范围在下次连接时重新核验。首页按已保存的范围版本绑定候选和启动代次，其他窗口在核验期间保存时须重新核对后连接。Extension 在创建系统接口前再次核验，包括先前已确认卸载的条目。系统启动请求确认后，首页等待最多 15 秒取得 Extension 回执。只有持有运行锁的 `ready` 代次可以显示已连接和生效范围，重开应用时从回执恢复。授权拒绝、创建失败或进程退出后保留草稿。各窗口共用启动和停止权限，发起系统停止后须等系统确认及原生会话释放，才能再次连接。
+
+## 应用出口规则候选
+
+导入 YAML 后，在「设置 → 应用出口规则」输入完整应用包名，选择跟随订阅、直连、拦截、静态节点或订阅策略组。每个应用可保存一条规则。绑定静态节点或策略组时，默认在目标失效后拦截，也可关闭拦截以跟随订阅。静态节点同名但连接配置发生变化时视为失效。策略组可继续使用订阅自带的 provider。单个 provider 节点的直接绑定待刷新验证。
+
+保存同时核对订阅、原始 YAML 摘要和规则版本。发现其他窗口或重新导入已更新数据时，保留当前草稿，取消后可按最新版本重新编辑。规则保存于应用私有目录，只在规则模式和可核实应用归属的 VPN 会话中参与选路。Claude 保护期间暂停应用规则，规则编辑为只读。已连接时可保存修改，当前会话继续使用生效版本。已授权且通过能力验证的连接在下次重连时应用新规则。首页的连接回执只记录已经生效的版本。
+
+普通手机构建可以保存规则草稿，VPN 仍按订阅选路。应用归属候选要求 API 23 或更高版本、运行进程获授网络查询及特权包名查询权限，并能证明当前 VPN 代次内 UID 对应的完整应用集合及安装代次。系统反向查询返回的单个名称只能用于交叉核对。共享 UID 还要求全部关联应用命中同一规则。查询失败、权限不足、超时、已停止的连接和无法验证的身份走原订阅。UDP 查询可能按本地端口回退，候选只处理有完整归属证据的 TCP。 [华为 Network Kit](https://developer.huawei.com/consumer/cn/doc/harmonyos-references/js-apis-net-connection/) · [华为 Bundle Manager](https://developer.huawei.com/consumer/cn/doc/harmonyos-references/js-apis-bundlemanager/)
+
+本地 H2 验证库另须导出 `FlClashStartTunH2`、`FlClashTakeOwnersH2` 和 `FlClashResolveOwnerH2`。这些入口只用于明确启用的连接代次。正式启用须用具备授权和完整 UID 关系证明的隔离真机，覆盖两个应用、IPv4/IPv6、原始 Fake-IP 地址、共享 UID、卸载后 UID 复用、拒权、目标回退和重连，并记录实际安装权限及 API 版本。普通签名、清单和固定 Meow 版本沿用 H1。
 
 ## H1 验收证据
 

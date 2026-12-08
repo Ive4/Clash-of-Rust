@@ -20,3 +20,9 @@ export function vpnFinish(generation: string, failed: boolean): Promise<void>;
 export function vpnRunning(generation: string): Promise<boolean>;
 /** JSON null or an Extension receipt containing generation, phase and scope. */
 export function vpnReceipt(filesDir: string): Promise<string>;
+export function applicationRules(filesDir: string): Promise<string>;
+export function saveApplicationRules(filesDir: string, edit: string): Promise<string>;
+export function ownerAvailable(): boolean;
+export function vpnPrepareOwners(generation: string, token: string, capability: string): Promise<string>;
+export function takeOwners(generation: string): Promise<string>;
+export function resolveOwner(generation: string, answer: string): Promise<void>;

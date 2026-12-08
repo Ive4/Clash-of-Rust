@@ -1,6 +1,8 @@
 use crate::{
+    application_rules::{self, OwnerCapability, PreparedRules, SaveRules},
     core::{CoreAbi, NativeCore},
-    profile::prepare_saved_for_core,
+    owner_requests::{OwnerAnswer, OwnerRequest, OwnerRequests},
+    profile::{lock_profile, prepare_saved_for_core, prepare_saved_with_owners},
     receipt::{self, Control, Lease, Phase},
     scope,
 };
@@ -8,7 +10,7 @@ use anyhow::{Context, Result, ensure};
 use clash_client_core::{application_scope::Scope, config::atomic_write};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     ffi::{CStr, CString, c_char, c_int, c_void},
     fs::File,
     os::fd::FromRawFd,
@@ -17,6 +19,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
+    time::Instant,
 };
 
 unsafe extern "C" {
@@ -27,6 +30,19 @@ unsafe extern "C" {
         context: *const c_void,
     ) -> *mut c_char;
     fn cor_harmony_meow_attach(fd: c_int, settings: *const c_char) -> *mut c_char;
+    fn cor_harmony_meow_h2_available() -> c_int;
+    fn cor_harmony_meow_attach_h2(
+        fd: c_int,
+        settings: *const c_char,
+        generation: *const c_char,
+    ) -> *mut c_char;
+    fn cor_harmony_meow_take_owners_h2(generation: *const c_char) -> *mut c_char;
+    fn cor_harmony_meow_resolve_owner_h2(
+        generation: *const c_char,
+        id: u32,
+        uid: i32,
+        bundle: *const c_char,
+    );
     fn cor_harmony_meow_tun_active() -> c_int;
     fn cor_harmony_meow_stop_tun();
     fn cor_harmony_meow_stop_core();
@@ -41,6 +57,11 @@ impl Meow {
         unsafe { cor_harmony_meow_available() != 0 }
     }
 
+    fn owners_available() -> bool {
+        // SAFETY: The pinned loader checks the complete optional H2 ABI.
+        unsafe { cor_harmony_meow_h2_available() != 0 }
+    }
+
     fn active() -> bool {
         // SAFETY: Called after successful H1 initialization and while the handle is pinned.
         unsafe { cor_harmony_meow_tun_active() != 0 }
@@ -51,7 +72,7 @@ impl Meow {
             // SAFETY: A non-null H1 operation result is owned by the caller and freed once
             // through the allocator in the same pinned library.
             unsafe { cor_harmony_meow_free(value) };
-            anyhow::bail!("Meow H1 operation failed");
+            anyhow::bail!("Embedded Meow operation failed");
         }
         Ok(())
     }
@@ -76,11 +97,18 @@ impl CoreAbi for Meow {
         })
     }
 
-    fn start_tun(&self, fd: i32, settings: &str) -> Result<()> {
+    fn start_tun(&self, fd: i32, settings: &str, generation: Option<&str>) -> Result<()> {
         let settings = CString::new(settings)?;
-        // SAFETY: The original descriptor and terminated JSON are live for this call.
-        // The H1 ABI borrows the descriptor and owns only its own duplicate.
-        Self::result(unsafe { cor_harmony_meow_attach(fd, settings.as_ptr()) })
+        let generation = generation.map(CString::new).transpose()?;
+        // SAFETY: The descriptor and terminated strings are live for the call.
+        // Both versions borrow the descriptor and own only their own duplicate.
+        Self::result(unsafe {
+            if let Some(generation) = generation {
+                cor_harmony_meow_attach_h2(fd, settings.as_ptr(), generation.as_ptr())
+            } else {
+                cor_harmony_meow_attach(fd, settings.as_ptr())
+            }
+        })
     }
 
     fn stop_tun(&self) {
@@ -105,7 +133,14 @@ struct State {
     root: PathBuf,
     lease: Lease,
     core: NativeCore<Meow, File>,
-    prepared_ipv6: Option<bool>,
+    prepared: Option<Prepared>,
+    owners: PreparedRules,
+    owner_requests: OwnerRequests,
+}
+
+struct Prepared {
+    ipv6: bool,
+    rules: PreparedRules,
 }
 
 impl Session {
@@ -313,34 +348,177 @@ extern "C" fn cor_harmony_vpn_begin(
                 root,
                 lease,
                 core: NativeCore::new(Arc::new(Meow), cancelled),
-                prepared_ipv6: None,
+                prepared: None,
+                owners: PreparedRules::default(),
+                owner_requests: OwnerRequests::default(),
             }),
         }));
         Ok(0)
     })
 }
 
+fn prepare(
+    generation: &str,
+    token: &str,
+    capability: Option<OwnerCapability>,
+) -> Result<(bool, BTreeMap<String, String>)> {
+    let session = session(generation)?;
+    let mut state = session.state.lock().unwrap();
+    ensure!(
+        state.lease.phase() == Phase::Starting && !session.cancelled.load(Ordering::Acquire),
+        "VPN start cancelled"
+    );
+    ensure!(Meow::available(), "The H1 Meow C ABI is unavailable");
+    let (mut yaml, fallback, ipv6, mut rules) =
+        if capability.is_some_and(|value| value.authorized(Meow::owners_available())) {
+            let (candidate, fallback, ipv6, rules) =
+                prepare_saved_with_owners(&state.root, &state.lease.candidate().scope)?;
+            (candidate, Some(fallback), ipv6, rules)
+        } else {
+            let (yaml, ipv6) = prepare_saved_for_core(&state.root)?;
+            (yaml, None, ipv6, PreparedRules::default())
+        };
+    let home = state.root.join("runtime");
+    let path = home.join("profile-prepared.yaml");
+    atomic_write(&path, yaml.as_bytes())?;
+    // The VPN Extension queues this work only after protectProcessNet resolves.
+    state.core.connect(&home, token, true)?;
+    if let Err(error) = state.core.validate_config(&path) {
+        let Some(fallback) = fallback.filter(|fallback| *fallback != yaml) else {
+            return Err(error);
+        };
+        yaml = fallback;
+        rules = PreparedRules::default();
+        atomic_write(&path, yaml.as_bytes())?;
+        state.core.validate_config(&path)?;
+    }
+    // Provider and Geo preparation must finish before the OS installs the VPN routes.
+    state.core.apply_config(&yaml)?;
+    let owner_policies = rules.owner_policies.clone();
+    state.prepared = Some(Prepared { ipv6, rules });
+    Ok((ipv6, owner_policies))
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn cor_harmony_vpn_prepare(generation: *const c_char, token: *const c_char) -> c_int {
     ffi(|| {
+        let (ipv6, _) = prepare(input(generation)?, input(token)?, None)?;
+        Ok(c_int::from(ipv6))
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn cor_harmony_vpn_prepare_owners(
+    generation: *const c_char,
+    token: *const c_char,
+    capability: *const c_char,
+    output: *mut c_char,
+    capacity: usize,
+) -> c_int {
+    ffi(|| {
+        let capability = serde_json::from_str(input(capability)?)?;
+        let (ipv6, policies) = prepare(input(generation)?, input(token)?, Some(capability))?;
+        output_json(
+            &serde_json::json!({"ipv6":ipv6, "ownerPolicies":policies}),
+            output,
+            capacity,
+        )
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn cor_harmony_owner_available() -> c_int {
+    c_int::from(Meow::owners_available())
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn cor_harmony_rules_read(
+    root: *const c_char,
+    output: *mut c_char,
+    capacity: usize,
+) -> c_int {
+    ffi(|| {
+        output_json(
+            &application_rules::editor(Path::new(input(root)?))?,
+            output,
+            capacity,
+        )
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn cor_harmony_rules_save(
+    root: *const c_char,
+    draft: *const c_char,
+    output: *mut c_char,
+    capacity: usize,
+) -> c_int {
+    ffi(|| {
+        let edit: SaveRules = serde_json::from_str(input(draft)?)?;
+        output_json(
+            &application_rules::save(Path::new(input(root)?), edit)?,
+            output,
+            capacity,
+        )
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn cor_harmony_owner_take(
+    generation: *const c_char,
+    output: *mut c_char,
+    capacity: usize,
+) -> c_int {
+    ffi(|| {
         let session = session(input(generation)?)?;
         let mut state = session.state.lock().unwrap();
-        ensure!(
-            state.lease.phase() == Phase::Starting && !session.cancelled.load(Ordering::Acquire),
-            "VPN start cancelled"
-        );
-        ensure!(Meow::available(), "The H1 Meow C ABI is unavailable");
-        let (yaml, ipv6) = prepare_saved_for_core(&state.root)?;
-        let home = state.root.join("runtime");
-        let path = home.join("profile-prepared.yaml");
-        atomic_write(&path, yaml.as_bytes())?;
-        // The VPN Extension queues this work only after protectProcessNet resolves.
-        state.core.connect(&home, input(token)?, true)?;
-        state.core.validate_config(&path)?;
-        // Provider and Geo preparation must finish before the OS installs the VPN routes.
-        state.core.apply_config(&yaml)?;
-        state.prepared_ipv6 = Some(ipv6);
-        Ok(c_int::from(ipv6))
+        if state.lease.phase() != Phase::Ready
+            || !state.core.is_running()
+            || state.owners.version.is_none()
+        {
+            return output_json(&Vec::<OwnerRequest>::new(), output, capacity);
+        }
+        let generation = CString::new(session.generation.as_str())?;
+        // SAFETY: The optional ABI was qualified at prepare and is pinned. The generation
+        // remains live until return, and the returned JSON belongs to its allocator.
+        let raw = unsafe { cor_harmony_meow_take_owners_h2(generation.as_ptr()) };
+        ensure!(!raw.is_null(), "Missing owner requests");
+        let decoded = unsafe { serde_json::from_slice(CStr::from_ptr(raw).to_bytes()) };
+        unsafe { cor_harmony_meow_free(raw) };
+        output_json(
+            &state.owner_requests.accept(decoded?, Instant::now()),
+            output,
+            capacity,
+        )
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn cor_harmony_owner_resolve(generation: *const c_char, reply: *const c_char) -> c_int {
+    ffi(|| {
+        let session = session(input(generation)?)?;
+        let state = &mut *session.state.lock().unwrap();
+        if state.lease.phase() != Phase::Ready
+            || !state.core.is_running()
+            || state.owners.version.is_none()
+        {
+            return Ok(0);
+        }
+        let answer: OwnerAnswer = serde_json::from_str(input(reply)?)?;
+        if let Some((id, uid, bundle)) =
+            state
+                .owner_requests
+                .resolve(answer, &state.owners.owner_policies, Instant::now())
+        {
+            let generation = CString::new(session.generation.as_str())?;
+            let bundle = CString::new(bundle)?;
+            // SAFETY: The live generation and qualified optional ABI are checked above.
+            // Both terminated strings stay live until return.
+            unsafe {
+                cor_harmony_meow_resolve_owner_h2(generation.as_ptr(), id, uid, bundle.as_ptr())
+            };
+        }
+        Ok(0)
     })
 }
 
@@ -358,22 +536,36 @@ extern "C" fn cor_harmony_vpn_attach(generation: *const c_char, fd: c_int) -> c_
             state.lease.phase() == Phase::Starting,
             "VPN is not starting"
         );
-        let ipv6 = state
-            .prepared_ipv6
-            .take()
-            .context("Missing active profile")?;
-        let options = if ipv6 {
+        let prepared = state.prepared.take().context("Missing active profile")?;
+        let profile_lock = if let Some(version) = &prepared.rules.version {
+            let lock = lock_profile(&state.root)?;
+            ensure!(
+                application_rules::current(&state.root, version)?,
+                "Application rules changed before VPN activation"
+            );
+            Some(lock)
+        } else {
+            None
+        };
+        let options = if prepared.ipv6 {
             r#"{"address":"198.18.0.1/30,fdfe:dcba:9876::1/126","dns":"0.0.0.0,::","mtu":1500}"#
         } else {
             r#"{"address":"198.18.0.1/30","dns":"0.0.0.0","mtu":1500}"#
         };
-        state.core.start_tun(original, fd, options)?;
+        let generation = prepared
+            .rules
+            .version
+            .as_ref()
+            .map(|_| session.generation.as_str());
+        state.core.start_tun(original, fd, options, generation)?;
         let _ready = session.publish_ready.lock().unwrap();
         ensure!(
             state.core.is_running() && Meow::active(),
             "VPN stopped before activation"
         );
-        state.lease.publish(Phase::Ready)?;
+        state.lease.publish_ready(prepared.rules.version.clone())?;
+        state.owners = prepared.rules;
+        drop(profile_lock);
         Ok(0)
     })
 }
@@ -398,7 +590,9 @@ extern "C" fn cor_harmony_vpn_stop(generation: *const c_char) -> c_int {
             state.lease.publish(Phase::Stopping)
         };
         state.core.request_stop();
-        state.prepared_ipv6.take();
+        state.prepared.take();
+        state.owners = PreparedRules::default();
+        state.owner_requests = OwnerRequests::default();
         let _ = std::fs::remove_file(state.root.join("runtime/profile-prepared.yaml"));
         receipt?;
         Ok(0)

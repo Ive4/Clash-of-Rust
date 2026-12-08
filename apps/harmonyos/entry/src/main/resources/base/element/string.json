@@ -47,6 +47,24 @@
     { "name": "scope_keep_edits", "value": "Keep my edits" },
     { "name": "scope_connect_changed", "value": "The saved app scope changed while connecting. Review it in Settings before connecting again." },
     { "name": "scope_applied", "value": "Active app scope" },
-    { "name": "scope_pending", "value": "Saved changes will be checked when you connect again." }
+    { "name": "scope_pending", "value": "Saved changes will be checked when you connect again." },
+    { "name": "application_rules_heading", "value": "Application outbound rules" },
+    { "name": "application_rules_api", "value": "Application attribution requires HarmonyOS API 23 or later. The VPN application scope remains available." },
+    { "name": "application_rules_limited", "value": "This build cannot verify which app owns a connection. The VPN uses the subscription rules." },
+    { "name": "application_rules_tcp_only", "value": "Application rules are active for TCP with verified owners. UDP follows the subscription." },
+    { "name": "application_rules_pending", "value": "Saved rules differ from the active rules. Reconnect to apply." },
+    { "name": "application_rules_read_error", "value": "Could not read application rules." },
+    { "name": "application_rules_read_only", "value": "Application rules are read-only while protection is enabled." },
+    { "name": "application_rules_save_error", "value": "Could not save the rule. Your draft is still open." },
+    { "name": "application_rules_saved", "value": "Rules saved. A connection with verified application attribution can apply them." },
+    { "name": "application_rules_invalid_package", "value": "Enter a valid package name that has no other rule." },
+    { "name": "application_rules_conflict", "value": "The subscription or saved rules changed. Cancel and reopen the rule before saving again." },
+    { "name": "application_rules_add", "value": "Add application rule" },
+    { "name": "application_rules_package", "value": "Application package name" },
+    { "name": "application_rules_remove", "value": "Remove" },
+    { "name": "application_rules_follow", "value": "Follow subscription" },
+    { "name": "application_rules_direct", "value": "Direct" },
+    { "name": "application_rules_reject", "value": "Reject" },
+    { "name": "application_rules_reject_missing", "value": "Reject when the outbound disappears" }
   ]
 }

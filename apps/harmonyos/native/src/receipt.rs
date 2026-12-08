@@ -39,6 +39,8 @@ pub(crate) struct Receipt {
     pub(crate) candidate: ScopeCandidate,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) last_applied: Option<AppliedScope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) applied_application_rules: Option<crate::application_rules::RulesVersion>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -207,6 +209,7 @@ pub(crate) fn reserve(root: &Path, generation: &str, candidate: ScopeCandidate) 
             phase: Phase::Requested,
             candidate,
             last_applied: previous.and_then(|record| record.last_applied),
+            applied_application_rules: None,
         },
     )
 }
@@ -245,6 +248,7 @@ fn retire_record(dir: &Path, mut current: Receipt, phase: Phase) -> Result<Recei
         "VPN cleanup already confirmed"
     );
     current.phase = phase;
+    current.applied_application_rules = None;
     current.candidate = ScopeCandidate::default();
     write_record(dir, &current)?;
     Ok(current)
@@ -282,6 +286,21 @@ impl Lease {
     }
 
     pub(crate) fn publish(&mut self, phase: Phase) -> Result<()> {
+        self.transition(phase, None)
+    }
+
+    pub(crate) fn publish_ready(
+        &mut self,
+        rules: Option<crate::application_rules::RulesVersion>,
+    ) -> Result<()> {
+        self.transition(Phase::Ready, rules)
+    }
+
+    fn transition(
+        &mut self,
+        phase: Phase,
+        rules: Option<crate::application_rules::RulesVersion>,
+    ) -> Result<()> {
         use Phase::*;
         ensure!(
             matches!(
@@ -292,6 +311,7 @@ impl Lease {
         );
         let mut record = self.receipt.clone();
         record.phase = phase;
+        record.applied_application_rules = rules;
         if phase == Ready {
             record.last_applied = Some(AppliedScope {
                 generation: record.generation.clone(),
@@ -351,6 +371,9 @@ pub(crate) fn read_receipt(root: &Path) -> Result<Option<Receipt>> {
         } else if !stop.acknowledged && record.phase == Phase::Stopped {
             record.phase = Phase::Failed;
         }
+    }
+    if record.phase != Phase::Ready {
+        record.applied_application_rules = None;
     }
     Ok(Some(record))
 }

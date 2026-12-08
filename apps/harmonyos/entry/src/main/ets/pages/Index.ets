@@ -9,6 +9,7 @@ import { ScopeDraft, ScopeIssue, ScopeReservation, checkApplicationScope } from 
 import { StopAction, VpnAvailability, VpnPhase, VpnReceipt, createVpnGeneration, readVpnReceipt, requestVpnStart,
   requestVpnStop, vpnAvailability } from '../vpn/VpnRequest';
 import { ApplicationScopeEditor, scopeModeLabel } from './ApplicationScopeEditor';
+import { ApplicationRuleEditor } from './ApplicationRuleEditor';
 
 const FIRST_RECEIPT_TIMEOUT_MS = 15000;
 
@@ -403,6 +404,10 @@ struct Index {
     }
     if (this.availability !== VpnAvailability.Available) {
       Text(this.availabilityMessage()).fontSize(14)
+    }
+    if (this.saved) {
+      ApplicationRuleEditor({ filesDir: this.getContext().filesDir,
+        applied: this.appliedReceipt?.appliedApplicationRules })
     }
   }
 

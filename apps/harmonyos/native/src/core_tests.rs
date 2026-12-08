@@ -91,7 +91,7 @@ impl CoreAbi for Boundary {
         Ok(())
     }
 
-    fn start_tun(&self, _: i32, _: &str) -> Result<()> {
+    fn start_tun(&self, _: i32, _: &str, _: Option<&str>) -> Result<()> {
         self.actions.lock().unwrap().push("attach");
         let dup = Descriptor(self.actions.clone(), "duplicate closed");
         if self.failure == Failure::Attach {
@@ -162,7 +162,12 @@ fn harmony_core_lifecycle_does_not_leak_tun() {
             if !create {
                 bail!("system could not create the interface")
             }
-            core.start_tun(Descriptor(actions.clone(), "original closed"), 42, "{}")?;
+            core.start_tun(
+                Descriptor(actions.clone(), "original closed"),
+                42,
+                "{}",
+                None,
+            )?;
             Ok(())
         })();
         assert_eq!(

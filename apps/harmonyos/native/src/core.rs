@@ -13,7 +13,7 @@ use std::{
 
 pub(crate) trait CoreAbi: Send + Sync + 'static {
     fn run(&self, settings: &str, cancelled: &AtomicBool) -> Result<()>;
-    fn start_tun(&self, fd: i32, settings: &str) -> Result<()>;
+    fn start_tun(&self, fd: i32, settings: &str, generation: Option<&str>) -> Result<()>;
     fn stop_tun(&self);
     fn stop_core(&self);
 }
@@ -92,12 +92,18 @@ impl<A: CoreAbi, F> NativeCore<A, F> {
         )
     }
 
-    pub(crate) fn start_tun(&mut self, original: F, fd: i32, options: &str) -> Result<()> {
+    pub(crate) fn start_tun(
+        &mut self,
+        original: F,
+        fd: i32,
+        options: &str,
+        generation: Option<&str>,
+    ) -> Result<()> {
         ensure!(
             self.tun.is_none() && self.is_running(),
             "Core cannot attach this VPN session"
         );
-        self.abi.start_tun(fd, options)?;
+        self.abi.start_tun(fd, options, generation)?;
         self.tun = Some(original);
         ensure!(self.is_running(), "Core stopped while attaching VPN");
         Ok(())

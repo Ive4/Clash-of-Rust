@@ -4,6 +4,7 @@ import { util } from '@kit.ArkTS';
 import { vpnExtension } from '@kit.NetworkKit';
 import native from 'libcor_harmony.so';
 import { ScopeCandidate } from './ApplicationScope';
+import { RulesVersion } from './RuleSettings';
 
 const BUNDLE = 'org.clashofrust.harmonyos';
 const EXTENSION = 'ClashVpnExtension';
@@ -36,6 +37,7 @@ export enum StopAction {
 export interface VpnReceipt extends ScopeCandidate {
   generation: string;
   phase: VpnPhase;
+  appliedApplicationRules?: RulesVersion;
 }
 
 export function supportsProcessProtection(): boolean {

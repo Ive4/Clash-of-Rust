@@ -1,11 +1,17 @@
 use anyhow::{Context, Result, ensure};
 use clash_client_core::config::{self, PROFILE_LIMIT, Settings, Store};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeSet, fmt::Write, fs::File, io::Read, path::Path};
+use std::{
+    collections::BTreeSet,
+    fmt::Write,
+    fs::{self, File, OpenOptions},
+    io::Read,
+    path::Path,
+};
 use url::Url;
 use yaml_serde::{Mapping, Value};
 
-const IMPORTED_PROFILE: &str = "profiles/imported.yaml";
+pub(crate) const IMPORTED_PROFILE: &str = "profiles/imported.yaml";
 
 /// Compile a local profile without starting the core or accessing the network.
 pub fn prepare_profile_yaml(source: &str, prefs: &Settings) -> Result<String> {
@@ -275,6 +281,23 @@ fn provider_cache_path(path: &str) -> Result<String> {
     }
 }
 
+pub(crate) fn lock_profile(root: &Path) -> Result<File> {
+    ensure!(
+        root.is_absolute(),
+        "Expected an absolute application files directory"
+    );
+    let dir = root.join("vpn");
+    fs::create_dir_all(&dir)?;
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join("application-rules.lock"))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
 pub fn import_file(root: &Path, source: File) -> Result<()> {
     let metadata = source.metadata()?;
     ensure!(metadata.is_file(), "Expected a regular YAML file");
@@ -291,6 +314,7 @@ pub fn import_file(root: &Path, source: File) -> Result<()> {
         "Profile exceeds the import size limit"
     );
     let store = Store::at(root.to_owned())?;
+    let _lock = lock_profile(root)?;
     prepare_profile_yaml(&raw, &profile_settings(&store)?)?;
     config::atomic_write(&store.root.join(IMPORTED_PROFILE), raw.as_bytes())
 }
@@ -316,7 +340,28 @@ pub(crate) fn prepare_saved_for_core(root: &Path) -> Result<(String, bool)> {
     Ok((prepare_profile(&raw, &prefs, true)?, prefs.ipv6))
 }
 
-fn profile_settings(store: &Store) -> Result<Settings> {
+#[cfg(any(target_env = "ohos", test))]
+pub(crate) fn prepare_saved_with_owners(
+    root: &Path,
+    scope: &clash_client_core::application_scope::Scope,
+) -> Result<(
+    String,
+    String,
+    bool,
+    crate::application_rules::PreparedRules,
+)> {
+    let _lock = lock_profile(root)?;
+    let store = Store::at(root.to_owned())?;
+    let prefs = profile_settings(&store)?;
+    let raw = config::read_profile(&store.root.join(IMPORTED_PROFILE))?;
+    let fallback = prepare_profile(&raw, &prefs, true)?;
+    // An unreadable or incompatible application policy cannot disable ordinary H1.
+    let (profile, rules) = crate::application_rules::prepare(root, &raw, &fallback, &prefs, scope)
+        .unwrap_or_else(|_| (fallback.clone(), Default::default()));
+    Ok((profile, fallback, prefs.ipv6, rules))
+}
+
+pub(crate) fn profile_settings(store: &Store) -> Result<Settings> {
     match store.read_settings() {
         Err(error) if file_missing(&error) => Ok(Settings::default()),
         result => result,
