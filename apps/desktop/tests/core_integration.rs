@@ -6,6 +6,9 @@ use clash_of_rust::{
 };
 
 #[cfg(target_os = "macos")]
+#[path = "../../../crates/client-runtime/src/platform/macos/application_capture.rs"]
+mod macos_capture;
+#[cfg(target_os = "macos")]
 #[path = "support/macos_dns.rs"]
 mod macos_dns;
 #[cfg(target_os = "linux")]
@@ -15,6 +18,12 @@ mod protected_dns;
 #[cfg(target_os = "linux")]
 #[path = "../../../crates/client-runtime/src/platform/linux/application_capture.rs"]
 mod linux_capture;
+
+#[cfg(target_os = "macos")]
+#[test]
+fn application_capture_macos() {
+    macos_capture::assert_unqualified();
+}
 
 #[cfg(target_os = "linux")]
 #[test]
