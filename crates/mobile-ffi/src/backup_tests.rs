@@ -188,6 +188,42 @@ fn mobile_backup_tracks_inactive_local_rule_provider_paths() {
     assert!(session.store.read_settings().unwrap().ipv6);
 }
 
+#[test]
+fn mobile_backup_rejects_inactive_profiles_before_issuing_a_restore_preview() {
+    struct Validate;
+    impl NativeHost for Validate {
+        fn request(&self, value: Value) -> Result<Value> {
+            assert_ne!(value["op"], "reload");
+            Ok(json!({}))
+        }
+
+        fn validate_backup_runtime(&self, _: &std::path::Path, config: &str) -> Result<()> {
+            ensure!(!config.contains("no-such-proxy"), "unsupported proxy type");
+            Ok(())
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let session = Session::open(root.path().into(), Arc::new(Validate)).unwrap();
+    let profiles_path = session.store.root.join("profiles.json");
+    let settings_path = session.store.root.join("settings.json");
+    let original_profiles = std::fs::read(&profiles_path).unwrap();
+    let original_settings = std::fs::read(&settings_path).unwrap();
+    let mut snapshot = archive(&session, INCOMING);
+    snapshot.profiles[0].source_yaml =
+        "strict: true\nproxies: [{name: offline, type: no-such-proxy}]\nrules: ['MATCH,DIRECT']\n"
+            .into();
+
+    let Err(error) = session.prepare_backup_restore(snapshot, RestoreScope::ProfilesOnly) else {
+        panic!("An inactive invalid profile received a restore preview");
+    };
+    assert_eq!(error.to_string(), "unsupported proxy type");
+    assert!(!session.store.profile_path(INCOMING).unwrap().exists());
+    assert_eq!(std::fs::read(profiles_path).unwrap(), original_profiles);
+    assert_eq!(std::fs::read(settings_path).unwrap(), original_settings);
+    assert!(!core::profile_transaction::pending(&session.store.root).unwrap());
+}
+
 fn archive(session: &Session, profile_id: &str) -> PortableSnapshot {
     let mut settings = PortableSettings::from(&session.settings);
     settings.ipv6 = false;

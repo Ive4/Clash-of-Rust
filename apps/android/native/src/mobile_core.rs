@@ -40,6 +40,9 @@ use std::{
 use tokio::sync::{Mutex, broadcast, watch};
 use tracing_subscriber::prelude::*;
 
+#[path = "backup_preflight.rs"]
+mod backup_preflight;
+
 type Routes = Arc<RwLock<HashMap<u32, ApplicationRoute>>>;
 type Callback = RwLock<Option<Arc<JavaCallback>>>;
 static CORE: Mutex<Option<RunningCore>> = Mutex::const_new(None);
@@ -398,8 +401,7 @@ pub(crate) fn validate_backup_runtime(home: &std::path::Path, raw: &str) -> Resu
     document["tun"] = json!({"enable":false});
     let document = serde_json::to_vec(&document)?;
     let raw = meow_config::parse_raw_config_bytes(&document, "portable backup")?;
-    meow_config::validate_named_listeners(&raw)?;
-    meow_config::validate_rule_admission_candidate(&raw, Some(home))
+    backup_preflight::validate(&raw, home)
 }
 
 async fn apply(home: PathBuf, raw: &str) -> Result<()> {
