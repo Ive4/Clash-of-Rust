@@ -18,6 +18,41 @@ mod native_pac;
 #[path = "support/proxy_benchmark.rs"]
 mod proxy_benchmark;
 
+#[cfg(target_os = "macos")]
+async fn wait_for_test_default_ipv4() -> anyhow::Result<()> {
+    // macOS can briefly remove the physical IPv4 default during utun teardown.
+    let restored = async {
+        let mut previous = None;
+        loop {
+            let output = tokio::process::Command::new("/sbin/route")
+                .args(["-n", "get", "default"])
+                .kill_on_drop(true)
+                .output()
+                .await?;
+            let route = String::from_utf8_lossy(&output.stdout);
+            let interface = route
+                .lines()
+                .find_map(|line| line.trim_start().strip_prefix("interface:"))
+                .map(str::trim)
+                .filter(|name| {
+                    output.status.success()
+                        && !name.is_empty()
+                        && !["utun", "tun", "lo"]
+                            .iter()
+                            .any(|&prefix| name.starts_with(prefix))
+                })
+                .map(str::to_owned);
+            if interface.is_some() && interface == previous {
+                return Ok::<_, anyhow::Error>(());
+            }
+            previous = interface;
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), restored).await??;
+    Ok(())
+}
+
 fn test_resources() -> std::path::PathBuf {
     std::env::var_os("MEOW_TEST_RESOURCES")
         .map(std::path::PathBuf::from)
@@ -1121,6 +1156,10 @@ async fn basic_system_proxy_and_tun() {
             facade.stop().await.unwrap();
             assert!(!facade.running());
             assert_eq!(facade.settings.proxy_mode, ProxyMode::Tun);
+            #[cfg(target_os = "macos")]
+            wait_for_test_default_ipv4()
+                .await
+                .expect("physical IPv4 default route did not return after TUN stopped");
             if let Err(error) = facade.start_with_proxy_mode().await {
                 for line in engine.lock().await.poll(Scope::Logs).await.unwrap().logs {
                     eprintln!("{line}");
