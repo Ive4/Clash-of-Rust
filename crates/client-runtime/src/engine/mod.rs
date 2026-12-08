@@ -11,6 +11,7 @@ pub use pac_subscription::{
     DEFAULT_PAC_SUBSCRIPTION_URL, PacEffective, PacPreview, PacSource, PacStatus,
     localize_pac_error, refresh_pac, set_pac_source,
 };
+mod profile_extensions;
 mod recovery;
 pub mod rule_sets;
 mod startup;

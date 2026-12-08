@@ -9,7 +9,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use yaml_serde::{Mapping, Value};
 
 mod custom;
+mod script;
 pub use custom::{CustomProfile, ProviderRef, ProviderSource, compile_custom};
+pub use script::{MAX_SCRIPT_BYTES, ScriptApproval, ScriptDraft, evaluate};
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
