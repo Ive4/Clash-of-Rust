@@ -21,6 +21,7 @@ pub(crate) fn fixture(store: Store) -> Engine {
         subscription_failure_revision: 0,
         resources: PathBuf::new(),
         child: None,
+        core_recovery: None,
         pac_server: Mutex::default(),
         pac_state: Default::default(),
         #[cfg(windows)]
@@ -70,4 +71,65 @@ pub(crate) async fn stop_diagnostics_fixture_process(engine: &mut Engine) {
     // Stop the fixture without asking the privileged helper to restore system DNS.
     engine.child.take().unwrap().kill().await.unwrap();
     engine.reset_request_diagnostics();
+}
+
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "Requires MEOW_TEST_RESOURCES pointing to a runnable Meow; uses loopback only"]
+async fn daemon_restarts_a_crashed_core_without_a_client_poll() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::at(directory.path().to_path_buf()).unwrap();
+    let mut engine = fixture(store.clone());
+    engine.resources = std::env::var_os("MEOW_TEST_RESOURCES").unwrap().into();
+    let mixed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let controller = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    engine.settings.mixed_port = mixed.local_addr().unwrap().port();
+    engine.settings.controller_port = controller.local_addr().unwrap().port();
+    engine.settings.proxy_mode = ProxyMode::Off;
+    engine.api = Api::new(&engine.settings).unwrap();
+    let profile = uuid::Uuid::new_v4().to_string();
+    std::fs::write(
+        store.profile_path(&profile).unwrap(),
+        "proxies: []\nrules: ['DOMAIN,blocked.fixture.invalid,REJECT', 'MATCH,DIRECT']\n",
+    )
+    .unwrap();
+    engine.settings.active_profile = Some(profile);
+    drop((mixed, controller));
+
+    let owner = Arc::new(tokio::sync::Mutex::new(engine));
+    crate::control::serve(&owner, crate::control::Owner::Daemon)
+        .await
+        .unwrap();
+    let crashed = {
+        let mut engine = owner.lock().await;
+        engine.start_with_proxy_mode().await.unwrap();
+        let child = engine.child.as_mut().unwrap();
+        let pid = child.id().unwrap();
+        child.start_kill().unwrap();
+        pid
+    };
+
+    tokio::time::timeout(Duration::from_secs(16), async {
+        loop {
+            {
+                let engine = owner.lock().await;
+                if let Some(pid) = engine.child.as_ref().and_then(Child::id)
+                    && pid != crashed
+                {
+                    let config: Value = engine.api.get("configs").await.unwrap();
+                    assert_eq!(config["mixed-port"], engine.settings.mixed_port);
+                    assert_eq!(config["tun"]["enable"], false);
+                    let rules: Value = engine.api.get("rules").await.unwrap();
+                    assert!(rules["rules"].as_array().unwrap().iter().any(|rule| {
+                        rule["payload"] == "blocked.fixture.invalid" && rule["proxy"] == "REJECT"
+                    }));
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the owner must start a replacement core after the original exits");
+    owner.lock().await.stop().await.unwrap();
 }

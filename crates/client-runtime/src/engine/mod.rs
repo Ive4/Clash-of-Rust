@@ -1,4 +1,5 @@
 mod control;
+mod core_recovery;
 pub(crate) mod downloads;
 mod pac;
 pub(crate) mod pac_subscription;
@@ -209,7 +210,7 @@ async fn capture_output(mut reader: impl AsyncRead + Unpin) -> std::io::Result<V
     }
 }
 
-pub use clash_client_core::runtime::snapshot::{Scope, Snapshot};
+pub use clash_client_core::runtime::snapshot::{CoreRecoveryStatus, Scope, Snapshot};
 
 pub struct Engine {
     pub store: Store,
@@ -225,6 +226,7 @@ pub struct Engine {
     subscription_failure_revision: u64,
     resources: PathBuf,
     child: Option<Child>,
+    core_recovery: Option<core_recovery::Recovery>,
     pac_server: Mutex<pac::Servers>,
     pac_state: pac_subscription::State,
     #[cfg(windows)]
@@ -396,6 +398,7 @@ impl Engine {
             subscription_failure: None,
             subscription_failure_revision: 0,
             child: None,
+            core_recovery: None,
             pac_server: Mutex::default(),
             #[cfg(windows)]
             windows_tun: false,
@@ -574,7 +577,8 @@ impl Engine {
             return Ok(());
         }
         let mut trace = startup::Trace::new(&self.settings, false);
-        let result = self.start_local(&mut trace).await;
+        self.core_recovery = None;
+        let result = self.start_local(&mut trace, startup_interactive()).await;
         self.finish_startup(trace, &result).await;
         result
     }
@@ -585,14 +589,15 @@ impl Engine {
         }
     }
 
-    async fn start_local(&mut self, trace: &mut startup::Trace) -> Result<()> {
+    async fn start_local(&mut self, trace: &mut startup::Trace, interactive: bool) -> Result<()> {
+        #[cfg(not(windows))]
+        let _ = interactive;
         #[cfg(windows)]
         if !self.running()
             && (self.settings.proxy_mode == ProxyMode::Tun
                 || self.settings.claude_protection.is_some())
         {
             trace.stage("prepare_network_helper");
-            let interactive = !std::env::args_os().any(|arg| arg == "--background");
             self.ensure_windows_service(interactive).await?;
             self.windows_tun = true;
         }
@@ -807,13 +812,20 @@ impl Engine {
         if self.is_remote() {
             return self.start().await;
         }
+        self.core_recovery = None;
         let mut trace = startup::Trace::new(&self.settings, true);
-        let result = self.start_saved_network(&mut trace).await;
+        let result = self
+            .start_saved_network(&mut trace, startup_interactive())
+            .await;
         self.finish_startup(trace, &result).await;
         result
     }
 
-    async fn start_saved_network(&mut self, trace: &mut startup::Trace) -> Result<()> {
+    async fn start_saved_network(
+        &mut self,
+        trace: &mut startup::Trace,
+        interactive: bool,
+    ) -> Result<()> {
         let had_live_pac = !matches!(
             platform::pac_ownership(&self.journal()),
             Ok(platform::PacOwnership::Off)
@@ -834,11 +846,10 @@ impl Engine {
                 // connections can keep an ordinary-user bind from succeeding.
                 // Start with the same authorized identity that will own TUN.
                 self.mac_tun = None;
-                let interactive = !std::env::args_os().any(|arg| arg == "--background");
                 self.mac_tun = Some(Self::open_mac_tun(interactive, Some(&mut *trace)).await?);
                 opened_mac_session = true;
             }
-            self.start_local(trace).await
+            self.start_local(trace, interactive).await
         }
         .await;
         #[cfg(target_os = "macos")]
@@ -857,7 +868,10 @@ impl Engine {
         });
         started?;
         trace.stage("restore_network_mode");
-        if let Err(error) = self.restore_proxy_mode().await {
+        if let Err(error) = self
+            .restore_proxy_mode_with_authorization(interactive)
+            .await
+        {
             let stopped = if had_live_pac {
                 self.cancel_pending_updates();
                 self.stop_process().await
@@ -882,6 +896,7 @@ impl Engine {
             self.remote_mutate(ControlCommand::Stop).await?;
             return Ok(());
         }
+        self.core_recovery = None;
         self.cancel_pending_updates();
         self.clear_system_proxy()
             .context("恢复系统代理失败，暂不停止内核以避免断网")?;
@@ -936,19 +951,7 @@ impl Engine {
         }
         #[cfg(windows)]
         if self.windows_tun {
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-            loop {
-                if std::net::TcpListener::bind(("127.0.0.1", self.settings.controller_port)).is_ok()
-                    && std::net::TcpListener::bind(("127.0.0.1", self.settings.mixed_port)).is_ok()
-                {
-                    break;
-                }
-                ensure!(
-                    tokio::time::Instant::now() < deadline,
-                    "服务内核退出后端口仍被占用，请稍后重试"
-                );
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
+            self.wait_for_windows_core_ports().await?;
         }
         for reader in self.readers.drain(..) {
             reader.abort();
@@ -957,6 +960,27 @@ impl Engine {
         self.version.clear();
         append(&self.logs, "[客户端] 内核已停止");
         Ok(())
+    }
+
+    #[cfg(windows)]
+    fn windows_core_ports_released(&self) -> bool {
+        std::net::TcpListener::bind(("127.0.0.1", self.settings.controller_port)).is_ok()
+            && std::net::TcpListener::bind(("127.0.0.1", self.settings.mixed_port)).is_ok()
+    }
+
+    #[cfg(windows)]
+    async fn wait_for_windows_core_ports(&self) -> Result<()> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            if self.windows_core_ports_released() {
+                return Ok(());
+            }
+            ensure!(
+                tokio::time::Instant::now() < deadline,
+                "服务内核退出后端口仍被占用，请稍后重试"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     }
 
     pub async fn save_ports(&mut self, mixed_port: u16) -> Result<()> {
@@ -2708,13 +2732,17 @@ impl Engine {
     }
 
     pub async fn restore_proxy_mode(&mut self) -> Result<()> {
+        self.restore_proxy_mode_with_authorization(startup_interactive())
+            .await
+    }
+
+    async fn restore_proxy_mode_with_authorization(&mut self, interactive: bool) -> Result<()> {
         use startup::NetworkStage;
 
         if self.is_remote() {
             return Ok(());
         }
         if let Some(protection) = self.settings.claude_protection.clone() {
-            let interactive = !std::env::args_os().any(|arg| arg == "--background");
             self.prepare_protection_tun(interactive)
                 .await
                 .context(NetworkStage("prepare_protection_tun", "准备保护 TUN 失败"))?;
@@ -2747,29 +2775,24 @@ impl Engine {
         }
         #[cfg(target_os = "macos")]
         if self.settings.proxy_mode == ProxyMode::System {
-            let interactive = !std::env::args_os().any(|arg| arg == "--background");
             self.prepare_mac_system(interactive)
                 .await
                 .context(NetworkStage("prepare_system_proxy", "准备系统代理失败"))?;
         }
         #[cfg(windows)]
         if self.settings.proxy_mode == ProxyMode::Tun {
-            let interactive = !std::env::args_os().any(|arg| arg == "--background");
             self.prepare_windows_tun(interactive)
                 .await
                 .context(NetworkStage("prepare_tun", "准备 TUN 失败"))?;
         }
         #[cfg(target_os = "linux")]
         if self.settings.proxy_mode == ProxyMode::Tun {
-            // Background startup must not repeatedly request administrator access.
-            let interactive = !std::env::args_os().any(|arg| arg == "--background");
             self.prepare_linux_tun(interactive)
                 .await
                 .context(NetworkStage("prepare_tun", "准备 TUN 失败"))?;
         }
         #[cfg(target_os = "macos")]
         if self.settings.proxy_mode == ProxyMode::Tun {
-            let interactive = !std::env::args_os().any(|arg| arg == "--background");
             self.prepare_mac_tun(interactive)
                 .await
                 .context(NetworkStage("prepare_tun", "准备 TUN 失败"))?;
@@ -3363,31 +3386,15 @@ impl Engine {
         if self.is_remote() {
             return self.remote_poll(scope, header).await;
         }
+        self.reap_exited_core().await?;
         let mut snapshot = Snapshot {
             subscription_failure: self.subscription_failure.clone(),
+            core_recovery: self
+                .core_recovery
+                .as_ref()
+                .and_then(core_recovery::Recovery::status),
             ..Snapshot::default()
         };
-        if let Some(child) = &mut self.child
-            && let Some(status) = child.try_wait()?
-        {
-            self.child = None;
-            self.reset_request_diagnostics();
-            self.private_rule_sets = None;
-            self.protection_guard = None;
-            for reader in self.readers.drain(..) {
-                reader.abort();
-            }
-            self.last_totals = None;
-            self.version.clear();
-            self.set_logs(false);
-            #[cfg(target_os = "macos")]
-            self.mac_protection_dns(false).await?;
-            self.clear_system_proxy()?;
-            append(
-                &self.logs,
-                format!("[客户端] 内核意外退出：{status}，已尝试恢复系统代理"),
-            );
-        }
         snapshot.running = self.running();
         if scope == Scope::Claude {
             snapshot.claude_guard = self.protection_guard.as_ref().map(|guard| guard.snapshot());
@@ -3524,6 +3531,10 @@ impl Engine {
         }
         Ok(snapshot)
     }
+}
+
+fn startup_interactive() -> bool {
+    !std::env::args_os().any(|arg| arg == "--background")
 }
 
 enum ProxyModeIntent {

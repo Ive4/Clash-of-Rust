@@ -5687,6 +5687,102 @@ fn synchronized_reply(app: &App) -> Reply {
 }
 
 #[test]
+fn core_recovery_shows_the_exit_reason_after_automatic_retries_end() {
+    let mut app = fixture(Page::Home);
+    app.dismiss_notice();
+    let mut retrying = synchronized_reply(&app);
+    retrying.running = false;
+    let snapshot = retrying.snapshot.as_mut().unwrap();
+    snapshot.running = false;
+    snapshot.core_recovery = Some(CoreRecoveryStatus::Retrying);
+    let _ = app.update(Message::Finished(Box::new(retrying)));
+    assert!(!app.snapshot.running && app.core_failure.is_none());
+    assert!(!app.notice_critical);
+
+    let mut failed = synchronized_reply(&app);
+    let error = "内核意外退出（7），自动恢复 3 次后仍不可用。";
+    failed.snapshot.as_mut().unwrap().core_recovery =
+        Some(CoreRecoveryStatus::Failed(error.into()));
+    let _ = app.update(Message::Finished(Box::new(failed)));
+    assert_eq!(app.core_failure.as_deref(), Some(error));
+    assert!(app.notice_visible && app.notice_critical);
+
+    let mut running = synchronized_reply(&app);
+    running.running = true;
+    let snapshot = running.snapshot.as_mut().unwrap();
+    snapshot.running = true;
+    snapshot.core_recovery = None;
+    let _ = app.update(Message::Finished(Box::new(running)));
+    assert!(app.snapshot.running && app.core_failure.is_none());
+    assert!(!app.notice_critical);
+}
+
+#[test]
+fn core_failure_is_absent_after_an_observed_normal_stop() {
+    let mut app = fixture(Page::Home);
+    app.dismiss_notice();
+    let mut stopped = synchronized_reply(&app);
+    stopped.running = false;
+    stopped.snapshot.as_mut().unwrap().running = false;
+    let _ = app.update(Message::Finished(Box::new(stopped)));
+    assert!(!app.snapshot.running);
+    assert!(app.core_failure.is_none());
+    assert!(!app.notice_visible);
+}
+
+#[test]
+fn confirmed_core_loss_preserves_the_failure() {
+    let mut app = fixture(Page::Home);
+    app.dismiss_notice();
+    let mut stopped = synchronized_reply(&app);
+    stopped.running = false;
+    stopped.snapshot = None;
+    let error = "共享后台在运行期间退出";
+    stopped.notice = Err(error.into());
+    let _ = app.update(Message::Finished(Box::new(stopped)));
+    assert_eq!(app.core_failure.as_deref(), Some(error));
+    assert!(app.notice_visible && app.notice_critical);
+}
+
+#[cfg(not(target_os = "macos"))]
+#[tokio::test]
+async fn core_failure_is_absent_when_a_snapshot_read_fails() {
+    let directory = tempfile::tempdir().unwrap();
+    let engine = inactive_engine(directory.path());
+    std::fs::write(engine.store.root.join("system-proxy.json"), b"{").unwrap();
+    let engine = Arc::new(Mutex::new(engine));
+    let context = commands::ViewContext {
+        revision: 0,
+        rule_profile: None,
+        active_profile: None,
+        protected: false,
+        editing_rules: false,
+        load_rule_library: false,
+    };
+
+    let reply = execute(
+        engine.clone(),
+        Action::Refresh,
+        Scope::Other,
+        false,
+        context,
+        Language::SimplifiedChinese,
+    )
+    .await;
+    assert!(reply.snapshot.is_none());
+    assert!(
+        engine
+            .lock()
+            .await
+            .log_snapshot()
+            .unwrap()
+            .iter()
+            .any(|line| { line.contains("代理恢复记录损坏") })
+    );
+    assert_eq!(reply.notice, Ok(String::new()));
+}
+
+#[test]
 fn english_desktop_validation_and_errors_follow_language() {
     let mut app = fixture(Page::Settings);
     app.presentation_language = Language::English;
