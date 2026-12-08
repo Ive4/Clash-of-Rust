@@ -2217,6 +2217,12 @@ impl Engine {
         self.protection_guard = None;
         let previous_receipt = self.runtime_receipt();
         let mut previous_capture = self.capture.active.take();
+        let capture_retired = previous_capture.is_some();
+        if capture_retired {
+            // Protection retires this lease even if runtime rollback fails
+            // before it can prepare a replacement capture.
+            self.capture.invalidate();
+        }
         let mut restored_capture = None;
         let mut capture_error = None;
         let changed = async {
@@ -2303,7 +2309,7 @@ impl Engine {
                 .then(|| RuntimeReceipt::new(&next, payload.receipt(&desired.mode, tun))),
         );
         self.settings = candidate;
-        if self.capture.selected(old.proxy_mode) {
+        if !capture_retired && self.capture.selected(old.proxy_mode) {
             self.capture.invalidate();
         }
         self.capture.active = restored_capture;

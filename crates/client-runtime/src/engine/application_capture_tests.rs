@@ -746,6 +746,84 @@ async fn application_capture_owner_fences_other_windows_and_crashed_sessions() {
 
 #[cfg(windows)]
 #[tokio::test]
+async fn application_capture_failed_protection_rollback_fences_the_retired_scope() {
+    use crate::claude_check::protection::{Previous, Protection};
+
+    let (_root, mut engine, id) = fixture();
+    let core = attach_with(&mut engine, &id, "rule", false).await;
+    engine.windows_tun = true;
+    let native = native_adapter(&mut engine);
+    let saved = scope(ScopeMode::Only, &["A"]);
+    let original = engine
+        .apply_application_capture(change(saved.clone(), state(&engine).snapshot.revision))
+        .await
+        .unwrap();
+    let protection = Arc::new(Protection::new(
+        id,
+        "node".into(),
+        Previous {
+            mode: "rule".into(),
+            proxy_mode: ProxyMode::Off,
+            selectors: vec![],
+        },
+    ));
+    let fixture = engine.test_desktop.as_mut().unwrap();
+    let validate = fixture.validate;
+    fixture.validate =
+        |_| anyhow::bail!("fixture rejected the protection candidate before switching");
+    let error = engine
+        .apply_claude_protection(Some(protection.clone()), None)
+        .await
+        .unwrap_err();
+    assert!(format!("{error:#}").contains("before switching"));
+    assert_eq!(state(&engine).snapshot, original);
+    assert_eq!(native.lock().unwrap().owned, 1);
+    engine.test_desktop.as_mut().unwrap().validate = validate;
+
+    core.lock().unwrap().rejected_reloads = 2;
+    let error = engine
+        .apply_claude_protection(Some(protection), None)
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("Claude 保护切换失败"),
+        "{error:#}"
+    );
+    assert_eq!(core.lock().unwrap().rejected_reloads, 0);
+    assert_eq!(core.lock().unwrap().reloads, 2);
+    assert!(engine.settings.claude_protection.is_none());
+    assert!(
+        engine
+            .store
+            .read_settings()
+            .unwrap()
+            .claude_protection
+            .is_none()
+    );
+    assert_eq!(native.lock().unwrap().owned, 0);
+    let stopped = state(&engine);
+    assert_eq!(stopped.status, CaptureStatus::Stopped);
+    assert_eq!(stopped.snapshot.saved, saved);
+    assert_eq!(stopped.snapshot.applied, None);
+    assert_eq!(stopped.applied_revision, None);
+
+    let changed = scope(ScopeMode::Only, &["B"]);
+    let stale = engine
+        .apply_application_capture(change(changed.clone(), original.revision))
+        .await
+        .expect_err("an editor from the retired capture must refresh");
+    assert!(format!("{stale:#}").contains("refresh the scope"));
+    assert_eq!(state(&engine), stopped);
+    assert_eq!(stopped.snapshot.revision, original.revision + 1);
+    let retried = engine
+        .apply_application_capture(change(changed.clone(), stopped.snapshot.revision))
+        .await
+        .unwrap();
+    assert_eq!(retried.applied, Some(changed));
+}
+
+#[cfg(windows)]
+#[tokio::test]
 async fn application_capture_protection_pauses_and_restores_the_original_scope() {
     use crate::claude_check::protection::{Previous, Protection};
 

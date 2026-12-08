@@ -381,7 +381,11 @@ impl Engine {
         legacy: ProxyMode,
     ) -> Result<()> {
         if let Some(previous) = previous {
-            self.restore_previous_application_capture(previous).await?;
+            let recovered = self.restore_previous_application_capture(previous).await;
+            if recovered.is_err() {
+                self.capture.invalidate();
+            }
+            recovered?;
         } else if self.running() {
             crate::proxy::restore(self, legacy).await?;
         }
@@ -394,21 +398,14 @@ impl Engine {
     ) -> Result<()> {
         let scope = previous.expected.scope.clone();
         drop(previous);
-        let recovered = async {
-            ensure!(
-                self.capture.resolve(&scope).await? == scope,
-                "Previously applied application identities changed during recovery"
-            );
-            let mut fresh = self.capture.prepare(scope, false).await?;
-            self.activate_application_capture(&mut fresh).await?;
-            self.capture.active = Some(fresh);
-            Ok(())
-        }
-        .await;
-        if recovered.is_err() {
-            self.capture.invalidate();
-        }
-        recovered
+        ensure!(
+            self.capture.resolve(&scope).await? == scope,
+            "Previously applied application identities changed during recovery"
+        );
+        let mut fresh = self.capture.prepare(scope, false).await?;
+        self.activate_application_capture(&mut fresh).await?;
+        self.capture.active = Some(fresh);
+        Ok(())
     }
 
     pub(super) async fn prepare_saved_capture(&self) -> Result<Owned> {
