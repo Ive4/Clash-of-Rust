@@ -103,6 +103,43 @@ fn exact_path_rule_is_tun_only() {
 }
 
 #[test]
+fn trusted_capture_uses_managed_ingress_and_preserves_subscription_policy() {
+    let mut settings = settings(binding(TargetKind::Direct));
+    settings.udp = false;
+    let ordinary = runtime_config(SOURCE, &settings).unwrap();
+    let ordinary = ordinary.replace("find-process-mode: off", "find-process-mode: always");
+    let compiled = super::runtime_for_ingress(
+        SOURCE,
+        &ordinary,
+        &settings,
+        PROFILE,
+        super::Ingress::ManagedApplication,
+    )
+    .unwrap();
+    let compiled = parse_profile(&compiled).unwrap();
+    let base = parse_profile(&ordinary).unwrap();
+    let tun = compile(SOURCE, &settings, true);
+    for (managed, tun) in compiled[RULES]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .zip(tun[RULES].as_sequence().unwrap())
+    {
+        let tun = tun.as_str().unwrap();
+        assert!(tun.contains("(IN-TYPE,TUN)"));
+        assert_eq!(
+            managed.as_str().unwrap(),
+            tun.replace("(IN-TYPE,TUN)", "(IN-TYPE,MANAGED-APPLICATION)")
+        );
+    }
+    assert_eq!(compiled[RULES].as_sequence().unwrap().len(), 2);
+    assert_eq!(compiled["rules"], base["rules"]);
+    assert_eq!(compiled["find-process-mode"].as_str(), Some("always"));
+    assert_eq!(compiled["find-process-mode"], base["find-process-mode"]);
+    assert!(!base.contains_key(RULES));
+}
+
+#[test]
 fn outbound_follows_target_identity() {
     let targets = targets(SOURCE).unwrap();
     let node = targets

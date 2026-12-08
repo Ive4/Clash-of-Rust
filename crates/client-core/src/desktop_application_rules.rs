@@ -213,14 +213,37 @@ fn named_target_matches(
     Ok(&expected == *payload)
 }
 
-/// Adds local application rules to an already compiled subscription payload.
-/// The caller supplies whether its actual candidate ingress is supported TUN.
+/// Adds local application rules for a qualified TUN candidate.
 pub fn runtime(
     source: &str,
     payload: &str,
     settings: &Settings,
     profile: &str,
     tun_available: bool,
+) -> Result<String> {
+    let ingress = if tun_available {
+        Ingress::Tun
+    } else {
+        Ingress::Unavailable
+    };
+    runtime_for_ingress(source, payload, settings, profile, ingress)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Ingress {
+    Unavailable,
+    Tun,
+    /// The owning native capture candidate has authorized its private Meow ingress.
+    ManagedApplication,
+}
+
+/// Compile for the trusted ingress of the owning candidate.
+pub fn runtime_for_ingress(
+    source: &str,
+    payload: &str,
+    settings: &Settings,
+    profile: &str,
+    ingress: Ingress,
 ) -> Result<String> {
     let mut config: Mapping = yaml_serde::from_str(payload).context("运行配置无效")?;
     let stripped = strip_untrusted_table(&mut config);
@@ -231,14 +254,16 @@ pub fn runtime(
             Ok(payload.to_owned())
         }
     };
+    let kind = match ingress {
+        Ingress::Unavailable => return unchanged(&config),
+        Ingress::Tun => "TUN",
+        Ingress::ManagedApplication => "MANAGED-APPLICATION",
+    };
     let Some(rules) = settings
         .desktop_application_rules
         .get(profile)
         .filter(|rules| {
-            !rules.is_empty()
-                && tun_available
-                && settings.run_mode == "rule"
-                && settings.claude_protection.is_none()
+            !rules.is_empty() && settings.run_mode == "rule" && settings.claude_protection.is_none()
         })
     else {
         return unchanged(&config);
@@ -293,7 +318,7 @@ pub fn runtime(
             }
         };
         let literal = regex::escape(&rule.image_path).replace(',', r"\x{2c}");
-        let condition = format!(r"(IN-TYPE,TUN),(PROCESS-PATH-REGEX,(?-i:\A{literal}\z))");
+        let condition = format!(r"(IN-TYPE,{kind}),(PROCESS-PATH-REGEX,(?-i:\A{literal}\z))");
         // The ordinary selector's UDP capability follows its member in Meow.
         // Enforce the client preference directly in the managed rule table.
         if destination != "REJECT" && !settings.udp {
