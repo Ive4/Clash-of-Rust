@@ -10,8 +10,8 @@ use anyhow::{Result, ensure};
 use clash_client_core::application_scope::{Scope, ScopeMode};
 use serde::{Deserialize, Serialize};
 use std::{
-    net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener as StdListener},
-    os::windows::io::AsRawHandle,
+    net::{Ipv4Addr, Ipv6Addr, SocketAddr},
+    os::windows::io::{AsRawHandle, AsRawSocket},
     path::Path,
     sync::{
         Arc,
@@ -22,14 +22,17 @@ use std::{
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::{
-        TcpListener, TcpStream,
+        TcpListener, TcpSocket, TcpStream,
         windows::named_pipe::{NamedPipeServer, ServerOptions},
     },
     task::JoinSet,
     time::{interval, timeout},
 };
 use uuid::Uuid;
-use windows_sys::Win32::System::Pipes::GetNamedPipeClientProcessId;
+use windows_sys::Win32::{
+    Networking::WinSock::{SO_EXCLUSIVEADDRUSE, SOL_SOCKET, WSAGetLastError, setsockopt},
+    System::Pipes::GetNamedPipeClientProcessId,
+};
 
 const MAX_FLOWS: usize = 64;
 const HANDSHAKE: Duration = Duration::from_secs(8);
@@ -238,9 +241,30 @@ async fn serve(
 }
 
 fn listener(addr: SocketAddr) -> Result<TcpListener> {
-    let listener = StdListener::bind(addr)?;
-    listener.set_nonblocking(true)?;
-    Ok(TcpListener::from_std(listener)?)
+    let socket = if addr.is_ipv4() {
+        TcpSocket::new_v4()?
+    } else {
+        TcpSocket::new_v6()?
+    };
+    let exclusive = 1i32;
+    // SAFETY: The unbound TCP socket and DWORD-sized option are live for
+    // this synchronous call. Exclusive address use must precede bind.
+    if unsafe {
+        setsockopt(
+            socket.as_raw_socket() as _,
+            SOL_SOCKET,
+            SO_EXCLUSIVEADDRUSE,
+            (&raw const exclusive).cast(),
+            size_of::<i32>() as i32,
+        )
+    } != 0
+    {
+        // SAFETY: Read this thread's error immediately before releasing
+        // the socket or making another Winsock call.
+        return Err(std::io::Error::from_raw_os_error(unsafe { WSAGetLastError() }).into());
+    }
+    socket.bind(addr)?;
+    Ok(socket.listen(MAX_FLOWS as u32)?)
 }
 
 async fn receive_generation(pipe: &mut NamedPipeServer, expected: Uuid) -> Result<()> {
@@ -414,6 +438,29 @@ fn flow_header(generation: Uuid, redirect: &Redirect, image: Option<&str>) -> Re
 mod tests {
     use super::*;
     use tokio::net::windows::named_pipe::ClientOptions;
+
+    #[tokio::test]
+    async fn application_capture_windows_loopback_listener_uses_exclusive_address() {
+        use windows_sys::Win32::Networking::WinSock::getsockopt;
+
+        let listener = listener(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 0)).unwrap();
+        let mut option = 0i32;
+        let mut size = size_of::<i32>() as i32;
+        // SAFETY: The bound socket and both writable i32 values are alive
+        // through this synchronous read of the effective Winsock option.
+        let result = unsafe {
+            getsockopt(
+                listener.as_raw_socket() as _,
+                SOL_SOCKET,
+                SO_EXCLUSIVEADDRUSE,
+                (&raw mut option).cast(),
+                &raw mut size,
+            )
+        };
+        assert_eq!(result, 0);
+        assert_eq!(size, 4);
+        assert_ne!(option, 0);
+    }
 
     #[tokio::test]
     async fn application_capture_windows_pipe_peer_pid_is_required() {
