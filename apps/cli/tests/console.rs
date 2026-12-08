@@ -1857,6 +1857,8 @@ async fn connection_history_commands_distinguish_unsupported_auth_and_timeout() 
         "请求诊断状态无法读回：Meow API 返回 503 Service Unavailable: Meow API 返回 500 Internal Server Error",
         "请求诊断状态无法读回：Meow 控制查询失败，已用新连接重试一次: deadline has elapsed: 控制查询重试超时: deadline has elapsed: Meow API 返回 500 Internal Server Error",
         "请求诊断状态无法读回：Meow API 返回 503 Service Unavailable: Meow 返回的请求诊断开关状态不一致",
+        "内核未应用请求诊断开关: Meow 返回的请求诊断开关状态不一致",
+        "内核未应用请求诊断开关: Meow API 返回 503 Service Unavailable",
     ]
     .into_iter();
     let mut calls = 0;
@@ -1881,10 +1883,13 @@ async fn connection_history_commands_distinguish_unsupported_auth_and_timeout() 
         }
     })
     .await;
-    for (code, details) in [
-        (1, ["HTTP 503", "HTTP 500"]),
+    let unconfirmed = "The request diagnostics state could not be confirmed";
+    let not_applied = "The core did not apply the request diagnostics setting";
+    for (code, summary, details) in [
+        (1, unconfirmed, ["HTTP 503", "HTTP 500"]),
         (
             124,
+            unconfirmed,
             [
                 "retried on a new connection",
                 "The control query retry timed out",
@@ -1892,11 +1897,21 @@ async fn connection_history_commands_distinguish_unsupported_auth_and_timeout() 
         ),
         (
             1,
+            unconfirmed,
             [
                 "HTTP 503",
                 "Meow returned a different request diagnostics setting",
             ],
         ),
+        (
+            1,
+            not_applied,
+            [
+                not_applied,
+                "Meow returned a different request diagnostics setting",
+            ],
+        ),
+        (1, not_applied, [not_applied, "HTTP 503"]),
     ] {
         let output = diagnostics_command(root.path(), &["connection", "diagnostics", "on"])
             .output()
@@ -1904,10 +1919,7 @@ async fn connection_history_commands_distinguish_unsupported_auth_and_timeout() 
             .unwrap();
         let error = String::from_utf8(output.stderr).unwrap();
         assert_eq!(output.status.code(), Some(code), "{error}");
-        assert!(
-            error.contains("The request diagnostics state could not be confirmed"),
-            "{error}"
-        );
+        assert!(error.contains(summary), "{error}");
         assert!(
             details.iter().all(|detail| error.contains(*detail)),
             "{error}"

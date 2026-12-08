@@ -168,6 +168,19 @@ async fn request<T: DeserializeOwned + Send + 'static>(
         .map_err(|error| diagnostic_error(error, language, unsupported))
 }
 
+fn with_diagnostic_causes(
+    summary: &'static str,
+    details: &str,
+    language: Language,
+) -> anyhow::Error {
+    let details = details
+        .split(": ")
+        .map(|cause| clash_client_core::error_message::localize(cause, language))
+        .collect::<Vec<_>>()
+        .join(": ");
+    anyhow::Error::msg(details).context(summary.trim_end_matches('.'))
+}
+
 fn diagnostic_error(
     error: anyhow::Error,
     language: Language,
@@ -181,13 +194,11 @@ fn diagnostic_error(
             .split(": ")
             .any(|part| matches!(part, "deadline has elapsed" | "operation timed out"));
     if let Some(details) = unconfirmed {
-        let details = details
-            .split(": ")
-            .map(|cause| clash_client_core::error_message::localize(cause, language))
-            .collect::<Vec<_>>()
-            .join(": ");
-        let error = anyhow::Error::msg(details)
-            .context(messages::request_diagnostics_unknown_state(language));
+        let error = with_diagnostic_causes(
+            messages::request_diagnostics_unknown_state(language),
+            details,
+            language,
+        );
         return if timed_out {
             io::Error::new(io::ErrorKind::TimedOut, error).into()
         } else {
@@ -235,8 +246,8 @@ fn diagnostic_error(
         }
         _ => return error,
     };
-    anyhow::Error::msg(cause.map_or_else(
-        || localized.to_owned(),
-        |cause| format!("{localized}: {cause}"),
-    ))
+    cause.map_or_else(
+        || anyhow::Error::msg(localized),
+        |details| with_diagnostic_causes(localized, details, language),
+    )
 }
