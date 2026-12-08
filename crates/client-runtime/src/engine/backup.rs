@@ -12,11 +12,15 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
     fs,
+    future::Future,
     io::{ErrorKind, Read},
     path::Path,
 };
 use tokio::sync::{Mutex as OwnerMutex, watch};
 use uuid::Uuid;
+
+pub mod remote;
+use remote::{BackupAuth, BackupDestination, BackupReceipt};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RestorePreview {
@@ -105,6 +109,38 @@ fn open_backup_file(path: &Path) -> std::io::Result<File> {
     Ok(file)
 }
 
+fn backup_transfer_directory(language: Language) -> Result<tempfile::TempDir> {
+    tempfile::Builder::new()
+        .prefix("clash-remote-backup-")
+        .tempdir()
+        .map_err(|_| anyhow::anyhow!(messages::backup_write_failed(language)))
+}
+
+async fn read_backup_archive(path: PathBuf, language: Language) -> Result<PortableSnapshot> {
+    tokio::task::spawn_blocking(move || {
+        let file = open_backup_file(&path)
+            .map_err(|_| anyhow::anyhow!(messages::backup_read_failed(language)))?;
+        read_zip(file).map_err(|_| anyhow::anyhow!(messages::backup_archive_invalid(language)))
+    })
+    .await?
+}
+
+async fn await_backup<T>(
+    language: Language,
+    disconnected: &mut Option<watch::Receiver<bool>>,
+    operation: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    if let Some(disconnected) = disconnected {
+        tokio::select! {
+            biased;
+            _ = disconnected.wait_for(|flag| *flag) => bail!(messages::backup_cancelled(language)),
+            result = operation => result,
+        }
+    } else {
+        operation.await
+    }
+}
+
 impl Engine {
     pub fn portable_snapshot(&self) -> Result<PortableSnapshot> {
         ensure!(!self.is_remote(), "backup capture requires the owner");
@@ -148,7 +184,7 @@ impl Engine {
         shared: &Arc<OwnerMutex<Self>>,
         path: PathBuf,
         scope: RestoreScope,
-        mut disconnected: Option<watch::Receiver<bool>>,
+        disconnected: Option<watch::Receiver<bool>>,
     ) -> Result<RestorePreview> {
         archive_path(&path)?;
         let (ticket, language) = {
@@ -158,12 +194,79 @@ impl Engine {
                 engine.settings.language.resolve_desktop(),
             )
         };
-        let snapshot = tokio::task::spawn_blocking(move || {
-            let file = open_backup_file(&path)
-                .map_err(|_| anyhow::anyhow!(messages::backup_read_failed(language)))?;
-            read_zip(file).map_err(|_| anyhow::anyhow!(messages::backup_archive_invalid(language)))
+        let snapshot = read_backup_archive(path, language).await?;
+        Self::finish_backup_preview(shared, ticket, snapshot, scope, language, disconnected).await
+    }
+
+    pub async fn upload_remote_backup(
+        shared: &Arc<OwnerMutex<Self>>,
+        destination: BackupDestination,
+        auth: BackupAuth,
+        disconnected: Option<watch::Receiver<bool>>,
+    ) -> Result<BackupReceipt> {
+        let language = shared.lock().await.settings.language.resolve_desktop();
+        let staging = backup_transfer_directory(language)?;
+        let archive = staging.path().join("backup.zip");
+        Self::create_backup_file(shared, archive.clone()).await?;
+        if disconnected.as_ref().is_some_and(|flag| *flag.borrow()) {
+            bail!(messages::backup_cancelled(language));
+        }
+        // Keep the staging directory alive while file I/O on the worker can hold open handles.
+        remote::upload(&destination, &archive, auth)
+            .await
+            .map_err(|error| remote::localize_error(language, error))
+    }
+
+    pub async fn preview_remote_backup(
+        shared: &Arc<OwnerMutex<Self>>,
+        receipt: BackupReceipt,
+        scope: RestoreScope,
+        auth: BackupAuth,
+        disconnected: Option<watch::Receiver<bool>>,
+    ) -> Result<RestorePreview> {
+        Self::preview_remote_backup_from(shared, scope, disconnected, move |path| async move {
+            remote::download(&receipt, &path, auth).await
         })
-        .await??;
+        .await
+    }
+
+    async fn preview_remote_backup_from<F, Download>(
+        shared: &Arc<OwnerMutex<Self>>,
+        scope: RestoreScope,
+        disconnected: Option<watch::Receiver<bool>>,
+        download: F,
+    ) -> Result<RestorePreview>
+    where
+        F: FnOnce(PathBuf) -> Download,
+        Download: Future<Output = Result<()>>,
+    {
+        let (ticket, language) = {
+            let mut engine = shared.lock().await;
+            (
+                engine.begin_restore()?,
+                engine.settings.language.resolve_desktop(),
+            )
+        };
+        let staging = backup_transfer_directory(language)?;
+        let archive = staging.path().join("backup.zip");
+        download(archive.clone())
+            .await
+            .map_err(|error| remote::localize_error(language, error))?;
+        if disconnected.as_ref().is_some_and(|flag| *flag.borrow()) {
+            bail!(messages::backup_cancelled(language));
+        }
+        let snapshot = read_backup_archive(archive, language).await?;
+        Self::finish_backup_preview(shared, ticket, snapshot, scope, language, disconnected).await
+    }
+
+    async fn finish_backup_preview(
+        shared: &Arc<OwnerMutex<Self>>,
+        ticket: Uuid,
+        snapshot: PortableSnapshot,
+        scope: RestoreScope,
+        language: Language,
+        mut disconnected: Option<watch::Receiver<bool>>,
+    ) -> Result<RestorePreview> {
         if disconnected.as_ref().is_some_and(|flag| *flag.borrow()) {
             bail!(messages::backup_cancelled(language));
         }
@@ -171,17 +274,7 @@ impl Engine {
             let engine = shared.lock().await;
             engine.restore_validation(ticket, snapshot, scope)?
         };
-        let restore = if let Some(disconnected) = &mut disconnected {
-            tokio::select! {
-                biased;
-                _ = disconnected.wait_for(|flag| *flag) => {
-                    bail!(messages::backup_cancelled(language));
-                }
-                prepared = validation.validate() => prepared?,
-            }
-        } else {
-            validation.validate().await?
-        };
+        let restore = await_backup(language, &mut disconnected, validation.validate()).await?;
         shared.lock().await.accept_restore(restore)
     }
 

@@ -246,6 +246,20 @@ pub(super) async fn execute(
                 Engine::preview_backup_file(shared, path, scope, disconnected).await?,
             );
         }
+        Command::BackupRemoteUpload { destination, auth } => {
+            return json_payload(
+                Engine::upload_remote_backup(shared, destination, auth, disconnected).await?,
+            );
+        }
+        Command::BackupRemotePreview {
+            receipt,
+            scope,
+            auth,
+        } => {
+            return json_payload(
+                Engine::preview_remote_backup(shared, receipt, scope, auth, disconnected).await?,
+            );
+        }
         _ => {}
     }
     // GUI actions already return their fresh models. Console mutations also
@@ -411,7 +425,10 @@ pub(super) async fn execute(
         Command::Activate { id } => engine.activate(id).await?,
         Command::DeleteProfile { id } => engine.delete_profile(&id).await?,
         Command::BackupApply { ticket, expected } => engine.apply_restore(ticket, expected).await?,
-        Command::BackupCreate { .. } | Command::BackupPreview { .. } => unreachable!(),
+        Command::BackupCreate { .. }
+        | Command::BackupPreview { .. }
+        | Command::BackupRemoteUpload { .. }
+        | Command::BackupRemotePreview { .. } => unreachable!(),
         Command::RuleSetList => {
             return json_payload(engine.rule_set_list().await?);
         }

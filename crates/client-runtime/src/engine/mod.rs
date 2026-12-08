@@ -1,5 +1,6 @@
 mod backup;
 pub use backup::RestorePreview;
+pub use backup::remote as backup_remote;
 mod backup_text;
 pub use backup_text::{backup_export_note, describe_restore, localize_backup_message};
 mod control;

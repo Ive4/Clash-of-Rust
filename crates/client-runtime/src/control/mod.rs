@@ -14,7 +14,10 @@ use crate::config::rule_sets::{Binding, RuleSetId, RuleSetImport};
 use crate::{
     assets::GeoManifest,
     config::{Profile, Settings},
-    engine::{PacSource, ProxyMode, Scope},
+    engine::{
+        PacSource, ProxyMode, Scope,
+        backup_remote::{BackupAuth, BackupDestination, BackupReceipt},
+    },
 };
 #[cfg(all(test, any(windows, target_os = "macos")))]
 pub(crate) use dispatch::prepare_update_handoff;
@@ -156,6 +159,15 @@ pub enum Command {
     BackupApply {
         ticket: uuid::Uuid,
         expected: u64,
+    },
+    BackupRemoteUpload {
+        destination: BackupDestination,
+        auth: BackupAuth,
+    },
+    BackupRemotePreview {
+        receipt: BackupReceipt,
+        scope: crate::config::backup::RestoreScope,
+        auth: BackupAuth,
     },
     PacStatus,
     PacSetSource {
@@ -355,7 +367,7 @@ async fn desktop_json_request<T: serde::de::DeserializeOwned + Send + 'static>(
     }
 }
 
-/// Backup commands carry a local file path or an owner-issued restore ticket.
+/// Backup commands run through the authenticated configuration owner.
 pub async fn desktop_backup_request(
     shared: &std::sync::Arc<tokio::sync::Mutex<crate::engine::Engine>>,
     operation: Command,
@@ -366,6 +378,8 @@ pub async fn desktop_backup_request(
             Command::BackupCreate { .. }
                 | Command::BackupPreview { .. }
                 | Command::BackupApply { .. }
+                | Command::BackupRemoteUpload { .. }
+                | Command::BackupRemotePreview { .. }
         ),
         "not a backup control operation"
     );
@@ -431,6 +445,8 @@ impl Command {
             | Self::BackupCreate { .. }
             | Self::BackupPreview { .. }
             | Self::BackupApply { .. }
+            | Self::BackupRemoteUpload { .. }
+            | Self::BackupRemotePreview { .. }
             | Self::PacSetSource { .. }
             | Self::PacRefresh
             | Self::RuleSetImport { .. }

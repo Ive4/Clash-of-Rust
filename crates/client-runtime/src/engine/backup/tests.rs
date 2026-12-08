@@ -6,6 +6,63 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use uuid::Uuid;
 
 #[tokio::test]
+async fn remote_backup_download_enters_preview_and_a_late_download_cannot_replace_it() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::at(root.path().join("state")).unwrap();
+    let engine = test_support::fixture(store.clone());
+    let shared = Arc::new(tokio::sync::Mutex::new(engine));
+    let snapshot = PortableSnapshot {
+        profiles: Vec::new(),
+        settings: None,
+        global_override: None,
+    };
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    crate::config::backup::write_zip(&mut bytes, &snapshot).unwrap();
+    let bytes = bytes.into_inner();
+    let earlier = bytes.clone();
+    let (started, waiting) = tokio::sync::oneshot::channel();
+    let (release, blocked) = tokio::sync::oneshot::channel();
+    let earlier_owner = shared.clone();
+    let slow_download = tokio::spawn(async move {
+        Engine::preview_remote_backup_from(
+            &earlier_owner,
+            RestoreScope::ProfilesOnly,
+            None,
+            move |path| async move {
+                started.send(()).unwrap();
+                blocked.await.unwrap();
+                tokio::fs::write(path, earlier).await?;
+                Ok(())
+            },
+        )
+        .await
+    });
+    waiting.await.unwrap();
+    let preview = Engine::preview_remote_backup_from(
+        &shared,
+        RestoreScope::ProfilesOnly,
+        None,
+        move |path| async move {
+            tokio::fs::write(path, bytes).await?;
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(preview.profiles_to_add, 0);
+    assert!(!store.root.join("settings.json").exists());
+    assert!(!store.root.join("profiles.json").exists());
+    release.send(()).unwrap();
+    assert!(slow_download.await.unwrap().is_err());
+    let mut engine = shared.lock().await;
+    engine
+        .apply_restore(preview.ticket, preview.base_revision)
+        .await
+        .unwrap();
+    assert!(!crate::profile_transaction::pending(&store.root).unwrap());
+}
+
+#[tokio::test]
 #[ignore = "requires COR_BACKUP_TEST_RESOURCES containing the pinned Meow binary"]
 async fn backup_restore_expires_when_an_inactive_local_provider_changes() {
     use crate::config::rule_sets::{

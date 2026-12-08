@@ -17,12 +17,19 @@ rquickjs 0.15.0: https://docs.rs/crate/rquickjs/0.15.0
 QuickJS-NG 0.18.0: https://docs.rs/crate/rquickjs-sys/0.15.0/source/quickjs/
 Both are distributed under the MIT license.
 
+age 0.11.5 for desktop snippet backup encryption:
+https://github.com/str4d/rage/tree/7f29934dc58e058e7a588ac3a9a7e946198a73a7
+Distributed under the MIT option of the upstream MIT OR Apache-2.0 license.
+
+The MIT License (MIT)
+
 Copyright (c) 2020 Mees Delzenne
 Copyright (c) 2025 Rquickjs Contributors
 Copyright (c) 2017-2026 Fabrice Bellard
 Copyright (c) 2017-2024 Charlie Gordon
 Copyright (c) 2023-2026 Ben Noordhuis
 Copyright (c) 2023-2026 Saúl Ibarra Corretgé
+Copyright (c) 2019 Jack Grigg
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

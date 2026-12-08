@@ -356,6 +356,8 @@ pub async fn serve(engine: &Arc<Mutex<Engine>>, owner: Owner) -> Result<()> {
                         | Command::BackupPreview { .. }
                         | Command::ProfileExtensionPreview { .. }
                         | Command::ProfileScriptFetch { .. }
+                        | Command::BackupRemoteUpload { .. }
+                        | Command::BackupRemotePreview { .. }
                 ) {
                     let (cancellation, disconnected) = watch::channel(false);
                     until_disconnect(
