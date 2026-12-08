@@ -112,6 +112,8 @@ const BUILTIN_TARGETS: &[&str] = &[
     "PASS",
     "PASS-RULE",
 ];
+// Matches meow_common::MAX_DURATION_SECS in the pinned core.
+const MAX_GROUP_INTERVAL_SECS: u32 = 10 * 365 * 24 * 60 * 60;
 type NodeChanges<'a> = BTreeMap<&'a str, Option<&'a str>>;
 
 fn standard_candidate(
@@ -223,8 +225,17 @@ fn standard_candidate(
             }
         }
         for (index, (edit, path)) in edits {
-            let next = build_group(edit, &path, &changes, &targets, providers)?;
-            if updated.get(index) == Some(&next) {
+            let existing = updated.get(index);
+            let next = build_group(
+                edit,
+                existing,
+                &path,
+                &changes,
+                &targets,
+                providers,
+                retained.len(),
+            )?;
+            if existing == Some(&next) {
                 continue;
             }
             let position = format!("proxy-groups[{}]", index + 1);
@@ -312,8 +323,12 @@ fn validate_name(name: &str, path: &str) -> Result<()> {
 }
 
 fn includes_static(group: &Value) -> bool {
+    group["include-all-proxies"].as_bool() == Some(true)
+}
+
+fn includes_providers(group: &Value) -> bool {
     group["include-all"].as_bool() == Some(true)
-        || group["include-all-proxies"].as_bool() == Some(true)
+        || group["include-all-providers"].as_bool() == Some(true)
 }
 
 fn has_dialer(node: &Value) -> bool {
@@ -358,9 +373,7 @@ fn rewrite_members(
         let available = explicit + usize::from(implicit) * static_count;
         let relay = group["type"].as_str() == Some("relay");
         let provider_slots = providers.is_some_and(|providers| {
-            if group["include-all"].as_bool() == Some(true)
-                || group["include-all-providers"].as_bool() == Some(true)
-            {
+            if includes_providers(group) {
                 return !providers.is_empty();
             }
             group["use"].as_sequence().is_some_and(|names| {
@@ -388,13 +401,21 @@ fn rewrite_members(
 
 fn build_group(
     edit: &GroupEdit,
+    existing: Option<&Value>,
     path: &str,
     changes: &NodeChanges<'_>,
     targets: &BTreeSet<&str>,
     providers: Option<&Mapping>,
+    static_count: usize,
 ) -> Result<Value> {
+    let same_kind = existing.filter(|group| group["type"].as_str() == Some(edit.kind.as_str()));
+    let implicit_members = same_kind.is_some_and(|group| {
+        (includes_static(group) && static_count != 0)
+            || (includes_providers(group)
+                && providers.is_some_and(|providers| !providers.is_empty()))
+    });
     ensure!(
-        !edit.proxies.is_empty() || !edit.providers.is_empty(),
+        !edit.proxies.is_empty() || !edit.providers.is_empty() || implicit_members,
         "{path} 至少需要一个成员或提供者"
     );
     let mut seen = BTreeSet::new();
@@ -426,27 +447,36 @@ fn build_group(
             index + 1
         );
     }
-    let mut group = Mapping::new();
+    let mut group = same_kind
+        .and_then(Value::as_mapping)
+        .cloned()
+        .unwrap_or_default();
     group.insert("name".into(), Value::from(edit.name.as_str()));
     group.insert("type".into(), Value::from(edit.kind.as_str()));
-    if !members.is_empty() {
+    if members.is_empty() {
+        group.shift_remove("proxies");
+    } else {
         group.insert("proxies".into(), Value::Sequence(members));
     }
-    if !edit.providers.is_empty() {
+    if edit.providers.is_empty() {
+        group.shift_remove("use");
+    } else {
         group.insert("use".into(), yaml_serde::to_value(&edit.providers)?);
     }
     if let Some(health) = &edit.health_check {
         ensure!(
-            matches!(health.url.scheme(), "http" | "https")
-                && health.url.has_host()
-                && health.interval_seconds > 0,
-            "{path}.health-check 需要 HTTP/HTTPS 地址和正数间隔"
+            matches!(health.url.scheme(), "http" | "https") && health.url.has_host(),
+            "{path}.health-check 需要 HTTP/HTTPS 地址"
+        );
+        ensure!(
+            (1..=MAX_GROUP_INTERVAL_SECS).contains(&health.interval_seconds),
+            "{path}.health-check 的间隔必须为 1 到 {MAX_GROUP_INTERVAL_SECS} 秒"
         );
         group.insert("url".into(), Value::from(health.url.as_str()));
         group.insert("interval".into(), Value::from(health.interval_seconds));
     } else {
         ensure!(
-            edit.kind == GroupKind::Select,
+            same_kind.is_some() || edit.kind == GroupKind::Select,
             "{path}.health-check 缺少自动策略组的测速配置"
         );
     }
@@ -616,12 +646,40 @@ fn rewrite_outbound_references(
             rewrite_rules(rules, &format!("sub-rules[{}]", index + 1), changes, diff)?;
         }
     }
-    if let Some(dns) = optional_object(map.get("dns"), "dns")? {
+    check_dns_references(map.get("dns"), "dns", changes)?;
+    if let Some(modules) = map
+        .get_mut("profile-modules")
+        .filter(|value| !value.is_null())
+    {
+        let modules = modules
+            .as_sequence_mut()
+            .context("profile-modules 必须是列表")?;
+        for (index, module) in modules.iter_mut().enumerate() {
+            if module.get("enabled").and_then(Value::as_bool) == Some(false) {
+                continue;
+            }
+            let path = format!("profile-modules[{}]", index + 1);
+            check_object(module, &path)?;
+            if let Some(rules) = module.get_mut("rules") {
+                rewrite_rules(rules, &format!("{path}.rules"), changes, diff)?;
+            }
+            check_dns_references(module.get("dns"), &format!("{path}.dns"), changes)?;
+        }
+    }
+    Ok(())
+}
+
+fn check_dns_references(
+    value: Option<&Value>,
+    path: &str,
+    changes: &NodeChanges<'_>,
+) -> Result<()> {
+    if let Some(dns) = optional_object(value, path)? {
         for field in super::DNS_UPSTREAM_FIELDS {
             ensure!(
                 !dns.get(*field)
                     .is_some_and(|value| dns_uses_changed_target(value, changes)),
-                "dns.{field} 引用的代理需要手动同步"
+                "{path}.{field} 引用的代理需要手动同步"
             );
         }
     }
@@ -1025,6 +1083,105 @@ rules:
     }
 
     #[test]
+    fn same_kind_member_edit_preserves_provider_filters_and_probe_settings() {
+        let mut map = parse_profile(SOURCE).unwrap();
+        let original: Value = yaml_serde::from_str(
+            "name: remote\n\
+             type: url-test\n\
+             proxies: [节点]\n\
+             use: [upstream]\n\
+             url: https://probe.example.test/check\n\
+             interval: 120\n\
+             filter: '^approved-'\n\
+             exclude-filter: '^approved-internal'\n\
+             include-all-providers: true\n\
+             disable-udp: true\n\
+             hidden: true\n\
+             expected-status: 204\n\
+             timeout: 750\n",
+        )
+        .unwrap();
+        map.get_mut("proxy-groups").unwrap()[1] = original.clone();
+        let edit = GroupEdit {
+            proxies: vec!["drop".into()],
+            ..auto_group("remote")
+        };
+        let extension = StandardExtension {
+            groups: vec![edit],
+            ..StandardExtension::default()
+        };
+        apply_standard(&mut map, &extension).unwrap();
+        let mut expected = original;
+        expected["proxies"] = names(["drop"]);
+        expected["url"] = Value::from("https://example.test/check");
+        expected["interval"] = Value::from(60);
+        assert_eq!(map["proxy-groups"][1], expected);
+
+        let extension = StandardExtension {
+            groups: vec![GroupEdit {
+                proxies: vec!["节点".into()],
+                health_check: None,
+                ..auto_group("remote")
+            }],
+            ..StandardExtension::default()
+        };
+        apply_standard(&mut map, &extension).unwrap();
+        expected["proxies"] = names(["节点"]);
+        assert_eq!(map["proxy-groups"][1], expected);
+    }
+
+    #[test]
+    fn same_kind_edit_accepts_implicit_provider_members_after_clearing_static_members() {
+        let mut map = parse_profile(
+            r"proxies:
+  - {name: through-remote, type: socks5, server: origin.example.test, port: 1080, dialer-proxy: remote}
+proxy-providers:
+  upstream: {type: file, path: ./nodes.yaml}
+proxy-groups:
+  - {name: remote, type: select, proxies: [DIRECT], include-all: true, filter: '^approved-'}
+rules: ['MATCH,remote']
+",
+        )
+        .unwrap();
+        let extension = StandardExtension {
+            groups: vec![group("remote", &[])],
+            ..StandardExtension::default()
+        };
+        apply_standard(&mut map, &extension).unwrap();
+        let group = &map["proxy-groups"][0];
+        assert!(group.get("proxies").is_none());
+        assert_eq!(group["include-all"], Value::from(true));
+        assert_eq!(group["filter"], Value::from("^approved-"));
+    }
+
+    #[test]
+    fn automatic_group_validates_the_meow_probe_interval_ceiling() {
+        let mut automatic = auto_group("latency");
+        automatic.health_check.as_mut().unwrap().interval_seconds = 315_360_000;
+        let mut extension = StandardExtension {
+            groups: vec![automatic],
+            ..StandardExtension::default()
+        };
+        let original = parse_profile(SOURCE).unwrap();
+        let mut map = original.clone();
+        apply_standard(&mut map, &extension).unwrap();
+        assert_eq!(map["proxy-groups"][2]["interval"], Value::from(315_360_000));
+
+        extension.groups[0]
+            .health_check
+            .as_mut()
+            .unwrap()
+            .interval_seconds += 1;
+        let mut map = original.clone();
+        let error = apply_standard(&mut map, &extension).unwrap_err();
+        assert!(
+            error.to_string().contains("groups[1].health-check"),
+            "{error}"
+        );
+        assert_eq!(map, original);
+    }
+
+    #[test]
     fn invalid_group_edits_and_filters_leave_the_whole_map_intact() {
         let original = parse_profile(SOURCE).unwrap();
         let mut bad_interval = auto_group("latency");
@@ -1258,6 +1415,87 @@ rules: ['MATCH,DIRECT']
     }
 
     #[test]
+    fn profile_modules_keep_rule_outbounds_through_a_node_name_swap() {
+        let source = format!(
+            "{SOURCE}{}",
+            r"strict: true
+profile-modules:
+  - &route
+    name: route
+    rules: ['DOMAIN,spare,节点', 'DOMAIN,other.test,spare']
+  - <<: *route
+    name: disabled
+    enabled: false
+    rules: ['MATCH,节点']
+    dns: {nameserver: ['192.0.2.1#节点']}
+"
+        );
+        let mut map = parse_profile(&source).unwrap();
+        let original = map.clone();
+        let extension = StandardExtension {
+            rename: [
+                ("节点".into(), "spare".into()),
+                ("spare".into(), "节点".into()),
+            ]
+            .into(),
+            ..StandardExtension::default()
+        };
+        apply_standard(&mut map, &extension).unwrap();
+        assert_eq!(
+            map["profile-modules"][0]["rules"],
+            names(["DOMAIN,spare,spare", "DOMAIN,other.test,节点"])
+        );
+        assert_eq!(map["profile-modules"][1], original["profile-modules"][1]);
+        let diff = preview_extension(&source, &extension).unwrap();
+        assert!(
+            diff.changed
+                .iter()
+                .any(|path| path == "profile-modules[1].rules[2]")
+        );
+    }
+
+    #[test]
+    fn profile_module_rules_cannot_keep_a_removed_node() {
+        let source = format!(
+            "{SOURCE}profile-modules: [{{name: route, enabled: true, rules: ['MATCH,drop']}}]\n"
+        );
+        let original = parse_profile(&source).unwrap();
+        let mut map = original.clone();
+        let extension = StandardExtension {
+            exclude: Some("^drop$".into()),
+            ..StandardExtension::default()
+        };
+        let error = apply_standard(&mut map, &extension).unwrap_err();
+        assert!(
+            error.to_string().contains("profile-modules[1].rules[1]"),
+            "{error}"
+        );
+        assert_eq!(map, original);
+    }
+
+    #[test]
+    fn profile_module_dns_proxy_reference_rejects_changes_to_its_outbound() {
+        let source = format!(
+            "{SOURCE}{}",
+            r"profile-modules:
+  - name: resolver
+    dns:
+      proxy-server-nameserver-policy: {example.test: ['tls://192.0.2.1?proxy=%E8%8A%82%E7%82%B9']}
+"
+        );
+        let original = parse_profile(&source).unwrap();
+        let mut map = original.clone();
+        let error = apply_standard(&mut map, &rename_node()).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("profile-modules[1].dns.proxy-server-nameserver-policy"),
+            "{error}"
+        );
+        assert_eq!(map, original);
+    }
+
+    #[test]
     fn simultaneous_renames_rebase_source_references_once() {
         let mut map = parse_profile(SOURCE).unwrap();
         let extension = StandardExtension {
@@ -1299,7 +1537,7 @@ rules: ['MATCH,DIRECT']
 
         let mut map = parse_profile(
             "proxies: [{name: drop, type: direct}]\n\
-             proxy-groups: [{name: auto, type: select, include-all: true}]\n",
+             proxy-groups: [{name: auto, type: select, include-all-proxies: true}]\n",
         )
         .unwrap();
         let before = map.clone();
