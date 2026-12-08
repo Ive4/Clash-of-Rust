@@ -14,9 +14,13 @@ use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc, time::Instant};
 
 pub mod application_rules;
+pub mod backup;
 pub mod documents;
 pub mod overview;
 pub mod rule_sets;
+
+#[cfg(test)]
+mod backup_tests;
 
 pub const PROTECTION_RECOVERY_FILE: &str = "protection-recovery.json";
 
@@ -32,6 +36,9 @@ pub trait NativeHost: Send + Sync + 'static {
         _set: &core::config::rule_sets::RuleSet,
         _bytes: &[u8],
     ) -> Result<()> {
+        Ok(())
+    }
+    fn validate_backup_runtime(&self, _runtime: &std::path::Path, _config: &str) -> Result<()> {
         Ok(())
     }
     fn notify(&self, title: &str, message: &str, interactive: bool) -> Result<()> {

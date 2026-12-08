@@ -99,4 +99,5 @@
     <string name="android_operation_unknown">未知 Android 操作：%1$s</string>
     <string name="notification_permission_denied">未获得系统通知权限，Claude 保护通知将无法显示</string>
     <string name="notification_test_message">喵!</string>
+    <string name="backup_document_failed">无法读取或写入备份文件，文件上限为 64 MiB。</string>
 </resources>

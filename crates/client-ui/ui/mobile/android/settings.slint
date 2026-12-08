@@ -67,6 +67,37 @@ component AndroidConnection inherits VerticalLayout {
         MRow { title: @tr("电池与后台运行"); clicked => { AndroidActions.request(AndroidIntent.battery-settings, ""); } }
     }
 }
+component AndroidBackup inherits VerticalLayout {
+    alignment: start; spacing: 10px;
+    property <bool> available: !AndroidData.backup-busy && !MobileData.working && !MobileData.protected && !MobileData.protection-pending;
+    MSmall { text: @tr("备份与恢复"); font-weight: 600; }
+    MCard {
+        MSmall { text: @tr("备份文件可能含有节点和订阅凭据，请妥善保存。"); wrap: word-wrap; }
+        MButton { geometry-key: "backup-export"; text: @tr("导出备份"); enabled: root.available;
+            clicked => { AndroidActions.request(AndroidIntent.backup-export, ""); }
+        }
+        MDivider { }
+        if AndroidData.backup-ticket == "": VerticalLayout { spacing: MobileTypography.small-gap;
+            MButton { geometry-key: "backup-profiles"; text: @tr("仅恢复订阅"); enabled: root.available;
+                clicked => { AndroidActions.request(AndroidIntent.backup-profiles, ""); }
+            }
+            MButton { geometry-key: "backup-portable"; text: @tr("恢复订阅与可移植设置"); enabled: root.available;
+                clicked => { AndroidActions.request(AndroidIntent.backup-portable, ""); }
+            }
+        }
+        if AndroidData.backup-ticket != "": VerticalLayout { spacing: MobileTypography.small-gap;
+            MText { text: @tr("恢复预览"); }
+            MSmall { text: AndroidData.backup-portable ? @tr("恢复订阅与可移植设置") : @tr("仅恢复订阅"); wrap: word-wrap; }
+            MSmall { text: AndroidData.backup-summary; wrap: word-wrap; }
+            MButton { geometry-key: "backup-confirm"; text: @tr("确认恢复"); primary: true; enabled: root.available;
+                clicked => { AndroidActions.request(AndroidIntent.backup-confirm, AndroidData.backup-ticket); }
+            }
+            MButton { geometry-key: "backup-cancel"; text: @tr("取消"); quiet: true;
+                clicked => { AndroidActions.request(AndroidIntent.backup-cancel, AndroidData.backup-ticket); }
+            }
+        }
+    }
+}
 component AndroidUpdates inherits VerticalLayout {
     alignment: start; spacing: 10px;
     MSmall { text: @tr("更新"); font-weight: 600; }
@@ -109,11 +140,11 @@ export component AndroidSettings inherits PageSurface {
         VerticalLayout { alignment: start; spacing: 20px;
             AndroidHelp { }
             if root.width < 760px: VerticalLayout { alignment: start; spacing: 20px; padding-bottom: 20px;
-                AndroidLanguage { } AndroidConnection { } AndroidNetwork { } AppearanceSettings { custom-font-size: false; theme-pack-support: true; } AndroidUpdates { } ScheduleSettings { }
+                AndroidLanguage { } AndroidConnection { } AndroidNetwork { } AndroidBackup { } AppearanceSettings { custom-font-size: false; theme-pack-support: true; } AndroidUpdates { } ScheduleSettings { }
             }
             if root.width >= 760px: HorizontalLayout { spacing: 20px; width: root.width;
                 VerticalLayout { width: (root.width - 20px) / 2; horizontal-stretch: 0; alignment: start; spacing: 20px;
-                    AndroidLanguage { } AndroidConnection { } AndroidNetwork { }
+                    AndroidLanguage { } AndroidConnection { } AndroidNetwork { } AndroidBackup { }
                 }
                 VerticalLayout { width: (root.width - 20px) / 2; horizontal-stretch: 0; alignment: start; spacing: 20px;
                     AppearanceSettings { custom-font-size: false; theme-pack-support: true; } AndroidUpdates { } ScheduleSettings { }

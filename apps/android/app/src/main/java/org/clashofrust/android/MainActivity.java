@@ -11,6 +11,9 @@ import android.view.WindowInsets;
 import android.view.inputmethod.InputMethodManager;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.StandardOpenOption;
 import java.util.*;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
@@ -189,7 +192,17 @@ public final class MainActivity extends NativeActivity {
                     CoreBridge.start(this, data.getString("config"), data.getBoolean("ipv6"));
                     if (data.optBoolean("connect_from_tile", true)) runOnUiThread(this::connectFromTile);
                     break;
-                case "reload": CoreBridge.reload(this, data.getString("config"), data.getBoolean("ipv6")); break;
+                case "reload": {
+                    if (!data.isNull("backup_generation")) {
+                        Long generation = CoreBridge.reloadBackup(this, data.getString("config"),
+                            data.getBoolean("ipv6"), data.getLong("backup_generation"));
+                        return (generation == null ? new JSONObject().put("expired", true)
+                            : new JSONObject().put("generation", generation)).toString();
+                    }
+                    CoreBridge.reload(this, data.getString("config"), data.getBoolean("ipv6"));
+                    break;
+                }
+                case "backup-generation": return new JSONObject().put("generation", CoreBridge.generation()).toString();
                 case "finish-protection-recovery": {
                     Boolean desired = data.isNull("desired") ? null : data.getBoolean("desired");
                     return TunnelService.finishRecovery(this, data.getString("request"),
@@ -307,10 +320,11 @@ public final class MainActivity extends NativeActivity {
                         throw new IOException(AppLanguage.current(this).getString(R.string.import_request_invalid));
                     boolean theme = data.optBoolean("theme");
                     boolean ruleSet = data.optBoolean("ruleSet");
+                    BackupDocument backup = data.isNull("backup") ? null : new BackupDocument(data.getString("backup"), data.optBoolean("save"));
                     runOnUiThread(() -> {
                         if (resumedVpnActivity == null && isFinishing()) {
                             emitFileCancelled(request);
-                        } else if (!filePicker.reserve(request, theme, ruleSet)) {
+                        } else if (!filePicker.reserve(request, theme, ruleSet, backup)) {
                             emitFileError(request, AppLanguage.current(this).getString(
                                 R.string.import_in_progress));
                         } else if (resumedVpnActivity != null) {
@@ -526,6 +540,29 @@ public final class MainActivity extends NativeActivity {
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
             requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 14);
     }
+    private static final class BackupDocument {
+        private static final long SIZE_LIMIT = 64L * 1024 * 1024;
+        private final String token;
+        private final boolean save;
+
+        BackupDocument(String token, boolean save) throws IOException {
+            if (!token.matches("[A-Za-z0-9]{24}")) throw new IOException("Invalid backup document token");
+            this.token = token;
+            this.save = save;
+        }
+
+        File stagingFile(Context context) {
+            return new File(new File(context.getCacheDir(), "portable-backups"), token + ".zip");
+        }
+
+        Intent intent() {
+            Intent picker = new Intent(save ? Intent.ACTION_CREATE_DOCUMENT : Intent.ACTION_OPEN_DOCUMENT)
+                .setType(save ? "application/zip" : "*/*").addCategory(Intent.CATEGORY_OPENABLE);
+            if (save) picker.putExtra(Intent.EXTRA_TITLE, "Clash-of-Rust-backup.zip");
+            return picker;
+        }
+    }
+
     static final class FilePicker {
         private int lastCode = 0x3fff;
         private int request;
@@ -533,17 +570,25 @@ public final class MainActivity extends NativeActivity {
         private boolean theme;
 
         private boolean ruleSet;
+        private BackupDocument backup;
 
         boolean reserve(int nextRequest, boolean nextTheme) {
             return reserve(nextRequest, nextTheme, false);
         }
 
         boolean reserve(int nextRequest, boolean nextTheme, boolean nextRuleSet) {
-            if (nextTheme && nextRuleSet) return false;
-            if (request != 0) return request == nextRequest && theme == nextTheme && ruleSet == nextRuleSet;
+            return reserve(nextRequest, nextTheme, nextRuleSet, null);
+        }
+
+        private boolean reserve(int nextRequest, boolean nextTheme, boolean nextRuleSet, BackupDocument nextBackup) {
+            if ((nextTheme && nextRuleSet) || (nextBackup != null && (nextTheme || nextRuleSet))) return false;
+            if (request != 0) return request == nextRequest && theme == nextTheme && ruleSet == nextRuleSet
+                && (backup == null ? nextBackup == null
+                    : nextBackup != null && backup.save == nextBackup.save && backup.token.equals(nextBackup.token));
             ruleSet = nextRuleSet;
             request = nextRequest;
             theme = nextTheme;
+            backup = nextBackup;
             return true;
         }
 
@@ -566,6 +611,7 @@ public final class MainActivity extends NativeActivity {
             launched = false;
             theme = false;
             ruleSet = false;
+            backup = null;
             return previous;
         }
 
@@ -581,11 +627,51 @@ public final class MainActivity extends NativeActivity {
         try {
             int code = filePicker.launch();
             if (code != 0) {
-                startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*")
-                    .addCategory(Intent.CATEGORY_OPENABLE), code);
+                BackupDocument backup = filePicker.backup;
+                Intent picker = backup == null ? new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*")
+                    .addCategory(Intent.CATEGORY_OPENABLE) : backup.intent();
+                startActivityForResult(picker, code);
             }
         } catch (RuntimeException error) {
             emitFileError(filePicker.abandon(), AppLanguage.current(this).getString(R.string.import_failed, error));
+        }
+    }
+
+    private static void transferBackup(Context context, Uri uri, int request, BackupDocument backup) {
+        try {
+            if (!ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())) throw new IOException();
+            var path = backup.stagingFile(context).toPath();
+            ContentResolver resolver = context.getContentResolver();
+            if (backup.save) {
+                try (InputStream source = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS);
+                     OutputStream target = resolver.openOutputStream(uri, "wt")) {
+                    copyBackup(context, source, target);
+                }
+            } else {
+                try (InputStream source = resolver.openInputStream(uri);
+                     OutputStream target = Files.newOutputStream(path, StandardOpenOption.WRITE,
+                         StandardOpenOption.TRUNCATE_EXISTING, LinkOption.NOFOLLOW_LINKS)) {
+                    copyBackup(context, source, target);
+                }
+            }
+            emit("file", new JSONObject().put("request", request));
+        } catch (Exception error) {
+            android.util.Log.e("ClashOfRust", "BACKUP_DOCUMENT_FAILED (" + error.getClass().getSimpleName() + ")");
+            emitFileError(request, AppLanguage.current(context).getString(R.string.backup_document_failed));
+        }
+    }
+
+    private static void copyBackup(Context context, InputStream source, OutputStream target) throws IOException {
+        if (source == null || target == null) throw new IOException();
+        byte[] buffer = new byte[16 * 1024];
+        long total = 0;
+        int count;
+        while ((count = source.read(buffer)) != -1) {
+            total += count;
+            if (total > BackupDocument.SIZE_LIMIT) {
+                throw new IOException(AppLanguage.current(context).getString(R.string.backup_document_failed));
+            }
+            target.write(buffer, 0, count);
         }
     }
 
@@ -658,6 +744,7 @@ public final class MainActivity extends NativeActivity {
         if (request != SAVE) {
             boolean theme = filePicker.isTheme();
             boolean ruleSet = filePicker.ruleSet;
+            BackupDocument backup = filePicker.backup;
             int picker = filePicker.complete(request);
             if (picker == 0) return;
             if (result == RESULT_CANCELED) {
@@ -670,7 +757,10 @@ public final class MainActivity extends NativeActivity {
                 return;
             }
             Context context = getApplicationContext();
-            try { documentReaders.execute(() -> readPickedFile(context, uri, picker, theme, ruleSet)); }
+            try {
+                if (backup == null) documentReaders.execute(() -> readPickedFile(context, uri, picker, theme, ruleSet));
+                else documentReaders.execute(() -> transferBackup(context, uri, picker, backup));
+            }
             catch (RejectedExecutionException error) {
                 emitFileError(picker, AppLanguage.current(this).getString(R.string.import_failed, error));
             }

@@ -30,11 +30,13 @@ use zip::{
 
 mod restore;
 pub use restore::RestorePlan;
+mod selections;
+pub use selections::{BackupSelection, UnavailableBackupSelection};
 
 const VERSION: u32 = 1;
 const MANIFEST: &str = "manifest.json";
 const GLOBAL_OVERRIDE: &str = "merge.yaml";
-const MAX_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_EXPANDED_BYTES: u64 = 128 * 1024 * 1024;
 pub(crate) const MAX_ENTRIES: usize = 2048;
 const ARCHIVE_LIMIT: &str = "备份归档超过 64 MiB 限制";

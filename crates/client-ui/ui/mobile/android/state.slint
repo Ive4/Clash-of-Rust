@@ -1,10 +1,14 @@
 // Android-only presentation and native requests. iOS does not import this file.
-export enum AndroidIntent { vpn-settings, application-routing, application-query, application-system, application-filter, application-mode, application-toggle, application-select, application-revert, application-save, application-refresh, application-permissions, notification-speeds, battery-settings, check-update, save-ports, background }
+export enum AndroidIntent { vpn-settings, application-routing, application-query, application-system, application-filter, application-mode, application-toggle, application-select, application-revert, application-save, application-refresh, application-permissions, notification-speeds, battery-settings, check-update, save-ports, backup-export, backup-profiles, backup-portable, backup-confirm, backup-cancel, background }
 export global AndroidActions { callback request(AndroidIntent, string); }
 export struct ApplicationItem { name: string, package: string, selected: bool, icon: image, has-icon: bool }
 export struct ApplicationPolicyItem { id: string, name: string, target: string, status: string, count: int, applications: string }
 export struct ApplicationPolicyApp { name: string, package: string, selected: bool, icon: image, has-icon: bool, available: bool, assignment: string }
 export global AndroidData {
+    in-out property <bool> backup-busy;
+    in-out property <bool> backup-portable;
+    in-out property <string> backup-ticket;
+    in-out property <string> backup-summary;
     in-out property <bool> policies-supported;
     in-out property <string> policies-profile;
     in-out property <string> policies-status;

@@ -1,7 +1,10 @@
 use super::*;
 use crate::config::{
     Language,
-    backup::{PortableSnapshot, RestorePlan, RestoreScope, read_zip, write_zip},
+    backup::{
+        BackupSelection, PortableSnapshot, RestorePlan, RestoreScope, UnavailableBackupSelection,
+        read_zip, write_zip,
+    },
     rule_sets::Catalog,
 };
 use crate::messages;
@@ -54,12 +57,6 @@ struct RestoreValidation {
 struct ProviderFingerprint {
     resolved: PathBuf,
     digest: [u8; 32],
-}
-
-pub(super) struct BackupSelection {
-    group: String,
-    kind: String,
-    node: String,
 }
 
 fn expired() -> anyhow::Error {
@@ -408,19 +405,7 @@ impl Engine {
     }
 
     pub(super) async fn backup_selections(&self) -> Result<Vec<BackupSelection>> {
-        let proxies: Proxies = self.api.get("proxies").await?;
-        Ok(proxies
-            .proxies
-            .iter()
-            .filter_map(|(group, proxy)| {
-                let node = manual_selection(proxy);
-                (!node.is_empty()).then(|| BackupSelection {
-                    group: group.to_string(),
-                    kind: proxy.kind.to_string(),
-                    node: node.to_owned(),
-                })
-            })
-            .collect())
+        BackupSelection::capture(&self.api).await
     }
 
     pub(super) async fn replay_backup_selections(
@@ -428,41 +413,15 @@ impl Engine {
         selections: &[BackupSelection],
         restoring: bool,
     ) -> Result<()> {
-        if selections.is_empty() {
-            return Ok(());
-        }
-        let proxies: Proxies = self.api.get("proxies").await?;
-        let mut failure = None;
-        for selection in selections {
-            let group = proxies
-                .proxies
-                .get(selection.group.as_str())
-                .filter(|proxy| {
-                    proxy.kind.as_str() == selection.kind
-                        && proxy.all.iter().any(|node| node.as_str() == selection.node)
-                });
-            let result = match group {
-                Some(proxy) if manual_selection(proxy) != selection.node => {
-                    self.api.select(&selection.group, &selection.node).await
+        BackupSelection::replay(&self.api, selections, restoring)
+            .await
+            .map_err(|error| {
+                if error.is::<UnavailableBackupSelection>() {
+                    validation_failed(self.settings.language.resolve_desktop())
+                } else {
+                    error
                 }
-                None if restoring => {
-                    Err(validation_failed(self.settings.language.resolve_desktop()))
-                }
-                _ => Ok(()),
-            };
-            if let Err(error) = result {
-                failure.get_or_insert(error);
-            }
-        }
-        failure.map_or(Ok(()), Err)
-    }
-}
-
-fn manual_selection(proxy: &crate::api::Proxy) -> &str {
-    match proxy.kind.as_str() {
-        "Selector" => proxy.now.as_str(),
-        "URLTest" | "Fallback" => proxy.fixed.as_str(),
-        _ => "",
+            })
     }
 }
 

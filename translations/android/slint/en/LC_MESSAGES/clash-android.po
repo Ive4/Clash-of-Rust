@@ -463,6 +463,27 @@ msgstr "Save or discard your changes first"
 msgid "取消"
 msgstr "Cancel"
 
+msgid "备份与恢复"
+msgstr "Backup and restore"
+
+msgid "备份文件可能含有节点和订阅凭据，请妥善保存。"
+msgstr "Backups can contain node and subscription credentials. Keep them private."
+
+msgid "导出备份"
+msgstr "Export backup"
+
+msgid "仅恢复订阅"
+msgstr "Restore subscriptions only"
+
+msgid "恢复订阅与可移植设置"
+msgstr "Restore subscriptions and portable settings"
+
+msgid "恢复预览"
+msgstr "Restore preview"
+
+msgid "确认恢复"
+msgstr "Confirm restore"
+
 msgid "下载安装"
 msgstr "Install"
 

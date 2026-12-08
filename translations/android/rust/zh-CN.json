@@ -1,4 +1,12 @@
 {
+  "backup_document_failed": "无法读取或写入备份文件，文件上限为 64 MiB",
+  "backup_exported": "已导出备份",
+  "backup_preview_expired": "恢复预览已过期，请重新选择备份文件。",
+  "backup_protection_locked": "请先关闭 Claude 保护并等待恢复完成，再使用备份功能",
+  "backup_recovery_failed": "备份恢复失败，且未能完整还原。请检查内核并导出诊断。",
+  "backup_restore_counts": "新增 {added} 项 · 更新 {updated} 项 · 冲突改名 {renamed} 项",
+  "backup_restore_failed": "无法恢复此备份，请检查配置及所需的本地提供者。",
+  "backup_restored": "已恢复备份",
   "application_rule_assigned": "属于 {name}",
   "application_rule_assigned_existing": "属于已有规则",
   "claude_browser_complete": "浏览器采样已完成",

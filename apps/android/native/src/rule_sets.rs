@@ -349,7 +349,9 @@ pub(super) fn action(
         ));
     } else {
         ensure!(
-            state.theme_picker.is_none() && state.profile_picker.pending().is_none(),
+            state.theme_picker.is_none()
+                && state.profile_picker.pending().is_none()
+                && !state.backup.busy(),
             "Document picker is already open"
         );
         let request = profile_picker::next_id().context("Document picker unavailable")?;

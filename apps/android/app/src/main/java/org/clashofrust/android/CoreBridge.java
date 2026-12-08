@@ -96,6 +96,12 @@ public final class CoreBridge {
         generation++; lastConfig = raw;
         ipv6Enabled = ipv6;
     }
+
+    static synchronized Long reloadBackup(Context context, String raw, boolean ipv6, long expected) throws Exception {
+        if (generation != expected) return null;
+        reload(context, raw, ipv6);
+        return generation;
+    }
     public static synchronized boolean ready() { return MobileCore.ready(); }
     static boolean restorable(Context context) {
         File runtime = new File(context.getFilesDir(), "client/runtime/config.yaml");

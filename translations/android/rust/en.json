@@ -1,4 +1,12 @@
 {
+  "backup_document_failed": "Could not read or write the backup file (64 MiB limit)",
+  "backup_exported": "Backup exported",
+  "backup_preview_expired": "This restore preview expired. Select the backup file again.",
+  "backup_protection_locked": "Turn off Claude protection and wait for any recovery to finish before using backups",
+  "backup_recovery_failed": "A backup restore failed and recovery was incomplete. Check the core and export diagnostics.",
+  "backup_restore_counts": "Add {added} · Update {updated} · Rename due to conflicts {renamed}",
+  "backup_restore_failed": "Could not restore this backup. Check that its configuration and local providers are available.",
+  "backup_restored": "Backup restored",
   "application_rule_assigned": "Assigned to {name}",
   "application_rule_assigned_existing": "Assigned to an existing rule",
   "claude_browser_complete": "Browser sample complete",

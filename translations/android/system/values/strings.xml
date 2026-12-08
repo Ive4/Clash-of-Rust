@@ -99,4 +99,5 @@
     <string name="android_operation_unknown">Unknown Android operation: %1$s</string>
     <string name="notification_permission_denied">Notification permission was not granted. Claude protection notifications cannot be shown.</string>
     <string name="notification_test_message">Meow!</string>
+    <string name="backup_document_failed">Could not read or write the backup file (64 MiB limit).</string>
 </resources>

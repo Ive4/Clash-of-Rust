@@ -1,8 +1,8 @@
 use crate::test_ui::{
-    AndroidData, AndroidWindow, ConnectionDetailSnapshot, ConnectionDetailStatus, DetailItem,
-    MobileActions, MobileData, MobileIntent, MobileView, RequestDiagnosticsRow,
-    RequestDiagnosticsSnapshotStatus, RequestDiagnosticsStatus, SelectOption, Theme, UiGeometry,
-    YamlDocument,
+    AndroidActions, AndroidData, AndroidIntent, AndroidWindow, ConnectionDetailSnapshot,
+    ConnectionDetailStatus, DetailItem, MobileActions, MobileData, MobileIntent, MobileView,
+    RequestDiagnosticsRow, RequestDiagnosticsSnapshotStatus, RequestDiagnosticsStatus,
+    SelectOption, Theme, UiGeometry, YamlDocument,
 };
 use slint::{
     ComponentHandle, LogicalPosition, Model, PhysicalSize, Rgb8Pixel,
@@ -850,5 +850,62 @@ fn android_ipv6_toggle_emits_no_request_while_platform_locks_it() {
     assert_eq!(
         controls.requests.borrow().as_slice(),
         &[(MobileIntent::Ipv6, "false".into(), "".into())]
+    );
+}
+
+#[test]
+fn android_backup_scopes_require_the_rendered_preview_before_confirmation() {
+    let controls = AndroidControls::new(9);
+    let view = controls.window.global::<MobileView>();
+    let data = controls.window.global::<MobileData>();
+    let android = controls.window.global::<AndroidData>();
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let events = requests.clone();
+    controls
+        .window
+        .global::<AndroidActions>()
+        .on_request(move |intent, token| {
+            events.borrow_mut().push((intent, token.to_string()));
+        });
+    let click = |key: &str| {
+        controls.render();
+        let bounds = controls.targets.borrow()[key].clone();
+        let center = bounds[1] + bounds[3] / 2.;
+        let min_scroll =
+            (view.get_settings_viewport_height() - view.get_settings_content_height()).min(0.);
+        view.set_settings_scroll_y(
+            (view.get_settings_scroll_y() + HEIGHT as f32 / 2. - center).clamp(min_scroll, 0.),
+        );
+        controls.render();
+        controls.click(key, None);
+    };
+
+    controls.render();
+    assert!(!controls.targets.borrow().contains_key("backup-confirm"));
+    click("backup-profiles");
+    click("backup-portable");
+    assert_eq!(
+        *requests.borrow(),
+        [
+            (AndroidIntent::BackupProfiles, String::new()),
+            (AndroidIntent::BackupPortable, String::new())
+        ]
+    );
+
+    android.set_backup_ticket("rendered-preview".into());
+    android.set_backup_portable(true);
+    android.set_backup_summary("Add 1 · Update 2 · Rename due to conflicts 1".into());
+    data.set_protection_pending(true);
+    click("backup-confirm");
+    assert_eq!(requests.borrow().len(), 2);
+    data.set_protection_pending(false);
+    click("backup-confirm");
+    click("backup-cancel");
+    assert_eq!(
+        &requests.borrow()[2..],
+        &[
+            (AndroidIntent::BackupConfirm, "rendered-preview".into()),
+            (AndroidIntent::BackupCancel, "rendered-preview".into())
+        ],
     );
 }

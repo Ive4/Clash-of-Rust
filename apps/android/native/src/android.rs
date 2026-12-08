@@ -48,6 +48,8 @@ use tokio::sync::{mpsc, watch};
 mod application_policies;
 #[path = "application_routing.rs"]
 mod application_routing;
+#[path = "backup.rs"]
+mod backup;
 #[path = "../../../../crates/client-ui/src/fonts.rs"]
 mod fonts;
 #[path = "language_ui.rs"]
@@ -151,6 +153,10 @@ impl NativeHost for AndroidHost {
         bytes: &[u8],
     ) -> Result<()> {
         rule_sets::validate_snapshot(set, bytes)
+    }
+
+    fn validate_backup_runtime(&self, runtime: &std::path::Path, raw: &str) -> Result<()> {
+        crate::mobile_core::validate_backup_runtime(runtime, raw)
     }
 
     fn request(&self, value: Value) -> Result<Value> {
@@ -442,6 +448,7 @@ struct State {
     rule_set_picker: Option<rule_sets::Pick>,
     rule_set_download: Option<(i32, tokio::task::JoinHandle<()>)>,
     rule_set_result: Option<rule_sets::ReadResult>,
+    backup: backup::Backup,
     theme_revision: i32,
     picked_profile_name: Option<String>,
 }
@@ -473,9 +480,8 @@ fn accent_index(color: config::AccentColor) -> i32 {
 fn run(app: slint::android::AndroidApp) -> Result<()> {
     let native = Arc::new(AndroidHost::new(&app)?);
     let root = native.directory(jni_str!("getFilesDir"))?.join("client");
-    let update_path = native
-        .directory(jni_str!("getCacheDir"))?
-        .join("updates/update.apk");
+    let cache = native.directory(jni_str!("getCacheDir"))?;
+    let update_path = cache.join("updates/update.apk");
     let preference = config::LanguagePreference::read(&root).unwrap_or_default();
     let language = live_language::resolve(preference, native.as_ref());
     slint::android::init(app)?;
@@ -710,6 +716,18 @@ fn run(app: slint::android::AndroidApp) -> Result<()> {
             if !startup_recovery.ready() && intent != AndroidIntent::Background {
                 return;
             }
+            let backup_action = match intent {
+                AndroidIntent::BackupExport => Some("export"),
+                AndroidIntent::BackupProfiles => Some("profiles"),
+                AndroidIntent::BackupPortable => Some("portable"),
+                AndroidIntent::BackupConfirm => Some("apply"),
+                AndroidIntent::BackupCancel => Some("cancel"),
+                _ => None,
+            };
+            if let Some(action) = backup_action {
+                EVENTS.dispatch(json!({"event":"backup-command", "value":{"action":action, "ticket":value.as_str()}}));
+                return;
+            }
             if application_routing::handles(intent) {
                 if let Some(ui) = routing_window.upgrade()
                     && let Err(error) = application_routing::request(
@@ -758,7 +776,7 @@ fn run(app: slint::android::AndroidApp) -> Result<()> {
                     biased;
                     _ = stopped => Ok(()),
                     result = async {
-                        let mut startup = Startup { root, update_path, language };
+                        let mut startup = Startup { root, update_path, language, cache };
                         let Some(session) = open_session(
                             &startup,
                             &native,
@@ -1018,6 +1036,7 @@ struct Startup {
     root: PathBuf,
     update_path: PathBuf,
     language: config::Language,
+    cache: PathBuf,
 }
 
 struct OpenedSession {
@@ -1292,6 +1311,7 @@ async fn run_loop(
         rule_set_picker: None,
         rule_set_download: None,
         rule_set_result: None,
+        backup: backup::Backup::new(&startup.cache),
         theme_revision,
         picked_profile_name: None,
     };
@@ -1778,6 +1798,31 @@ async fn run_loop(
                 refresh_requested = true;
                 if event["event"] == "back" {
                     let weak=weak.clone();slint::invoke_from_event_loop(move||{if let Some(ui)=weak.upgrade(){ui.invoke_native_back();}})?;
+                } else if event["event"] == "backup-command" {
+                    let action = event["value"]["action"].as_str().unwrap_or_default();
+                    let ticket = event["value"]["ticket"].as_str().unwrap_or_default();
+                    match backup::command(&mut state, action, ticket).await {
+                        Ok(true) => {
+                            state.rule_rows = None;
+                            state.overview_epoch = state.overview_epoch.wrapping_add(1);
+                            reset_subscription_results(&mut state, &mut checks, &mut claude_jobs);
+                            cancel_delay(&mut state, &mut delay_job);
+                            if let Some(job) = refresh_job.take() { job.abort(); }
+                            refresh_generation += 1;
+                            subscription_generation = subscription_generation.wrapping_add(1);
+                            if let Some(job) = subscription_job.take() { job.abort(); }
+                            network_generation = network_generation.wrapping_add(1);
+                            if let Some(job) = network_job.take() { job.abort(); }
+                            state.probe = Default::default();
+                            state.probe_busy = false;
+                        }
+                        Ok(false) => {}
+                        Err(error) => {
+                            state.notice = error.to_string();
+                            state.notice_error = true;
+                            state.notice_critical = error.downcast_ref::<config::documents::Recovery>().is_some_and(|r| r.critical());
+                        }
+                    }
                 } else if let Err(error) = native_event(&mut state,&event).await {
                     state.notice=format!("{error:#}");state.notice_error=true;
                     state.notice_critical=event["event"]=="vpn-authorized"
@@ -3280,6 +3325,11 @@ async fn native_event(state: &mut State, value: &Value) -> Result<()> {
     let language = state.presentation_language;
     let kind = value["event"].as_str().unwrap_or("");
     if matches!(kind, "file" | "file-cancelled" | "file-error")
+        && state.backup.accepts(&value["value"])
+    {
+        return backup::settle(state, kind).await;
+    }
+    if matches!(kind, "file" | "file-cancelled" | "file-error")
         && state
             .rule_set_picker
             .as_ref()
@@ -3731,7 +3781,9 @@ async fn handle(state: &mut State, request: Request, updates: &mpsc::Sender<Upda
         }
         MobileIntent::PickFile => {
             ensure!(
-                state.rule_set_picker.is_none() && state.theme_picker.is_none(),
+                state.rule_set_picker.is_none()
+                    && state.theme_picker.is_none()
+                    && !state.backup.busy(),
                 "{}",
                 language.text("本地文件选择窗口已打开", "The file picker is already open")
             );
@@ -3754,6 +3806,7 @@ async fn handle(state: &mut State, request: Request, updates: &mpsc::Sender<Upda
             ensure!(
                 state.rule_set_picker.is_none()
                     && state.theme_picker.is_none()
+                    && !state.backup.busy()
                     && state.profile_picker.pending().is_none(),
                 "{}",
                 language.text("本地文件选择窗口已打开", "The file picker is already open")
@@ -4478,6 +4531,7 @@ struct Projection {
     rule_set_error: String,
     rule_set_pending: bool,
     rule_set_result: Option<rule_sets::ReadResult>,
+    backup: backup::View,
     logs: Vec<(String, String)>,
     connection_detail: Option<connection_detail::ui::Projection>,
     diagnostics: request_diagnostics::ui::Projection,
@@ -5164,6 +5218,7 @@ fn project(state: &mut State, appearance: config::appearance::Appearance) -> Pro
         rule_set_error,
         rule_set_pending: state.rule_set_download.is_some() || state.rule_set_picker.is_some(),
         rule_set_result: state.rule_set_result.take(),
+        backup: state.backup.view(language),
         logs: if state.page == 5 {
             list_presentation::logs(&state.logs, &state.log_level, &query, language)
         } else {
@@ -5496,6 +5551,10 @@ fn apply(
     data.set_rule_profile(p.rule_profile.into());
     data.set_rule_profile_label(p.rule_profile_label.into());
     let android = ui.global::<AndroidData>();
+    android.set_backup_busy(p.backup.busy);
+    android.set_backup_portable(p.backup.portable);
+    android.set_backup_ticket(p.backup.ticket.into());
+    android.set_backup_summary(p.backup.summary.into());
     android.set_ipv6_locked(!settings_input::ipv6_change_available(&p.platform));
     android.set_protection_retry(p.protection_retry);
     android.set_update_status(p.update_status.into());
