@@ -58,6 +58,8 @@ struct Controller {
     selector: Option<String>,
     closed_connections: usize,
     reloads: usize,
+    #[cfg(target_os = "linux")]
+    config_reads: usize,
 }
 
 async fn attach(engine: &mut Engine, id: &str) -> Arc<Mutex<Controller>> {
@@ -103,6 +105,8 @@ async fn attach_with(
         selector: raw.contains("name: Choice").then(|| "Leaf".into()),
         closed_connections: 0,
         reloads: 0,
+        #[cfg(target_os = "linux")]
+        config_reads: 0,
     }));
     let server = state.clone();
     tokio::spawn(async move {
@@ -166,6 +170,10 @@ async fn attach_with(
                     }
                     ("200 OK", Value::Null)
                 } else if request.starts_with("GET /configs ") {
+                    #[cfg(target_os = "linux")]
+                    {
+                        state.config_reads += 1;
+                    }
                     (
                         "200 OK",
                         json!({"mode": state.yaml["mode"], "tun": state.yaml["tun"]}),
@@ -878,7 +886,7 @@ async fn desktop_application_rules_linux_stop_waits_for_graceful_child_when_disa
     let (root, mut engine, id) = fixture();
     let controller = attach(&mut engine, &id).await;
     controller.lock().unwrap().block_disable_patch = true;
-    let marker = spawn_stop_fixture(&root, &mut engine, false).await;
+    let marker = spawn_stop_fixture(&root, &mut engine, "exit").await;
     engine.stop().await.unwrap();
     assert!(engine.child.is_none());
     assert_eq!(std::fs::read_to_string(marker).unwrap(), "TERM");
@@ -890,7 +898,7 @@ async fn desktop_application_rules_linux_stop_retains_child_when_grace_does_not_
     let (root, mut engine, id) = fixture();
     let controller = attach(&mut engine, &id).await;
     controller.lock().unwrap().block_disable_patch = true;
-    let marker = spawn_stop_fixture(&root, &mut engine, true).await;
+    let marker = spawn_stop_fixture(&root, &mut engine, "stay").await;
     let result = engine.stop().await;
     let still_owned = engine
         .child
@@ -906,10 +914,66 @@ async fn desktop_application_rules_linux_stop_retains_child_when_grace_does_not_
 }
 
 #[cfg(target_os = "linux")]
+#[tokio::test]
+async fn desktop_application_rules_linux_stop_retry_waits_after_tun_is_already_off() {
+    let (root, mut engine, id) = fixture();
+    let controller = attach(&mut engine, &id).await;
+    controller.lock().unwrap().block_disable_patch = true;
+    let marker = spawn_stop_fixture(&root, &mut engine, "delayed").await;
+    let first = engine.stop().await.unwrap_err();
+    assert!(format!("{first:#}").contains("清理超时"));
+    assert!(engine.child.is_some());
+    assert_eq!(std::fs::read_to_string(marker).unwrap(), "TERM");
+    let reads_before = {
+        let mut state = controller.lock().unwrap();
+        state.yaml["tun"]["enable"] = false.into();
+        state.config_reads
+    };
+
+    {
+        let stop = engine.stop();
+        tokio::pin!(stop);
+        tokio::select! {
+            result = &mut stop => panic!("Stop returned before the child finished cleanup: {result:?}"),
+            () = async {
+                while controller.lock().unwrap().config_reads == reads_before {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            } => {}
+        }
+        std::fs::write(root.path().join("allow-cleanup"), []).unwrap();
+        stop.await.unwrap();
+    }
+    assert!(engine.child.is_none());
+    assert_eq!(
+        std::fs::read_to_string(root.path().join("cleanup-result")).unwrap(),
+        "done"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn desktop_application_rules_linux_stop_reaps_nonzero_child_and_reports_failure() {
+    let (root, mut engine, id) = fixture();
+    let controller = attach(&mut engine, &id).await;
+    controller.lock().unwrap().block_disable_patch = true;
+    let marker = spawn_stop_fixture(&root, &mut engine, "fail").await;
+    let error = engine.stop().await.unwrap_err();
+    assert!(format!("{error:#}").contains("exit status: 7"));
+    assert_eq!(std::fs::read_to_string(marker).unwrap(), "TERM");
+    engine.test_desktop = None;
+    assert!(
+        !engine.running(),
+        "the failed cleanup process has already been reaped"
+    );
+}
+
+#[cfg(target_os = "linux")]
 async fn spawn_stop_fixture(
     root: &tempfile::TempDir,
     engine: &mut Engine,
-    keep_running: bool,
+    stop_behavior: &str,
 ) -> PathBuf {
     let ready = root.path().join("child-ready");
     let marker = root.path().join("child-signal");
@@ -917,14 +981,24 @@ async fn spawn_stop_fixture(
     command
         .args([
             "-c",
-            r#"trap 'printf TERM > "$2"; if [ "$3" = exit ]; then exit 0; fi' TERM
+            r#"trap 'trap "" TERM; printf TERM > "$2";
+                case "$3" in
+                    exit) exit 0 ;;
+                    fail) exit 7 ;;
+                    delayed)
+                        until [ -f "$4" ]; do sleep 0.02; done
+                        printf done > "$5"
+                        exit 0 ;;
+                esac' TERM
         : > "$1"
         while :; do sleep 0.02; done"#,
             "fixture",
         ])
         .arg(&ready)
         .arg(&marker)
-        .arg(if keep_running { "stay" } else { "exit" })
+        .arg(stop_behavior)
+        .arg(root.path().join("allow-cleanup"))
+        .arg(root.path().join("cleanup-result"))
         .kill_on_drop(true);
     engine.child = Some(command.spawn().unwrap());
     tokio::time::timeout(Duration::from_secs(2), async {

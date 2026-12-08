@@ -888,25 +888,31 @@ impl Engine {
         } else {
             None
         };
-        if let Some(error) = disarm_error {
+        if let Some(error) = &disarm_error {
             ensure!(self.child.is_some(), "停止内核前关闭 TUN 失败：{error:#}");
-            #[cfg(target_os = "linux")]
-            {
-                // Meow removes policy rules and restores DNS on graceful exit.
-                // Keep ownership if the process has not confirmed that teardown.
-                let child = self.child.as_mut().unwrap();
-                stop_linux_core_gracefully(child).await.with_context(|| {
-                    format!("停止内核前关闭 TUN 失败：{error:#}；内核正常退出未确认")
-                })?;
-                drop(self.child.take());
-            }
             #[cfg(not(target_os = "linux"))]
             self.record_failure("停止内核前控制器未能关闭 TUN，正在停止托管内核");
         }
+        #[cfg(target_os = "linux")]
+        let stopped = if let Some(child) = &mut self.child {
+            // Meow can report TUN off before restoring policy rules and DNS.
+            // Keep the child available for another stop if graceful exit stalls.
+            let status = stop_linux_core_gracefully(child).await.with_context(|| {
+                disarm_error.as_ref().map_or_else(
+                    || "内核正常退出未确认".into(),
+                    |error| format!("停止内核前关闭 TUN 失败：{error:#}；内核正常退出未确认"),
+                )
+            })?;
+            self.child = None;
+            Some(status)
+        } else {
+            None
+        };
         self.protection_guard = None;
         self.set_runtime_receipt(None);
         self.external_logs_until = None;
         self.set_logs(false);
+        #[cfg(not(target_os = "linux"))]
         if let Some(mut child) = self.child.take() {
             if child.try_wait()?.is_none() {
                 #[cfg(target_os = "macos")]
@@ -952,6 +958,10 @@ impl Engine {
         }
         self.last_totals = None;
         self.version.clear();
+        #[cfg(target_os = "linux")]
+        if let Some(status) = stopped {
+            ensure!(status.success(), "内核未正常退出：{status}");
+        }
         append(&self.logs, "[客户端] 内核已停止");
         Ok(())
     }
@@ -3354,13 +3364,12 @@ fn signal_linux_core(child: &Child) -> Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-async fn stop_linux_core_gracefully(child: &mut Child) -> Result<()> {
+async fn stop_linux_core_gracefully(child: &mut Child) -> Result<std::process::ExitStatus> {
     signal_linux_core(child)?;
-    let status = tokio::time::timeout(Duration::from_secs(3), child.wait())
+    tokio::time::timeout(Duration::from_secs(3), child.wait())
         .await
-        .context("等待内核完成 TUN 清理超时")??;
-    ensure!(status.success(), "内核未正常退出：{status}");
-    Ok(())
+        .context("等待内核完成清理超时")?
+        .context("无法取得内核退出状态")
 }
 
 fn validation_error_detail(error: &str) -> &str {
