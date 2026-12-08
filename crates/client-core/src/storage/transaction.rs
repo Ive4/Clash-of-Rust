@@ -30,11 +30,14 @@ pub struct Transaction {
     journal: Journal,
     prepared: bool,
 }
+const MAX_ENTRIES: usize = 5; // Removing a bound active profile stages its catalog, profile, index, settings and runtime.
+
 fn allowed(path: &Path) -> bool {
     if [
         "settings.json",
         "profiles.json",
         "merge.yaml",
+        "rule-sets.json",
         "runtime/config.yaml",
     ]
     .iter()
@@ -103,7 +106,7 @@ impl Transaction {
                 .any(|entry| entry.target == relative),
             "重复的配置事务目标"
         );
-        ensure!(self.journal.entries.len() < 4, "配置事务目标过多");
+        ensure!(self.journal.entries.len() < MAX_ENTRIES, "配置事务目标过多");
         fs::create_dir_all(target.parent().context("无效配置路径")?)?;
         let existed = match fs::metadata(target) {
             Ok(metadata) => {
@@ -231,7 +234,7 @@ pub fn recover(root: &Path) -> Result<bool> {
         "配置恢复目录无效"
     );
     ensure!(
-        (1..=4).contains(&journal.entries.len())
+        (1..=MAX_ENTRIES).contains(&journal.entries.len())
             && journal.entries.iter().all(|entry| allowed(&entry.target)),
         "配置恢复目标无效"
     );

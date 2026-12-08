@@ -2,15 +2,24 @@ mod documents;
 pub(crate) mod inspection;
 mod maintenance;
 mod profiles;
-mod rules;
+pub(crate) mod rules;
 use crate::{args::Args, backend, output};
 use anyhow::{Context, Result, bail, ensure};
 use clash_client_runtime::{
     control::{Command, Meta, Poll},
-    engine::{ProxyMode, Scope},
+    engine::{PacSource, PacStatus, ProxyMode, Scope},
 };
 pub(crate) use maintenance::install_selected_update;
 use serde_json::{Value, json};
+
+#[derive(Debug)]
+pub(crate) struct PacJsonError(Value);
+
+impl std::fmt::Display for PacJsonError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.0, formatter)
+    }
+}
 
 pub async fn execute(args: &Args) -> Result<()> {
     if args.flag("all-users") && args.path == "profile list" {
@@ -28,6 +37,7 @@ pub async fn execute(args: &Args) -> Result<()> {
             json!(clash_client_core::support::gui_guide_url(args.language())),
         ),
         "agent guide" => crate::agent_guide::print(args),
+        path if path.starts_with("pac ") => pac(args).await,
         "profile source" => documents::source(args).await,
         "config override edit" => crate::tui::edit_override(args).await,
         path if path.starts_with("config override ") => documents::global_override(args).await,
@@ -122,11 +132,12 @@ pub async fn execute(args: &Args) -> Result<()> {
                     "off" => ProxyMode::Off,
                     "system" => ProxyMode::System,
                     "tun" => ProxyMode::Tun,
+                    "pac" => ProxyMode::Pac,
                     _ => bail!(
                         "{}",
                         args.language().text(
-                            "代理状态应为 system、tun 或 off",
-                            "Proxy mode must be system, tun or off"
+                            "代理状态应为 system、tun、pac 或 off",
+                            "Proxy mode must be system, tun, pac or off"
                         )
                     ),
                 };
@@ -148,6 +159,7 @@ pub async fn execute(args: &Args) -> Result<()> {
             output::emit(args, json!({"proxy":proxy,"host_routes":routes}))
         }
         path if path.starts_with("profile ") => profiles::execute(args).await,
+        path if path.starts_with("rule-set ") => rules::execute_rule_set(args).await,
         path if path.starts_with("rule ") => rules::execute(args).await,
         path if path.starts_with("node ")
             || path.starts_with("connection ")
@@ -273,4 +285,61 @@ pub fn profile<'a>(
         )
     );
     Ok(value)
+}
+
+async fn pac(args: &Args) -> Result<()> {
+    let result: Result<Value> = async {
+        let remote = if matches!(args.path.as_str(), "pac status" | "pac test") {
+            backend::connect(args, false)
+                .await?
+                .context(crate::messages::pac_backend_stopped(args.language()))?
+        } else {
+            backend::remote(args).await?
+        };
+        let operation = match args.path.as_str() {
+            "pac status" => Command::PacStatus,
+            "pac refresh" => Command::PacRefresh,
+            "pac test" => Command::PacPreview {
+                input: args.positional[0].clone(),
+            },
+            "pac set" | "pac use-builtin" => {
+                let source = if args.path == "pac set" {
+                    PacSource::subscription(&args.positional[0], !args.flag("no-auto-update"))?
+                } else {
+                    PacSource::Builtin
+                };
+                let current: PacStatus = remote.request(Command::PacStatus).await?;
+                Command::PacSetSource {
+                    source,
+                    expected: current.view_revision,
+                }
+            }
+            _ => unreachable!("PAC command must be registered"),
+        };
+        remote.request(operation).await
+    }
+    .await;
+    match result {
+        Ok(value) => output::emit(args, value),
+        Err(error) => {
+            let hint = if args.path == "pac test" {
+                crate::messages::pac_preview_hint(args.language())
+            } else {
+                crate::messages::pac_operation_hint(args.language())
+            };
+            if output::writes_json(args) {
+                let message = output::localized_error(&error, args.language());
+                let report = output::redact(json!({
+                    "error": {
+                        "code": "pac_operation_failed",
+                        "operation": args.path,
+                        "message": message,
+                        "next_action": hint
+                    }
+                }));
+                return Err(error.context(PacJsonError(report)));
+            }
+            Err(error.context(hint))
+        }
+    }
 }

@@ -24,6 +24,10 @@ fn allowed_during_protection(intent: Intent, value: &str) -> bool {
             | Intent::WindowHeight
             | Intent::ResetWindow
             | Intent::RuleSelect
+            | Intent::RuleSetToggle
+            | Intent::RuleSetList
+            | Intent::RuleSetSelect
+            | Intent::RuleSetPreview
             | Intent::RuleFilter
             | Intent::RuleProfile
             | Intent::RuleConfirmProfile
@@ -47,6 +51,9 @@ fn allowed_during_protection(intent: Intent, value: &str) -> bool {
             | Intent::LogDetail
             | Intent::TestUrl
             | Intent::Probe
+            | Intent::PacStatus
+            | Intent::PacTarget
+            | Intent::PacPreview
             | Intent::NetworkTool
             | Intent::ProbeCancel
             | Intent::SiteAll
@@ -141,6 +148,24 @@ impl App {
                 }
                 Message::PickFile(boolean(a))
             }
+            Intent::RuleSetToggle
+            | Intent::RuleSetList
+            | Intent::RuleSetSelect
+            | Intent::RuleSetName
+            | Intent::RuleSetSource
+            | Intent::RuleSetLocal
+            | Intent::RuleSetReplacement
+            | Intent::RuleSetFormat
+            | Intent::RuleSetBehavior
+            | Intent::RuleSetImport
+            | Intent::RuleSetRefresh
+            | Intent::RuleSetPreview
+            | Intent::RuleSetTarget
+            | Intent::RuleSetBind
+            | Intent::RuleSetUnbind
+            | Intent::RuleSetRemove => {
+                return self.rule_library_intent(intent, a);
+            }
             Intent::RuleToggle => match a.parse::<usize>() {
                 Ok(index) if index < 5 => Message::Rules(R::Toggle(index, boolean(b))),
                 _ => Message::Noop,
@@ -185,6 +210,7 @@ impl App {
             Intent::ProxyMode => Message::Action(Action::ProxyMode(match a {
                 "0" => ProxyMode::System,
                 "1" => ProxyMode::Tun,
+                "3" => ProxyMode::Pac,
                 _ => ProxyMode::Off,
             })),
             Intent::NodeSort => Message::NodeSort(
@@ -257,6 +283,14 @@ impl App {
             Intent::ExportDiagnostics => Message::ExportDiagnostics(a.into()),
             Intent::TestUrl => Message::TestUrl(a.into()),
             Intent::Probe => Message::Probe(b.into()),
+            Intent::PacSource
+            | Intent::PacUrl
+            | Intent::PacAutoUpdate
+            | Intent::PacSave
+            | Intent::PacRefresh
+            | Intent::PacTarget
+            | Intent::PacPreview
+            | Intent::PacStatus => return self.pac_intent(intent, a),
             Intent::NetworkTool => Message::NetworkTool(a.parse().unwrap_or(-1)),
             Intent::ProbeCancel => Message::ProbeCancel,
             Intent::OverviewRefresh => Message::OverviewRefresh,

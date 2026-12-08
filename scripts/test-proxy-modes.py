@@ -1,6 +1,5 @@
 """Focused native system proxy/HTTP/TUN traffic checks on disposable Actions VMs."""
 import argparse
-import contextlib
 import os
 from pathlib import Path
 import sys
@@ -11,15 +10,10 @@ import subprocess
 from build_support import ROOT, run, host_system
 
 
-@contextlib.contextmanager
-def optional_proxy_benchmark():
+def proxy_smoke_fixture():
     from ci_test_policy import proxy_benchmark
-    if proxy_benchmark():
-        from proxy_benchmark import fixture
-        with fixture() as environment:
-            yield environment
-    else:
-        yield {}
+    from proxy_benchmark import fixture
+    return fixture(benchmark=proxy_benchmark())
 
 
 def check(binary, bundle, test_case='basic_system_proxy_and_tun'):
@@ -90,9 +84,9 @@ def check(binary, bundle, test_case='basic_system_proxy_and_tun'):
             # Production helper and launchd service, ordinary-user client. Only
             # initial administrative installation is performed by runner sudo.
             run(['/usr/bin/sudo', '-n', stage/'clash-tun-launcher', '--macos-install-service', os.getuid()])
-            with optional_proxy_benchmark() as benchmark_environment:
-                run(command, env=dict(env, **benchmark_environment),
-                    timeout=360 if benchmark_environment else 240)
+            with proxy_smoke_fixture() as proxy_environment:
+                run(command, env=dict(env, **proxy_environment),
+                    timeout=360 if 'CLASH_PROXY_BENCHMARK_FIXTURE' in proxy_environment else 240)
     elif system == 'windows':
         from ci_test_policy import extended_tests
         from windows_ci import allow_ordinary_user_directory, run_unelevated, wait_unelevated_ready
@@ -106,49 +100,51 @@ def check(binary, bundle, test_case='basic_system_proxy_and_tun'):
             run([helper, '--windows-service-install'])
         try:
             env['CLASH_EXPECT_UNELEVATED'] = '1'
-            with optional_proxy_benchmark() as benchmark_environment:
-                run_unelevated(command, dict(env, **benchmark_environment),
-                               timeout=360 if benchmark_environment else 240)
-            if extended_tests():
-                run([helper, '--windows-service-stop'])
-                run_unelevated(command, env)
-                import json, socket, time
-                with tempfile.TemporaryDirectory(prefix='windows-service-crash-') as temporary:
-                    allow_ordinary_user_directory(temporary)
-                    ready = Path(temporary)/'ready.json'
-                    crashed = {}
-                    def kill_owner(kernel, process):
-                        wait_unelevated_ready(kernel, process, ready)
-                        crashed.update(json.loads(ready.read_text()))
-                        if not kernel.TerminateProcess(process, 0xCAFE):
-                            raise RuntimeError('Could not simulate ordinary GUI process loss')
-                    run_unelevated(command, dict(env, CLASH_SERVICE_CRASH_REPORT=str(ready)),
-                                   on_start=kill_owner, expected_code=0xCAFE)
-                    deadline = time.monotonic()+15
-                    for port in (crashed['controller'], crashed['mixed']):
-                        while True:
-                            with socket.socket() as listener:
-                                try:
-                                    listener.bind(('127.0.0.1', port))
-                                    break
-                                except OSError:
-                                    if time.monotonic() >= deadline:
-                                        raise RuntimeError('Service core survived its ordinary GUI owner')
-                                    time.sleep(0.1)
-                    deadline = time.monotonic()+10
-                    while Path(crashed['temporary']).exists():
-                        try:
-                            shutil.rmtree(crashed['temporary'])
-                        except OSError as error:
-                            if getattr(error,'winerror',None) not in (5,32,145) or time.monotonic()>=deadline:
-                                raise
-                            time.sleep(0.1)
-                run_unelevated(command, env)
+            with proxy_smoke_fixture() as proxy_environment:
+                run_unelevated(command, dict(env, **proxy_environment),
+                               timeout=360 if 'CLASH_PROXY_BENCHMARK_FIXTURE' in proxy_environment else 240)
+                env['CLASH_PAC_SMOKE_FIXTURE'] = proxy_environment['CLASH_PAC_SMOKE_FIXTURE']
+                if extended_tests():
+                    run([helper, '--windows-service-stop'])
+                    run_unelevated(command, env)
+                    import json, socket, time
+                    with tempfile.TemporaryDirectory(prefix='windows-service-crash-') as temporary:
+                        allow_ordinary_user_directory(temporary)
+                        ready = Path(temporary)/'ready.json'
+                        crashed = {}
+                        def kill_owner(kernel, process):
+                            wait_unelevated_ready(kernel, process, ready)
+                            crashed.update(json.loads(ready.read_text()))
+                            if not kernel.TerminateProcess(process, 0xCAFE):
+                                raise RuntimeError('Could not simulate ordinary GUI process loss')
+                        run_unelevated(command, dict(env, CLASH_SERVICE_CRASH_REPORT=str(ready)),
+                                       on_start=kill_owner, expected_code=0xCAFE)
+                        deadline = time.monotonic()+15
+                        for port in (crashed['controller'], crashed['mixed']):
+                            while True:
+                                with socket.socket() as listener:
+                                    try:
+                                        listener.bind(('127.0.0.1', port))
+                                        break
+                                    except OSError:
+                                        if time.monotonic() >= deadline:
+                                            raise RuntimeError('Service core survived its ordinary GUI owner')
+                                        time.sleep(0.1)
+                        deadline = time.monotonic()+10
+                        while Path(crashed['temporary']).exists():
+                            try:
+                                shutil.rmtree(crashed['temporary'])
+                            except OSError as error:
+                                if getattr(error,'winerror',None) not in (5,32,145) or time.monotonic()>=deadline:
+                                    raise
+                                time.sleep(0.1)
+                    run_unelevated(command, env)
         finally:
             if own_service:
                 run([helper, '--windows-service-uninstall'])
     else:
-        run(command, env=env, timeout=240)
+        with proxy_smoke_fixture() as proxy_environment:
+            run(command, env=dict(env, **proxy_environment), timeout=240)
 
 
 def main():

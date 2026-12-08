@@ -10,6 +10,7 @@ pub struct ViewModels {
     pub profiles: List<ProfileItem>,
     pub connections: List<ConnectionItem>,
     pub rules: List<RuleItem>,
+    pub rule_sets: List<Choice>,
     pub logs: List<LogItem>,
     pub categories: List<CategoryItem>,
     pub site_results: List<ReportItem>,
@@ -21,6 +22,7 @@ impl ViewModels {
         data.set_profiles(self.profiles.clone());
         data.set_connections(self.connections.clone());
         data.set_rules(self.rules.clone());
+        data.set_rule_sets(self.rule_sets.clone());
         data.set_logs(self.logs.clone());
         data.set_categories(self.categories.clone());
         data.set_site_results(self.site_results.clone());
@@ -43,6 +45,7 @@ impl ViewModels {
         self.profiles.set_vec(Vec::new());
         self.connections.set_vec(Vec::new());
         self.rules.set_vec(Vec::new());
+        self.rule_sets.set_vec(Vec::new());
         self.logs.set_vec(Vec::new());
         self.categories.set_vec(Vec::new());
         self.site_results.set_vec(Vec::new());

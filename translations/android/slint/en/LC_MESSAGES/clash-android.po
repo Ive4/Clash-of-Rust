@@ -1582,3 +1582,42 @@ msgstr "Retry"
 
 msgid "重试浏览器采样"
 msgstr "Retry browser sample"
+
+msgid "规则集库"
+msgstr "Rule set library"
+
+msgid "绑定订阅"
+msgstr "Binding profile"
+
+msgid "暂无规则集"
+msgstr "No rule sets yet"
+
+msgid "选择规则集"
+msgstr "Choose a rule set"
+
+msgid "预览"
+msgstr "Preview"
+
+msgid "查看引用"
+msgstr "References"
+
+msgid "绑定"
+msgstr "Bind"
+
+msgid "解除绑定"
+msgstr "Unbind"
+
+msgid "导入规则集"
+msgstr "Import a rule set"
+
+msgid "规则集名称"
+msgstr "Rule set name"
+
+msgid "导入 HTTPS"
+msgstr "Import HTTPS"
+
+msgid "选择文档"
+msgstr "Choose document"
+
+msgid "正在读取规则集…"
+msgstr "Reading rule set…"

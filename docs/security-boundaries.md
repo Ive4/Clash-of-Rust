@@ -4,7 +4,7 @@
 
 ## 运行配置与特权会话
 
-GUI、CLI 和 Android 共用运行配置清洗，原始订阅不变。Windows SYSTEM 与 macOS root 会话另复核本机监听和控制密钥。macOS 助手协议为 10；旧助手只能恢复代理/DNS，新操作沿用系统授权更新助手。
+GUI、CLI 和 Android 共用运行配置清洗，原始订阅不变。Windows SYSTEM 与 macOS root 会话另复核本机监听和控制密钥。macOS 助手协议为 11。部分旧版协议仍可恢复代理和 DNS。PAC 激活额外检查助手能力，由用户主动选择 PAC 模式后沿用系统授权更新助手。
 
 macOS 内核程序和运行数据分别固定在 root 私有临时目录。数据按已打开的目录描述符读取，拒绝符号链接、硬链接文件、可执行文件、其他属主、其他用户可写数据及越界 provider 路径，限制大小、数量和深度。本目录绝对 provider 路径转换为相对路径，运行与重载沿用同一转换。退出后通过目录描述符原子回写节点选择和 provider 缓存，不回写顶层配置、Geo 数据及宿主事务，不跟随目标链接；失败也回收私有快照。缓存回写的保留名称 `.cor-cache-<UUID>` 暂存文件不作为内核输入，强制中断留下的未完成传输不会阻止下一次会话；普通相似名称的 provider 文件照常保留。
 
@@ -31,6 +31,8 @@ Linux 的 HTTPS 测速与加密 DNS 使用随包公共根证书和系统信任�
 CoreFoundation 桥接按 [Create/Copy 与 Get 所有权规则](https://developer.apple.com/library/archive/documentation/CoreFoundation/Conceptual/CFMemoryMgmt/Concepts/Ownership.html)区分释放责任：`Owned` 只接管非空的创建/复制结果，Get 返回的字典、数组及字符串在父对象仍存活且未修改时复制成 Rust 数据。转换入口拒绝空值和类型不符，数组/字典的计数与递归深度有界；字符串长度先确认可由 `CFIndex` 表达，UTF-8 缓冲区容量另行检查。转换结果还按 UTF-16 单元数核对原始长度，遇到嵌入式空字符时停止修改，避免 C 字符串截断后静默写回；缺失对象不进入类型查询。
 
 系统偏好由单个本地 `SCPreferences` 会话读写，路径字符串及属性列表在同步调用期间保持存活。[非阻塞偏好锁](https://developer.apple.com/documentation/systemconfiguration/scpreferenceslock(_:_:))遇到 `kSCStatusPrefsBusy` 时，每隔最多 50 毫秒重试，等待预算为 2 秒；其他锁错误立即返回。系统代理和 DNS 在取得锁后才读取并修改属性，提交和应用各执行一次。读改写结束后的普通错误出口也执行解锁；若 Rust 在此前展开，`Owned` 仍释放会话。Apple 的[会话析构实现](https://github.com/apple-oss-distributions/configd/blob/main/SystemConfiguration.fproj/SCPOpen.c)清理锁状态、锁文件描述符及 helper 会话。原生单测覆盖忙锁释放、等待预算耗尽与其他锁错误，安装验收继续检查实际系统代理、TUN 和清理。
+
+PAC 激活将预检时的网络服务和代理路由交给持锁写入路径核对。路由或服务发生变化时结束本次激活。校验通过后，从锁内读取的偏好设置生成 PAC 路由并保存恢复租约，再提交系统设置。旁路和例外列表沿用锁内读到的值。
 
 这两个桥接模块局部启用 `clippy::undocumented_unsafe_blocks`，由现有原生 CI 的严格 Clippy 检查覆盖；没有扩大为全工作区规则，注释存在也不能代替指针、所有权和失败清理的实际复核。
 

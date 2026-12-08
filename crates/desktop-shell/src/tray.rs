@@ -1,5 +1,5 @@
 //! Native tray uses AppKit's main thread on macOS, its own thread elsewhere.
-use crate::{config::Language, messages};
+use crate::{config::Language, engine::ProxyMode, messages};
 use std::{
     sync::{OnceLock, mpsc},
     time::{Duration, Instant},
@@ -29,6 +29,7 @@ pub enum Command {
     Direct,
     SystemProxy,
     Tun,
+    Pac,
     ProxyOff,
     RefreshNodes,
     Select(String, String),
@@ -162,8 +163,7 @@ pub use clash_client_runtime::tray_model::Nodes;
 struct State {
     language: Language,
     mode: String,
-    system_proxy: bool,
-    tun: bool,
+    proxy_mode: ProxyMode,
     running: bool,
     nodes: Option<std::sync::Arc<Nodes>>,
     speed: Option<(u64, u64)>,
@@ -174,8 +174,7 @@ impl State {
         Self {
             language,
             mode: String::new(),
-            system_proxy: false,
-            tun: false,
+            proxy_mode: ProxyMode::Off,
             running: false,
             nodes: None,
             speed: None,
@@ -193,7 +192,10 @@ fn tray_icon(kind: crate::icons::Kind) -> Icon {
 }
 
 fn update_icon(icon: &tray_icon::TrayIcon, kind: &mut crate::icons::Kind, state: &State) {
-    let next = crate::icons::tray_kind(state.system_proxy, state.tun);
+    let next = crate::icons::tray_kind(
+        state.proxy_mode.uses_system_proxy(),
+        state.proxy_mode == ProxyMode::Tun,
+    );
     if next != *kind {
         #[cfg(target_os = "macos")]
         let result = icon.set_icon_templated(Some(tray_icon(next)));
@@ -257,20 +259,19 @@ impl Guard {
     }
 
     fn publish(&self, snapshot: &crate::engine::Snapshot, language: Language, force: bool) {
+        let proxy_mode = snapshot.proxy_mode();
         let changed = self.updates.send_if_modified(|current| {
             if !force
                 && current.language == language
                 && current.mode == snapshot.mode
-                && current.system_proxy == snapshot.system_proxy
-                && current.tun == snapshot.tun
+                && current.proxy_mode == proxy_mode
                 && current.running == snapshot.running
             {
                 false
             } else {
                 current.language = language;
                 current.mode.clone_from(&snapshot.mode);
-                current.system_proxy = snapshot.system_proxy;
-                current.tun = snapshot.tun;
+                current.proxy_mode = proxy_mode;
                 current.running = snapshot.running;
                 if !snapshot.running {
                     current.nodes = None;
@@ -307,6 +308,7 @@ struct Checks {
     proxy_mode: Submenu,
     system_proxy: CheckMenuItem,
     tun: CheckMenuItem,
+    pac: CheckMenuItem,
     off: CheckMenuItem,
     nodes: Submenu,
     node_items: Vec<CheckMenuItem>,
@@ -336,6 +338,7 @@ impl Checks {
             self.system_proxy
                 .set_text(messages::tray_system_proxy(language));
             self.tun.set_text(messages::tray_tun(language));
+            self.pac.set_text(messages::tray_pac(language));
             self.off.set_text(messages::tray_off(language));
             self.exit.set_text(messages::tray_close(language));
         }
@@ -343,11 +346,14 @@ impl Checks {
             item.set_checked(state.running && state.mode == *mode);
             item.set_enabled(state.running);
         }
-        self.system_proxy.set_checked(state.system_proxy);
+        self.system_proxy
+            .set_checked(state.proxy_mode == ProxyMode::System);
         self.system_proxy.set_enabled(state.running);
-        self.tun.set_checked(state.tun);
+        self.tun.set_checked(state.proxy_mode == ProxyMode::Tun);
         self.tun.set_enabled(state.running);
-        self.off.set_checked(!state.system_proxy && !state.tun);
+        self.pac.set_checked(state.proxy_mode == ProxyMode::Pac);
+        self.pac.set_enabled(state.running);
+        self.off.set_checked(state.proxy_mode == ProxyMode::Off);
         self.traffic.set_text(state.speed.map_or_else(
             || messages::tray_speed_off(language).into(),
             |(up, down)| format!("↑ {}  ↓ {}", speed(up), speed(down)),
@@ -585,8 +591,9 @@ fn create_native(
     let system_proxy =
         CheckMenuItem::new(messages::tray_system_proxy(language), false, false, None);
     let tun = CheckMenuItem::new(messages::tray_tun(language), false, false, None);
+    let pac = CheckMenuItem::new(messages::tray_pac(language), false, false, None);
     let off = CheckMenuItem::new(messages::tray_off(language), true, true, None);
-    proxy_modes.append_items(&[&system_proxy, &tun, &off])?;
+    proxy_modes.append_items(&[&system_proxy, &tun, &pac, &off])?;
     menu.append(&proxy_modes)?;
     let nodes = Submenu::new(messages::tray_nodes(language), true);
     let refresh = MenuItem::new(messages::tray_load_nodes(language), true, None);
@@ -599,6 +606,7 @@ fn create_native(
     menu.append(&exit)?;
     commands.push((system_proxy.id().clone(), Command::SystemProxy));
     commands.push((tun.id().clone(), Command::Tun));
+    commands.push((pac.id().clone(), Command::Pac));
     commands.push((off.id().clone(), Command::ProxyOff));
     commands.push((exit.id().clone(), Command::Exit));
     let checks = Checks {
@@ -609,6 +617,7 @@ fn create_native(
         proxy_mode: proxy_modes,
         system_proxy,
         tun,
+        pac,
         off,
         nodes,
         node_items: Vec::new(),

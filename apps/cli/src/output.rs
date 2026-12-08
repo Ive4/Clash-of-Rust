@@ -23,7 +23,7 @@ pub(crate) fn profile_list_matches(args: &Args, profile: &Profile, filter: &str)
 }
 
 pub(crate) fn localized_error(error: &anyhow::Error, language: Language) -> String {
-    error
+    let detail = error
         .chain()
         .map(|cause| {
             let message = cause.to_string();
@@ -35,7 +35,8 @@ pub(crate) fn localized_error(error: &anyhow::Error, language: Language) -> Stri
             }
         })
         .collect::<Vec<_>>()
-        .join(": ")
+        .join(": ");
+    clash_client_runtime::engine::localize_pac_error(&detail, language)
 }
 
 pub fn download_progress(

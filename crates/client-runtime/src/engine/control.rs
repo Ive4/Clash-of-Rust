@@ -46,6 +46,8 @@ impl Engine {
             subscription_failure_revision: 0,
             resources: resources.to_owned(),
             child: None,
+            pac_server: Mutex::default(),
+            pac_state: Default::default(),
             #[cfg(windows)]
             windows_tun: false,
             #[cfg(target_os = "macos")]
@@ -61,6 +63,7 @@ impl Engine {
             version: meta.version,
             node_root: Mutex::new(None),
             rule_shortcut_cache: None,
+            private_rule_sets: None,
             protection_guard: None,
             _instance_lock: None,
             remote: Some(remote),

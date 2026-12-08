@@ -96,16 +96,54 @@ fn read_entity_from(prefs: Ref, entity: &str) -> Result<ProxyState> {
 pub fn write(state: &ProxyState) -> Result<()> {
     write_entity("Proxies", state)
 }
+pub(crate) fn activate_pac(
+    expected_routes: &ProxyState,
+    url: &str,
+    record: impl FnOnce(&ProxyState, &ProxyState) -> Result<()>,
+) -> Result<bool> {
+    let endpoint = reqwest::Url::parse(url)?;
+    ensure!(
+        endpoint.scheme() == "http"
+            && endpoint.host_str() == Some("127.0.0.1")
+            && endpoint.port().is_some_and(|port| port != 0)
+            && endpoint.username().is_empty()
+            && endpoint.password().is_none()
+            && endpoint.query().is_none()
+            && endpoint.fragment().is_none(),
+        "PAC 地址必须为本机 HTTP 服务"
+    );
+    edit_entity("Proxies", |current| {
+        super::proxy_preferences::stage_pac_activation(current, expected_routes, url, record)
+    })
+}
+
 pub(super) fn write_dns(state: &ProxyState) -> Result<()> {
     write_entity("DNS", state)
 }
 fn write_entity(entity: &str, state: &ProxyState) -> Result<()> {
     edit_entity(entity, |_| Ok(state.clone())).map(|_| ())
 }
-pub fn restore(original: &ProxyState, owned: &ProxyState) -> Result<bool> {
+pub fn restore(
+    original: &ProxyState,
+    owned: &ProxyState,
+    previous: Option<&ProxyState>,
+) -> Result<bool> {
     edit_entity("Proxies", |current| {
-        super::proxy_preferences::restoration(current, original, owned)
+        super::proxy_preferences::restore_pac_alternates(current, original, owned, previous)
     })
+}
+
+pub(super) fn replace_pac(
+    state: &ProxyState,
+    owned: &ProxyState,
+    previous: Option<&ProxyState>,
+) -> Result<()> {
+    edit_entity("Proxies", |current| {
+        let patch =
+            super::proxy_preferences::restore_pac_alternates(current, state, owned, previous)?;
+        Ok(patch)
+    })
+    .map(|_| ())
 }
 fn edit_entity(
     entity: &str,

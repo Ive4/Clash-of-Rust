@@ -7,6 +7,7 @@ use core::config::{
 };
 
 pub struct SubscriptionSource {
+    store: core::config::Store,
     input: Input,
     settings: Settings,
     overrides: Option<GlobalOverride>,
@@ -25,6 +26,7 @@ impl SubscriptionSource {
             ensure!(!cancelled(), "源码请求已取消");
             let render = || {
                 let runtime = mobile_runtime_with_override(
+                    &self.store,
                     source,
                     &self.settings,
                     &self.request.profile,
@@ -70,6 +72,9 @@ impl Session {
             self.store.profile_path(&profile.id)?
         };
         Ok(SubscriptionSource {
+            store: core::config::Store {
+                root: self.store.root.clone(),
+            },
             input: Input::open(&path, applied)?,
             settings: self.settings.clone(),
             overrides: GlobalOverride::applied(&self.store, override_enabled, builtin)?,
@@ -90,6 +95,7 @@ impl Session {
         if !profile.is_default() {
             let raw = self.raw()?;
             let candidate = mobile_runtime_with_override(
+                &self.store,
                 &raw,
                 &self.settings,
                 &profile.id,

@@ -16,7 +16,7 @@ pub(super) fn model<T: Clone + PartialEq>(old: ModelRc<T>, values: Vec<T>) -> Mo
     }
 }
 
-fn strings(
+pub(super) fn strings(
     old: ModelRc<SharedString>,
     values: impl IntoIterator<Item = impl AsRef<str>>,
 ) -> ModelRc<SharedString> {
@@ -520,6 +520,7 @@ impl App {
                 ProxyMode::System => 0,
                 ProxyMode::Tun => 1,
                 ProxyMode::Off => 2,
+                ProxyMode::Pac => 3,
             }
         );
         text!(
@@ -552,6 +553,105 @@ impl App {
         text!(get_test_url, set_test_url, &self.test_url);
         set!(get_probing, set_probing, self.probing);
         set!(get_network_tool, set_network_tool, self.network_tool);
+        let pac = &self.pac_settings;
+        let status = pac.status.as_ref();
+        set!(get_pac_open, set_pac_open, pac.open);
+        set!(get_pac_loaded, set_pac_loaded, status.is_some());
+        set!(get_pac_busy, set_pac_busy, pac.busy);
+        set!(
+            get_pac_mutable,
+            set_pac_mutable,
+            self.settings.claude_protection.is_none() && self.claude.protection_pending.is_none()
+        );
+        set!(get_pac_subscription, set_pac_subscription, pac.subscription);
+        set!(get_pac_auto_update, set_pac_auto_update, pac.auto_update);
+        set!(
+            get_pac_can_refresh,
+            set_pac_can_refresh,
+            status.is_some_and(|status| matches!(
+                status.source,
+                clash_of_rust::engine::PacSource::Subscription { .. }
+            ))
+        );
+        text!(get_pac_url, set_pac_url, &pac.url);
+        text!(get_pac_target, set_pac_target, &pac.target);
+        text!(get_pac_error, set_pac_error, pac.error_in(language));
+        let preview = pac
+            .preview
+            .as_ref()
+            .map(|preview| {
+                let decision = match preview.decision {
+                    clash_client_core::pac_rules::Decision::Direct => {
+                        crate::messages::pac_preview_direct(language)
+                    }
+                    clash_client_core::pac_rules::Decision::Proxy => {
+                        crate::messages::pac_preview_proxy(language)
+                    }
+                };
+                match &preview.revision {
+                    Some(revision) => format!("{decision} · {revision}"),
+                    None => format!(
+                        "{decision} · {}",
+                        crate::messages::pac_builtin_label(language)
+                    ),
+                }
+            })
+            .unwrap_or_default();
+        text!(get_pac_result, set_pac_result, preview);
+        let source = status
+            .map(|status| match &status.source {
+                clash_of_rust::engine::PacSource::Builtin => {
+                    crate::messages::pac_builtin_label(language).into()
+                }
+                clash_of_rust::engine::PacSource::Subscription { url, auto_update } => {
+                    let auto = if *auto_update {
+                        crate::messages::pac_auto_update_enabled(language)
+                    } else {
+                        crate::messages::pac_auto_update_disabled(language)
+                    };
+                    format!("{url} · {auto}")
+                }
+            })
+            .unwrap_or_default();
+        text!(get_pac_source, set_pac_source, source);
+        text!(
+            get_pac_effective,
+            set_pac_effective,
+            status.map_or("", |status| status.effective.label(language))
+        );
+        text!(
+            get_pac_revision,
+            set_pac_revision,
+            status
+                .and_then(|status| status.revision.as_deref())
+                .unwrap_or("")
+        );
+        let counts = status
+            .filter(|status| {
+                matches!(
+                    status.effective,
+                    clash_of_rust::engine::PacEffective::Cached
+                        | clash_of_rust::engine::PacEffective::Active
+                )
+            })
+            .map(|status| messages::pac_rule_counts(language, status.exceptions, status.rules))
+            .unwrap_or_default();
+        text!(get_pac_counts, set_pac_counts, counts);
+        let success = status
+            .and_then(|status| status.last_success_unix)
+            .and_then(|seconds| i64::try_from(seconds).ok())
+            .and_then(|seconds| chrono::DateTime::from_timestamp(seconds, 0))
+            .map(|time| time.format("%Y-%m-%d %H:%M UTC").to_string())
+            .unwrap_or_default();
+        text!(get_pac_last_success, set_pac_last_success, success);
+        let last_error = status
+            .and_then(|status| status.last_error.as_deref())
+            .unwrap_or("");
+        text!(
+            get_pac_last_error,
+            set_pac_last_error,
+            clash_of_rust::engine::localize_pac_error(last_error, language)
+        );
         text!(get_mixed_port, set_mixed_port, &self.mixed_port);
         text!(get_window_width, set_window_width, &self.window_width);
         text!(get_window_height, set_window_height, &self.window_height);
@@ -755,6 +855,7 @@ impl App {
         }
         if self.page == Page::Rules {
             self.present_rules(data, models, &query);
+            self.present_rule_library(data, models);
         } else {
             reconcile(&models.rules, Vec::new());
         }

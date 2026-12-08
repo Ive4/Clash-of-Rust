@@ -461,6 +461,19 @@ fn mode_choices_use_observed_state_and_proxy_preferences_are_labelled_separately
     );
     poll.snapshot.system_proxy = true;
     assert!(settings::display(&poll, "proxy_mode", SimplifiedChinese).starts_with("系统代理"));
+    poll.snapshot.system_proxy = false;
+    poll.snapshot.pac = true;
+    assert_eq!(
+        settings::display(&poll, "proxy_mode", SimplifiedChinese),
+        "PAC 模式（启动偏好：TUN）"
+    );
+    assert_eq!(
+        settings::open(&poll, "proxy_mode", SimplifiedChinese)
+            .unwrap()
+            .fields[0]
+            .value,
+        "pac"
+    );
     poll.snapshot.tun = true;
     assert_eq!(
         settings::display(&poll, "proxy_mode", SimplifiedChinese),

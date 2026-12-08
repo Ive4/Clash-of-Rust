@@ -926,7 +926,7 @@ fn home_mode_choices_have_visible_hit_targets_and_dispatch_each_action() {
         ("直连", Intent::Mode, "2"),
         ("系统代理", Intent::ProxyMode, "0"),
         ("TUN", Intent::ProxyMode, "1"),
-        ("仅端口", Intent::ProxyMode, "2"),
+        ("PAC 模式", Intent::ProxyMode, "3"),
     ] {
         let key = format!("button:{title}");
         let bounds = target_bounds(&key);
@@ -1508,6 +1508,7 @@ fn connection_sort_clicks_redraw_the_header_immediately_and_third_click_restores
                 profiles: None,
                 snapshot: Some(snapshot),
                 rule_document: None,
+                rule_library: None,
                 rules_applied: false,
                 notice: Ok(String::new()),
                 running: true,
@@ -1583,6 +1584,7 @@ fn connection_detail_exposes_all_fields_and_copies_the_same_values() {
             ..Snapshot::default()
         }),
         rule_document: None,
+        rule_library: None,
         rules_applied: false,
         notice: Ok(String::new()),
         running: true,
@@ -2684,6 +2686,7 @@ fn appearance_remains_interactive_while_geo_owns_the_engine_and_late_reply_canno
         settings: old_settings,
         profiles: None,
         rule_document: None,
+        rule_library: None,
         rules_applied: false,
         snapshot: None,
         notice: Ok("Geo 数据已更新".into()),
@@ -5096,9 +5099,15 @@ fn recreated_window_models_project_live_proxy_state_instead_of_saved_preferences
     let mut app = fixture(Page::Home);
     app.snapshot.running = true;
     app.settings.proxy_mode = ProxyMode::Off;
-    for (system, tun, expected) in [(true, false, 0), (false, true, 1), (false, false, 2)] {
+    for (system, tun, pac, expected) in [
+        (true, false, false, 0),
+        (false, true, false, 1),
+        (false, false, false, 2),
+        (false, false, true, 3),
+    ] {
         app.snapshot.system_proxy = system;
         app.snapshot.tun = tun;
+        app.snapshot.pac = pac;
         app.snapshot.retain_scope(Scope::Other);
         for _ in 0..3 {
             let data = clash_desktop_protocol::UiData::default();
@@ -5108,6 +5117,7 @@ fn recreated_window_models_project_live_proxy_state_instead_of_saved_preferences
             assert_eq!(data.get_proxy_mode(), expected);
             assert_eq!(app.snapshot.system_proxy, system);
             assert_eq!(app.snapshot.tun, tun);
+            assert_eq!(app.snapshot.pac, pac);
             assert_eq!(app.settings.proxy_mode, ProxyMode::Off);
         }
     }
@@ -5185,6 +5195,7 @@ fn synchronized_reply(app: &App) -> Reply {
         profiles: Some(app.profiles.clone()),
         snapshot: Some(app.snapshot.clone()),
         rule_document: None,
+        rule_library: None,
         rules_applied: false,
         notice: Ok(String::new()),
         running: app.snapshot.running,
@@ -6435,4 +6446,189 @@ fn fake_ip_remove_and_restore_use_stable_domains_and_keep_dns_override_required(
         assert!(app.fake_ip_error.contains("请先开启"));
         assert!(app.queued_actions.is_empty());
     }
+}
+
+#[test]
+fn rule_sets_show_update_errors_and_inactive_references() {
+    use clash_client_core::config::rule_sets::*;
+    use clash_desktop_protocol::Intent;
+
+    let mut app = fixture(Page::Rules);
+    app.presentation_language = Language::English;
+    app.profiles.push(Profile {
+        id: "inactive".into(),
+        name: "Inactive subscription".into(),
+        ..app.profiles[0].clone()
+    });
+    let doc =
+        rule_manager::Document::from_raw("inactive", false, "proxies: []\nrules: ['MATCH,DIRECT']")
+            .unwrap();
+    app.rule_state
+        .load(Arc::new(doc), Arc::new(ProfileRules::default()));
+
+    let id = RuleSetId(uuid::Uuid::new_v4());
+    let mut catalog = Catalog {
+        generation: 7,
+        ..Catalog::default()
+    };
+    catalog.sets.push(RuleSet {
+        id,
+        label: "Set".into(),
+        source: RuleSetSource::LocalSnapshot,
+        format: Format::Text,
+        behavior: Behavior::Domain,
+        revision: Some([1; 32]),
+    });
+    catalog.status.insert(
+        id,
+        RuleSetStatus {
+            id,
+            last_success_unix: Some(1_800_000_000),
+            last_error: Some("无效文本规则集".into()),
+            pending_activation: true,
+        },
+    );
+    catalog.bindings.insert(
+        "inactive".into(),
+        vec![Binding {
+            set_id: id,
+            target: "DIRECT".into(),
+        }],
+    );
+    app.rule_library.accept(rule_library::Reply {
+        catalog: Ok(catalog),
+        effect: None,
+        critical: false,
+    });
+    let _ = app.intent(Intent::RuleSetToggle, "", "");
+    let _ = app.intent(Intent::RuleSetSelect, &id.0.to_string(), "");
+    assert_eq!(app.rule_library.selected, Some(id));
+    assert_eq!(app.rule_library.catalog.references(id), ["inactive"]);
+    let status = &app.rule_library.catalog.status[&id];
+    assert_eq!(status.last_success_unix, Some(1_800_000_000));
+    assert!(status.last_error.is_some() && status.pending_activation);
+    let data = clash_desktop_protocol::UiData::default();
+    let mut models = clash_desktop_protocol::models::ViewModels::default();
+    models.attach(&data);
+    let _ = app.intent(Intent::RuleSetName, "Draft name", "");
+    let _ = app.intent(Intent::RuleSetSource, "https://example.test/rules.txt", "");
+    let _ = app.intent(Intent::RuleSetFormat, "text", "");
+    let _ = app.intent(Intent::RuleSetFormat, "unsupported", "");
+    app.present(&data, &mut models);
+    assert_eq!(data.get_rule_set_format(), "text");
+    assert_eq!(data.get_rule_set_name(), "Draft name");
+    assert_eq!(data.get_rule_set_source(), "https://example.test/rules.txt");
+    assert_eq!(data.get_rule_set_error(), "Unknown rule set format");
+
+    let _ = app.intent(Intent::RuleSetTarget, "invalid,target", "");
+    let _ = app.intent(Intent::RuleSetBind, "", "");
+    assert_eq!(app.rule_library.target, "invalid,target");
+    assert_eq!(
+        app.rule_library.catalog.bindings["inactive"][0].target,
+        "DIRECT"
+    );
+
+    assert!(app.queued_actions.is_empty());
+
+    app.present(&data, &mut models);
+    assert_eq!(data.get_rule_set_target(), "invalid,target");
+    assert_eq!(data.get_rule_set_error(), "Invalid rule set target policy");
+    assert_eq!(
+        data.get_rule_set_references(),
+        "Inactive subscription (inactive)"
+    );
+    assert_eq!(data.get_rule_set_last_error(), "无效文本规则集");
+    assert!(!data.get_rule_set_last_success().is_empty());
+    assert!(data.get_rule_set_pending() && data.get_rule_set_selected_pending());
+    assert!(!data.get_rule_set_can_remove());
+
+    app.busy = true;
+    let _ = app.intent(Intent::RuleSetTarget, "Removed policy", "");
+    let _ = app.intent(Intent::RuleSetBind, "", "");
+    assert!(matches!(
+        app.queued_actions.pop_front(),
+        Some(Action::RuleLibrary(clash_client_runtime::control::Command::RuleSetBindings {
+            profile_id, bindings, expected: 7,
+        })) if profile_id == "inactive" && bindings == [Binding { set_id: id, target: "Removed policy".into() }]
+    ));
+
+    let mut reply = synchronized_reply(&app);
+    reply.rule_document = app.rule_state.document.clone();
+    reply.rule_library = Some(rule_library::Reply {
+        catalog: Ok(app.rule_library.catalog.clone()),
+        effect: Some(Err("The target policy no longer exists".into())),
+        critical: false,
+    });
+    let _ = app.update(Message::Finished(Box::new(reply)));
+    app.present(&data, &mut models);
+    assert_eq!(data.get_rule_set_target(), "Removed policy");
+    assert_eq!(data.get_rule_set_current_target(), "DIRECT");
+    assert_eq!(
+        data.get_rule_set_error(),
+        "The target policy no longer exists"
+    );
+}
+
+#[test]
+fn library_recovery_failure_uses_the_desktop_critical_notice() {
+    let mut app = fixture(Page::Rules);
+    let mut reply = synchronized_reply(&app);
+    reply.rule_library = Some(rule_library::Reply {
+        catalog: Ok(Default::default()),
+        effect: Some(Err("原运行配置恢复失败，请检查内核运行状态".into())),
+        critical: true,
+    });
+    let _ = app.update(Message::Finished(Box::new(reply)));
+    assert!(app.notice_critical);
+    assert!(app.notice.contains("原运行配置恢复失败"));
+}
+
+#[test]
+fn pac_settings_shows_effective_revision() {
+    use clash_of_rust::engine::{PacEffective, PacSource, PacStatus};
+    ui_testing::initialize(950, 700);
+    let window = AppWindow::new().unwrap();
+    let data = window.global::<UiData>();
+    let mut models = ViewModels::default();
+    models.attach(&data);
+    let mut app = fixture(Page::Tests);
+    app.presentation_language = Language::English;
+
+    let mut status = PacStatus {
+        source: PacSource::subscription("https://example.test/rules.txt", true).unwrap(),
+        effective: PacEffective::Cached,
+        revision: Some("a".repeat(64)),
+        rules: 4,
+        exceptions: 1,
+        last_success_unix: Some(1_700_000_000),
+        last_error: Some("PAC 订阅下载失败".into()),
+        ..PacStatus::default()
+    };
+    app.pac_settings
+        .accept(pac_settings::Reply::fixture(status.clone()));
+    let _ = app.ui_intent(Intent::PacUrl, "https://example.test/draft.txt", "");
+    app.pac_settings
+        .accept(pac_settings::Reply::fixture(status.clone()));
+    app.present_slint(&data, &mut models);
+    assert_eq!(data.get_pac_revision(), "a".repeat(64).as_str());
+    assert_eq!(data.get_pac_url(), "https://example.test/draft.txt");
+    assert!(
+        data.get_pac_source()
+            .starts_with("https://example.test/rules.txt")
+    );
+    assert_eq!(data.get_pac_effective(), "Cached");
+    assert_eq!(data.get_pac_counts(), "Rules: 4 · Exceptions: 1");
+    assert_eq!(data.get_pac_last_success(), "2023-11-14 22:13 UTC");
+    assert_eq!(
+        data.get_pac_last_error(),
+        "PAC subscription download failed"
+    );
+
+    status.effective = PacEffective::Partial;
+    status.revision = None;
+    app.pac_settings
+        .accept(pac_settings::Reply::fixture(status));
+    app.present_slint(&data, &mut models);
+    assert!(data.get_pac_revision().is_empty());
+    assert!(data.get_pac_counts().is_empty());
 }

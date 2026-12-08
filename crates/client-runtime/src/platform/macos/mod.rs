@@ -21,8 +21,12 @@ pub mod dns;
 mod native_proxy;
 mod proxy_preferences;
 pub mod service;
+pub(super) use native_proxy::activate_pac;
 pub use native_proxy::read;
-pub(super) use proxy_preferences::{desired, matches_managed};
+pub(super) use proxy_preferences::{
+    desired, desired_pac, has_uncovered_pac_url, matches_managed, restore_pac_alternates,
+    route_snapshot, stage_pac_activation,
+};
 pub fn description() -> &'static str {
     "macOS 网络服务代理（HTTP / HTTPS / SOCKS）"
 }
@@ -39,11 +43,46 @@ pub fn write(state: &ProxyState) -> Result<()> {
     }
     service::write_proxy(state)
 }
-pub fn restore_write(original: &ProxyState, owned: &ProxyState) -> Result<bool> {
-    if unsafe { libc::geteuid() } == 0 {
-        return native_proxy::restore(original, owned);
+pub(super) fn write_pac_replacement(
+    state: &ProxyState,
+    owned: &ProxyState,
+    previous: &ProxyState,
+) -> Result<()> {
+    if super::is_elevated() {
+        return native_proxy::replace_pac(state, owned, Some(previous));
     }
-    let patch = proxy_preferences::restoration(&read()?, original, owned)?;
+    service::replace_pac(state)
+}
+
+pub(super) fn pac_replacement_rollback(
+    current: &ProxyState,
+    previous: &ProxyState,
+    candidate: &ProxyState,
+) -> Result<ProxyState> {
+    let mut patch = proxy_preferences::restoration(current, previous, candidate)?;
+    // Include services that still have the previous route, so the helper's
+    // restoration lease continues to recognize them after this write.
+    for (id, value) in previous {
+        if let Some(latest) = current.get(id) {
+            let actual = ProxyState::from([(id.clone(), latest.clone())]);
+            let owned = ProxyState::from([(id.clone(), value.clone())]);
+            if matches_managed(&actual, &owned)? {
+                patch.insert(id.clone(), latest.clone());
+            }
+        }
+    }
+    Ok(patch)
+}
+
+pub fn restore_write(
+    original: &ProxyState,
+    owned: &ProxyState,
+    previous: Option<&ProxyState>,
+) -> Result<bool> {
+    if super::is_elevated() {
+        return native_proxy::restore(original, owned, previous);
+    }
+    let patch = proxy_preferences::restore_pac_alternates(&read()?, original, owned, previous)?;
     service::restore_proxy(&patch)?;
     Ok(!patch.is_empty())
 }

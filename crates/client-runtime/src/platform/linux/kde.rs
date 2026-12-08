@@ -10,6 +10,7 @@ const KEYS: [&str; 7] = [
     "NoProxyFor",
     "ReversedException",
 ];
+const PAC_KEYS: [&str; 2] = ["ProxyType", "Proxy Config Script"];
 
 pub(super) fn active() -> bool {
     std::env::var("XDG_CURRENT_DESKTOP")
@@ -48,8 +49,16 @@ fn entries(contents: &str) -> BTreeMap<String, String> {
     values
 }
 pub(super) fn read() -> Result<ProxyState> {
+    read_keys(KEYS)
+}
+
+pub(super) fn read_pac() -> Result<ProxyState> {
+    read_keys(PAC_KEYS)
+}
+
+fn read_keys(keys: impl IntoIterator<Item = &'static str>) -> Result<ProxyState> {
     let values = entries(&contents()?);
-    Ok(KEYS
+    Ok(keys
         .into_iter()
         .map(|key| {
             (
@@ -58,6 +67,13 @@ pub(super) fn read() -> Result<ProxyState> {
             )
         })
         .collect())
+}
+pub(super) fn desired_pac(url: &str) -> ProxyState {
+    PAC_KEYS
+        .into_iter()
+        .zip(["2", url])
+        .map(|(key, value)| (format!("kde|{key}"), Some(ProxyValue::Text(value.into()))))
+        .collect()
 }
 pub(super) fn desired(port: u16) -> ProxyState {
     let proxy = format!("http://127.0.0.1 {port}");
@@ -96,7 +112,10 @@ fn update(contents: &str, state: &ProxyState) -> Result<String> {
     let mut values = entries(contents);
     for (key, value) in state {
         let name = key.strip_prefix("kde|").context("无效 KDE 代理恢复记录")?;
-        anyhow::ensure!(KEYS.contains(&name), "无效 KDE 代理设置键");
+        anyhow::ensure!(
+            KEYS.contains(&name) || PAC_KEYS.contains(&name),
+            "无效 KDE 代理设置键"
+        );
         match value {
             None => {
                 values.remove(name);

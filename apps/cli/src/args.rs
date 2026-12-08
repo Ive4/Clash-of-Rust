@@ -5,6 +5,8 @@ use clash_client_core::config::{Language, LanguagePreference, Store};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
+const PROXY_MODES: &[&str] = &["system", "tun", "pac", "off"];
+
 pub struct Spec {
     pub path: &'static str,
     description: fn(Language) -> &'static str,
@@ -32,6 +34,12 @@ impl Spec {
 
     pub fn required_options(&self) -> &'static [(&'static str, &'static str)] {
         match self.path {
+            "rule-set import" => &[
+                ("name", "NAME"),
+                ("format", "FORMAT"),
+                ("behavior", "BEHAVIOR"),
+            ],
+            "rule-set bind" => &[("profile", "PROFILE")],
             "profile import" => &[("name", "NAME")],
             "logs export" | "update download" => &[("output", "FILE")],
             _ => &[],
@@ -203,10 +211,50 @@ pub static COMMANDS: &[Spec] = &[
     command!(
         "proxy",
         help_describe_proxy,
-        "proxy [system|tun|off] [--all-users]",
+        "proxy [system|tun|pac|off] [--all-users]",
         0,
         1,
         "all-users"
+    ),
+    command!(
+        "pac status",
+        help_describe_pac_status,
+        "pac status",
+        0,
+        0,
+        ""
+    ),
+    command!(
+        "pac set",
+        help_describe_pac_set,
+        "pac set URL [--no-auto-update]",
+        1,
+        1,
+        "no-auto-update"
+    ),
+    command!(
+        "pac refresh",
+        help_describe_pac_refresh,
+        "pac refresh",
+        0,
+        0,
+        ""
+    ),
+    command!(
+        "pac test",
+        help_describe_pac_test,
+        "pac test TARGET",
+        1,
+        1,
+        ""
+    ),
+    command!(
+        "pac use-builtin",
+        help_describe_pac_builtin,
+        "pac use-builtin",
+        0,
+        0,
+        ""
     ),
     command!(
         "env",
@@ -271,6 +319,54 @@ pub static COMMANDS: &[Spec] = &[
         0,
         2,
         "profile"
+    ),
+    command!(
+        "rule-set list",
+        help_describe_rule_set_list,
+        "rule-set list",
+        0,
+        0,
+        ""
+    ),
+    command!(
+        "rule-set import",
+        help_describe_rule_set_import,
+        "rule-set import SOURCE --name NAME --format yaml|text|mrs --behavior domain|ipcidr|classical",
+        1,
+        1,
+        "name format behavior"
+    ),
+    command!(
+        "rule-set refresh",
+        help_describe_rule_set_refresh,
+        "rule-set refresh ID [FILE]",
+        1,
+        2,
+        ""
+    ),
+    command!(
+        "rule-set preview",
+        help_describe_rule_set_preview,
+        "rule-set preview ID",
+        1,
+        1,
+        ""
+    ),
+    command!(
+        "rule-set bind",
+        help_describe_rule_set_bind,
+        "rule-set bind ID --profile PROFILE (--target TARGET | --unbind)",
+        1,
+        1,
+        "profile target unbind"
+    ),
+    command!(
+        "rule-set remove",
+        help_describe_rule_set_remove,
+        "rule-set remove ID [--yes]",
+        1,
+        1,
+        ""
     ),
     command!(
         "connection list",
@@ -693,7 +789,7 @@ pub static COMMANDS: &[Spec] = &[
 
 const GLOBAL: &str =
     "help version json jsonl timeout data-dir resources user yes show-secrets quiet no-color lang";
-pub(crate) const VALUES: &str = "timeout data-dir resources user lang filter name source output sort limit offset group profile position interval level shell url host category count interval-ms seconds max-bytes max-hops type method view revision state";
+pub(crate) const VALUES: &str = "timeout data-dir resources user lang filter name source output sort limit offset group profile position interval level shell url host category count interval-ms seconds max-bytes max-hops type method view revision state format behavior target";
 
 #[derive(Debug)]
 pub struct Usage(pub String);
@@ -847,6 +943,13 @@ fn validate(args: &Args) -> Result<()> {
         Ok(())
     };
     match args.path.as_str() {
+        "pac set" => {
+            ensure!(
+                clash_client_runtime::engine::PacSource::subscription(&args.positional[0], true)
+                    .is_ok(),
+                messages::pac_https_required(language)
+            );
+        }
         "profile source" => {
             if let Some(view) = args.get("view") {
                 enum_value(view, &["original", "runtime"])?;
@@ -869,7 +972,7 @@ fn validate(args: &Args) -> Result<()> {
         }
         "proxy" => {
             if let Some(value) = args.positional.first() {
-                enum_value(value, &["system", "tun", "off"])?;
+                enum_value(value, PROXY_MODES)?;
             }
             ensure!(
                 !args.flag("all-users") || args.positional.is_empty(),
@@ -881,6 +984,7 @@ fn validate(args: &Args) -> Result<()> {
                 enum_value(value, &["on", "off"])?;
             }
         }
+        path if path.starts_with("rule-set ") => crate::commands::rules::validate_rule_set(args)?,
         "rule enable" => enum_value(&args.positional[1], &["on", "off"])?,
         "rule shortcut" => {
             if let Some(name) = args.positional.first() {
@@ -1135,7 +1239,7 @@ pub fn localized_help(prefix: &str, language: Language) -> String {
         if !spec.options.is_empty() {
             out += messages::help_command_options_heading(language);
             for key in spec.options.split_whitespace() {
-                out += &option_help(key, language);
+                out += &option_help(key, prefix, language);
             }
             out += "\n";
         }
@@ -1184,12 +1288,12 @@ pub fn localized_help(prefix: &str, language: Language) -> String {
     })
     .split_whitespace()
     {
-        out += &option_help(key, language);
+        out += &option_help(key, prefix, language);
     }
     out += messages::help_footer(language);
     out
 }
-fn option_help(key: &str, language: Language) -> String {
+fn option_help(key: &str, command: &str, language: Language) -> String {
     if key == "lang" {
         return format!(
             "  --{key:<20} {}{} [{}]\n",
@@ -1213,6 +1317,7 @@ fn option_help(key: &str, language: Language) -> String {
         "quiet" => messages::help_option_quiet(language),
         "no-color" => messages::help_option_no_color(language),
         "demo" => messages::help_option_demo(language),
+        "no-auto-update" => messages::help_option_pac_no_auto_update(language),
         "no-core" => messages::help_option_no_core(language),
         "no-start" => messages::help_option_no_start(language),
         "network-only" => messages::help_option_network_only(language),
@@ -1235,11 +1340,17 @@ fn option_help(key: &str, language: Language) -> String {
         "view" => messages::help_option_source_view(language),
         "revision" => messages::help_option_source_revision(language),
         "state" => messages::help_option_override_state(language),
+        "name" if command == "rule-set import" => messages::help_option_rule_set_name(language),
         "name" => messages::help_option_name(language),
         "source" => messages::help_option_source(language),
         "all" => messages::help_option_all(language),
         "group" => messages::help_option_group(language),
+        "profile" if command == "rule-set bind" => messages::help_option_rule_set_profile(language),
         "profile" => messages::help_option_profile(language),
+        "format" => messages::help_option_rule_set_format(language),
+        "behavior" => messages::help_option_rule_set_behavior(language),
+        "target" => messages::help_option_rule_set_target(language),
+        "unbind" => messages::help_option_rule_set_unbind(language),
         "position" => messages::help_option_position(language),
         "disabled" => messages::help_option_disabled(language),
         "level" => messages::help_option_level(language),
@@ -1393,7 +1504,7 @@ fn position_candidates(path: &str, positional: &[String]) -> Vec<String> {
     let index = positional.len();
     let values: &[&str] = match (path, index) {
         ("mode", 0) => &["rule", "global", "direct"],
-        ("proxy", 0) => &["system", "tun", "off"],
+        ("proxy", 0) => PROXY_MODES,
         ("claude protect" | "autostart", 0) => &["on", "off"],
         ("rule enable", 1) => &["on", "off"],
         ("rule shortcut", 0) => &["ads", "private-domain", "private-ip", "cn-domain", "cn-ip"],
@@ -1436,6 +1547,8 @@ fn attached_option(word: &str) -> Option<(&str, &str)> {
 
 pub(crate) fn option_values(path: &str, option: &str) -> &'static [&'static str] {
     match option {
+        "format" if path == "rule-set import" => &["yaml", "text", "mrs"],
+        "behavior" if path == "rule-set import" => &["domain", "ipcidr", "classical"],
         "view" if path == "profile source" => &["original", "runtime"],
         "state" if path == "config override apply" => &["on", "off"],
         "lang" => LanguagePreference::TAGS,
@@ -1692,9 +1805,67 @@ mod tests {
         }
     }
     #[test]
+    fn pac_commands_parse_and_report_errors() {
+        let check = |input: &str| parse(input.split_whitespace().map(str::to_owned));
+        for command in [
+            "pac status",
+            "pac refresh",
+            "pac use-builtin",
+            "pac test example.test",
+        ] {
+            assert!(check(command).is_ok(), "{command}");
+        }
+        let set = check("pac set https://example.test/filters --no-auto-update").unwrap();
+        assert!(set.flag("no-auto-update"));
+        assert!(check("pac set").is_err());
+        assert!(check("pac status --no-auto-update").is_err());
+        let error = check("--lang en pac set http://example.test/filters")
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("HTTPS"));
+    }
+
+    #[test]
     fn completion_scripts_delegate_to_the_contextual_entry_point() {
         for shell in ["bash", "zsh", "fish", "powershell"] {
             assert!(completion(shell).unwrap().contains("__complete"));
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn rule_set_commands_require_target_and_profile() {
+    let check = |input: &str| parse(input.split_whitespace().map(str::to_owned));
+    let id = "57966172-f4b2-4c44-820f-5e54011c9946";
+    assert!(check(&format!("rule-set bind {id} --target DIRECT")).is_err());
+    assert!(check(&format!("rule-set bind {id} --profile inactive")).is_err());
+    assert!(
+        check(&format!(
+            "rule-set bind {id} --profile inactive --target invalid,target"
+        ))
+        .is_err()
+    );
+    assert!(
+        check(&format!(
+            "rule-set bind {id} --profile inactive --target DIRECT"
+        ))
+        .is_ok()
+    );
+    assert!(check(&format!("rule-set bind {id} --profile inactive --unbind")).is_ok());
+    assert!(check("rule-set import file --name test --format text --behavior domain").is_ok());
+    assert!(
+        check(
+            "rule-set import https://example.test/rules --name test --format mrs --behavior ipcidr"
+        )
+        .is_ok()
+    );
+    assert!(check("rule-set import file --name test --format unknown --behavior domain").is_err());
+    assert!(check("rule-set import file --name test --format mrs --behavior classical").is_err());
+    assert!(
+        check(
+            "rule-set import http://example.test/file --name test --format text --behavior domain"
+        )
+        .is_err()
+    );
 }

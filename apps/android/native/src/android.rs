@@ -53,6 +53,8 @@ mod fonts;
 mod language_ui;
 #[path = "live_language.rs"]
 mod live_language;
+#[path = "rule_sets.rs"]
+mod rule_sets;
 #[path = "../../../../crates/client-ui/shared/theme_pack.rs"]
 mod theme_pack;
 #[path = "yaml_ui.rs"]
@@ -142,6 +144,14 @@ impl AndroidHost {
     }
 }
 impl NativeHost for AndroidHost {
+    fn validate_rule_set_snapshot(
+        &self,
+        set: &config::rule_sets::RuleSet,
+        bytes: &[u8],
+    ) -> Result<()> {
+        rule_sets::validate_snapshot(set, bytes)
+    }
+
     fn request(&self, value: Value) -> Result<Value> {
         let result: Value = self.vm.attach_current_thread(|env| -> Result<_> {
             let input = env.new_string(value.to_string())?;
@@ -424,6 +434,9 @@ struct State {
     update_confirmation: Option<core::update::channel::Consent>,
     profile_picker: ProfilePicker,
     theme_picker: Option<i32>,
+    rule_set_picker: Option<rule_sets::Pick>,
+    rule_set_download: Option<(i32, tokio::task::JoinHandle<()>)>,
+    rule_set_result: Option<rule_sets::ReadResult>,
     theme_revision: i32,
     picked_profile_name: Option<String>,
 }
@@ -763,6 +776,7 @@ enum DelayScope {
     Node(String),
 }
 enum Update {
+    RuleSetDownload(i32, rule_sets::Input, Result<Vec<u8>>),
     Subscription(
         u64,
         core::subscription::schedule::PendingUpdate,
@@ -1235,6 +1249,9 @@ async fn run_loop(
         update_confirmation: None,
         profile_picker: ProfilePicker::default(),
         theme_picker: None,
+        rule_set_picker: None,
+        rule_set_download: None,
+        rule_set_result: None,
         theme_revision,
         picked_profile_name: None,
     };
@@ -1574,6 +1591,13 @@ async fn run_loop(
                     if state.protection_change.is_none() && state.session.settings.claude_protection.is_none()
                         && !state.saved_protection_recovery.is_active() {
                         geo_gate.cancel();
+                        if let Some(pick) = &mut state.rule_set_picker {
+                            pick.cancel();
+                        }
+                        if let Some((_, job)) = state.rule_set_download.take() {
+                            job.abort();
+                            let _ = job.await;
+                        }
                         cancel_delay(&mut state,&mut delay_job);
                         state.update_generation = state.update_generation.wrapping_add(1);
                         if let Some(job) = update_job.take() { job.abort(); let _ = job.await; }
@@ -1619,7 +1643,7 @@ async fn run_loop(
                     state.notice_followup = matches!(intent, MobileIntent::ExportDiagnostics | MobileIntent::CopyDiagnostics | MobileIntent::ReportIssue | MobileIntent::ExportThemePrompt);
                     let recovering_protection = intent == MobileIntent::RestartCore
                         && state.saved_protection_recovery.is_active();
-                    match handle(&mut state, request).await {
+                    match handle(&mut state, request, &updates).await {
                         Ok(()) => {
                             if intent != MobileIntent::PickFile && intent != MobileIntent::ImportTheme
                                 && !recovering_protection
@@ -1667,7 +1691,9 @@ async fn run_loop(
                         Err(error) => {
                             state.notice = format!("{error:#}");
                             state.notice_error = true;
-                            state.notice_critical = intent == MobileIntent::RestartCore;
+                            state.notice_critical = intent == MobileIntent::RestartCore
+                                || (intent == MobileIntent::RuleSet
+                                    && error.downcast_ref::<config::documents::Recovery>().is_some_and(|r| r.critical()));
                             log::error!("{}",state.notice);
                             state.logs.push_back(("ERROR".into(), LogMessage::ActionFailed(state.notice.clone())));
                         }
@@ -1693,7 +1719,8 @@ async fn run_loop(
                     let weak=weak.clone();slint::invoke_from_event_loop(move||{if let Some(ui)=weak.upgrade(){ui.invoke_native_back();}})?;
                 } else if let Err(error) = native_event(&mut state,&event).await {
                     state.notice=format!("{error:#}");state.notice_error=true;
-                    state.notice_critical=event["event"]=="vpn-authorized";
+                    state.notice_critical=event["event"]=="vpn-authorized"
+                        || error.downcast_ref::<config::documents::Recovery>().is_some_and(|r| r.critical());
                 }
             }
             Some(event) = overview_rx.recv() => {
@@ -1701,6 +1728,17 @@ async fn run_loop(
             }
             value = update_rx.recv() => {
                 match value {
+                    Some(Update::RuleSetDownload(request, input, bytes)) => {
+                        immediate = true;
+                        if state.rule_set_download.as_ref().is_some_and(|(current, _)| *current == request) {
+                            state.rule_set_download = None;
+                            if let Err(error) = rule_sets::complete(&mut state, input, bytes) {
+                                state.notice = format!("{error:#}");
+                                state.notice_error = true;
+                                state.notice_critical = error.downcast_ref::<config::documents::Recovery>().is_some_and(|r| r.critical());
+                            }
+                        }
+                    }
                     Some(Update::IncidentPresented(sequence)) => {
                         if state.system_incidents.can_confirm(sequence, state.visible) {
                             match state.session.native.request(json!({
@@ -3040,6 +3078,14 @@ async fn native_event(state: &mut State, value: &Value) -> Result<()> {
     let language = state.presentation_language;
     let kind = value["event"].as_str().unwrap_or("");
     if matches!(kind, "file" | "file-cancelled" | "file-error")
+        && state
+            .rule_set_picker
+            .as_ref()
+            .is_some_and(|p| value["value"]["request"].as_i64() == Some(i64::from(p.request)))
+    {
+        return rule_sets::picked(state, &value["value"], kind);
+    }
+    if matches!(kind, "file" | "file-cancelled" | "file-error")
         && let Some(request) = state.theme_picker
         && value["value"]["request"].as_i64() == Some(i64::from(request))
     {
@@ -3234,7 +3280,7 @@ async fn native_event(state: &mut State, value: &Value) -> Result<()> {
     Ok(())
 }
 
-async fn handle(state: &mut State, request: Request) -> Result<()> {
+async fn handle(state: &mut State, request: Request, updates: &mpsc::Sender<Update>) -> Result<()> {
     let language = state.presentation_language;
     let Request {
         intent,
@@ -3312,6 +3358,7 @@ async fn handle(state: &mut State, request: Request) -> Result<()> {
         return Ok(());
     }
     match intent {
+        MobileIntent::RuleSet => rule_sets::action(state, &a, &b, updates)?,
         MobileIntent::ApplicationPolicy => {
             let notice = state
                 .application_policies
@@ -3463,7 +3510,7 @@ async fn handle(state: &mut State, request: Request) -> Result<()> {
         }
         MobileIntent::PickFile => {
             ensure!(
-                state.theme_picker.is_none(),
+                state.rule_set_picker.is_none() && state.theme_picker.is_none(),
                 "{}",
                 language.text("本地文件选择窗口已打开", "The file picker is already open")
             );
@@ -3484,7 +3531,9 @@ async fn handle(state: &mut State, request: Request) -> Result<()> {
         }
         MobileIntent::ImportTheme => {
             ensure!(
-                state.theme_picker.is_none() && state.profile_picker.pending().is_none(),
+                state.rule_set_picker.is_none()
+                    && state.theme_picker.is_none()
+                    && state.profile_picker.pending().is_none(),
                 "{}",
                 language.text("本地文件选择窗口已打开", "The file picker is already open")
             );
@@ -4184,6 +4233,11 @@ struct Projection {
     shortcut_available: [bool; 5],
     dirty: bool,
     rule_warning: String,
+    rule_set_options: Vec<(String, String, String)>,
+    rule_set_generation: String,
+    rule_set_error: String,
+    rule_set_pending: bool,
+    rule_set_result: Option<rule_sets::ReadResult>,
     logs: Vec<(String, String)>,
     connection_detail: Option<ConnectionDetailProjection>,
     rates: (String, String),
@@ -4252,6 +4306,18 @@ struct ReportRow {
 fn project(state: &mut State, appearance: config::appearance::Appearance) -> Projection {
     let s = &state.session;
     let language = state.presentation_language;
+    let (rule_set_generation, rule_set_options, rule_set_error) = if state.page == 4 {
+        match s.rule_set_catalog() {
+            Ok(catalog) => (
+                catalog.generation.to_string(),
+                rule_sets::options(&catalog, &s.rule_profile, language),
+                String::new(),
+            ),
+            Err(error) => (String::new(), Vec::new(), error.to_string()),
+        }
+    } else {
+        Default::default()
+    };
     let query = state.query.to_lowercase();
     let mut matching_groups = s
         .proxies
@@ -4847,6 +4913,11 @@ fn project(state: &mut State, appearance: config::appearance::Appearance) -> Pro
         }),
         dirty: s.draft != *saved,
         rule_warning: list_presentation::rule_warning(&state.rule_warnings, language),
+        rule_set_options,
+        rule_set_generation,
+        rule_set_error,
+        rule_set_pending: state.rule_set_download.is_some() || state.rule_set_picker.is_some(),
+        rule_set_result: state.rule_set_result.take(),
         logs: if state.page == 5 {
             list_presentation::logs(&state.logs, &state.log_level, &query, language)
         } else {
@@ -5353,6 +5424,29 @@ fn apply(ui: &AndroidWindow, p: Projection) {
         },
     );
     data.set_rule_dirty(p.dirty);
+    data.set_rule_set_generation(p.rule_set_generation.into());
+    let (choices, details): (Vec<_>, Vec<_>) = p
+        .rule_set_options
+        .into_iter()
+        .map(|(id, label, detail)| {
+            (
+                SelectOption {
+                    id: id.into(),
+                    label: label.into(),
+                },
+                detail.into(),
+            )
+        })
+        .unzip();
+    data.set_rule_set_details(stable(data.get_rule_set_details(), rows(details)));
+    data.set_rule_set_options(stable(data.get_rule_set_options(), rows(choices)));
+    data.set_rule_set_error(p.rule_set_error.into());
+    data.set_rule_set_pending(p.rule_set_pending);
+    if let Some(result) = p.rule_set_result {
+        data.set_rule_set_result_generation(result.generation.to_string().into());
+        data.set_rule_set_result_id(result.id.0.to_string().into());
+        data.set_rule_set_result(result.text.into());
+    }
     data.set_rule_warning(p.rule_warning.into());
     data.set_shortcuts(stable(
         data.get_shortcuts(),

@@ -14,7 +14,7 @@
 | `status [--watch --interval 1]` | 当前版本、订阅、参考线路、模式、连接数及总速率 |
 | `version` | CLI 版本、操作系统和 CPU 架构 |
 | `mode [rule\|global\|direct]` | 查询或切换内核运行模式 |
-| `proxy [system\|tun\|off]` | 查询或切换代理方式 |
+| `proxy [system\|tun\|pac\|off]` | 查询或切换代理方式 |
 | `env [--shell bash\|zsh\|fish\|powershell\|cmd] [--unset]` | 输出代理环境变量语句，不修改父终端 |
 
 `proxy` 与 `status` 的代理方式来自后台实时快照，与桌面窗口一致；保存的启动偏好不代表当前系统代理/TUN 已经生效。默认状态合并内核、控制方、版本和代理/运行模式，以一行显示双向速率与连接数。单纯查询不启动后台或改写代理偏好；后台状态读取最多等待 5 秒，失败时明确显示状态读取失败。
@@ -53,6 +53,22 @@ Linux 普通用户通过 DEB 的固定助手开启 TUN，首次在前台使用 p
 Windows 使用安装包的网络服务，macOS 使用现有网络助手；首次安装或助手升级可能触发 UAC/系统授权。无人值守前应先在交互会话完成首次授权。系统代理作用于当前用户的桌面会话；建议 Server 等纯 CLI 环境使用已授权 TUN，无法使用 TUN 时再通过 `env` 配置需要代理的程序。
 
 Linux 服务器可直接安装现有 DEB 并在 SSH 中使用 `cor`，无需启动桌面窗口或显示服务器。安装包仍含桌面组件及其依赖；只运行 `cor` 不会启动这些组件。日常使用 `cor start` 在后台运行，关闭 SSH 终端后仍可使用；仅需前台调试时才用 `cor run`。当前用户的登录自启见[后台自启](maintenance.md#维护与后台自启)。
+
+## PAC 规则
+
+| 命令 | 作用 |
+| --- | --- |
+| `pac status` | 查看当前来源、生效状态、版本、规则和例外计数、最近成功及失败 |
+| `pac set URL [--no-auto-update]` | 验证并保存无凭据的 HTTPS 订阅，默认开启自动更新 |
+| `pac refresh` | 立即检查已配置的订阅 |
+| `pac test TARGET` | 用实际生效规则预览域名或 HTTP(S) URL |
+| `pac use-builtin` | 切回内置 PAC |
+
+`pac status` 与 `pac test` 通过当前用户后台执行只读请求。后台未运行时，先用 `cor run --no-core` 启动控制服务，或用 `cor start` 启动内核。保存来源、刷新和切回内置走同一认证控制接口，PAC 接管由 `cor proxy pac` 启用。Claude 保护开启时允许状态查询和预览，保存、刷新及切回内置会返回保护锁定错误。
+
+`pac status --json` 返回来源、生效状态、缓存或激活版本、计数、最近成功时间和最近失败。`pac test TARGET --json` 返回 `decision`（`direct` / `proxy`）及 `revision`（内置时为 `null`）。`effective` 为 `partial` 或 `unknown` 时，版本为 `null`，计数为占位的 `0`，预览返回错误。后台请求失败时，JSON 模式通过标准错误输出一个 JSON 对象，并返回非零退出码。对象的 `error` 字段包含错误代码、操作、原因和处理提示。
+
+每六小时检查、失败后保留缓存、浏览器可能省略 HTTPS 路径，以及其他规则匹配边界见[桌面 PAC 规则订阅](../network-paths.md#pac-规则订阅)。
 
 ## 连接与日志
 

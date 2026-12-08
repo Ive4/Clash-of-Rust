@@ -57,6 +57,7 @@
   "action_subscription_updated": "订阅已更新",
   "action_subscription_view_saved": "订阅显示方式已保存",
   "action_system_proxy_enabled": "系统代理已开启",
+  "action_pac_enabled": "PAC 模式已开启",
   "action_text_size_saved": "字号已自动保存",
   "action_tray_display_saved": "托盘显示已保存",
   "action_tun_enabled": "TUN 模式已开启",
@@ -177,5 +178,11 @@
   "test_notification": "喵!",
   "tray_starting": "桌面托盘正在初始化，完成后会自动关闭窗口；再次关闭可退出程序。",
   "unreachable_check_protection": "请检查 Claude 保护线路。",
-  "unreachable_choose_node": "请更换节点；更新失败后会自动尝试直连。"
+  "unreachable_choose_node": "请更换节点；更新失败后会自动尝试直连。",
+  "pac_preview_direct": "直连",
+  "pac_preview_proxy": "代理",
+  "pac_builtin_label": "内置 PAC",
+  "pac_auto_update_enabled": "自动更新开启",
+  "pac_auto_update_disabled": "自动更新关闭",
+  "pac_rule_counts": "{rules} 条规则 · {exceptions} 条例外"
 }

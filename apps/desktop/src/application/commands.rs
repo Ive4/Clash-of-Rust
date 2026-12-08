@@ -1,5 +1,7 @@
 //! Serialized engine commands; no window, toolkit or drawing types.
 use super::*;
+use clash_client_runtime::control::Command;
+use rule_library::Effect;
 
 #[derive(Debug, Clone)]
 pub(super) enum Action {
@@ -8,6 +10,7 @@ pub(super) enum Action {
     SavePorts(u16),
     SaveRules(String, ProfileRules, Arc<ProfileRules>),
     LoadRules(String),
+    RuleLibrary(Command),
     Appearance(ThemeMode),
     ThemeChoice(clash_client_core::config::appearance::ThemeChoice),
     HideSeasonalGreeting,
@@ -65,6 +68,7 @@ impl Action {
                 | Self::GroupPagination(_)
                 | Self::ProfilePagination(_)
                 | Self::LoadRules(_)
+                | Self::RuleLibrary(Command::RuleSetList | Command::RuleSetPreview { .. })
                 | Self::RefreshTray
                 | Self::OpenProfiles
                 | Self::Delay(_)
@@ -101,6 +105,7 @@ pub(super) struct Reply {
     pub(super) snapshot: Option<Snapshot>,
     pub(super) rule_document: Option<Arc<rule_manager::Document>>,
     pub(super) rules_applied: bool,
+    pub(super) rule_library: Option<rule_library::Reply>,
     pub(super) notice: Result<String, String>,
     pub(super) running: bool,
     pub(super) geo_status: String,
@@ -115,6 +120,7 @@ pub(super) struct ViewContext {
     pub(super) active_profile: Option<String>,
     pub(super) protected: bool,
     pub(super) editing_rules: bool,
+    pub(super) load_rule_library: bool,
 }
 
 impl ViewContext {
@@ -197,6 +203,27 @@ pub(super) async fn execute(
         }
         _ => None,
     };
+    let library_command = matches!(action, Action::RuleLibrary(_));
+    let mut library_effect = if let Action::RuleLibrary(
+        command @ (Command::RuleSetImport { .. } | Command::RuleSetRefresh { .. }),
+    ) = &action
+    {
+        let importing =
+            matches!(command, Command::RuleSetImport { draft, .. } if draft.id.is_none());
+        Some(
+            Engine::acquire_rule_set(&engine, command.clone(), None)
+                .await
+                .map(|status| {
+                    if importing {
+                        Effect::Imported(status.id)
+                    } else {
+                        Effect::Refreshed(status.id)
+                    }
+                }),
+        )
+    } else {
+        None
+    };
     let mut engine = engine.lock().await;
     if matches!(
         &action,
@@ -220,7 +247,7 @@ pub(super) async fn execute(
         engine.invalidate_views();
     }
     let result: anyhow::Result<String> = async {
-        if !action.allowed_during_protection() {
+        if !library_command && !action.allowed_during_protection() {
             engine.settings.require_mutable()?;
         }
         match action {
@@ -237,6 +264,48 @@ pub(super) async fn execute(
                 Ok(messages::action_port_saved(language).into())
             }
             Action::LoadRules(_) => Ok(String::new()),
+            Action::RuleLibrary(command) => {
+                match command {
+                    Command::RuleSetPreview {
+                        id,
+                        include_revision,
+                    } => {
+                        library_effect = Some(
+                            engine
+                                .rule_set_preview(id, include_revision)
+                                .await
+                                .and_then(|value| {
+                                    Ok(Effect::Previewed(serde_json::from_value(value)?))
+                                }),
+                        );
+                    }
+                    Command::RuleSetBindings {
+                        profile_id,
+                        bindings,
+                        expected,
+                    } => {
+                        library_effect = Some(
+                            engine
+                                .bind_rule_sets(&profile_id, bindings, expected)
+                                .await
+                                .map(|()| Effect::Changed),
+                        );
+                    }
+                    Command::RuleSetRemove { id, expected } => {
+                        library_effect = Some(
+                            engine
+                                .remove_rule_set(id, expected)
+                                .await
+                                .map(|()| Effect::Changed),
+                        );
+                    }
+                    Command::RuleSetList
+                    | Command::RuleSetImport { .. }
+                    | Command::RuleSetRefresh { .. } => {}
+                    _ => unreachable!("rule library action must use rule set commands"),
+                }
+                Ok(String::new())
+            }
             Action::SaveRules(id, rules, saved) => {
                 engine
                     .save_profile_rules_checked(&id, rules, Some(rule_manager::revision(&saved)?))
@@ -474,6 +543,7 @@ pub(super) async fn execute(
                 Ok(match mode {
                     ProxyMode::System => messages::action_system_proxy_enabled(language),
                     ProxyMode::Tun => messages::action_tun_enabled(language),
+                    ProxyMode::Pac => messages::action_pac_enabled(language),
                     ProxyMode::Off => messages::action_proxy_mode_disabled(language),
                 }
                 .into())
@@ -532,6 +602,29 @@ pub(super) async fn execute(
     // A remote poll refreshes metadata as well. Compare revisions afterwards,
     // so console edits do not need an unrelated GUI action to become visible.
     let external_change = context.revision != engine.view_revision();
+    let library_failure = library_effect
+        .as_ref()
+        .and_then(|effect| effect.as_ref().err());
+    let library_critical = library_failure
+        .and_then(|error| error.downcast_ref::<clash_client_core::config::documents::Recovery>())
+        .is_some_and(|recovery| recovery.critical());
+    if let Some(error) = library_failure {
+        engine.record_failure(&format!("{error:#}"));
+    }
+    let rule_library = if library_command
+        || (scope == Scope::Rules && (context.load_rule_library || external_change))
+    {
+        Some(rule_library::Reply {
+            catalog: engine
+                .rule_set_list()
+                .await
+                .map_err(|error| format!("{error:#}")),
+            critical: library_critical,
+            effect: library_effect.map(|effect| effect.map_err(|error| format!("{error:#}"))),
+        })
+    } else {
+        None
+    };
     let protection_changed =
         protection_changed || context.protected != engine.settings.claude_protection.is_some();
     let rule_id = rule_id.or_else(|| {
@@ -571,6 +664,7 @@ pub(super) async fn execute(
         snapshot,
         rule_document,
         rules_applied,
+        rule_library,
         notice,
         running: engine.running(),
         geo_status: engine.geo_manifest.display_status(),
@@ -643,6 +737,7 @@ mod synchronization_tests {
             rule_profile: Some("old".into()),
             active_profile: Some("old".into()),
             protected: false,
+            load_rule_library: false,
             editing_rules: false,
         };
         assert_eq!(

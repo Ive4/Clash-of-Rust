@@ -1428,3 +1428,237 @@ fn network_only_restart_does_not_spawn_a_missing_backend() {
     assert!(!data.join("control.json").exists());
     assert!(!data.join("daemon.log").exists());
 }
+#[tokio::test]
+async fn rule_set_cli_uses_catalog_generation_and_reports_pending_activation() {
+    use serde_json::{Value, json};
+
+    let root = tempfile::tempdir().unwrap();
+    let id = "57966172-f4b2-4c44-820f-5e54011c9946";
+    let sibling = "d1e3ac34-64ff-420f-b549-cdfec733856f";
+    let server = mock_control_backend(root.path(), move |operation| {
+        match operation["command"].as_str() {
+            Some("meta") => json!({"result": {
+                "profiles": [{"id": "inactive", "name": "Inactive profile", "source": "/fixture.yaml",
+                    "updated": 0, "usage": null, "builtin": false}],
+                "settings": {}, "running": false,
+                "geo": {"version": "test", "updated": 0, "files": []},
+                "version": "test", "owner": "daemon", "executable": "",
+            }}),
+            Some("rule-set-list") => json!({"result": {
+                "generation": 42,
+                "sets": [{"id": id, "label": "Fixture", "source": "LocalSnapshot",
+                    "format": "Text", "behavior": "Domain", "revision": vec![1; 32]},
+                    {"id": sibling, "label": "Sibling", "source": "LocalSnapshot",
+                        "format": "Text", "behavior": "Domain", "revision": vec![1; 32]}],
+                "bindings": {"inactive": [{"set_id": sibling, "target": "Proxy"},
+                    {"set_id": id, "target": "Proxy"}]},
+                "status": {(id): {"id": id, "last_success_unix": 1800000000,
+                    "last_error": "更新失败，已保留上次成功的快照", "pending_activation": true},
+                    (sibling): {"id": sibling, "last_success_unix": 1800000000,
+                    "last_error": "更新失败，运行配置未确认恢复，请检查内核状态"}},
+            }}),
+            Some("rule-set-preview") => {
+                assert_eq!(operation["id"], id);
+                assert!(operation.get("include_revision").is_none());
+                json!({"result": {"id": id, "format": "Text", "behavior": "Domain",
+                    "bytes": 11, "excerpt": "sample.test", "rule_count": null}})
+            }
+            Some("rule-set-bindings") => {
+                assert_eq!(operation["profile_id"], "inactive");
+                assert_eq!(operation["expected"], 42);
+                assert_eq!(operation["bindings"], json!([
+                    {"set_id": sibling, "target": "Proxy"},
+                    {"set_id": id, "target": "DIRECT"}
+                ]));
+                json!({"result": {"pending_activation": true}})
+            }
+            Some(command) => panic!("unexpected backend command {command}"),
+            None => panic!("missing backend command"),
+        }
+    }).await;
+    let mut command = cor();
+    command
+        .args(["--lang", "en", "--timeout=2", "--data-dir"])
+        .arg(root.path())
+        .args(["rule-set", "list"]);
+    let output = tokio::process::Command::from(command)
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let human = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        human.contains("Refresh failed. The last successful snapshot was kept."),
+        "{human}"
+    );
+    assert!(
+        human.contains(
+            "Refresh failed. Check the core because runtime recovery could not be confirmed."
+        ),
+        "{human}"
+    );
+
+    for arguments in [
+        vec!["rule-set", "list"],
+        vec!["rule-set", "preview", id],
+        vec![
+            "rule-set",
+            "bind",
+            id,
+            "--profile",
+            "Inactive profile",
+            "--target",
+            "DIRECT",
+        ],
+    ] {
+        let subcommand = arguments[1];
+        let mut command = cor();
+        command
+            .args(["--json", "--timeout=2", "--data-dir"])
+            .arg(root.path())
+            .args(arguments);
+        let output = tokio::process::Command::from(command)
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let data = &envelope["data"];
+        if subcommand == "list" {
+            assert_eq!(data[0]["references"], json!(["inactive"]));
+            assert_eq!(data[0]["last_error"], "更新失败，已保留上次成功的快照");
+            assert_eq!(
+                data[1]["last_error"],
+                "更新失败，运行配置未确认恢复，请检查内核状态"
+            );
+            assert_eq!(data[0]["pending_activation"], json!(true));
+        } else if subcommand == "preview" {
+            assert_eq!(
+                data,
+                &json!({"id": id, "format": "Text", "behavior": "Domain",
+                "bytes": 11, "excerpt": "sample.test", "rule_count": null})
+            );
+        } else {
+            assert_eq!(data["pending_activation"], json!(true));
+        }
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn pac_commands_parse_and_report_errors_through_authenticated_control() {
+    use serde_json::{Value, json};
+
+    let root = tempfile::tempdir().unwrap();
+    let revision = "a".repeat(64);
+    let mock_revision = revision.clone();
+    let server = mock_control_backend(root.path(), move |operation| {
+        let status = || json!({
+            "view_revision": 31, "effective": "active", "revision": mock_revision,
+            "source": {"type":"subscription","url":"https://example.test/list","auto_update":false},
+            "rules": 3, "exceptions": 1, "last_success_unix": 1700000000,
+            "last_error": "PAC 订阅下载失败"
+        });
+        match operation["command"].as_str() {
+            Some("meta") => json!({"result": {
+                "profiles": [], "settings": {}, "running": false,
+                "geo": {"version": "test", "updated": 0, "files": []},
+                "version": "test", "owner": "daemon", "executable": "",
+            }}),
+            Some("pac-status") => json!({"result":status()}),
+            Some("pac-set-source") => {
+                assert_eq!(operation["expected"], 31);
+                match operation["source"]["type"].as_str() {
+                    Some("builtin") => json!({"result": {
+                        "view_revision":32,"effective":"active","source":{"type":"builtin"},
+                        "revision":null,"rules":0,"exceptions":0,"last_success_unix":null,"last_error":null
+                    }}),
+                    Some("subscription") => {
+                        assert_eq!(operation["source"]["url"], "https://example.test/list");
+                        assert_eq!(operation["source"]["auto_update"], false);
+                        json!({"result":status()})
+                    }
+                    _ => panic!("unknown PAC source: {operation}"),
+                }
+            }
+            Some("pac-preview") => {
+                assert_eq!(operation["input"], "https://example.test/private");
+                json!({"result":{"decision":"direct","revision":mock_revision}})
+            }
+            Some("pac-refresh") => json!({"result":null,"error":"当前使用内置 PAC，未配置订阅"}),
+            _ => panic!("unknown command: {operation}"),
+        }
+    }).await;
+    let command = |arguments: &[&str], machine: bool| {
+        let mut command = tokio::process::Command::from(cor());
+        command
+            .args(["--lang=en", "--timeout=2", "--data-dir"])
+            .arg(root.path());
+        if machine {
+            command.arg("--json");
+        }
+        command.arg("pac").args(arguments);
+        command
+    };
+    for (arguments, key, expected) in [
+        (&["status"][..], "revision", json!(revision)),
+        (
+            &["set", "https://example.test/list", "--no-auto-update"][..],
+            "exceptions",
+            json!(1),
+        ),
+        (
+            &["test", "https://example.test/private"][..],
+            "decision",
+            json!("direct"),
+        ),
+        (&["use-builtin"][..], "revision", Value::Null),
+    ] {
+        let output = command(arguments, true).output().await.unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(result["data"][key], expected);
+    }
+    let output = command(&["status"], false).output().await.unwrap();
+    assert!(output.status.success());
+    let human = String::from_utf8(output.stdout).unwrap();
+    assert!(human.contains("Last failure"));
+    assert!(human.contains("PAC subscription download failed"));
+    let output = command(&["refresh"], true).output().await.unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let error = String::from_utf8(output.stderr).unwrap();
+    let report: Value = serde_json::from_str(&error).unwrap_or_else(|problem| {
+        panic!("PAC stderr is not a single JSON object: {problem}\n{error}")
+    });
+    assert_eq!(report["error"]["operation"], "pac refresh");
+    assert!(
+        report["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("built-in PAC")
+    );
+    assert!(
+        report["error"]["next_action"]
+            .as_str()
+            .unwrap()
+            .contains("cor pac status")
+    );
+    let output = command(&["refresh"], false).output().await.unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.starts_with("cor: "));
+    assert!(error.contains("built-in PAC"));
+    server.abort();
+}

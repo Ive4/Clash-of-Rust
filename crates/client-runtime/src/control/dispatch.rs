@@ -98,6 +98,32 @@ pub(super) async fn execute(
     disconnected: Option<watch::Receiver<bool>>,
 ) -> Result<Payload> {
     operation.check_protection(&shared.lock().await.settings)?;
+    match &operation {
+        Command::PacSetSource { source, expected } => {
+            return json_payload(
+                crate::engine::pac_subscription::set_pac_source_cancellable(
+                    shared,
+                    source.clone(),
+                    *expected,
+                    disconnected,
+                )
+                .await?,
+            );
+        }
+        Command::PacRefresh => {
+            return json_payload(
+                crate::engine::pac_subscription::refresh_pac_cancellable(shared, disconnected)
+                    .await?,
+            );
+        }
+        _ => {}
+    }
+    if matches!(
+        operation,
+        Command::RuleSetImport { .. } | Command::RuleSetRefresh { .. }
+    ) {
+        return json_payload(Engine::acquire_rule_set(shared, operation, disconnected).await?);
+    }
     if let Command::SubscriptionSource { request } = operation {
         return json_payload(Engine::subscription_source(shared, request, disconnected).await?);
     }
@@ -208,6 +234,9 @@ pub(super) async fn execute(
         engine.invalidate_views();
     }
     match operation {
+        Command::PacStatus => return json_payload(engine.pac_status()),
+        Command::PacPreview { input } => return json_payload(engine.preview_pac(&input)?),
+        Command::PacSetSource { .. } | Command::PacRefresh => unreachable!(),
         Command::Meta => return json_payload(meta(&engine, owner)?),
         Command::Snapshot { scope, header } => {
             if scope == Scope::Logs {
@@ -290,6 +319,31 @@ pub(super) async fn execute(
         Command::EditProfile { id, name, source } => engine.edit_profile(&id, &name, &source)?,
         Command::Activate { id } => engine.activate(id).await?,
         Command::DeleteProfile { id } => engine.delete_profile(&id).await?,
+        Command::RuleSetList => {
+            return json_payload(engine.rule_set_list().await?);
+        }
+        Command::RuleSetPreview {
+            id,
+            include_revision,
+        } => {
+            return json_payload(engine.rule_set_preview(id, include_revision).await?);
+        }
+        Command::RuleSetBindings {
+            profile_id,
+            bindings,
+            expected,
+        } => {
+            engine
+                .bind_rule_sets(&profile_id, bindings, expected)
+                .await?;
+            return json_payload(
+                json!({"pending_activation":engine.rule_sets_pending(&profile_id)}),
+            );
+        }
+        Command::RuleSetRemove { id, expected } => engine.remove_rule_set(id, expected).await?,
+        Command::RuleSetImport { .. } | Command::RuleSetRefresh { .. } => {
+            unreachable!("handled before locking")
+        }
         Command::RuleDocument { id, summary_only } => {
             if summary_only {
                 let (status, source_bytes) = engine.rule_shortcuts(&id)?;

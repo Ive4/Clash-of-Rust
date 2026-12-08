@@ -138,9 +138,13 @@ fn main() {
             1
         };
         if code != 0 {
-            eprintln!("cor: {}", output::localized_error(&error, language));
-            if code != 130 {
-                diagnostics::failure_hint_in(None, language);
+            if let Some(report) = error.downcast_ref::<commands::PacJsonError>() {
+                eprintln!("{report}");
+            } else {
+                eprintln!("cor: {}", output::localized_error(&error, language));
+                if code != 130 {
+                    diagnostics::failure_hint_in(None, language);
+                }
             }
         }
         std::process::exit(code);

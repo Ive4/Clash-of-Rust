@@ -32,6 +32,7 @@ impl CopyFeedback {
 #[derive(Clone)]
 pub(crate) enum Pending {
     Delete(String),
+    RemoveRuleSet(clash_client_core::config::rule_sets::RuleSetId, u64),
     CloseProfile,
     CloseImport,
     Rules(rules_view::Event),
@@ -315,6 +316,11 @@ impl App {
                 match self.confirmation.take().map(|c| c.pending) {
                     Some(Pending::InstallUpdate(version)) => {
                         self.update(Message::InstallUpdateConfirmed(version))
+                    }
+                    Some(Pending::RemoveRuleSet(id, expected)) => {
+                        self.dispatch(Action::RuleLibrary(
+                            clash_client_runtime::control::Command::RuleSetRemove { id, expected },
+                        ))
                     }
                     Some(Pending::Delete(id)) => self.dispatch(Action::DeleteProfile(id)),
                     Some(Pending::CloseImport) => {

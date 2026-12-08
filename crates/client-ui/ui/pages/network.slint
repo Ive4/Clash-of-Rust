@@ -1,7 +1,7 @@
 import { PageSurface } from "../components/motion.slint";
 import { UiData, UiActions, Intent } from "../state.slint";
 import { Theme } from "../theme/palette.slint";
-import { PageScroll, ContentPanel, ActionButton, Field, Paragraph, Caption, Divider } from "../components/controls.slint";
+import { PageScroll, ContentPanel, ActionButton, Field, Paragraph, Caption, Divider, SettingRow } from "../components/controls.slint";
 import { NetworkTools, NetworkToolMenu, NetworkToolHeading, NetworkToolOptions } from "../components/network-tools.slint";
 import { GeometryTarget } from "../components/geometry.slint";
 
@@ -10,20 +10,104 @@ export component NetworkPage inherits PageSurface {
         spacing: 16px;
         PageScroll {
             width: 156px * max(1, Theme.text-scale); horizontal-stretch: 0;
-            NetworkToolMenu {
-                selected: UiData.network-tool;
-                enabled: (UiData.modal == 0 || UiData.modal == 10) && !UiData.notice-modal;
-                chosen(index) => { UiActions.dispatch(Intent.network-tool, "" + index, ""); }
+            VerticalLayout {
+                spacing: 4px;
+                ActionButton {
+                    text: @tr("PAC 规则");
+                    primary: UiData.pac-open;
+                    clicked => { UiActions.dispatch(Intent.pac-status, "", ""); }
+                }
+                NetworkToolMenu {
+                    selected: UiData.pac-open ? -1 : UiData.network-tool;
+                    enabled: (UiData.modal == 0 || UiData.modal == 10) && !UiData.notice-modal;
+                    chosen(index) => { UiActions.dispatch(Intent.network-tool, "" + index, ""); }
+                }
             }
         }
         detail := PageScroll {
         width: max(0px, root.width - 156px * max(1, Theme.text-scale) - 16px);
-        content-key: "" + UiData.network-tool;
+        content-key: UiData.pac-open ? "pac" : "" + UiData.network-tool;
         content-y <=> UiData.scroll-network;
         VerticalLayout {
             padding-right: 8px; spacing: 16px; alignment: start;
-            NetworkToolHeading { tool: UiData.network-tool; }
-            ContentPanel {
+            if UiData.pac-open: ContentPanel {
+                Caption { text: @tr("PAC 规则"); }
+                if UiData.pac-busy: Paragraph { text: @tr("正在处理 PAC 请求…"); }
+                if UiData.pac-loaded: VerticalLayout {
+                    spacing: 5px;
+                    Paragraph { text: @tr("当前来源") + " · " + UiData.pac-source; }
+                    Paragraph { text: @tr("生效状态") + " · " + UiData.pac-effective; }
+                    if UiData.pac-revision != "": Paragraph { text: @tr("规则版本") + " · " + UiData.pac-revision; }
+                    if UiData.pac-counts != "": Paragraph { text: UiData.pac-counts; }
+                    if UiData.pac-last-success != "": Paragraph { text: @tr("最近更新成功") + " · " + UiData.pac-last-success; }
+                    if UiData.pac-last-error != "": Paragraph { text: @tr("最近失败") + " · " + UiData.pac-last-error; }
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    ActionButton {
+                        text: @tr("读取 PAC 状态"); enabled: !UiData.pac-busy;
+                        clicked => { UiActions.dispatch(Intent.pac-status, "", ""); }
+                    }
+                }
+                if UiData.pac-loaded: HorizontalLayout {
+                    spacing: Theme.content-gap; alignment: start;
+                    ActionButton {
+                        text: @tr("内置 PAC"); enabled: UiData.pac-mutable && !UiData.pac-busy;
+                        primary: !UiData.pac-subscription;
+                        clicked => { UiActions.dispatch(Intent.pac-source, "builtin", ""); }
+                    }
+                    ActionButton {
+                        text: @tr("订阅规则"); enabled: UiData.pac-mutable && !UiData.pac-busy;
+                        primary: UiData.pac-subscription;
+                        clicked => { UiActions.dispatch(Intent.pac-source, "subscription", ""); }
+                    }
+                }
+                if UiData.pac-loaded && UiData.pac-subscription: VerticalLayout {
+                    spacing: Theme.content-gap;
+                    Field {
+                        placeholder: @tr("PAC 订阅 HTTPS 地址"); text <=> UiData.pac-url;
+                        enabled: UiData.pac-mutable && !UiData.pac-busy;
+                        edited(value) => { UiActions.dispatch(Intent.pac-url, value, ""); }
+                        accepted => { UiActions.dispatch(Intent.pac-save, "", ""); }
+                    }
+                    SettingRow {
+                        title: @tr("自动更新 PAC 订阅"); checked: UiData.pac-auto-update;
+                        enabled: UiData.pac-mutable && !UiData.pac-busy;
+                        toggled(value) => { UiActions.dispatch(Intent.pac-auto-update, value ? "true" : "false", ""); }
+                    }
+                }
+                if UiData.pac-loaded: HorizontalLayout {
+                    spacing: Theme.content-gap; alignment: start;
+                    ActionButton {
+                        text: @tr("保存 PAC 来源"); enabled: UiData.pac-mutable && !UiData.pac-busy;
+                        clicked => { UiActions.dispatch(Intent.pac-save, "", ""); }
+                    }
+                    if UiData.pac-can-refresh: ActionButton {
+                        text: @tr("刷新 PAC 订阅"); enabled: UiData.pac-mutable && !UiData.pac-busy;
+                        clicked => { UiActions.dispatch(Intent.pac-refresh, "", ""); }
+                    }
+                }
+                Divider {}
+                Caption { text: @tr("预览 PAC 决策"); }
+                HorizontalLayout {
+                    spacing: Theme.content-gap; cross-axis-alignment: center;
+                    Field {
+                        placeholder: @tr("域名或 HTTP(S) URL"); text <=> UiData.pac-target;
+                        edited(value) => { UiActions.dispatch(Intent.pac-target, value, ""); }
+                        accepted => { UiActions.dispatch(Intent.pac-preview, "", ""); }
+                        enabled: UiData.pac-loaded && !UiData.pac-busy;
+                    }
+                    ActionButton {
+                        text: @tr("预览"); enabled: UiData.pac-loaded && !UiData.pac-busy && UiData.pac-target != "";
+                        clicked => { UiActions.dispatch(Intent.pac-preview, "", ""); }
+                    }
+                }
+                Paragraph { text: @tr("域名按 HTTPS 根路径测试。浏览器执行 HTTPS PAC 时可能省略路径。"); }
+                if UiData.pac-result != "": Paragraph { text: UiData.pac-result; }
+                if UiData.pac-error != "": Paragraph { text: UiData.pac-error; }
+            }
+            if !UiData.pac-open: NetworkToolHeading { tool: UiData.network-tool; }
+            if !UiData.pac-open: ContentPanel {
                 if NetworkTools.needs-target(UiData.network-tool): Caption { text: NetworkTools.target-labels[UiData.network-tool]; }
                 HorizontalLayout { cross-axis-alignment: center; spacing: Theme.content-gap;
                     if NetworkTools.needs-target(UiData.network-tool): Field {

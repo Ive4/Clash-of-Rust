@@ -12,12 +12,17 @@ export enum Intent {
     activate-profile, update-profile, delete-profile, edit-profile, add-profile,
     edit-name, edit-source, save-profile, close-profile,
     rule-profile, rule-confirm-profile, rule-cancel-profile,
+    rule-set-toggle, rule-set-list, rule-set-select, rule-set-name, rule-set-source,
+    rule-set-local, rule-set-format, rule-set-behavior, rule-set-import, rule-set-refresh,
+    rule-set-preview, rule-set-target, rule-set-bind, rule-set-unbind, rule-set-remove,
+    rule-set-replacement,
     rule-toggle, rule-filter, rule-select, rule-add, rule-edit, rule-delete,
     rule-enable, rule-move, rule-move-open, rule-move-input, rule-move-to,
     rule-move-edge, rule-restore, rule-discard, rule-apply, rule-close-editor,
     rule-text-mode, rule-raw, rule-kind, rule-payload, rule-policy, rule-no-resolve,
     rule-enabled, rule-position, rule-save,
     clear-logs, export-logs, export-diagnostics, report-issue, log-level, log-detail, test-url, probe, network-tool, probe-cancel,
+    pac-source, pac-url, pac-auto-update, pac-save, pac-refresh, pac-target, pac-preview, pac-status,
     site-all, site-cancel, site-category, site-open-category, site-status, site-region, site-detail,
     site-reset, site-report, site-retest, site-probe,
     claude-start, claude-cancel, claude-close-session, claude-protection, claude-confirm-protection,
@@ -126,6 +131,23 @@ export global UiData {
     in-out property <string> log-level: "全部等级";
     in-out property <[string]> network-results;
     in-out property <int> network-tool;
+    in-out property <bool> pac-open;
+    in-out property <bool> pac-loaded;
+    in-out property <bool> pac-busy;
+    in-out property <bool> pac-mutable;
+    in-out property <bool> pac-subscription;
+    in-out property <bool> pac-auto-update;
+    in-out property <bool> pac-can-refresh;
+    in-out property <string> pac-url;
+    in-out property <string> pac-target;
+    in-out property <string> pac-source;
+    in-out property <string> pac-effective;
+    in-out property <string> pac-revision;
+    in-out property <string> pac-counts;
+    in-out property <string> pac-last-success;
+    in-out property <string> pac-last-error;
+    in-out property <string> pac-error;
+    in-out property <string> pac-result;
     in-out property <[CategoryItem]> categories;
     in-out property <[ReportItem]> site-results;
     in-out property <[ReportItem]> claude-results;
@@ -144,6 +166,33 @@ export global UiData {
     in-out property <bool> rule-custom;
     in-out property <string> rule-detail;
     in-out property <string> rule-warning;
+    in-out property <[Choice]> rule-sets;
+    in-out property <[string]> rule-set-options;
+    in-out property <bool> rule-set-open;
+    in-out property <bool> rule-set-ready;
+    in-out property <bool> rule-set-pending;
+    in-out property <bool> rule-set-selected;
+    in-out property <bool> rule-set-selected-local;
+    in-out property <bool> rule-set-selected-pending;
+    in-out property <bool> rule-set-local;
+    in-out property <bool> rule-set-can-remove;
+    in-out property <bool> rule-set-profile;
+    in-out property <string> rule-set-choice;
+    in-out property <string> rule-set-name;
+    in-out property <string> rule-set-source;
+    in-out property <string> rule-set-format;
+    in-out property <string> rule-set-behavior;
+    in-out property <string> rule-set-target;
+    in-out property <string> rule-set-current-target;
+    in-out property <string> rule-set-replacement;
+    in-out property <string> rule-set-metadata;
+    in-out property <string> rule-set-references;
+    in-out property <string> rule-set-last-success;
+    in-out property <string> rule-set-last-error;
+    in-out property <string> rule-set-error;
+    in-out property <string> rule-set-preview-bytes;
+    in-out property <string> rule-set-preview-count;
+    in-out property <string> rule-set-preview-text;
     in-out property <bool> protected;
     in-out property <bool> global-override-enabled;
     in-out property <bool> claude-busy;

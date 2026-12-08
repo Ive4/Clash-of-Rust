@@ -14,6 +14,8 @@ pub mod documents;
 pub mod ingress;
 mod locale;
 pub mod overrides;
+mod rule_set_catalog;
+pub mod rule_sets;
 pub mod source_view;
 
 pub use locale::{Language, LanguagePreference};
@@ -763,10 +765,18 @@ fn read_config_text(path: &Path, limit: usize) -> Result<String> {
 }
 
 pub fn parse_profile(raw: &str) -> Result<Mapping> {
+    parse_profile_yaml(raw, false)
+}
+
+pub(crate) fn parse_profile_yaml(raw: &str, managed: bool) -> Result<Mapping> {
     if raw.len() > PROFILE_LIMIT {
         bail!("配置超过 10 MiB 限制");
     }
-    let value: Value = yaml_serde::from_str(raw).context("YAML 配置格式错误")?;
+    let value = if managed {
+        rule_sets::parse_managed_yaml(raw)?
+    } else {
+        yaml_serde::from_str(raw).context("YAML 配置格式错误")?
+    };
     let Value::Mapping(map) = value else {
         bail!("订阅必须是 mihomo YAML 配置，而非节点链接或 Base64 文本");
     };
@@ -798,8 +808,20 @@ pub fn runtime_config_with_override(
     builtin: bool,
     global_override: Option<&overrides::GlobalOverride>,
 ) -> Result<String> {
+    runtime_config_with_rule_sets(raw, settings, rules, builtin, global_override, None)
+}
+
+pub fn runtime_config_with_rule_sets(
+    raw: &str,
+    settings: &Settings,
+    rules: Option<&crate::rule_manager::ProfileRules>,
+    builtin: bool,
+    global_override: Option<&overrides::GlobalOverride>,
+    sets: Option<rule_sets::RuleSetView<'_>>,
+) -> Result<String> {
     settings.validate()?;
-    let mut map = parse_profile(raw)?;
+    let sets = sets.filter(|view| !view.bindings.is_empty());
+    let mut map = parse_profile_yaml(raw, sets.is_some())?;
     if let Some(rules) = rules {
         crate::rule_manager::apply(&mut map, rules, builtin)?;
     } else if !builtin {
@@ -807,6 +829,9 @@ pub fn runtime_config_with_override(
     }
     if !builtin && let Some(global_override) = global_override {
         global_override.apply(&mut map)?;
+    }
+    if let Some(sets) = sets {
+        rule_sets::inject_rule_sets(&mut map, sets)?;
     }
     // Preserve the rule admission default used before Meow 0.30.0-f3.
     let strict = map.entry(Value::from("strict")).or_insert(Value::Null);
@@ -929,7 +954,11 @@ pub fn runtime_config_with_override(
         &mut map,
         settings.udp || settings.claude_protection.is_some(),
     )?;
-    Ok(yaml_serde::to_string(&map)?)
+    if sets.is_some() {
+        rule_sets::serialize_managed_yaml(&map)
+    } else {
+        Ok(yaml_serde::to_string(&map)?)
+    }
 }
 
 /// Learn unknown HTTP/SNI/QUIC hostnames without rewriting established destinations.
@@ -2196,7 +2225,12 @@ dns:
         let tmp = tempfile::tempdir().unwrap();
         let store = Store::at(tmp.path().to_owned()).unwrap();
         for run_mode in ["rule", "global", "direct"] {
-            for proxy_mode in [ProxyMode::Off, ProxyMode::System, ProxyMode::Tun] {
+            for proxy_mode in [
+                ProxyMode::Off,
+                ProxyMode::System,
+                ProxyMode::Tun,
+                ProxyMode::Pac,
+            ] {
                 let settings = Settings {
                     run_mode: run_mode.into(),
                     proxy_mode,

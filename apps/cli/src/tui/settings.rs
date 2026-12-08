@@ -156,6 +156,7 @@ fn proxy_mode_label(mode: ProxyMode, language: Language) -> &'static str {
         ProxyMode::Off => enabled_label(false, language),
         ProxyMode::System => messages::tui_settings_system_proxy(language),
         ProxyMode::Tun => "TUN",
+        ProxyMode::Pac => messages::output_value_proxy_pac(language),
     }
 }
 
@@ -379,6 +380,7 @@ pub(super) fn open(poll: &Poll, key: &str, language: Language) -> Result<Form> {
                             ("off", off),
                             ("system", proxy_mode_label(ProxyMode::System, language)),
                             ("tun", "TUN"),
+                            ("pac", proxy_mode_label(ProxyMode::Pac, language)),
                         ],
                     );
                 }

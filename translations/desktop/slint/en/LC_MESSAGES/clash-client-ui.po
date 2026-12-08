@@ -311,6 +311,9 @@ msgstr "Disable system proxy"
 msgid "关闭 TUN"
 msgstr "Disable TUN"
 
+msgid "关闭 PAC 模式"
+msgstr "Disable PAC mode"
+
 msgid "重启内核"
 msgstr "Restart core"
 
@@ -322,9 +325,6 @@ msgstr "Core stopped"
 
 msgid "仅端口代理"
 msgstr "Port-only proxy"
-
-msgid "仅端口"
-msgstr "Port only"
 
 msgid "已连接"
 msgstr "Connected"
@@ -612,6 +612,9 @@ msgstr "System proxy · Route by current rules"
 msgid "通过本地混合端口代理"
 msgstr "Proxy through the local mixed port"
 
+msgid "PAC 模式  ·  按当前规则路由"
+msgstr "PAC mode · Route by current rules"
+
 msgid "重试启动"
 msgstr "Retry"
 
@@ -623,6 +626,9 @@ msgstr "Direct"
 
 msgid "系统代理"
 msgstr "System proxy"
+
+msgid "PAC 模式"
+msgstr "PAC mode"
 
 msgid "关闭"
 msgstr "Close"
@@ -1212,3 +1218,141 @@ msgstr "South Korea"
 
 msgid "香港"
 msgstr "Hong Kong"
+
+msgid "规则集库"
+msgstr "Rule set library"
+
+msgid "待重启生效"
+msgstr "Restart required"
+
+msgid "收起规则集库"
+msgstr "Collapse library"
+
+msgid "打开规则集库"
+msgstr "Open library"
+
+msgid "选择规则集"
+msgstr "Choose a rule set"
+
+msgid "刷新列表"
+msgstr "Reload list"
+
+msgid "尚未导入规则集"
+msgstr "No rule sets imported"
+
+msgid "此规则集的更改已保存，重启内核后生效"
+msgstr "Changes saved. Restart the core to apply them."
+
+msgid "上次成功更新 {}"
+msgstr "Last successful refresh {}"
+
+msgid "没有订阅引用此规则集"
+msgstr "No profiles reference this rule set"
+
+msgid "引用此规则集的订阅"
+msgstr "Referencing profiles"
+
+msgid "替换快照的本地文件完整路径"
+msgstr "Full path to the replacement file"
+
+msgid "替换快照"
+msgstr "Replace snapshot"
+
+msgid "刷新快照"
+msgstr "Refresh snapshot"
+
+msgid "预览快照"
+msgstr "Preview snapshot"
+
+msgid "快照大小 {} 字节"
+msgstr "Snapshot size {} bytes"
+
+msgid "运行规则数 {}"
+msgstr "Active rule count {}"
+
+msgid "请选择要绑定的订阅"
+msgstr "Choose the profile to bind"
+
+msgid "绑定到 {}"
+msgstr "Bind to {}"
+
+msgid "已绑定策略 {}"
+msgstr "Bound policy {}"
+
+msgid "选择目标策略"
+msgstr "Choose target policy"
+
+msgid "绑定规则集"
+msgstr "Bind rule set"
+
+msgid "解除绑定"
+msgstr "Unbind"
+
+msgid "导入规则集"
+msgstr "Import a rule set"
+
+msgid "规则集名称"
+msgstr "Rule set name"
+
+msgid "本地文件"
+msgstr "Local file"
+
+msgid "本地文件完整路径"
+msgstr "Full path to the local file"
+
+msgid "规则集 HTTPS 地址"
+msgstr "Rule set HTTPS URL"
+
+msgid "PAC 规则"
+msgstr "PAC rules"
+
+msgid "当前来源"
+msgstr "Current source"
+
+msgid "生效状态"
+msgstr "Effective state"
+
+msgid "规则版本"
+msgstr "Rules revision"
+
+msgid "最近更新成功"
+msgstr "Last successful update"
+
+msgid "最近失败"
+msgstr "Last failure"
+
+msgid "读取 PAC 状态"
+msgstr "Reload PAC status"
+
+msgid "内置 PAC"
+msgstr "Built-in PAC"
+
+msgid "订阅规则"
+msgstr "Subscription rules"
+
+msgid "PAC 订阅 HTTPS 地址"
+msgstr "PAC subscription HTTPS URL"
+
+msgid "自动更新 PAC 订阅"
+msgstr "Automatically update PAC subscription"
+
+msgid "保存 PAC 来源"
+msgstr "Save PAC source"
+
+msgid "刷新 PAC 订阅"
+msgstr "Refresh PAC subscription"
+
+msgid "预览 PAC 决策"
+msgstr "Preview PAC decision"
+
+msgid "域名或 HTTP(S) URL"
+msgstr "Domain or HTTP(S) URL"
+
+msgid "预览"
+msgstr "Preview"
+
+msgid "域名按 HTTPS 根路径测试。浏览器执行 HTTPS PAC 时可能省略路径。"
+msgstr "Domains are tested at the HTTPS root. Browsers may omit the path when evaluating HTTPS PAC."
+
+msgid "正在处理 PAC 请求…"
+msgstr "Processing PAC request…"

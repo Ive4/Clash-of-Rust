@@ -53,11 +53,21 @@ export component HomePage inherits PageSurface {
                                 node := Label { width: parent.width; height: parent.height; text: UiData.node == "" ? @tr("选择一个节点") : UiData.node; font-size: 30px * Theme.text-scale; font-weight: 600; }
                                 TouchArea { mouse-cursor: pointer; clicked => { UiActions.dispatch(Intent.navigate, "1", ""); } }
                             }
-                            Caption { text: !UiData.running ? @tr("启动内核以恢复连接") : UiData.proxy-mode == 1 ? @tr("TUN  ·  全局网络接管") : UiData.proxy-mode == 0 ? @tr("系统代理  ·  按当前规则路由") : @tr("通过本地混合端口代理"); }
+                            Caption {
+                                text: !UiData.running ? @tr("启动内核以恢复连接")
+                                    : UiData.proxy-mode == 1 ? @tr("TUN  ·  全局网络接管")
+                                    : UiData.proxy-mode == 0 ? @tr("系统代理  ·  按当前规则路由")
+                                    : UiData.proxy-mode == 3 ? @tr("PAC 模式  ·  按当前规则路由")
+                                    : @tr("通过本地混合端口代理");
+                            }
                         }
                         ConnectionPower {
                             connected: UiData.running && UiData.proxy-mode != 2;
-                            label: UiData.retry-core ? @tr("重试启动") : UiData.proxy-mode == 1 ? @tr("关闭 TUN") : UiData.proxy-mode == 0 ? @tr("关闭系统代理") : @tr("开启系统代理");
+                            label: UiData.retry-core ? @tr("重试启动")
+                                : UiData.proxy-mode == 1 ? @tr("关闭 TUN")
+                                : UiData.proxy-mode == 0 ? @tr("关闭系统代理")
+                                : UiData.proxy-mode == 3 ? @tr("关闭 PAC 模式")
+                                : @tr("开启系统代理");
                             enabled: (UiData.ready || UiData.retry-core) && !UiData.working && (UiData.retry-core || (!UiData.protected && !UiData.protection-pending)) && UiData.modal == 0 && !UiData.notice-modal;
                             clicked => {
                                 if UiData.retry-core { UiActions.dispatch(Intent.restart-core, "", ""); }
@@ -77,10 +87,12 @@ export component HomePage inherits PageSurface {
                         ChoiceBar {
                             col: Theme.text-scale > 1.25 ? 0 : 1; row: Theme.text-scale > 1.25 ? 1 : 0;
                             available-width: root.choice-width;
-                            options: [@tr("系统代理"), "TUN", @tr("仅端口")]; selected: UiData.proxy-mode;
+                            options: [@tr("系统代理"), "TUN", @tr("PAC 模式")];
+                            selected: UiData.proxy-mode == 2 ? -1 : UiData.proxy-mode == 3 ? 2 : UiData.proxy-mode;
                             enabled: UiData.running && !UiData.working && !UiData.protected && !UiData.protection-pending;
                             chosen(index) => {
-                                UiActions.dispatch(Intent.proxy-mode, index == 0 && UiData.proxy-mode == 0 ? "2" : "" + index, "");
+                                UiActions.dispatch(Intent.proxy-mode,
+                                    index == 0 && UiData.proxy-mode == 0 ? "2" : index == 2 ? "3" : "" + index, "");
                             }
                         }
                     }

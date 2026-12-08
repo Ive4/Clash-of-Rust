@@ -554,6 +554,9 @@ pub fn description() -> &'static str {
     "Windows 当前用户系统代理"
 }
 
+mod proxy_pac;
+pub(super) use proxy_pac::{desired_pac, has_enabled_pac_url, read_pac};
+
 pub fn read() -> Result<ProxyState> {
     let key = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(KEY, KEY_READ)?;
     let mut state = ProxyState::new();
@@ -590,6 +593,9 @@ pub fn desired(port: u16) -> ProxyState {
 }
 
 pub fn write(state: &ProxyState) -> Result<()> {
+    if state.contains_key(proxy_pac::FLAGS_KEY) {
+        return proxy_pac::write(state);
+    }
     let key = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(KEY, KEY_WRITE)?;
     for (name, value) in state {
         match value {

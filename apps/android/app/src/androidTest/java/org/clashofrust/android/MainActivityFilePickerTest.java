@@ -38,6 +38,17 @@ public class MainActivityFilePickerTest {
         assertEquals(42, picker.complete(code));
     }
 
+    @Test public void ruleSetRequestCannotBeReusedForAProfileOrTheme() {
+        MainActivity.FilePicker picker = new MainActivity.FilePicker();
+        assertFalse(picker.reserve(42, true, true));
+        assertTrue(picker.reserve(42, false, true));
+        assertFalse(picker.reserve(42, false));
+        assertFalse(picker.reserve(42, true));
+        int code = picker.launch();
+        assertEquals(42, picker.complete(code));
+        assertTrue(picker.reserve(43, false));
+    }
+
     @Test public void resultFromADeadProcessCannotConsumeANewRequest() {
         MainActivity.FilePicker original = new MainActivity.FilePicker();
         assertTrue(original.reserve(42, true));

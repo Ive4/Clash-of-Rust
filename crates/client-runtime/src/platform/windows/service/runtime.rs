@@ -175,12 +175,9 @@ pub fn snapshot(pipe: HANDLE, request: &Request) -> Result<Snapshot> {
     );
     let bytes = std::fs::read(config_file)?;
     ensure!(bytes.len() <= 32 * 1024 * 1024, "内核配置过大");
-    let mut config: yaml_serde::Mapping = yaml_serde::from_slice(&bytes)?;
-    clash_client_core::config::ingress::privileged(&mut config)?;
-    clash_client_core::config::ingress::provider_paths(&mut config, &original)?;
     std::fs::write(
         directory.path().join("config.yaml"),
-        yaml_serde::to_string(&config)?,
+        clash_client_core::config::rule_sets::private_snapshot_payload(&bytes, &original)?,
     )?;
     std::fs::create_dir(directory.path().join("temp"))?;
     Ok(Snapshot {
@@ -204,6 +201,9 @@ fn cache_files(directory: &Path) -> Result<Vec<(PathBuf, File, u64)>> {
     let mut files = Vec::new();
     collect(directory, Path::new(""), &mut files, &mut 0, &mut 0)?;
     files.retain(|(path, _, _)| {
+        if clash_client_core::config::rule_sets::is_snapshot_file(path) {
+            return false;
+        }
         path.components().count() > 1
             || !matches!(
                 path.to_str().map(str::to_ascii_lowercase).as_deref(),

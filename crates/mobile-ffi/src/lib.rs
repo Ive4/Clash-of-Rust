@@ -16,6 +16,7 @@ use std::{path::PathBuf, sync::Arc, time::Instant};
 pub mod application_rules;
 pub mod documents;
 pub mod overview;
+pub mod rule_sets;
 
 pub const PROTECTION_RECOVERY_FILE: &str = "protection-recovery.json";
 
@@ -26,6 +27,13 @@ pub enum ProtectionRecoveryCommit {
 
 pub trait NativeHost: Send + Sync + 'static {
     fn request(&self, value: Value) -> Result<Value>;
+    fn validate_rule_set_snapshot(
+        &self,
+        _set: &core::config::rule_sets::RuleSet,
+        _bytes: &[u8],
+    ) -> Result<()> {
+        Ok(())
+    }
     fn notify(&self, title: &str, message: &str, interactive: bool) -> Result<()> {
         ensure!(
             title.len() <= 128
@@ -330,7 +338,7 @@ impl Session {
         if saved != expected.as_bytes() {
             let legacy = if builtin {
                 let runtime =
-                    mobile_runtime_with_override(&source, &settings, profile, false, None)?;
+                    mobile_runtime_with_override(&store, &source, &settings, profile, false, None)?;
                 Some(core::application_rules::runtime(
                     &source,
                     &runtime,
@@ -682,6 +690,7 @@ impl Session {
             }
             let source = core::config::read_profile(&self.store.profile_path(id)?)?;
             let candidate = mobile_runtime_with_override(
+                &self.store,
                 &source,
                 &settings,
                 id,
@@ -699,6 +708,20 @@ impl Session {
             .running
             .then(|| core::config::read_runtime_config(&path))
             .transpose()?;
+        let restore_runtime = |raw: &str| {
+            let profile = self
+                .settings
+                .active_profile
+                .as_deref()
+                .context("Missing active profile")?;
+            rule_sets::verify_bound_snapshots(
+                &self.rule_set_catalog()?,
+                profile,
+                &self.store.runtime(),
+            )?;
+            self.native
+                .request(json!({"op":"reload","config":raw,"ipv6":effective_ipv6(&self.settings)}))
+        };
         tx.stage(
             &self.store.root.join("settings.json"),
             &serde_json::to_vec_pretty(&settings)?,
@@ -719,9 +742,7 @@ impl Session {
                 .request(json!({"op":"reload","config":raw,"ipv6":effective_ipv6(&settings)}))
         {
             let disk = tx.rollback();
-            let runtime = self.native.request(
-                json!({"op":"reload","config":old_raw,"ipv6":effective_ipv6(&self.settings)}),
-            );
+            let runtime = restore_runtime(old_raw);
             if global_override {
                 return Err(Recovery::after_attempt(disk.is_ok(), runtime.is_ok())
                     .with_failure(ApplyStage::Reload, &error));
@@ -735,10 +756,7 @@ impl Session {
         }
         if let Err(error) = tx.commit() {
             let disk = tx.rollback();
-            let runtime = old_raw.as_ref().map(|old_raw| {
-                self.native
-                    .request(json!({"op":"reload","config":old_raw,"ipv6":effective_ipv6(&self.settings)}))
-            }).transpose();
+            let runtime = old_raw.as_deref().map(restore_runtime).transpose();
             if global_override {
                 return Err(Recovery::after_attempt(disk.is_ok(), runtime.is_ok())
                     .with_failure(ApplyStage::Commit, &error));
@@ -1207,6 +1225,14 @@ impl Session {
             &self.store.root.join("settings.json"),
             &serde_json::to_vec_pretty(&settings)?,
         )?;
+        let mut catalog = self.rule_set_catalog()?;
+        if catalog.bindings.remove(id).is_some() {
+            catalog.advance()?;
+            tx.stage(
+                &self.store.root.join("rule-sets.json"),
+                &serde_json::to_vec_pretty(&catalog)?,
+            )?;
+        }
         tx.stage_remove(&self.store.profile_path(id)?)?;
         tx.stage(
             &self.store.root.join("profiles.json"),
@@ -1436,32 +1462,74 @@ fn mobile_runtime(
         settings.global_override_enabled,
         builtin,
     )?;
-    mobile_runtime_with_override(source, settings, profile, builtin, overrides.as_ref())
+    mobile_runtime_with_override(
+        store,
+        source,
+        settings,
+        profile,
+        builtin,
+        overrides.as_ref(),
+    )
 }
 
 fn mobile_runtime_with_override(
+    store: &Store,
     source: &str,
     settings: &Settings,
     profile: &str,
     builtin: bool,
     overrides: Option<&core::config::overrides::GlobalOverride>,
 ) -> Result<String> {
+    let catalog = core::config::rule_sets::Catalog::load(&store.root)?;
+    rule_sets::verify_bound_snapshots(&catalog, profile, &store.runtime())?;
+    mobile_runtime_with_catalog(
+        store, source, settings, profile, builtin, overrides, &catalog,
+    )
+}
+
+fn mobile_runtime_with_catalog(
+    store: &Store,
+    source: &str,
+    settings: &Settings,
+    profile: &str,
+    builtin: bool,
+    overrides: Option<&core::config::overrides::GlobalOverride>,
+    catalog: &core::config::rule_sets::Catalog,
+) -> Result<String> {
     let rules = ProfileRules::for_profile(settings, profile, builtin);
-    android_safe_config(&core::config::runtime_config_with_override(
+    let view = catalog.view(profile);
+    let managed = !view.bindings.is_empty();
+    let compiled = core::config::runtime_config_with_rule_sets(
         source,
         settings,
         Some(&rules),
         builtin,
         overrides,
-    )?)
+        Some(view),
+    )?;
+    if catalog.sets.is_empty() {
+        return android_safe_config(&compiled);
+    }
+    let raw = if managed {
+        format!("{}{compiled}", core::config::rule_sets::MANAGED_HEADER)
+    } else {
+        compiled
+    };
+    let final_yaml = android_safe_config(&raw)?;
+    let value = core::config::rule_sets::parse_compiled_payload(&final_yaml)?;
+    catalog.protect_paths(
+        value.as_mapping().context("Invalid runtime mapping")?,
+        &store.runtime(),
+        profile,
+    )?;
+    Ok(final_yaml)
 }
 
 fn validate_custom_rule_references(runtime: &str, draft: &ProfileRules) -> Result<()> {
     if !draft.custom.iter().any(|rule| rule.enabled) {
         return Ok(());
     }
-    let mut config: yaml_serde::Value = yaml_serde::from_str(runtime)?;
-    config.apply_merge()?;
+    let config = core::config::rule_sets::parse_compiled_payload(runtime)?;
     let targets: std::collections::BTreeSet<_> = ["proxies", "proxy-groups"]
         .into_iter()
         .filter_map(|key| config[key].as_sequence())
@@ -1645,7 +1713,12 @@ pub async fn prepare_protection(
 
 /// OS routing belongs to VpnService, never to subscription YAML or Linux ioctls.
 pub fn android_safe_config(raw: &str) -> Result<String> {
-    let mut value: yaml_serde::Value = yaml_serde::from_str(raw)?;
+    let managed = raw.starts_with(core::config::rule_sets::MANAGED_HEADER);
+    let mut value: yaml_serde::Value = if managed {
+        core::config::rule_sets::parse_managed_yaml(raw)?
+    } else {
+        yaml_serde::from_str(raw)?
+    };
     let tun = value["tun"].as_mapping_mut().context("TUN 配置无效")?;
     tun.clear();
     tun.insert("enable".into(), false.into());
@@ -1666,7 +1739,13 @@ pub fn android_safe_config(raw: &str) -> Result<String> {
     }
     value["profile"]["store-selected"] = true.into();
     value["profile"]["store-fake-ip"] = true.into();
-    Ok(yaml_serde::to_string(&value)?)
+    if managed {
+        core::config::rule_sets::emit_managed_payload(
+            value.as_mapping().context("Invalid runtime mapping")?,
+        )
+    } else {
+        Ok(yaml_serde::to_string(&value)?)
+    }
 }
 
 #[cfg(test)]
@@ -1816,7 +1895,8 @@ mod tests {
         session.commit_settings(settings.clone()).unwrap();
         let source = session.raw().unwrap();
         let legacy_runtime =
-            mobile_runtime_with_override(&source, &settings, &profile, false, None).unwrap();
+            mobile_runtime_with_override(&session.store, &source, &settings, &profile, false, None)
+                .unwrap();
         let legacy = session
             .application_runtime(&source, &legacy_runtime, &settings, &profile)
             .unwrap();

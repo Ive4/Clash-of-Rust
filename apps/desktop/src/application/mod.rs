@@ -19,7 +19,9 @@ mod mac_desktop;
 mod network_watch;
 mod notice;
 mod overview;
+mod pac_settings;
 mod presentation;
+mod rule_library;
 mod rules;
 mod startup;
 mod support;
@@ -430,6 +432,7 @@ enum Message {
     Probe(String),
     NetworkTool(i32),
     ProbeCancel,
+    PacSettingsDone(Box<pac_settings::Reply>),
     ProbeDone(u64, Result<network_tools::Report, String>),
     OverviewRefresh,
     OverviewPrivacy,
@@ -494,6 +497,7 @@ struct App {
     settings: Settings,
     presentation_language: Language,
     rule_state: rules_view::State,
+    rule_library: rule_library::State,
     claude: claude_view::State,
     profiles: Vec<Profile>,
     snapshot: Snapshot,
@@ -503,6 +507,7 @@ struct App {
     pending_refresh: bool,
     queued_actions: VecDeque<Action>,
     probing: bool,
+    pac_settings: pac_settings::State,
     network_tool: i32,
     network_codes: Vec<&'static str>,
     visible: bool,
@@ -739,6 +744,7 @@ impl App {
             theme_pack_revision: 0,
             system_dark: settings.dark,
             rule_state: rules_view::State::default(),
+            rule_library: rule_library::State::default(),
             claude: claude_view::State::default(),
             node_sort: settings.node_sort,
             interval_input: settings.delay_interval_minutes.to_string(),
@@ -800,6 +806,7 @@ impl App {
             pending_refresh: false,
             queued_actions: VecDeque::new(),
             probing: false,
+            pac_settings: Default::default(),
             network_tool: 0,
             network_codes: Vec::new(),
             visible: !background_start() || (tray.is_none() && tray_startup.is_none()),
@@ -1028,6 +1035,7 @@ impl App {
             },
             active_profile: self.settings.active_profile.clone(),
             protected: self.settings.claude_protection.is_some(),
+            load_rule_library: !self.rule_library.loaded,
             editing_rules: self.rule_state.dirty() || self.rule_state.has_editor(),
         };
         Task::perform(
@@ -1584,6 +1592,9 @@ impl App {
                 self.fake_ip_editor = false;
                 self.fake_ip_input.clear();
                 self.fake_ip_error.clear();
+                if page == Page::Rules && self.page != Page::Rules {
+                    self.rule_library.loaded = false;
+                }
                 self.page = page;
                 self.focus_active_group = page == Page::Proxies;
                 self.log_detail = None;
@@ -1603,7 +1614,14 @@ impl App {
                         return self.dispatch_scope(Action::LoadRules(id), Scope::Rules);
                     }
                 }
-                return self.dispatch(Action::Refresh);
+                let refresh = self.dispatch(Action::Refresh);
+                if page == Page::Tests && self.pac_settings.open {
+                    return Task::batch([
+                        refresh,
+                        self.pac_request(clash_of_rust::control::Command::PacStatus),
+                    ]);
+                }
+                return refresh;
             }
             Message::Query(value) => {
                 self.focus_active_group = false;
@@ -2324,6 +2342,9 @@ impl App {
                     tray::Command::ProxyOff => {
                         return self.dispatch(Action::ProxyMode(ProxyMode::Off));
                     }
+                    tray::Command::Pac => {
+                        return self.dispatch(Action::ProxyMode(ProxyMode::Pac));
+                    }
                     tray::Command::RefreshNodes => return self.dispatch(Action::RefreshTray),
                     tray::Command::Select(group, node) => {
                         return self.dispatch(Action::Select(group, node));
@@ -2421,7 +2442,11 @@ impl App {
                 }
                 // The console can start a stopped core or change preferences.
                 // A stopped owner returns metadata without querying the core.
-                let overview = self.overview_tick();
+                let mut overview = self.overview_tick();
+                if self.visible && self.page == Page::Tests && self.pac_settings.open && !self.busy
+                {
+                    overview = Task::batch([overview, self.pac_poll()]);
+                }
                 if self.engine.is_some() && !self.busy {
                     let scope = if !self.visible {
                         Scope::Other
@@ -2435,6 +2460,16 @@ impl App {
             Message::Finished(reply) => {
                 self.claude.protection_pending = None;
                 let reply = *reply;
+                let library_critical = reply.rule_library.and_then(|library| {
+                    let critical = library
+                        .effect
+                        .as_ref()
+                        .filter(|_| library.critical)
+                        .and_then(|effect| effect.as_ref().err())
+                        .cloned();
+                    self.rule_library.accept(library);
+                    critical
+                });
                 if reply.protection_changed {
                     self.network_watch.invalidate();
                 }
@@ -2496,6 +2531,14 @@ impl App {
                 if let Some(doc) = reply.rule_document
                     && self.page == Page::Rules
                 {
+                    if self
+                        .rule_state
+                        .document
+                        .as_ref()
+                        .is_none_or(|old| old.profile_id != doc.profile_id)
+                    {
+                        self.rule_library.target.clear();
+                    }
                     if reply.rules_applied
                         || (!self.rule_state.dirty() && !self.rule_state.has_editor())
                     {
@@ -2716,7 +2759,9 @@ impl App {
                     tray.update(&self.snapshot, self.presentation_language);
                     tray.speed(&self.snapshot, self.settings.tray_speed);
                 }
-                if core_failed {
+                if let Some(error) = library_critical {
+                    self.show_critical(error);
+                } else if core_failed {
                     self.show_critical(self.core_failure.clone().unwrap_or_default());
                 }
                 match reply.notice {
@@ -2766,6 +2811,7 @@ impl App {
                 return Task::batch([update_task, next_task, protection_test]);
             }
             Message::NetworkTool(index) => {
+                self.pac_settings.open = false;
                 if network_tools::Tool::at(index).is_ok() {
                     self.clear_network_test();
                     self.network_tool = index;
@@ -2815,6 +2861,7 @@ impl App {
                 self.network_test_task = Some(handle);
                 return task;
             }
+            Message::PacSettingsDone(reply) => self.pac_settings.accept(*reply),
             Message::ProbeDone(generation, result) => {
                 if generation != self.network_test_generation || self.page != Page::Tests {
                     return Task::none();
@@ -3835,6 +3882,7 @@ mod async_state_tests {
             settings: app.settings.clone(),
             profiles: None,
             rule_document: None,
+            rule_library: None,
             rules_applied: false,
             snapshot: Some(Snapshot {
                 running: true,
@@ -3867,6 +3915,7 @@ mod async_state_tests {
             settings: app.settings.clone(),
             profiles: None,
             rule_document: None,
+            rule_library: None,
             rules_applied: false,
             snapshot: None,
             notice: Err("无法修改开机启动登录任务：拒绝访问 (0x80070005)".into()),
@@ -3891,6 +3940,7 @@ mod async_state_tests {
             settings: app.settings.clone(),
             profiles: None,
             rule_document: None,
+            rule_library: None,
             rules_applied: false,
             snapshot: None,
             notice: Err("无法启动内核程序：拒绝访问".into()),
