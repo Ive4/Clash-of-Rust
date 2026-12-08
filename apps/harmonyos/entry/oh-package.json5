@@ -1,0 +1,7 @@
+{
+  "name": "entry",
+  "version": "0.7.5",
+  "dependencies": {
+    "libcor_harmony.so": "file:./src/main/cpp/types/libcor_harmony"
+  }
+}

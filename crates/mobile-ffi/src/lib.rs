@@ -1643,31 +1643,7 @@ pub async fn prepare_protection(
     Ok(protection)
 }
 
-/// OS routing belongs to VpnService, never to subscription YAML or Linux ioctls.
-pub fn android_safe_config(raw: &str) -> Result<String> {
-    let mut value: yaml_serde::Value = yaml_serde::from_str(raw)?;
-    let tun = value["tun"].as_mapping_mut().context("TUN 配置无效")?;
-    tun.clear();
-    tun.insert("enable".into(), false.into());
-    // VpnService supplies our TUN address as the system DNS. Disabling the
-    // controller's DNS service would leave every VPN client without a resolver.
-    // Keep subscription upstreams/policies when the user's DNS override is off.
-    let dns = value["dns"].as_mapping_mut().context("DNS 配置无效")?;
-    dns.insert("enable".into(), true.into());
-    dns.insert("listen".into(), "127.0.0.1:0".into());
-    if dns
-        .get("nameserver")
-        .is_none_or(|v| v.is_null() || v.as_sequence().is_some_and(Vec::is_empty))
-    {
-        dns.insert(
-            "nameserver".into(),
-            yaml_serde::to_value(core::config::DEFAULT_DNS_NAMESERVERS)?,
-        );
-    }
-    value["profile"]["store-selected"] = true.into();
-    value["profile"]["store-fake-ip"] = true.into();
-    Ok(yaml_serde::to_string(&value)?)
-}
+pub use core::config::mobile_safe_config as android_safe_config;
 
 #[cfg(test)]
 mod tests {

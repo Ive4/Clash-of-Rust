@@ -1,0 +1,13 @@
+{
+  "string": [
+    { "name": "profile_heading", "value": "Local configuration" },
+    { "name": "profile_empty", "value": "Choose a compatible Clash YAML file." },
+    { "name": "profile_saved", "value": "Configuration saved on this device." },
+    { "name": "profile_checking", "value": "Checking saved configuration…" },
+    { "name": "profile_read_error", "value": "The saved configuration could not be opened." },
+    { "name": "profile_import_error", "value": "Could not import the file. Choose a valid UTF-8 YAML file up to 10 MiB." },
+    { "name": "profile_import", "value": "Import YAML" },
+    { "name": "profile_importing", "value": "Importing…" },
+    { "name": "yaml_file_filter", "value": "YAML configuration|.yaml,.yml" }
+  ]
+}

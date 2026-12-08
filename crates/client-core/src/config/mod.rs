@@ -13,6 +13,8 @@ pub use dns::{DEFAULT_DNS_NAMESERVERS, DEFAULT_FAKE_IP_EXCLUSIONS, DNS_UPSTREAM_
 pub mod documents;
 pub mod ingress;
 mod locale;
+mod mobile;
+pub use mobile::mobile_safe_config;
 pub mod overrides;
 pub mod source_view;
 

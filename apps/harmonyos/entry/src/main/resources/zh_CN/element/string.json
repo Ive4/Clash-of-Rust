@@ -1,0 +1,13 @@
+{
+  "string": [
+    { "name": "profile_heading", "value": "本地配置" },
+    { "name": "profile_empty", "value": "请选择兼容的 Clash YAML 文件。" },
+    { "name": "profile_saved", "value": "配置已保存在此设备。" },
+    { "name": "profile_checking", "value": "正在检查已保存的配置…" },
+    { "name": "profile_read_error", "value": "无法打开已保存的配置。" },
+    { "name": "profile_import_error", "value": "无法导入文件。请选择不超过 10 MiB 的有效 UTF-8 YAML 文件。" },
+    { "name": "profile_import", "value": "导入 YAML" },
+    { "name": "profile_importing", "value": "正在导入…" },
+    { "name": "yaml_file_filter", "value": "YAML 配置|.yaml,.yml" }
+  ]
+}
