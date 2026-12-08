@@ -1525,6 +1525,11 @@ def test(arch, apk=None, test_apk=None, ime_only=False, ime_probe=False,
         selections = [('ProxyTunTest', case) for case in cases]
         if not any((routing_only, applications_only, diagnostics_only, ime_only, basic_only)):
             selections.append(('UpdateInstallerTest', 'updateInstallConsentRestoresOnceAndRejectsReplacedApk'))
+            selections.extend(('ProfileScriptWorkerTest', case) for case in (
+                'isolatedWorkerRoundTripsMoreThanOneBinderTransaction',
+                'rejectedScriptDoesNotLeakTextOrPreventTheNextRequest',
+                'cancelledGenerationClosesBeforeTheNextEvaluation',
+            ))
         failures=[]
         for iteration in range(1,ime_rounds+1):
             if ime_only:

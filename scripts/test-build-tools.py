@@ -6631,7 +6631,10 @@ runpy.run_path(str(script), run_name='__main__')
                          'seasonalPreviewStylesAndEnglishWebsite',
                          'seasonalChineseWebsiteAndOptOut',
                          'seasonalOptOutSurvivesProcessRestart',
-                         'updateInstallConsentRestoresOnceAndRejectsReplacedApk')
+                         'updateInstallConsentRestoresOnceAndRejectsReplacedApk',
+                         'isolatedWorkerRoundTripsMoreThanOneBinderTransaction',
+                         'rejectedScriptDoesNotLeakTextOrPreventTheNextRequest',
+                         'cancelledGenerationClosesBeforeTheNextEvaluation')
         for failed_case, log_error, captured_log in (
                 (None,None,'network test complete'),
                 (candidate_cases[0],None,'network test failed'),
@@ -6758,7 +6761,14 @@ runpy.run_path(str(script), run_name='__main__')
         routing = proxy + 'applicationRoutingPersistsAndKeepsOtherAppsOnline'
         source = (build.ROOT/'apps/android/app/src/androidTest/java/org/clashofrust/android/UpdateInstallerTest.java').read_text()
         self.assertRegex(source, r'@Test\s+public\s+void\s+'+update+r'\s*\(')
-        full_cases = (basic, routing, update_test)
+        worker = 'org.clashofrust.android.ProfileScriptWorkerTest#'
+        script_cases = ('isolatedWorkerRoundTripsMoreThanOneBinderTransaction',
+                        'rejectedScriptDoesNotLeakTextOrPreventTheNextRequest',
+                        'cancelledGenerationClosesBeforeTheNextEvaluation')
+        source = (build.ROOT/'apps/android/app/src/androidTest/java/org/clashofrust/android/ProfileScriptWorkerTest.java').read_text()
+        for case in script_cases:
+            self.assertRegex(source, r'@Test\s+public\s+void\s+'+case+r'\s*\(')
+        full_cases = (basic, routing, update_test, *(worker + case for case in script_cases))
         for basic_only, failed in ((True, None), *((False, failed) for failed in (None, *full_cases))):
             with self.subTest(basic_only=basic_only, failed=failed), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
