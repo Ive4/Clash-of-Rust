@@ -14,6 +14,7 @@ fn prepare_profile_yaml_rejects_invalid_yaml_and_unsafe_file_references() {
         "proxy-providers: {null: {type: http, url: 'https://example.invalid/nodes'}}",
         "proxy-providers: {[not, scalar]: {type: http, url: 'https://example.invalid/nodes'}}",
         "proxy-providers: {{not: scalar}: {type: http, url: 'https://example.invalid/nodes'}}",
+        "proxy-providers: {!!int 42: {type: http, url: 'https://example.invalid/nodes'}}",
         "proxies: []\nrule-providers: {outside: {type: file, path: /data/outside.yaml}}",
         "proxy-providers: {outside: {type: http, url: 'https://example.invalid/nodes', path: ../outside.yaml}}",
         r"proxy-providers: {outside: {type: http, url: 'https://example.invalid/nodes', path: 'C:\outside.yaml'}}",
@@ -136,6 +137,7 @@ fn prepare_profile_yaml_rejects_malformed_modules_without_replacing_the_saved_pr
         "[{name: malformed, rules: {rule: DIRECT}}]",
         "[{rules: ['MATCH,DIRECT']}]",
         "[{name: null}]",
+        "[{name: !!bool true}]",
         "[{name: [not, scalar]}]",
         "[{name: {not: scalar}}]",
         "[{name: ' '}]",
@@ -248,17 +250,26 @@ fn prepare_profile_yaml_rejects_colliding_http_cache_paths_before_saving() {
 
 #[test]
 fn prepare_profile_yaml_imports_and_reopens_legacy_scalar_provider_names() {
-    let raw = "proxies: []\nproxy-providers: {42: {type: http, url: 'https://example.invalid/proxy', path: './cache/proxy.yaml'}}\nrule-providers: {true: {type: inline, behavior: classical, payload: ['DOMAIN,inline.example.test']}}\nrules: ['RULE-SET,true,DIRECT', 'MATCH,REJECT']\n";
+    let raw = "strict: true\nproxies: []\nproxy-providers: {42: {type: http, url: 'https://example.invalid/proxy', path: './cache/proxy.yaml'}}\nrule-providers: {TRUE: {type: inline, behavior: classical, payload: ['DOMAIN,upper.example.test']}, true: {type: inline, behavior: classical, payload: ['DOMAIN,lower.example.test']}, '<<': {type: inline, behavior: classical, payload: ['DOMAIN,literal.example.test']}}\nrules: ['RULE-SET,TRUE,DIRECT', 'RULE-SET,true,REJECT', 'RULE-SET,<<,DIRECT', 'MATCH,REJECT']\n";
     let prepared = import_and_reopen_legacy_profile(raw);
     assert_eq!(
-        prepared["proxy-providers"][Value::from(42)]["path"],
+        prepared["proxy-providers"]["42"]["path"],
         "providers/cache/proxy.yaml"
     );
     assert_eq!(
-        prepared["rule-providers"][Value::from(true)]["payload"][0],
-        "DOMAIN,inline.example.test"
+        prepared["rule-providers"]["TRUE"]["payload"][0],
+        "DOMAIN,upper.example.test"
     );
-    assert_eq!(prepared["rules"][0], "RULE-SET,true,DIRECT");
+    assert_eq!(
+        prepared["rule-providers"]["true"]["payload"][0],
+        "DOMAIN,lower.example.test"
+    );
+    assert_eq!(prepared["rules"][0], "RULE-SET,TRUE,DIRECT");
+    assert_eq!(prepared["rules"][1], "RULE-SET,true,REJECT");
+    assert_eq!(
+        prepared["rule-providers"]["<<"]["payload"][0],
+        "DOMAIN,literal.example.test"
+    );
 
     let cache_path = |name: &str| {
         let source = format!(
@@ -275,10 +286,10 @@ fn prepare_profile_yaml_imports_and_reopens_legacy_scalar_provider_names() {
             .unwrap()["path"]
             .clone()
     };
-    for (literal, quoted_name) in [("0x2a", "42"), ("TRUE", "true"), ("1.0", "1.0")] {
+    for literal in ["0x2a", "+0007", "TRUE", "1.0", "1e999"] {
         assert_eq!(
             cache_path(literal),
-            cache_path(&format!("'{quoted_name}'")),
+            cache_path(&format!("'{literal}'")),
             "{literal}"
         );
     }
@@ -286,14 +297,54 @@ fn prepare_profile_yaml_imports_and_reopens_legacy_scalar_provider_names() {
 
 #[test]
 fn prepare_profile_yaml_imports_and_reopens_legacy_scalar_module_names() {
-    let raw = "proxies: []\nprofile-modules: [{name: 42, rules: ['DOMAIN,module.example.test,DIRECT']}, {name: TRUE, enabled: false}]\n";
+    let raw = "proxies: []\nstrict: &flag TRUE\nprofile-modules: [{name: 42, rules: ['DOMAIN,module.example.test,DIRECT']}, {name: *flag, enabled: *flag}]\n";
     let prepared = import_and_reopen_legacy_profile(raw);
-    assert_eq!(prepared["profile-modules"][0]["name"], 42);
+    assert_eq!(prepared["profile-modules"][0]["name"], "42");
     assert_eq!(
         prepared["profile-modules"][0]["rules"][0],
         "DOMAIN,module.example.test,DIRECT"
     );
-    assert_eq!(prepared["profile-modules"][1]["name"], true);
+    assert_eq!(prepared["profile-modules"][1]["name"], "TRUE");
+    assert_eq!(prepared["profile-modules"][1]["enabled"], true);
+}
+
+#[test]
+fn prepare_profile_yaml_preserves_scalar_names_through_aliases_and_merges() {
+    let raw = "\
+proxies: []
+x-name: &name +007
+x-providers: &providers
+  ? *name
+  : {type: http, url: 'https://example.invalid/nodes', path: nodes.yaml}
+x-module: &module {name: *name, rules: ['DOMAIN,module.example.test,DIRECT']}
+x-rules: &rule_providers
+  TRUE: {type: inline, behavior: domain, payload: [upper.example.test]}
+  true: {type: inline, behavior: domain, payload: [lower.example.test]}
+proxy-providers: {<<: *providers}
+rule-providers: {<<: *rule_providers}
+profile-modules: [{<<: *module}]
+proxy-groups: [{name: 0x2A, type: select, proxies: [DIRECT], use: [*name]}]
+sub-rules: {0x1f: ['MATCH,DIRECT']}
+rules: ['SUB-RULE,(NETWORK,TCP),0x1f', 'MATCH,0x2A']
+";
+    let prepared = import_and_reopen_legacy_profile(raw);
+    assert_eq!(
+        prepared["proxy-providers"]["+007"]["path"],
+        "providers/nodes.yaml"
+    );
+    assert_eq!(prepared["profile-modules"][0]["name"], "+007");
+    assert_eq!(prepared["proxy-groups"][0]["name"], "0x2A");
+    assert_eq!(prepared["proxy-groups"][0]["use"][0], "+007");
+    assert_eq!(prepared["sub-rules"]["0x1f"][0], "MATCH,DIRECT");
+    assert_eq!(
+        prepared["rule-providers"]["TRUE"]["payload"][0],
+        "upper.example.test"
+    );
+    assert_eq!(
+        prepared["rule-providers"]["true"]["payload"][0],
+        "lower.example.test"
+    );
+    assert_eq!(prepared["rules"][1], "MATCH,0x2A");
 }
 
 #[test]
@@ -311,8 +362,8 @@ fn prepare_profile_yaml_rejects_scalar_name_aliases_before_replacing_a_saved_pro
             "Duplicate provider name",
         ),
         (
-            "proxies: []\nrule-providers: {TRUE: {type: inline, behavior: domain, payload: [first.example.test]}, 'true': {type: inline, behavior: domain, payload: [second.example.test]}}\n",
-            "Duplicate provider name",
+            "proxies: []\nrule-providers: {TRUE: {type: inline, behavior: domain, payload: [first.example.test]}, 'TRUE': {type: inline, behavior: domain, payload: [second.example.test]}}\n",
+            "duplicate mapping key",
         ),
         (
             "proxies: []\nprofile-modules: [{name: 1.0}, {name: '1.0'}]\n",
@@ -321,7 +372,7 @@ fn prepare_profile_yaml_rejects_scalar_name_aliases_before_replacing_a_saved_pro
     ] {
         std::fs::write(&chosen, bad).unwrap();
         let error = import_file(&private, File::open(&chosen).unwrap()).unwrap_err();
-        assert_eq!(error.to_string(), expected);
+        assert!(format!("{error:#}").contains(expected), "{error:#}");
         assert_eq!(std::fs::read_to_string(&saved).unwrap(), VALID);
         assert!(saved_profile(&private).unwrap());
     }

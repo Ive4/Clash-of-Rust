@@ -13,6 +13,8 @@ crate-type = ["rlib", "staticlib"]
 [dependencies]
 anyhow = "1"
 clash-client-core = { path = "../../../crates/client-core" }
+serde = "1"
+serde-saphyr = { version = "=2.0.0", default-features = false, features = ["deserialize", "serialize"] }
 sha2 = "0.11"
 url = "2"
 yaml_serde = "0.10"
