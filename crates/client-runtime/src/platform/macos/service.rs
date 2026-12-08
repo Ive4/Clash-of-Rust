@@ -364,8 +364,9 @@ fn ensure_available_with(interactive: bool, need_pac_replacement: bool) -> Resul
 }
 
 pub fn write_proxy(state: &ProxyState) -> Result<()> {
-    let interactive = !std::env::args_os().any(|argument| argument == "--background");
-    ensure_available_with(interactive, super::proxy_preferences::is_pac(state))?;
+    let pac = super::proxy_preferences::is_pac(state);
+    let interactive = !pac && !std::env::args_os().any(|argument| argument == "--background");
+    ensure_available_with(interactive, pac)?;
     exchange(&Request::Proxy {
         state: state.clone(),
         restore: false,

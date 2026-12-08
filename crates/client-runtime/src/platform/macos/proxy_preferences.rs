@@ -164,39 +164,45 @@ pub(crate) fn restoration(
     Ok(patch)
 }
 
-pub(crate) fn matches_original_pac_fields(
-    current: &ProxyState,
-    original: &ProxyState,
-    managed: &ProxyState,
-) -> Result<bool> {
-    let mut shared = false;
-    for service in managed.keys() {
-        if let (Some(actual), Some(before)) = (current.get(service), original.get(service)) {
-            shared = true;
-            let actual = properties(actual)?;
-            let before = properties(before)?;
-            if PAC_MANAGED
-                .iter()
-                .any(|field| !same_field(field, actual.get(*field), before.get(*field)))
-            {
-                return Ok(false);
-            }
-        }
-    }
-    Ok(shared)
+/// Compare the service set and route fields across a potentially interactive
+/// helper upgrade. Keep bypass and exclusion fields out of the comparison.
+pub(crate) fn route_snapshot(current: &ProxyState) -> Result<ProxyState> {
+    current
+        .iter()
+        .map(|(id, value)| {
+            let mut fields = properties(value)?;
+            fields.retain(|name, _| {
+                MANAGED.contains(&name.as_str()) || PAC_MANAGED.contains(&name.as_str())
+            });
+            Ok((
+                id.clone(),
+                Some(ProxyValue::Text(Value::Object(fields).to_string())),
+            ))
+        })
+        .collect()
 }
 
-pub(crate) fn has_enabled_pac_url(state: &ProxyState, url: &str) -> Result<bool> {
-    for value in state.values() {
+pub(crate) fn has_uncovered_pac_url(
+    state: &ProxyState,
+    url: &str,
+    covered: Option<&ProxyState>,
+) -> Result<bool> {
+    for (id, value) in state {
         let value = properties(value)?;
-        if same_field(
+        if !same_field(
             "ProxyAutoConfigEnable",
             value.get("ProxyAutoConfigEnable"),
             Some(&Value::Bool(true)),
-        ) && value.get(PAC_URL).and_then(Value::as_str) == Some(url)
+        ) || value.get(PAC_URL).and_then(Value::as_str) != Some(url)
         {
-            return Ok(true);
+            continue;
         }
+        if let Some(expected) = covered.and_then(|covered| covered.get(id))
+            && matches_service(&value, &properties(expected)?)
+        {
+            continue;
+        }
+        return Ok(true);
     }
     Ok(false)
 }
@@ -260,14 +266,69 @@ mod tests {
     }
 
     #[test]
+    fn pac_native_switch_rejects_changed_off_routes_across_authorization() {
+        let original = state(json!({"HTTPEnable": 1, "HTTPProxy": "old.example", "HTTPPort": 80}));
+        let mut edited =
+            state(json!({"HTTPEnable": 1, "HTTPProxy": "edited.example", "HTTPPort": 80}));
+        assert_ne!(
+            route_snapshot(&original).unwrap(),
+            route_snapshot(&edited).unwrap()
+        );
+        edited = original.clone();
+        edited.insert("vpn".into(), None);
+        assert_ne!(
+            route_snapshot(&original).unwrap(),
+            route_snapshot(&edited).unwrap()
+        );
+    }
+
+    #[test]
+    fn pac_native_switch_detects_uncovered_same_url_on_new_service() {
+        let app = "http://127.0.0.1:7890/app/proxy.pac";
+        let owned = desired_pac(&state(json!({})), app).unwrap();
+        let mut actual = owned.clone();
+        assert!(!has_uncovered_pac_url(&actual, app, Some(&owned)).unwrap());
+        let vpn = json!({"HTTPEnable": 1, "ProxyAutoConfigEnable": true, "ProxyAutoConfigURLString": app});
+        actual.insert("vpn".into(), Some(ProxyValue::Text(vpn.to_string())));
+        assert!(matches_managed(&actual, &owned).unwrap());
+        assert!(has_uncovered_pac_url(&actual, app, Some(&owned)).unwrap());
+        let updated = desired_pac(&owned, "http://127.0.0.1:7900/new/proxy.pac").unwrap();
+        actual.insert("wifi".into(), updated["wifi"].clone());
+        assert!(matches_managed(&actual, &updated).unwrap());
+        assert!(has_uncovered_pac_url(&actual, app, None).unwrap());
+        actual.insert("wifi".into(), Some(ProxyValue::Text(vpn.to_string())));
+        assert!(has_uncovered_pac_url(&actual, app, Some(&owned)).unwrap());
+    }
+
+    #[test]
     fn pac_native_switch_helper_reactivation_requires_original_route_fields() {
-        let original = state(json!({"HTTPEnable": 1, "ExceptionsList": ["old.example"]}));
+        let original = state(
+            json!({"HTTPEnable": 1, "HTTPProxy": "old.example", "ExceptionsList": ["old.example"]}),
+        );
         let owned = desired_pac(&original, "http://127.0.0.1:17890/app/proxy.pac").unwrap();
-        let mut actual = value(&original, "wifi");
-        actual["ExceptionsList"] = json!(["later.example"]);
-        assert!(matches_original_pac_fields(&state(actual.clone()), &original, &owned).unwrap());
-        actual["HTTPEnable"] = 0.into();
-        assert!(!matches_original_pac_fields(&state(actual), &original, &owned).unwrap());
+        let mut before = owned.clone();
+        let mut wifi = value(&before, "wifi");
+        wifi["ExceptionsList"] = json!(["edited.example"]);
+        before.insert("wifi".into(), Some(ProxyValue::Text(wifi.to_string())));
+        let mut expected = before.clone();
+        expected.extend(restore_pac_alternates(&before, &original, &owned, None).unwrap());
+        let mut after = value(&original, "wifi");
+        after["ExceptionsList"] = json!(["later.example"]);
+        assert_eq!(
+            route_snapshot(&state(after.clone())).unwrap(),
+            route_snapshot(&expected).unwrap()
+        );
+        let mut with_new_service = state(after.clone());
+        with_new_service.insert("vpn".into(), None);
+        assert_ne!(
+            route_snapshot(&with_new_service).unwrap(),
+            route_snapshot(&expected).unwrap()
+        );
+        after["HTTPProxy"] = "external.example".into();
+        assert_ne!(
+            route_snapshot(&state(after)).unwrap(),
+            route_snapshot(&expected).unwrap()
+        );
     }
 
     #[test]
@@ -277,10 +338,13 @@ mod tests {
         let mut actual = value(&owned, "wifi");
         actual["HTTPEnable"] = 1.into();
         assert!(!matches_managed(&state(actual.clone()), &owned).unwrap());
-        assert!(has_enabled_pac_url(&state(actual.clone()), app).unwrap());
-        assert!(!has_enabled_pac_url(&state(actual.clone()), "https://external.test/pac").unwrap());
+        assert!(has_uncovered_pac_url(&state(actual.clone()), app, None).unwrap());
+        assert!(
+            !has_uncovered_pac_url(&state(actual.clone()), "https://external.test/pac", None)
+                .unwrap()
+        );
         actual["ProxyAutoConfigEnable"] = false.into();
-        assert!(!has_enabled_pac_url(&state(actual), app).unwrap());
+        assert!(!has_uncovered_pac_url(&state(actual), app, None).unwrap());
     }
 
     #[test]

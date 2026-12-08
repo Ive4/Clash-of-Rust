@@ -2185,7 +2185,7 @@ impl Engine {
             } else if desired.proxy_mode == ProxyMode::System {
                 self.prepare_mac_system(true).await?;
             } else if desired.proxy_mode == ProxyMode::Pac {
-                self.prepare_pac(self.settings.mixed_port, true).await?;
+                self.prepare_pac(self.settings.mixed_port, false).await?;
             }
         }
         let path = self.store.runtime().join("config.yaml");
@@ -2882,12 +2882,8 @@ impl Engine {
         }
         self.healthy().await?;
         if mode == ProxyMode::Pac {
-            let login_started = std::env::args_os().any(|arg| arg == "--background");
             let prepared = self
-                .prepare_pac(
-                    self.settings.mixed_port,
-                    intent.allows_authorization(login_started),
-                )
+                .prepare_pac(self.settings.mixed_port, intent.allows_authorization())
                 .await?;
             let transition = PreparedPacTransition {
                 engine: self,
@@ -2940,6 +2936,10 @@ impl Engine {
             ownership != platform::PacOwnership::Partial,
             "当前有用户修改或混合的 PAC 设置，请检查系统代理"
         );
+        #[cfg(target_os = "macos")]
+        let current = platform::macos::read()?;
+        #[cfg(target_os = "macos")]
+        let routes = platform::macos_proxy_routes(&current)?;
         let snapshot = self.pac_state.snapshot().clone();
         let script = snapshot.script(port)?;
         let revision = pac_subscription::digest(script.as_bytes());
@@ -2953,37 +2953,40 @@ impl Engine {
             None
         };
         #[cfg(target_os = "macos")]
-        let ownership = if check_helper && !platform::is_elevated() {
+        let (ownership, routes) = if check_helper && !platform::is_elevated() {
             let journal = journal.clone();
             tokio::task::spawn_blocking(move || {
+                let restored_routes = if matches!(ownership, platform::PacOwnership::Owned(_)) {
+                    Some(platform::routes_after_proxy_restore(&journal, &current)?)
+                } else {
+                    None
+                };
                 let installed = platform::macos::service::ensure_pac_available(interactive)?;
                 let after = platform::pac_ownership(&journal)?;
-                if let platform::PacOwnership::Owned(url) = &ownership {
-                    if installed
-                        && after == platform::PacOwnership::Off
-                        && platform::original_pac_fields_restored(&journal, url)?
-                    {
-                        return Ok(after);
-                    }
-                    ensure!(
-                        after == ownership,
-                        "网络助手更新期间系统 PAC 已变化，请重新选择 PAC 模式"
-                    );
-                    platform::adopt_exact_pac(&journal, url)?;
-                } else {
-                    ensure!(
-                        after == ownership,
-                        "网络助手更新期间系统 PAC 已变化，请重新选择 PAC 模式"
-                    );
+                let after_routes = platform::macos_proxy_routes(&platform::macos::read()?)?;
+                if installed
+                    && after == platform::PacOwnership::Off
+                    && restored_routes.as_ref() == Some(&after_routes)
+                {
+                    return Ok((after, after_routes));
                 }
-                Ok::<_, anyhow::Error>(after)
+                ensure!(
+                    after == ownership && after_routes == routes,
+                    "网络助手准备期间系统代理或网络服务已变化，请重新选择 PAC 模式"
+                );
+                if let platform::PacOwnership::Owned(url) = &ownership {
+                    platform::adopt_exact_pac(&journal, url)?;
+                }
+                Ok::<_, anyhow::Error>((after, after_routes))
             })
             .await??
         } else {
-            ownership
+            (ownership, routes)
         };
         Ok(PreparedPac {
             ownership,
+            #[cfg(target_os = "macos")]
+            routes,
             revision,
             server,
         })
@@ -2994,6 +2997,13 @@ impl Engine {
         ensure!(
             platform::pac_ownership(&journal)? == prepared.ownership,
             "系统 PAC 已被其他程序修改，请重试"
+        );
+        #[cfg(target_os = "macos")]
+        let current = platform::macos::read()?;
+        #[cfg(target_os = "macos")]
+        ensure!(
+            platform::macos_proxy_routes(&current)? == prepared.routes,
+            "系统代理或网络服务已变化，请重新选择 PAC 模式"
         );
         let mut servers = self.pac_server.lock().expect("PAC server lock");
         if let platform::PacOwnership::Owned(url) = &prepared.ownership
@@ -3012,8 +3022,14 @@ impl Engine {
         }
 
         let server = prepared.server.context("候选 PAC 服务未就绪")?;
+        #[cfg(target_os = "macos")]
+        let expected = platform::routes_after_proxy_restore(&journal, &current)?;
+        #[cfg(target_os = "macos")]
+        let expected_routes = Some(&expected);
+        #[cfg(not(target_os = "macos"))]
+        let expected_routes = None;
         platform::restore(&journal)?;
-        let result = platform::enable_pac(&journal, server.url());
+        let result = platform::enable_pac(&journal, server.url(), expected_routes);
         if result.is_ok() {
             *servers = pac::Servers::default();
             servers.start(server);
@@ -3406,21 +3422,17 @@ enum ProxyModeIntent {
 }
 
 impl ProxyModeIntent {
-    fn allows_authorization(self, login_started: bool) -> bool {
-        match self {
-            Self::User => true,
-            Self::Startup => !login_started,
-            Self::Internal => false,
-        }
+    fn allows_authorization(self) -> bool {
+        matches!(self, Self::User)
     }
 }
 
 #[cfg(test)]
 #[test]
-fn pac_reselection_uses_explicit_authorization_in_a_login_started_gui() {
-    assert!(ProxyModeIntent::User.allows_authorization(true));
-    assert!(!ProxyModeIntent::Startup.allows_authorization(true));
-    assert!(!ProxyModeIntent::Internal.allows_authorization(true));
+fn pac_helper_authorization_requires_explicit_mode_selection() {
+    assert!(ProxyModeIntent::User.allows_authorization());
+    assert!(!ProxyModeIntent::Startup.allows_authorization());
+    assert!(!ProxyModeIntent::Internal.allows_authorization());
 }
 
 struct PacPortRestart<'a> {
@@ -3458,6 +3470,8 @@ impl pac::CoreRestart for PacPortRestart<'_> {
 
 struct PreparedPac {
     ownership: platform::PacOwnership,
+    #[cfg(target_os = "macos")]
+    routes: platform::ProxyState,
     revision: String,
     server: Option<pac::Server>,
 }
