@@ -17,6 +17,7 @@
 - [界面设计与审阅](ui-design.md)描述跨端交互，[Slint 界面说明](../crates/client-ui/README.md)提供组件、预览和测试入口。网站使用独立的[源码与部署说明](../website/README.md)。
 - [循环审查](loop-workflow.md)统领功能、兼容、性能与文档检查。正式版上线后按[网站循环审查](loop-website.md)复核官网。
 - [权限与更新信任边界](security-boundaries.md) · [内核备选评估](core-alternatives.md) · [主题与 Slint 扩展评估](ui-theme-extensions.md)
+- [跨平台应用代理设计与实施计划](superpowers/specs/2026-12-07-cross-platform-application-routing-design.md)
 
 ## 构建、缓存与发布
 

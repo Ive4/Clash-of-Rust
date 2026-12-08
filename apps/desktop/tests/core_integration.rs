@@ -78,6 +78,53 @@ fn free_port() -> u16 {
     panic!("could not allocate a port available for both TCP and UDP: {last_error:?}")
 }
 
+#[cfg(windows)]
+#[test]
+fn application_capture_windows() {
+    use clash_client_core::geodata::{GEO_FILES, GeoFile, GeoManifest, MANIFEST, hash_file};
+
+    let directory = tempfile::tempdir().unwrap();
+    let resources = directory.path().join("resources");
+    std::fs::create_dir(&resources).unwrap();
+    std::fs::write(resources.join("meow.exe"), b"unstarted fixture").unwrap();
+    std::fs::write(
+        resources.join("default.yaml"),
+        "proxies: []\nrules: ['MATCH,DIRECT']\n",
+    )
+    .unwrap();
+    let files = GEO_FILES.map(|name| {
+        let path = resources.join(name);
+        std::fs::write(&path, b"unused fixture").unwrap();
+        let (sha256, size) = hash_file(&path).unwrap();
+        GeoFile {
+            name: name.into(),
+            sha256,
+            size,
+            source: String::new(),
+        }
+    });
+    let manifest = GeoManifest {
+        version: "fixture".into(),
+        updated: 0,
+        installed_at: None,
+        files: files.to_vec(),
+    };
+    std::fs::write(
+        resources.join(MANIFEST),
+        serde_json::to_vec(&manifest).unwrap(),
+    )
+    .unwrap();
+    let store = Store::at(directory.path().join("data")).unwrap();
+    let engine = Engine::with_resources(store, resources).unwrap();
+    let state = engine.application_capture_state().unwrap();
+    assert!(state.capability.modes.is_empty());
+    assert_eq!(
+        state.capability.reason.as_deref(),
+        Some("windows_native_capture_unqualified")
+    );
+    assert!(!state.selected);
+}
+
 #[tokio::test]
 #[ignore = "Requires bundled Meow resources and a disposable loopback network"]
 async fn http_rule_provider_survives_subscription_refresh() {

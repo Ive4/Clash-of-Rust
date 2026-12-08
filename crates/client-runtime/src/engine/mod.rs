@@ -217,6 +217,8 @@ pub struct Engine {
     child: Option<Child>,
     #[cfg(windows)]
     windows_tun: bool,
+    #[cfg(windows)]
+    windows_capture_launch: Option<platform::windows_service::capture_launch::CaptureLaunch>,
     #[cfg(target_os = "macos")]
     mac_tun: Option<platform::macos::tun::Session>,
     #[cfg(target_os = "macos")]
@@ -326,6 +328,12 @@ impl Engine {
         }
         let mut settings = settings?;
         let capture = application_capture::Capture::load(&store);
+        #[cfg(windows)]
+        let capture = {
+            let mut capture = capture;
+            capture.adapter = Some(Box::new(application_capture::Windows::new(&resources)));
+            capture
+        };
         #[cfg(target_os = "macos")]
         platform::macos::service::recover_startup_protection_dns()
             .context("恢复上次运行的系统 DNS 失败")?;
@@ -391,6 +399,8 @@ impl Engine {
             child: None,
             #[cfg(windows)]
             windows_tun: false,
+            #[cfg(windows)]
+            windows_capture_launch: None,
             #[cfg(target_os = "macos")]
             mac_tun: None,
             #[cfg(target_os = "macos")]
@@ -728,8 +738,16 @@ impl Engine {
         drop(controller);
         drop(direct);
         trace.stage("launch_core");
-        let mut child = self
-            .command()?
+        #[cfg(windows)]
+        let launch = self.windows_capture_launch.take();
+        #[cfg(windows)]
+        let mut command = match &launch {
+            Some(launch) => launch.command()?,
+            None => self.command()?,
+        };
+        #[cfg(not(windows))]
+        let mut command = self.command()?;
+        let mut child = command
             .arg("-d")
             .arg(self.store.runtime())
             .arg("-f")
@@ -738,6 +756,22 @@ impl Engine {
             .stderr(std::process::Stdio::piped())
             .spawn()
             .with_context(|| format!("无法启动内核程序：{}", self.resources.display()))?;
+        #[cfg(windows)]
+        if let Some(launch) = launch {
+            let input = child
+                .stdin
+                .take()
+                .context("Windows capture bridge input is unavailable")?;
+            let output = child
+                .stdout
+                .take()
+                .context("Windows capture bridge output is unavailable")?;
+            let logs = self.logs.clone();
+            self.readers
+                .push(tokio::spawn(launch.monitor(input, output, move |line| {
+                    append(&logs, line);
+                })));
+        }
         if let Some(stdout) = child.stdout.take() {
             let logs = self.logs.clone();
             self.readers
@@ -1936,6 +1970,14 @@ impl Engine {
     }
 
     async fn resume(&mut self, state: &RestartState) -> Result<()> {
+        self.resume_core(state).await?;
+        if state.application_capture {
+            self.restore_application_capture().await?;
+        }
+        Ok(())
+    }
+
+    async fn resume_core(&mut self, state: &RestartState) -> Result<()> {
         self.start().await?;
         self.mode(&state.mode).await?;
         for (group, node) in &state.selectors {
@@ -1956,9 +1998,6 @@ impl Engine {
         }
         if state.tun {
             self.start_protection_guard();
-        }
-        if state.application_capture {
-            self.restore_application_capture().await?;
         }
         Ok(())
     }
@@ -2227,7 +2266,7 @@ impl Engine {
         let mut capture_error = None;
         let changed = async {
             if let Some(previous_capture) = &mut previous_capture {
-                previous_capture.deactivate()?;
+                previous_capture.deactivate().await?;
             }
             if self.running() {
                 self.apply_protection_runtime(&next, &desired, protection.is_some())
@@ -2659,7 +2698,7 @@ impl Engine {
         let mut previous_capture = self.capture.active.take();
         let result = async {
             if let Some(previous) = &mut previous_capture {
-                previous.deactivate()?;
+                previous.deactivate().await?;
             }
             self.proxy_mode(mode).await?;
             transaction.commit()?;

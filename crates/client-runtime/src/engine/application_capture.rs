@@ -12,6 +12,12 @@ use std::{collections::BTreeSet, fs, io};
 
 const PREFERENCES: &str = "application-capture.json";
 
+#[cfg(windows)]
+#[path = "application_capture_windows.rs"]
+mod windows;
+#[cfg(windows)]
+pub(super) use windows::Windows;
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(super) struct Preference {
     scope: Scope,
@@ -51,6 +57,15 @@ pub(super) trait Session: Send + Sync {
     fn activate(&mut self) -> BoxFuture<'_, Result<()>>;
     fn deactivate(&mut self) -> Result<()>;
     fn receipt(&self) -> Option<Receipt>;
+    fn finish_deactivation(&mut self) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+    #[cfg(windows)]
+    fn windows_launch(
+        &self,
+    ) -> Option<crate::platform::windows_service::capture_launch::CaptureLaunch> {
+        None
+    }
 }
 
 pub(super) struct Owned {
@@ -74,8 +89,9 @@ impl Owned {
         Ok(())
     }
 
-    pub(super) fn deactivate(&mut self) -> Result<()> {
+    pub(super) async fn deactivate(&mut self) -> Result<()> {
         self.session.deactivate()?;
+        self.session.finish_deactivation().await?;
         ensure!(
             self.session.receipt().is_none(),
             "Application capture did not stop"
@@ -329,7 +345,7 @@ impl Engine {
         let mut previous = self.capture.active.take();
         let result = async {
             if let Some(previous) = &mut previous {
-                previous.deactivate()?;
+                previous.deactivate().await?;
             }
             if let Some(candidate) = &mut candidate {
                 self.activate_application_capture(candidate).await?;
@@ -413,7 +429,10 @@ impl Engine {
         self.capture.prepare(scope, false).await
     }
 
-    pub(super) async fn activate_application_capture(&self, candidate: &mut Owned) -> Result<()> {
+    pub(super) async fn activate_application_capture(
+        &mut self,
+        candidate: &mut Owned,
+    ) -> Result<()> {
         self.proxy_mode(ProxyMode::Off).await?;
         let config: serde_json::Value = self.api.get("configs").await?;
         ensure!(
@@ -421,7 +440,41 @@ impl Engine {
                 && !crate::proxy::Backend::system_enabled(self)?,
             "Application capture requires an exclusive network entry"
         );
+        #[cfg(windows)]
+        if let Some(launch) = candidate.session.windows_launch() {
+            return self.start_application_capture_core(candidate, launch).await;
+        }
         candidate.activate().await
+    }
+
+    #[cfg(windows)]
+    async fn start_application_capture_core(
+        &mut self,
+        candidate: &mut Owned,
+        launch: crate::platform::windows_service::capture_launch::CaptureLaunch,
+    ) -> Result<()> {
+        let mut previous = self
+            .restart_state()
+            .await?
+            .context("Application capture core is not running")?;
+        previous.application_capture = false;
+        let saved_host = self.windows_tun;
+        self.stop_process().await?;
+        self.windows_tun = true;
+        self.windows_capture_launch = Some(launch);
+        let result = async {
+            self.resume_core(&previous).await?;
+            candidate.activate().await
+        }
+        .await;
+        self.windows_capture_launch = None;
+        if let Err(error) = result {
+            self.stop_process().await?;
+            self.windows_tun = saved_host;
+            self.resume_core(&previous).await?;
+            return Err(error);
+        }
+        Ok(())
     }
 
     pub(super) async fn restore_application_capture(&mut self) -> Result<()> {

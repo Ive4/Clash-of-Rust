@@ -288,13 +288,24 @@ pub(super) fn verify_core(root: &Path) -> Result<[File; 2]> {
 pub struct Core {
     process: Handle,
     job: Handle,
+    pid: u32,
     pub stdout: Option<File>,
     pub stderr: Option<File>,
     lease_input: Option<Handle>,
     _resource_locks: [File; 2],
 }
+
+pub(super) fn windows_directory() -> Result<PathBuf> {
+    let mut system = vec![0u16; 32768];
+    // SAFETY: The DWORD capacity matches the available writable UTF-16
+    // units and the API initializes the returned prefix synchronously.
+    let length = unsafe { GetWindowsDirectoryW(system.as_mut_ptr(), system.len() as u32) } as usize;
+    ensure!(length > 0 && length < system.len(), "无法定位系统目录");
+    Ok(PathBuf::from(String::from_utf16(&system[..length])?))
+}
+
 impl Core {
-    pub fn start(snapshot: &Snapshot) -> Result<Self> {
+    pub fn start(snapshot: &Snapshot, capture_instance: Option<&str>) -> Result<Self> {
         let root = security::installed_directory()?;
         let resource_locks = verify_core(&root)?;
         let job = Handle::new(unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) })?;
@@ -354,12 +365,11 @@ impl Core {
             directory.display(),
             directory.join("config.yaml").display()
         ));
-        let mut system = vec![0u16; 32768];
-        let length =
-            unsafe { GetWindowsDirectoryW(system.as_mut_ptr(), system.len() as u32) } as usize;
-        ensure!(length > 0 && length < system.len(), "无法定位系统目录");
-        let system = PathBuf::from(String::from_utf16(&system[..length])?);
+        let system = windows_directory()?;
         let mut environment = Vec::new();
+        if let Some(instance) = capture_instance {
+            environment.extend(wide(format!("MEOW_CLASH_CAPTURE_INSTANCE={instance}")));
+        }
         for (key, value) in [
             ("PATH", system.join("System32")),
             ("SystemRoot", system.clone()),
@@ -403,11 +413,15 @@ impl Core {
         Ok(Self {
             process,
             job,
+            pid: information.dwProcessId,
             stdout: Some(File::from(stdout.0)),
             stderr: Some(File::from(stderr.0)),
             lease_input: Some(lease_input),
             _resource_locks: resource_locks,
         })
+    }
+    pub(super) fn pid(&self) -> u32 {
+        self.pid
     }
     pub fn exit(&self) -> Option<i32> {
         if unsafe { WaitForSingleObject(self.process.raw(), 0) } != 0 {

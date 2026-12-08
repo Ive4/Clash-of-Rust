@@ -18,6 +18,10 @@ use windows_sys::Win32::{
     },
     UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW},
 };
+#[path = "../application_capture.rs"]
+pub(crate) mod application_capture;
+mod capture;
+pub(crate) mod capture_launch;
 mod cli_path;
 mod pipe;
 mod runtime;
@@ -32,12 +36,23 @@ struct Request {
     protocol: u8,
     directory: PathBuf,
     config: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    capture: Option<capture::Request>,
 }
 #[derive(Default, Serialize, Deserialize)]
 struct Event {
     line: Option<String>,
     exit: Option<i32>,
     error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    capture: Option<(uuid::Uuid, u8)>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CaptureControl {
+    generation: uuid::Uuid,
+    command: u8,
 }
 
 pub fn installed() -> bool {
@@ -106,10 +121,14 @@ pub fn ensure_available(source: &Path, interactive: bool) -> Result<()> {
 }
 
 pub fn command() -> Result<tokio::process::Command> {
+    helper_command("--windows-bridge")
+}
+
+fn helper_command(entry: &str) -> Result<tokio::process::Command> {
     let mut command =
         tokio::process::Command::new(installed_directory()?.join("clash-tun-launcher.exe"));
     command
-        .arg("--windows-bridge")
+        .arg(entry)
         .kill_on_drop(true)
         .creation_flags(0x08000000);
     Ok(command)
@@ -178,10 +197,29 @@ fn lease(pipe: &mut pipe::Pipe) -> Result<()> {
         security::user(owner.raw())? == security::user(process.raw())?,
         "桥接与客户端账户不一致"
     );
-    let request: Request = pipe.read(Duration::from_secs(5))?;
+    let mut request: Request = pipe.read(Duration::from_secs(5))?;
     ensure!(request.protocol == 1, "网络助手协议不兼容，请修复安装");
+    let pending_capture = request
+        .capture
+        .take()
+        .map(|capture| {
+            capture::Pending::prepare(
+                capture,
+                &installed_directory()?,
+                &runtime::windows_directory()?,
+            )
+        })
+        .transpose()?;
     let snapshot = runtime::snapshot(pipe.0.raw(), &request)?;
-    let mut core = runtime::Core::start(&snapshot)?;
+    let mut core = runtime::Core::start(
+        &snapshot,
+        pending_capture
+            .as_ref()
+            .map(|capture| capture.instance.as_str()),
+    )?;
+    let mut capture = pending_capture
+        .map(|capture| capture::Worker::start(capture, core.pid()))
+        .transpose()?;
     let (sender, receiver) = std::sync::mpsc::sync_channel(8);
     let out = core.stdout.take().unwrap();
     let error = core.stderr.take().unwrap();
@@ -196,6 +234,20 @@ fn lease(pipe: &mut pipe::Pipe) -> Result<()> {
             {
                 break;
             }
+            if let Some(worker) = &mut capture {
+                if worker.finished() {
+                    let (generation, _) = worker.state();
+                    worker.close()?;
+                    pipe.write(&Event {
+                        capture: Some((generation, capture::CLOSED)),
+                        ..Default::default()
+                    })?;
+                    capture.take();
+                } else if pipe.pending()? {
+                    let command: CaptureControl = pipe.read(Duration::from_millis(500))?;
+                    worker.control(command.generation, command.command)?;
+                }
+            }
             if let Some(code) = core.exit() {
                 pipe.write(&Event {
                     exit: Some(code),
@@ -203,20 +255,22 @@ fn lease(pipe: &mut pipe::Pipe) -> Result<()> {
                 })?;
                 break;
             }
-            let event = receiver
+            let mut event = receiver
                 .recv_timeout(Duration::from_millis(200))
                 .unwrap_or_default();
+            event.capture = capture.as_ref().map(capture::Worker::state);
             pipe.write(&event)?;
         }
         Ok(())
     })();
+    let capture = capture.as_mut().map(capture::Worker::close).transpose();
     drop(receiver);
     core.stop();
     let _ = output.join();
     let _ = errors.join();
     // Restore provider caches as the original user, even after bridge loss.
     let cache = snapshot.save_cache();
-    result.and(cache)
+    result.and(capture.map(|_| ())).and(cache)
 }
 
 fn serve() -> Result<()> {
@@ -260,7 +314,7 @@ fn serve() -> Result<()> {
     Ok(())
 }
 
-fn bridge(args: &[std::ffi::OsString]) -> Result<i32> {
+fn bridge(args: &[std::ffi::OsString], capture_request: Option<capture::Request>) -> Result<i32> {
     ensure!(
         args.len() == 4 && args[0] == "-d" && args[2] == "-f",
         "内核桥接参数无效"
@@ -275,19 +329,53 @@ fn bridge(args: &[std::ffi::OsString]) -> Result<i32> {
             && server_pid == scm::server_pid()?,
         "网络助手身份验证失败"
     );
+    let channel = capture_request.as_ref().map(|_| {
+        let (sender, receiver) = std::sync::mpsc::sync_channel(2);
+        std::thread::spawn(move || {
+            let mut stdin = std::io::stdin().lock();
+            loop {
+                let mut byte = [0];
+                if stdin.read_exact(&mut byte).is_err() || sender.send(byte[0]).is_err() {
+                    break;
+                }
+            }
+        });
+        receiver
+    });
+    let generation = capture_request.as_ref().map(|request| request.generation);
     pipe.write(&Request {
         protocol: 1,
         directory: PathBuf::from(&args[1]),
         config: PathBuf::from(&args[3]),
+        capture: capture_request,
     })?;
     let stdout = std::io::stdout();
     let mut stdout = stdout.lock();
     loop {
+        if let Some((receiver, generation)) = channel.as_ref().zip(generation) {
+            loop {
+                match receiver.try_recv() {
+                    Ok(command) => pipe.write(&CaptureControl {
+                        generation,
+                        command,
+                    })?,
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        bail!("Windows capture owner closed the bridge")
+                    }
+                }
+            }
+        }
         let event: Event = pipe.read(Duration::from_secs(30))?;
+        if channel.is_some() {
+            serde_json::to_writer(&mut stdout, &event)?;
+            writeln!(stdout)?;
+            stdout.flush()?;
+        }
         if let Some(error) = event.error {
             bail!("{error}");
         }
-        if let Some(line) = event.line {
+        if let Some(line) = event.line.filter(|_| channel.is_none()) {
             writeln!(stdout, "{line}")?;
             stdout.flush()?;
         }
@@ -309,7 +397,25 @@ pub fn helper_main() -> Result<i32> {
             scm::stop()?;
         }
         Some("--windows-service") if args.len() == 1 => scm::dispatch()?,
-        Some("--windows-bridge") => return bridge(&args[1..]),
+        Some("--windows-bridge") => return bridge(&args[1..], None),
+        Some("--windows-capture-bridge") => {
+            // Scope is passed over the child-control pipe, never through YAML,
+            // the ordinary launcher flags, logs, or the controller token.
+            ensure!(
+                application_capture::QUALIFIED,
+                "Windows application capture is unqualified"
+            );
+            let mut request = Vec::new();
+            std::io::stdin()
+                .lock()
+                .take(64 * 1024 + 1)
+                .read_until(b'\n', &mut request)?;
+            ensure!(
+                request.len() <= 64 * 1024,
+                "Windows capture request exceeds the pipe limit"
+            );
+            return bridge(&args[1..], Some(serde_json::from_slice(&request)?));
+        }
         _ => bail!("Windows 网络助手参数无效"),
     }
     Ok(0)

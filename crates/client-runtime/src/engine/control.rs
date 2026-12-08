@@ -50,6 +50,8 @@ impl Engine {
             child: None,
             #[cfg(windows)]
             windows_tun: false,
+            #[cfg(windows)]
+            windows_capture_launch: None,
             #[cfg(target_os = "macos")]
             mac_tun: None,
             #[cfg(target_os = "macos")]

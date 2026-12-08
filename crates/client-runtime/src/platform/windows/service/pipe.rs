@@ -13,7 +13,7 @@ use windows_sys::Win32::{
         WriteFile,
     },
     System::Pipes::{
-        ConnectNamedPipe, CreateNamedPipeW, PIPE_NOWAIT, PIPE_REJECT_REMOTE_CLIENTS,
+        ConnectNamedPipe, CreateNamedPipeW, PIPE_NOWAIT, PIPE_REJECT_REMOTE_CLIENTS, PeekNamedPipe,
         SetNamedPipeHandleState,
     },
 };
@@ -22,6 +22,25 @@ pub const NAME: &str = r"\\.\pipe\ClashOfRust.Network.v1";
 const LIMIT: usize = 64 * 1024;
 pub struct Pipe(pub Handle, Vec<u8>);
 impl Pipe {
+    pub fn pending(&self) -> Result<bool> {
+        let mut available = 0;
+        // SAFETY: The owned pipe handle and writable count are live through
+        // PeekNamedPipe. Null data buffers request only the available size.
+        if unsafe {
+            PeekNamedPipe(
+                self.0.raw(),
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                &mut available,
+                std::ptr::null_mut(),
+            )
+        } == 0
+        {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        Ok(!self.1.is_empty() || available > 0)
+    }
     pub fn server(first: bool) -> Result<Self> {
         // No FILE_CREATE_PIPE_INSTANCE right is granted to interactive users.
         let security = Descriptor::new("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x00120183;;;IU)")?;
