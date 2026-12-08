@@ -48,6 +48,7 @@ export struct DnsCacheItem { host: string, answers: string, server: string, ttl:
 export global UiActions {
     in-out property <int> copy-request-revision;
     callback dispatch(Intent, string, string);
+    callback submit-remote-backup(bool, string, string, string, string, string);
     callback close-window();
     callback leave-document <=> YamlDocument.leave-destination;
     leave-document(destination) => {
@@ -113,6 +114,8 @@ export global UiData {
     in-out property <bool> backup-available;
     in-out property <bool> backup-busy;
     in-out property <bool> backup-portable;
+    in-out property <string> backup-remote-service;
+    in-out property <string> backup-remote-id;
     in-out property <bool> running;
     in-out property <string> network-alert;
     in-out property <bool> working;

@@ -1,13 +1,82 @@
 use super::*;
+use clash_desktop_protocol::{
+    BackupRemoteAction, BackupRemoteRequest, BackupRemoteTarget, BackupSnippetService,
+};
 use clash_of_rust::{
     control::{Command, desktop_backup_request},
-    engine::RestorePreview,
+    engine::{
+        RestorePreview,
+        backup_remote::{BackupAuth, BackupDestination, BackupReceipt},
+    },
 };
 
 #[derive(Debug, Clone)]
 pub(super) enum Reply {
     Exported(Result<(), String>),
+    RemoteUploaded(Result<BackupReceipt, String>),
     Previewed(RestoreScope, Result<RestorePreview, String>),
+}
+
+#[derive(Debug)]
+pub(super) struct RemoteReceipt {
+    pub service: &'static str,
+    pub object_id: String,
+}
+
+pub(super) fn remote_command(
+    request: BackupRemoteRequest,
+    scope: RestoreScope,
+    language: Language,
+) -> Result<Command, String> {
+    let (destination, object_id, auth) = match request.target {
+        BackupRemoteTarget::WebDav {
+            file,
+            username,
+            password,
+        } => {
+            let file = reqwest::Url::parse(file.trim()).map_err(|_| {
+                language.text(
+                    "请输入备份文件的 HTTPS 地址",
+                    "Enter the HTTPS address of the backup file",
+                )
+            })?;
+            (
+                BackupDestination::WebDav { file },
+                String::new(),
+                BackupAuth::WebDav {
+                    username,
+                    password: password.into(),
+                },
+            )
+        }
+        BackupRemoteTarget::Snippet {
+            service,
+            object_id,
+            token,
+            passphrase,
+        } => (
+            match service {
+                BackupSnippetService::Github => BackupDestination::GithubGist,
+                BackupSnippetService::Gitee => BackupDestination::GiteeSnippet,
+            },
+            object_id.trim().to_owned(),
+            BackupAuth::Snippet {
+                token: token.into(),
+                passphrase: passphrase.into(),
+            },
+        ),
+    };
+    Ok(match request.action {
+        BackupRemoteAction::Upload => Command::BackupRemoteUpload { destination, auth },
+        BackupRemoteAction::Preview => Command::BackupRemotePreview {
+            receipt: BackupReceipt {
+                destination,
+                object_id,
+            },
+            scope,
+            auth,
+        },
+    })
 }
 
 impl App {
@@ -26,31 +95,61 @@ impl App {
         path: std::path::PathBuf,
         saving: bool,
     ) -> Task<Message> {
+        let operation = if saving {
+            Command::BackupCreate { path }
+        } else {
+            Command::BackupPreview {
+                path,
+                scope: self.backup_scope,
+            }
+        };
+        self.request_backup(operation)
+    }
+
+    pub(super) fn request_remote_backup(&mut self, request: BackupRemoteRequest) -> Task<Message> {
+        if !self.visible
+            || self.page != Page::Settings
+            || !self.backup_available()
+            || self.confirmation.is_some()
+        {
+            return Task::none();
+        }
+        match remote_command(request, self.backup_scope, self.presentation_language) {
+            Ok(operation) => self.request_backup(operation),
+            Err(error) => {
+                self.show_notice(error, true);
+                Task::none()
+            }
+        }
+    }
+
+    fn request_backup(&mut self, operation: Command) -> Task<Message> {
         if !self.backup_available() {
             return Task::none();
         }
         let Some(engine) = self.engine.clone() else {
             return Task::none();
         };
-        let scope = self.backup_scope;
+        let preview_scope = match &operation {
+            Command::BackupPreview { scope, .. } | Command::BackupRemotePreview { scope, .. } => {
+                Some(*scope)
+            }
+            _ => None,
+        };
+        let uploading = matches!(operation, Command::BackupRemoteUpload { .. });
         self.backup_busy = true;
         Task::perform(
             async move {
-                if saving {
-                    return Reply::Exported(
-                        desktop_backup_request(&engine, Command::BackupCreate { path })
-                            .await
-                            .map(|_| ())
-                            .map_err(|error| format!("{error:#}")),
-                    );
+                let response = desktop_backup_request(&engine, operation)
+                    .await
+                    .map_err(|error| format!("{error:#}"));
+                if let Some(scope) = preview_scope {
+                    Reply::Previewed(scope, response.and_then(decode))
+                } else if uploading {
+                    Reply::RemoteUploaded(response.and_then(decode))
+                } else {
+                    Reply::Exported(response.map(|_| ()))
                 }
-                Reply::Previewed(
-                    scope,
-                    desktop_backup_request(&engine, Command::BackupPreview { path, scope })
-                        .await
-                        .and_then(|value| Ok(serde_json::from_value(value)?))
-                        .map_err(|error| format!("{error:#}")),
-                )
             },
             Message::BackupDone,
         )
@@ -66,6 +165,22 @@ impl App {
             Reply::Exported(Ok(())) => {
                 self.show_notice(language.text("备份已导出", "Backup exported").into(), false);
             }
+            Reply::RemoteUploaded(Ok(receipt)) => {
+                self.backup_receipt = Some(RemoteReceipt {
+                    service: match receipt.destination {
+                        BackupDestination::WebDav { .. } => "webdav",
+                        BackupDestination::GithubGist => "github",
+                        BackupDestination::GiteeSnippet => "gitee",
+                    },
+                    object_id: receipt.object_id,
+                });
+                self.show_notice(
+                    language
+                        .text("远端备份已上传", "Remote backup uploaded")
+                        .into(),
+                    false,
+                );
+            }
             Reply::Previewed(scope, Ok(preview))
                 if self.page == Page::Settings
                     && self.confirmation.is_none()
@@ -79,10 +194,16 @@ impl App {
                     desktop_view::Pending::RestoreBackup(preview.ticket, preview.base_revision),
                 );
             }
-            Reply::Exported(Err(error)) | Reply::Previewed(_, Err(error)) => {
+            Reply::Exported(Err(error))
+            | Reply::RemoteUploaded(Err(error))
+            | Reply::Previewed(_, Err(error)) => {
                 self.show_notice(error, true);
             }
             Reply::Previewed(_, Ok(_)) => {}
         }
     }
+}
+
+fn decode<T: serde::de::DeserializeOwned>(value: serde_json::Value) -> Result<T, String> {
+    serde_json::from_value(value).map_err(|error| error.to_string())
 }

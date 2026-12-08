@@ -6,6 +6,7 @@ import { AccentSwatches } from "../components/sections.slint";
 import { ThemeChoices } from "../components/theme-manager.slint";
 import { FakeIpPage } from "fake-ip.slint";
 import { LanguageOptions } from "../components/language-options.slint";
+import { BackupScopeSelect, RemoteBackupSettings } from "backup-remote.slint";
 
 export component SettingsNavigation inherits Flickable {
     in property <int> active-section;
@@ -110,20 +111,12 @@ export component SettingsPage inherits PageSurface {
                         Divider { }
                         FormRow {
                             title: @tr("恢复范围");
-                            Select {
-                                geometry-key: "backup-scope";
-                                options: ["profiles", "portable"];
-                                width: 218px * Theme.text-scale; horizontal-stretch: 0;
-                                value: UiData.backup-portable ? "portable" : "profiles";
-                                display-value(scope) => { scope == "portable" ? @tr("订阅与可移植设置") : @tr("仅订阅") }
-                                enabled: UiData.backup-available;
-                                selected(index, scope) => { UiActions.dispatch(Intent.backup-scope, scope, ""); }
-                            }
+                            BackupScopeSelect { geometry-key: "backup-scope"; }
                         }
                         Divider { }
                         FormRow {
                             title: @tr("恢复备份");
-                            hint: UiData.backup-busy ? @tr("正在处理本地备份…") : "";
+                            hint: UiData.backup-busy ? @tr("正在处理备份…") : "";
                             ActionButton {
                                 geometry-key: "backup-preview";
                                 text: @tr("选择备份文件"); compact: true; enabled: UiData.backup-available;
@@ -132,6 +125,7 @@ export component SettingsPage inherits PageSurface {
                         }
                     }
                 }
+                RemoteBackupSettings { active: root.visible && !UiData.fake-ip-editor; }
                 network-section := SettingsSection {
                     title: @tr("网络");
                     ListPanel {

@@ -56,6 +56,43 @@ fn send(output: &mpsc::Sender<UiEvent>, event: UiEvent) {
     let _ = output.send(event);
 }
 
+fn bind_remote_backup(window: &AppWindow, output: &mpsc::Sender<UiEvent>) {
+    use wire::{BackupRemoteAction, BackupRemoteRequest, BackupRemoteTarget, BackupSnippetService};
+    let output = output.clone();
+    window.global::<UiActions>().on_submit_remote_backup(
+        move |preview, service, location, username, secret, passphrase| {
+            let target = if service == "webdav" {
+                BackupRemoteTarget::WebDav {
+                    file: location.to_string(),
+                    username: username.to_string(),
+                    password: secret.to_string(),
+                }
+            } else {
+                let service = match service.as_str() {
+                    "github" => BackupSnippetService::Github,
+                    "gitee" => BackupSnippetService::Gitee,
+                    _ => return,
+                };
+                BackupRemoteTarget::Snippet {
+                    service,
+                    object_id: location.to_string(),
+                    token: secret.to_string(),
+                    passphrase: passphrase.to_string(),
+                }
+            };
+            let action = if preview {
+                BackupRemoteAction::Preview
+            } else {
+                BackupRemoteAction::Upload
+            };
+            send(
+                &output,
+                UiEvent::BackupRemote(BackupRemoteRequest { action, target }),
+            );
+        },
+    );
+}
+
 fn send_yaml(
     window: &AppWindow,
     output: &mpsc::Sender<UiEvent>,
@@ -388,6 +425,7 @@ pub fn run() -> anyhow::Result<()> {
     });
     let window = AppWindow::new()?;
     bind_yaml(&window, &output);
+    bind_remote_backup(&window, &output);
     let language = Language::from_tag(&language).unwrap_or(Language::English);
     slint::select_bundled_translation(language.slint_tag())?;
     crate::install_localized_names(&window);
@@ -881,6 +919,80 @@ mod tests {
             script := CopyButton { intent: Intent.claude-copy-script; }
             log := CopyButton { value: "fictional log"; }
         }
+    }
+
+    #[test]
+    fn remote_backup_emits_one_typed_command_per_submission() {
+        use slint::platform::{
+            Platform, PlatformError, WindowAdapter,
+            software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+        };
+        use wire::{
+            BackupRemoteAction, BackupRemoteRequest, BackupRemoteTarget, BackupSnippetService,
+        };
+
+        struct Headless;
+        impl Platform for Headless {
+            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+                Ok(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer))
+            }
+        }
+        slint::platform::set_platform(Box::new(Headless)).unwrap();
+        let window = AppWindow::new().unwrap();
+        let (sender, events) = mpsc::channel();
+        bind_remote_backup(&window, &sender);
+        let actions = window.global::<UiActions>();
+
+        actions.invoke_submit_remote_backup(
+            false,
+            "webdav".into(),
+            "https://example.invalid/backup.zip".into(),
+            "fixture-user".into(),
+            "test-only-password".into(),
+            "".into(),
+        );
+        let UiEvent::BackupRemote(upload) = events.try_recv().unwrap() else {
+            panic!("upload must use the dedicated backup event");
+        };
+        assert_eq!(
+            upload,
+            BackupRemoteRequest {
+                action: BackupRemoteAction::Upload,
+                target: BackupRemoteTarget::WebDav {
+                    file: "https://example.invalid/backup.zip".into(),
+                    username: "fixture-user".into(),
+                    password: "test-only-password".into(),
+                },
+            }
+        );
+        assert!(!format!("{upload:?}").contains("test-only"));
+        assert!(events.try_recv().is_err());
+
+        actions.invoke_submit_remote_backup(
+            true,
+            "github".into(),
+            "fixture123".into(),
+            "".into(),
+            "test-only-token".into(),
+            "test-only-phrase".into(),
+        );
+        let UiEvent::BackupRemote(preview) = events.try_recv().unwrap() else {
+            panic!("preview must use the dedicated backup event");
+        };
+        assert_eq!(
+            preview,
+            BackupRemoteRequest {
+                action: BackupRemoteAction::Preview,
+                target: BackupRemoteTarget::Snippet {
+                    service: BackupSnippetService::Github,
+                    object_id: "fixture123".into(),
+                    token: "test-only-token".into(),
+                    passphrase: "test-only-phrase".into(),
+                },
+            }
+        );
+        assert!(!format!("{preview:?}").contains("test-only"));
+        assert!(events.try_recv().is_err());
     }
 
     #[test]

@@ -649,6 +649,11 @@ impl DesktopHost {
                 id: request,
                 action,
             } => self.run_yaml(id, request, action),
+            UiEvent::BackupRemote(request) => {
+                let task = self.app.request_remote_backup(request);
+                self.spawn(task);
+                self.sync();
+            }
             UiEvent::Error(error) => {
                 self.app.show_notice(format!("界面错误：{error}"), true);
                 self.sync();

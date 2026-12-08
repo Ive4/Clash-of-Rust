@@ -127,6 +127,43 @@ pub enum FilePicker {
     OpenBackup,
     SaveBackup,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BackupRemoteAction {
+    Upload,
+    Preview,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BackupSnippetService {
+    Github,
+    Gitee,
+}
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BackupRemoteTarget {
+    WebDav {
+        file: String,
+        username: String,
+        password: String,
+    },
+    Snippet {
+        service: BackupSnippetService,
+        object_id: String,
+        token: String,
+        passphrase: String,
+    },
+}
+impl std::fmt::Debug for BackupRemoteTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::WebDav { .. } => f.write_str("WebDav"),
+            Self::Snippet { service, .. } => service.fmt(f),
+        }
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupRemoteRequest {
+    pub action: BackupRemoteAction,
+    pub target: BackupRemoteTarget,
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum WindowCommand {
     Show,
@@ -196,6 +233,7 @@ pub enum UiEvent {
         id: i32,
         action: Option<String>,
     },
+    BackupRemote(BackupRemoteRequest),
     Error(String),
 }
 pub fn encode<T: Serialize>(value: &T) -> io::Result<Vec<u8>> {
@@ -247,6 +285,28 @@ pub fn read_frame(reader: &mut impl Read) -> io::Result<Option<Vec<u8>>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_backup_submission_is_typed_and_redacts_credentials_in_debug() {
+        let request = BackupRemoteRequest {
+            action: BackupRemoteAction::Preview,
+            target: BackupRemoteTarget::Snippet {
+                service: BackupSnippetService::Gitee,
+                object_id: "fixture123".into(),
+                token: "test-only-token".into(),
+                passphrase: "test-only-passphrase".into(),
+            },
+        };
+        let event = UiEvent::BackupRemote(request.clone());
+        let debug = format!("{event:?}");
+        assert!(!debug.contains("test-only"));
+        assert!(debug.contains("Gitee"));
+        let encoded = encode(&event).unwrap();
+        let UiEvent::BackupRemote(decoded) = decode(&encoded).unwrap() else {
+            panic!("remote submission must use a dedicated event");
+        };
+        assert_eq!(decoded, request);
+    }
     #[test]
     fn view_state_round_trip_preserves_page_view_choices() {
         let state = ViewState {

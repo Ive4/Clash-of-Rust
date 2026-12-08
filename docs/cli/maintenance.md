@@ -67,6 +67,8 @@ cor backup restore cor-backup.zip --scope portable
 
 `profiles` 恢复订阅和单订阅规则，`portable` 同时恢复可移植设置和归档中的全局覆写。预览输出新增、更新和冲突信息。恢复命令重新生成预览，并在终端等待确认。非交互执行需明确传入 `--yes`，可用 `--json` 读取结构化结果。预览过期时重新执行恢复。导出的文件可能含节点凭据，已有导出文件会保留。[备份内容与大小限制](../subscriptions.md#本地备份)
 
+WebDAV、GitHub Gist 和 Gitee 可在桌面「设置 → 远端备份」使用。[服务选择、口令及容量限制](../subscriptions.md#远端备份)
+
 ## 维护与后台自启
 
 | 命令 | 作用 |

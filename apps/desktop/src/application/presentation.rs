@@ -559,6 +559,20 @@ impl App {
             set_backup_portable,
             self.backup_scope == RestoreScope::PortableSettingsAndProfiles
         );
+        text!(
+            get_backup_remote_service,
+            set_backup_remote_service,
+            self.backup_receipt
+                .as_ref()
+                .map_or("", |receipt| receipt.service)
+        );
+        text!(
+            get_backup_remote_id,
+            set_backup_remote_id,
+            self.backup_receipt
+                .as_ref()
+                .map_or("", |receipt| receipt.object_id.as_str())
+        );
         set!(get_running, set_running, self.snapshot.running);
         text!(
             get_network_alert,

@@ -31,11 +31,83 @@ msgstr "Subscriptions and portable settings"
 msgid "恢复备份"
 msgstr "Restore backup"
 
-msgid "正在处理本地备份…"
-msgstr "Processing local backup…"
+msgid "正在处理备份…"
+msgstr "Processing backup…"
 
 msgid "选择备份文件"
 msgstr "Choose backup file"
+
+msgid "远端备份"
+msgstr "Remote backup"
+
+msgid "WebDAV、GitHub Gist 与 Gitee"
+msgstr "WebDAV, GitHub Gist and Gitee"
+
+msgid "展开备份设置"
+msgstr "Open backup settings"
+
+msgid "收起备份设置"
+msgstr "Close backup settings"
+
+msgid "存储服务"
+msgstr "Storage service"
+
+msgid "备份文件地址"
+msgstr "Backup file address"
+
+msgid "WebDAV 用户名"
+msgstr "WebDAV username"
+
+msgid "输入用户名"
+msgstr "Enter username"
+
+msgid "WebDAV 密码"
+msgstr "WebDAV password"
+
+msgid "服务令牌"
+msgstr "Service token"
+
+msgid "输入 WebDAV 密码"
+msgstr "Enter WebDAV password"
+
+msgid "输入服务令牌"
+msgstr "Enter service token"
+
+msgid "备份口令"
+msgstr "Backup passphrase"
+
+msgid "输入备份口令"
+msgstr "Enter backup passphrase"
+
+msgid "上传备份"
+msgstr "Upload backup"
+
+msgid "WebDAV 保存的 ZIP 可能包含节点凭据。请选择新的文件地址。"
+msgstr "The ZIP uploaded to WebDAV may contain node credentials. Choose a new file address."
+
+msgid "上传前用备份口令加密。恢复时需要同一口令。"
+msgstr "Encrypted with the backup passphrase before uploading. Restore with the same passphrase."
+
+msgid "最近上传"
+msgstr "Last upload"
+
+msgid "复制编号"
+msgstr "Copy ID"
+
+msgid "恢复用备份编号"
+msgstr "Backup ID to restore"
+
+msgid "留空时使用该服务最近上传的编号。"
+msgstr "Leave empty to use the ID of the last upload to this service."
+
+msgid "输入备份编号"
+msgstr "Enter backup ID"
+
+msgid "恢复远端备份"
+msgstr "Restore remote backup"
+
+msgid "下载并预览"
+msgstr "Download and preview"
 
 msgid "外部编辑器"
 msgstr "External editor"

@@ -7242,6 +7242,88 @@ fn local_backup_scope_is_visible_before_apply() {
 }
 
 #[test]
+fn remote_backup_keeps_last_receipt_and_downloads_only_to_preview() {
+    use clash_client_runtime::{
+        control::Command,
+        engine::{
+            RestorePreview,
+            backup_remote::{BackupDestination, BackupReceipt},
+        },
+    };
+    use clash_desktop_protocol::{
+        BackupRemoteAction, BackupRemoteRequest, BackupRemoteTarget, BackupSnippetService,
+    };
+
+    ui_testing::initialize(950, 700);
+    let window = AppWindow::new().unwrap();
+    let data = window.global::<UiData>();
+    let mut models = ViewModels::default();
+    models.attach(&data);
+    let mut app = fixture(Page::Settings);
+    app.settings.language = LanguagePreference::English;
+    app.presentation_language = Language::English;
+    let settings_before = serde_json::to_value(&app.settings).unwrap();
+    let receipt = BackupReceipt {
+        destination: BackupDestination::GithubGist,
+        object_id: "test123".into(),
+    };
+    let _ = app.update(Message::BackupDone(backup::Reply::RemoteUploaded(Ok(
+        receipt,
+    ))));
+    let _ = app.update(Message::BackupDone(backup::Reply::RemoteUploaded(Err(
+        "Could not complete the remote backup request".into(),
+    ))));
+    app.present_slint(&data, &mut models);
+    assert_eq!(data.get_backup_remote_service(), "github");
+    assert_eq!(data.get_backup_remote_id(), "test123");
+
+    let request = BackupRemoteRequest {
+        action: BackupRemoteAction::Preview,
+        target: BackupRemoteTarget::Snippet {
+            service: BackupSnippetService::Gitee,
+            object_id: " manual456 ".into(),
+            token: "test-only-token".into(),
+            passphrase: "test-only-passphrase".into(),
+        },
+    };
+    let scope = RestoreScope::PortableSettingsAndProfiles;
+    let operation = backup::remote_command(request, scope, Language::English).unwrap();
+    assert!(matches!(
+        operation,
+        Command::BackupRemotePreview { receipt, scope: received, .. }
+            if matches!(receipt.destination, BackupDestination::GiteeSnippet)
+                && receipt.object_id == "manual456" && received == scope
+    ));
+
+    let ticket = uuid::Uuid::new_v4();
+    let _ = app.update(Message::BackupDone(backup::Reply::Previewed(
+        scope,
+        Ok(RestorePreview {
+            ticket,
+            base_revision: 18,
+            profiles_to_add: 1,
+            profiles_to_update: 0,
+            renamed: Vec::new(),
+            warnings: Vec::new(),
+        }),
+    )));
+    app.present_slint(&data, &mut models);
+    assert!(
+        data.get_modal_description()
+            .contains("Subscriptions and portable settings")
+    );
+    assert!(app.queued_actions.is_empty());
+    let _ = app.update(Message::CancelConfirm);
+    let _ = app.update(Message::Confirm);
+    assert!(app.queued_actions.is_empty());
+    assert_eq!(
+        serde_json::to_value(&app.settings).unwrap(),
+        settings_before
+    );
+    assert!(!format!("{:?}", app.backup_receipt).contains("test-only"));
+}
+
+#[test]
 fn pac_settings_shows_effective_revision() {
     use clash_of_rust::engine::{PacEffective, PacSource, PacStatus};
     ui_testing::initialize(950, 700);

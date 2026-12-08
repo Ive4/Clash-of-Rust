@@ -1,0 +1,163 @@
+import { Theme } from "../theme/palette.slint";
+import { Intent, UiActions, UiData } from "../state.slint";
+import { ActionButton, Divider, Field, FormRow, ListPanel, Select, SettingsSection } from "../components/controls.slint";
+import { CopyButton } from "../components/desktop-copy.slint";
+
+export component BackupScopeSelect inherits Select {
+    options: ["profiles", "portable"];
+    width: 218px * Theme.text-scale; horizontal-stretch: 0;
+    value: UiData.backup-portable ? "portable" : "profiles";
+    display-value(scope) => { scope == "portable" ? @tr("订阅与可移植设置") : @tr("仅订阅") }
+    enabled: UiData.backup-available;
+    selected(index, scope) => { UiActions.dispatch(Intent.backup-scope, scope, ""); }
+}
+
+export component RemoteBackupSettings inherits SettingsSection {
+    in property <bool> active: true;
+    property <bool> expanded;
+    property <string> service: "webdav";
+    property <string> file;
+    property <string> username;
+    property <string> credential;
+    property <string> passphrase;
+    property <string> object-id;
+    property <bool> webdav: root.service == "webdav";
+    property <bool> locked: UiData.exiting || UiData.protected || UiData.protection-pending;
+    property <bool> editable: root.active && UiData.backup-available;
+    property <string> last-id: root.service == UiData.backup-remote-service ? UiData.backup-remote-id : "";
+    property <string> restore-id: root.object-id == "" ? root.last-id : root.object-id;
+    property <bool> can-submit: root.editable && (root.webdav ? root.file != "" : root.credential != "" && root.passphrase != "");
+    property <length> field-width: 244px * Theme.text-scale;
+
+    title: @tr("远端备份");
+    pure function service-name(service: string) -> string {
+        return service == "webdav" ? "WebDAV" : service == "github" ? "GitHub Gist" : "Gitee";
+    }
+    function clear-auth() {
+        root.username = "";
+        root.credential = "";
+        root.passphrase = "";
+    }
+    changed expanded => { if !root.expanded { root.clear-auth(); } }
+    changed active => { if !root.active { root.expanded = false; root.clear-auth(); } }
+    changed locked => { if root.locked { root.clear-auth(); } }
+    changed service => { root.clear-auth(); root.object-id = ""; }
+
+    function submit(preview: bool) {
+        if root.can-submit && (!preview || root.webdav || root.restore-id != "") {
+            UiActions.submit-remote-backup(preview, root.service, root.webdav ? root.file : root.restore-id,
+                root.username, root.credential, root.passphrase);
+            root.clear-auth();
+        }
+    }
+
+    ListPanel {
+        FormRow {
+            title: @tr("WebDAV、GitHub Gist 与 Gitee");
+            ActionButton {
+                geometry-key: "backup-remote-toggle";
+                text: root.expanded ? @tr("收起备份设置") : @tr("展开备份设置");
+                compact: true;
+                enabled: root.active && !UiData.exiting;
+                clicked => { root.expanded = !root.expanded; }
+            }
+        }
+        if root.expanded: Divider { }
+        if root.expanded: FormRow {
+            title: @tr("存储服务");
+            Select {
+                geometry-key: "backup-remote-service";
+                width: 150px * Theme.text-scale; horizontal-stretch: 0;
+                options: ["webdav", "github", "gitee"];
+                value: root.service;
+                display-value(value) => { root.service-name(value) }
+                enabled: root.editable;
+                selected(index, value) => { root.service = value; }
+            }
+        }
+        if root.expanded && root.webdav: FormRow {
+            title: @tr("备份文件地址");
+            Field {
+                focus-id: "backup-webdav-file";
+                preferred-width: root.field-width; horizontal-stretch: 0;
+                placeholder: "https://example.invalid/backup.zip";
+                text <=> root.file; enabled: root.editable;
+            }
+        }
+        if root.expanded && root.webdav: FormRow {
+            title: @tr("WebDAV 用户名");
+            Field {
+                focus-id: "backup-webdav-username";
+                preferred-width: root.field-width; horizontal-stretch: 0;
+                placeholder: @tr("输入用户名");
+                text <=> root.username; enabled: root.editable;
+            }
+        }
+        if root.expanded: FormRow {
+            title: root.webdav ? @tr("WebDAV 密码") : @tr("服务令牌");
+            Field {
+                focus-id: "backup-remote-credential"; secret: true;
+                preferred-width: root.field-width; horizontal-stretch: 0;
+                placeholder: root.webdav ? @tr("输入 WebDAV 密码") : @tr("输入服务令牌");
+                text <=> root.credential; enabled: root.editable;
+            }
+        }
+        if root.expanded && !root.webdav: FormRow {
+            title: @tr("备份口令");
+            Field {
+                focus-id: "backup-remote-passphrase"; secret: true;
+                preferred-width: root.field-width; horizontal-stretch: 0;
+                placeholder: @tr("输入备份口令");
+                text <=> root.passphrase; enabled: root.editable;
+            }
+        }
+        if root.expanded: Divider { }
+        if root.expanded: FormRow {
+            title: @tr("上传备份");
+            hint: root.webdav
+                ? @tr("WebDAV 保存的 ZIP 可能包含节点凭据。请选择新的文件地址。")
+                : @tr("上传前用备份口令加密。恢复时需要同一口令。");
+            ActionButton {
+                geometry-key: "backup-remote-upload";
+                text: @tr("上传"); compact: true;
+                enabled: root.can-submit;
+                clicked => { root.submit(false); }
+            }
+        }
+        if root.expanded && UiData.backup-remote-service != "": FormRow {
+            title: @tr("最近上传");
+            hint: root.service-name(UiData.backup-remote-service)
+                + (UiData.backup-remote-id == "" ? "" : " · " + UiData.backup-remote-id);
+            if UiData.backup-remote-id != "": CopyButton {
+                geometry-key: "backup-remote-copy-id";
+                label: @tr("复制编号"); compact: true;
+                value: UiData.backup-remote-id;
+            }
+        }
+        if root.expanded: Divider { }
+        if root.expanded && !root.webdav: FormRow {
+            title: @tr("恢复用备份编号");
+            hint: root.last-id == "" ? "" : @tr("留空时使用该服务最近上传的编号。");
+            Field {
+                focus-id: "backup-remote-id";
+                preferred-width: root.field-width; horizontal-stretch: 0;
+                placeholder: root.last-id == "" ? @tr("输入备份编号") : root.last-id;
+                text <=> root.object-id; enabled: root.editable;
+            }
+        }
+        if root.expanded: FormRow {
+            title: @tr("恢复范围");
+            BackupScopeSelect { geometry-key: "backup-remote-scope"; }
+        }
+        if root.expanded: FormRow {
+            title: @tr("恢复远端备份");
+            hint: UiData.backup-busy ? @tr("正在处理备份…") : "";
+            ActionButton {
+                geometry-key: "backup-remote-preview";
+                text: @tr("下载并预览"); compact: true;
+                enabled: root.can-submit && (root.webdav || root.restore-id != "");
+                clicked => { root.submit(true); }
+            }
+        }
+    }
+}
