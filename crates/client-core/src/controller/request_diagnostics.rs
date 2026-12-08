@@ -2,7 +2,7 @@ use super::{Api, ApiResponseError, Connection, decode_json};
 use anyhow::{Result, ensure};
 use reqwest::{Method, StatusCode, Url};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use std::net::IpAddr;
+use std::{net::IpAddr, time::Duration};
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize)]
 pub struct HistoryQuery {
@@ -24,6 +24,14 @@ pub struct RecordedConnection {
     pub connection: Connection,
     pub diagnostic: Option<ConnectionDiagnostic>,
     pub end: Option<String>,
+}
+
+impl RecordedConnection {
+    pub fn elapsed(&self) -> Option<Duration> {
+        let start = chrono::DateTime::parse_from_rfc3339(&self.connection.start).ok()?;
+        let end = chrono::DateTime::parse_from_rfc3339(self.end.as_deref()?).ok()?;
+        end.signed_duration_since(start).to_std().ok()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -205,6 +213,28 @@ impl Api {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn elapsed_requires_valid_start_and_end_in_chronological_order() {
+        let mut record = RecordedConnection {
+            seq: 1,
+            connection: Connection {
+                start: "2026-12-08T07:00:00-05:00".into(),
+                ..Connection::default()
+            },
+            diagnostic: None,
+            end: None,
+        };
+        assert_eq!(record.elapsed(), None);
+        record.end = Some("invalid".into());
+        assert_eq!(record.elapsed(), None);
+        record.end = Some("2026-12-08T11:59:59Z".into());
+        assert_eq!(record.elapsed(), None);
+        record.end = Some("2026-12-08T12:00:00.125+00:00".into());
+        assert_eq!(record.elapsed(), Some(Duration::from_millis(125)));
+        record.connection.start = "".into();
+        assert_eq!(record.elapsed(), None);
+    }
 
     #[test]
     fn request_diagnostics_keep_policy_and_outbound_distinct() {
