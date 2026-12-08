@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, ensure};
 use clash_client_core::config::{self, PROFILE_LIMIT, Settings, Store};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeSet, fmt::Write, fs::File, io::Read, path::Path};
+use std::{borrow::Cow, collections::BTreeSet, fmt::Write, fs::File, io::Read, path::Path};
 use url::Url;
 use yaml_serde::{Mapping, Value};
 
@@ -89,8 +89,10 @@ fn validate_provider_paths(map: &mut Mapping) -> Result<()> {
         let providers = providers
             .as_mapping_mut()
             .context("Expected a provider mapping")?;
+        let mut names = BTreeSet::new();
         for (name, provider) in providers {
-            let name = name.as_str().context("Expected a provider name")?;
+            let name = runtime_scalar_name(name).context("Expected a provider name")?;
+            ensure!(names.insert(name.clone()), "Duplicate provider name");
             let provider = provider
                 .as_mapping_mut()
                 .context("Expected a provider definition")?;
@@ -110,7 +112,7 @@ fn validate_provider_paths(map: &mut Mapping) -> Result<()> {
                         Some(path) => provider_cache_path(
                             path.as_str().context("Expected a provider cache path")?,
                         )?,
-                        None => implicit_provider_cache_path(kind, name),
+                        None => implicit_provider_cache_path(kind, &name),
                     };
                     ensure!(
                         cache_paths.insert(path.clone()),
@@ -187,13 +189,10 @@ fn validate_profile_modules(modules: &mut Value) -> Result<()> {
         );
         let name = module
             .get("name")
-            .and_then(Value::as_str)
-            .filter(|name| !name.is_empty() && name.trim() == *name)
+            .and_then(runtime_scalar_name)
+            .filter(|name| !name.is_empty() && name.trim() == name.as_ref())
             .context("Expected a nonempty, unpadded profile module name")?;
-        ensure!(
-            names.insert(name.to_owned()),
-            "Duplicate profile module name"
-        );
+        ensure!(names.insert(name), "Duplicate profile module name");
         ensure!(
             module.get("enabled").is_none_or(Value::is_bool),
             "Expected a profile module enabled flag"
@@ -225,6 +224,15 @@ fn string_list(value: &Value) -> bool {
     value
         .as_sequence()
         .is_some_and(|entries| entries.iter().all(Value::is_string))
+}
+
+fn runtime_scalar_name(value: &Value) -> Option<Cow<'_, str>> {
+    // Meow reads the scalar spelling from the normalized YAML emitted here.
+    match value {
+        Value::Bool(name) => Some(Cow::Owned(name.to_string())),
+        Value::Number(name) => Some(Cow::Owned(name.to_string())),
+        _ => value.as_str().map(Cow::Borrowed),
+    }
 }
 
 fn implicit_provider_cache_path(kind: &str, name: &str) -> String {
