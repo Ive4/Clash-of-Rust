@@ -34,6 +34,7 @@ pub(crate) struct Cohort {
     tunnel: Option<File>,
     index: u32,
     mark: String,
+    verified_mark: String,
     table: String,
     priority: String,
     uid: u32,
@@ -59,6 +60,7 @@ impl Cohort {
             tunnel: None,
             index: 0,
             mark: format!("0x{:08x}", 0xca00_0000 | slot),
+            verified_mark: format!("0x{:08x}", 0xcb00_0000 | slot),
             table: (0x4400_0000 | slot).to_string(),
             priority: (10_000 + (slot & 0x3fff)).to_string(),
             uid,
@@ -109,8 +111,13 @@ impl Cohort {
         self.tunnel.as_ref().expect("prepared capture TUN")
     }
 
+    fn reserved_marks(&self) -> String {
+        format!("{{ {}, {} }}", self.mark, self.verified_mark)
+    }
+
     fn check_reservation(&self) -> Result<()> {
         let mark = u32::from_str_radix(&self.mark[2..], 16)?;
+        let verified = u32::from_str_radix(&self.verified_mark[2..], 16)?;
         for (family, _) in FAMILIES {
             let routes = ip_rows(&[family, "route", "show", "table", "all"])?;
             ensure!(
@@ -132,7 +139,10 @@ impl Cohort {
                         .map(mark_value)
                         .transpose()?
                         .unwrap_or(u32::MAX);
-                    ensure!(mark & mask != value & mask, "Linux capture mark is in use");
+                    ensure!(
+                        mark & mask != value & mask && verified & mask != value & mask,
+                        "Linux capture mark is in use"
+                    );
                 }
             }
         }
@@ -158,7 +168,7 @@ impl Cohort {
     fn rule(&self, family: &str, operation: &str) -> Result<()> {
         let mark = format!("{}/0xffffffff", self.mark);
         let uid = format!("{}-{}", self.uid, self.uid);
-        ip(&[
+        let mut args = vec![
             family,
             "rule",
             operation,
@@ -166,13 +176,14 @@ impl Cohort {
             &self.priority,
             "fwmark",
             &mark,
-            "uidrange",
-            &uid,
-            "lookup",
-            &self.table,
-            "protocol",
-            ROUTE_PROTOCOL,
-        ])?;
+        ];
+        // IPv4 netfilter rerouting can lose the socket UID. The packet's
+        // original socket UID and cgroup are still verified in LOCAL_OUT.
+        if family == "-6" {
+            args.extend(["uidrange", &uid]);
+        }
+        args.extend(["lookup", &self.table, "protocol", ROUTE_PROTOCOL]);
+        ip(&args)?;
         Ok(())
     }
 
@@ -322,8 +333,19 @@ impl Capture {
             );
             let _ = writeln!(
                 script,
+                "add chain {target} egress {{ type filter hook postrouting priority filter; policy accept; }}"
+            );
+            let _ = writeln!(
+                script,
                 "add chain {target} forward {{ type filter hook forward priority filter; policy accept; }}"
             );
+            for cohort in &self.cohorts {
+                let reserved = cohort.reserved_marks();
+                let _ = writeln!(
+                    script,
+                    "add rule {target} classify meta mark {reserved} drop"
+                );
+            }
             let _ = writeln!(
                 script,
                 "add rule {target} classify meta l4proto != {{ tcp, udp }} return"
@@ -345,21 +367,27 @@ impl Capture {
                 let group = cohort.cgroup.file_name().unwrap().to_str().unwrap();
                 let uid = cohort.uid;
                 let mark = &cohort.mark;
+                let verified = &cohort.verified_mark;
+                let reserved = cohort.reserved_marks();
                 let index = cohort.index;
                 let owner = format!("meta skuid {uid} socket cgroupv2 level 1 \"{group}\"");
                 let _ = writeln!(
                     script,
                     "add rule {target} classify {owner} meta mark set {mark}"
                 );
+                // LOCAL_OUT's interface is from before rerouting. Check the
+                // socket here and the actual output device in POSTROUTING.
                 let _ = writeln!(
                     script,
-                    "add rule {target} verify oif {index} {owner} meta mark {mark} meta l4proto {{ tcp, udp }} accept"
+                    "add rule {target} verify meta mark {mark} {owner} meta l4proto {{ tcp, udp }} meta mark set {verified} accept"
                 );
-                let _ = writeln!(script, "add rule {target} verify oif {index} drop");
+                let _ = writeln!(script, "add rule {target} verify meta mark {reserved} drop");
                 let _ = writeln!(
                     script,
-                    "add rule {target} verify {owner} meta mark {mark} drop"
+                    "add rule {target} egress oif {index} meta mark {verified} accept"
                 );
+                let _ = writeln!(script, "add rule {target} egress oif {index} drop");
+                let _ = writeln!(script, "add rule {target} egress meta mark {reserved} drop");
                 let _ = writeln!(script, "add rule {target} forward oif {index} drop");
             }
         }
@@ -387,11 +415,17 @@ impl Capture {
             for (_, family) in FAMILIES {
                 let target = format!("{family} {}", self.table);
                 fence.push_str(&format!("flush chain {target} verify\n"));
+                fence.push_str(&format!("flush chain {target} egress\n"));
                 for cohort in &self.cohorts {
                     let index = cohort.index;
-                    let mark = &cohort.mark;
-                    fence.push_str(&format!("add rule {target} verify oif {index} drop\n"));
-                    fence.push_str(&format!("add rule {target} verify meta mark {mark} drop\n"));
+                    let reserved = cohort.reserved_marks();
+                    fence.push_str(&format!(
+                        "add rule {target} verify meta mark {reserved} drop\n"
+                    ));
+                    fence.push_str(&format!("add rule {target} egress oif {index} drop\n"));
+                    fence.push_str(&format!(
+                        "add rule {target} egress meta mark {reserved} drop\n"
+                    ));
                 }
             }
             if let Err(error) = nft(&fence) {

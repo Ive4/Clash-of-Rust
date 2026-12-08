@@ -100,6 +100,33 @@ fn native_capture(uid: u32) {
     let (length, _) = dns.recv_from(&mut buffer).unwrap();
     assert_eq!(&buffer[..length], b"fixture-dns");
 
+    // The unrelated socket has the right UID. Try a forged proof before
+    // classification and the routing mark both before and after verification.
+    let cohort = &capture.cohorts()[0];
+    let mark = &cohort.mark;
+    let verified = &cohort.verified_mark;
+    nft(&format!(
+        "create table ip fixture_outside\n\
+         add chain ip fixture_outside early {{ type route hook output priority -155; policy accept; }}\n\
+         add chain ip fixture_outside middle {{ type route hook output priority -145; policy accept; }}\n\
+         add chain ip fixture_outside late {{ type route hook output priority 5; policy accept; }}\n\
+         add rule ip fixture_outside early meta skuid {uid} udp dport 32052 meta mark set {verified}\n\
+         add rule ip fixture_outside middle meta skuid {uid} udp dport 32053 meta mark set {mark}\n\
+         add rule ip fixture_outside late meta skuid {uid} udp dport 32054 meta mark set {mark}\n"
+    ))
+    .unwrap();
+    for port in 32052..=32054 {
+        bypass.command(&format!("tagged {port}"));
+        let result = bypass.line();
+        let packets = read_packets(cohort.tunnel(), Duration::from_millis(100));
+        assert_eq!(
+            (result.as_str(), packets.is_empty()),
+            ("denied:1", true),
+            "tagged unrelated UDP on port {port}"
+        );
+    }
+    nft("delete table ip fixture_outside\n").unwrap();
+
     // Characterize the old-socket limit with the same effective UID on both
     // old and new sockets. Only this test can migrate a running process.
     fs::write(group.join("cgroup.procs"), bypass.child.id().to_string()).unwrap();
@@ -117,6 +144,13 @@ fn native_capture(uid: u32) {
     assert_packets(&packets);
     let (length, _) = dns.recv_from(&mut buffer).unwrap();
     assert_eq!(&buffer[..length], b"fixture-dns");
+
+    // A verified socket must fail closed if its route resolves to the uplink.
+    cohort.rule("-4", "del").unwrap();
+    selected.command("tagged 32055");
+    let wrong_egress = selected.line();
+    cohort.rule("-4", "add").unwrap();
+    assert_eq!(wrong_egress, "denied:1");
 
     selected.command("move");
     assert_eq!(selected.line(), "blocked");
@@ -155,7 +189,7 @@ fn native_capture(uid: u32) {
     assert_eq!(&buffer[..length], b"fixture-dns");
     nft(&format!("delete table {occupied_table}\n")).unwrap();
     println!(
-        "Linux private TUN: same-UID bypass, old/new sockets, child, IPv4/IPv6 TCP/UDP, local DNS, uplink replacement, collision rollback and owner-death cleanup"
+        "Linux private TUN: same-UID bypass, tagged outsider rejected, old/new sockets, child, IPv4/IPv6 TCP/UDP, local DNS, uplink replacement, collision rollback and owner-death cleanup"
     );
 }
 
@@ -169,6 +203,9 @@ impl Drop for Fixture {
 
 fn add_uplink(name: &str, v4: &str, v6: &str) {
     ip(&["link", "add", name, "type", "dummy"]).unwrap();
+    // Link replacement creates a new random MAC. Keep IPv6 address setup
+    // deterministic so the fixture compares the rules and routes it owns.
+    ip(&["link", "set", name, "addrgenmode", "none"]).unwrap();
     ip(&["link", "set", name, "up"]).unwrap();
     ip(&["addr", "add", v4, "dev", name]).unwrap();
     ip(&["-6", "addr", "add", v6, "dev", name, "nodad"]).unwrap();
@@ -264,6 +301,13 @@ for cmd in sys.stdin:
         old.sendto(b'old-socket', v4)
     elif cmd == 'new':
         udp(v4, b'new-socket')
+    elif cmd.startswith('tagged '):
+        try:
+            udp((v4[0], int(cmd.split()[1])), b'tagged-outside')
+        except PermissionError as error:
+            print(f'denied:{error.errno}', flush=True)
+        else:
+            print('sent', flush=True)
     elif cmd == 'fork':
         if os.fork() == 0:
             udp(v4, b'child-socket')
