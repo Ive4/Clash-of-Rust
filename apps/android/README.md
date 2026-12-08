@@ -74,6 +74,16 @@ A÷检测支持网络、DNS、WebRTC 和自动浏览器采样，无需开启 Cla
 
 从安装权限页返回时，Activity 重建后仍可续接同一份已确认的 APK；授权期间如果下载件被替换，需要重新确认。
 
+### 订阅扩展
+
+在「订阅」展开一条已导入的订阅，进入「订阅扩展」。标准模式用 `standard` 下的 `include`、`exclude`、`rename`、`groups` 配置筛选、改名和策略组。`custom` 下的 `providers`、`groups`、`dialers` 可组合本地订阅的静态节点和 HTTPS 来源。可在编辑器中选择已保存的订阅并复制其编号，用于 `kind: profile-snapshot` 的 `profile_id` 字段。
+
+脚本模式接受粘贴或手动下载的 HTTPS JavaScript。先核对正文，再批准显示的版本编号和 SHA-256。脚本在 Android 独立服务运行，可读取本次订阅配置，并通过返回值修改节点、策略组和规则。组合模式在脚本之后应用标准扩展。之后按现有顺序合成单订阅规则、规则集、全局覆写和 Android 平台配置。
+
+「预览扩展」显示变更位置和数量。确认应用后立即使用预览版本，原始订阅仍可按原格式导出。订阅、设置或活动内核状态变更后需重新预览。后台冷启动校验已保存的合成配置，无需再次运行脚本。更新原始订阅时复用已批准的脚本与已预览的 HTTPS 来源版本。本地节点来源发生变化，或者审批、快照和候选校验失败时，保留上次可用的配置。重新预览才会获取 HTTPS 节点来源的新内容。
+
+恢复默认时选择「标准」并清空扩展 YAML，然后预览并确认应用。
+
 ## 本地构建
 
 `scripts/android.py` 的 NDK 路径按 Linux x64 主机配置。准备 Rust、CMake、Ninja、libclang、Temurin JDK 25、兼容 AGP 9.5 的 Gradle，以及 Android SDK 37.2、Build Tools 37.0.0、NDK 30.0.16248370 和 cmdline-tools 23.0。具体版本以[工具基线](../../.github/build-versions.json)为准，应用以 API 36 为 target。设置 `ANDROID_HOME`、`ANDROID_NDK_ROOT`，并为目标 ABI 安装 Rust target。

@@ -1,9 +1,10 @@
 use anyhow::{Context, Result, ensure};
 use clash_mobile_runtime::{Session, core};
 use core::application_rules::{Rule, Target, TargetKind, groups};
+use core::config::profile_extensions::AppliedProfileExtension;
 use serde::Deserialize;
 use serde_json::json;
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, sync::Arc};
 
 #[derive(Default, Deserialize)]
 struct Application {
@@ -49,6 +50,7 @@ pub(super) struct Editor {
     draft: Option<groups::Group>,
     baseline: Vec<Rule>,
     source_hash: String,
+    source_extension: Option<Arc<AppliedProfileExtension>>,
     providers_loaded: bool,
     visibility_limited: bool,
 }
@@ -151,7 +153,7 @@ impl Editor {
             );
             let catalog: Catalog =
                 serde_json::from_value(session.native.request(json!({"op":"applications-list"}))?)?;
-            let mut targets = core::application_rules::targets(&session.raw()?)?;
+            let mut targets = session.application_policy_targets()?;
             self.providers_loaded = false;
             if session.running
                 && let Ok(sources) = session.api.application_provider_targets().await
@@ -171,6 +173,11 @@ impl Editor {
             self.profile = session.profile().id.clone();
             self.source_hash =
                 core::file_hash::hash_file(&session.store.profile_path(&self.profile)?)?.0;
+            self.source_extension = session
+                .settings
+                .profile_extensions
+                .get(&self.profile)
+                .cloned();
             self.profile_name = session.profile().name.clone();
             self.supported = session.application_policy_supported()?;
             self.applications = catalog.applications;
@@ -329,7 +336,9 @@ impl Editor {
         }
         ensure!(
             core::file_hash::hash_file(&session.store.profile_path(&self.profile)?)?.0
-                == self.source_hash,
+                == self.source_hash
+                && session.settings.profile_extensions.get(&self.profile)
+                    == self.source_extension.as_ref(),
             "{}",
             language.text(
                 "订阅内容已更新，请重新打开应用规则",

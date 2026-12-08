@@ -182,6 +182,18 @@ public final class MainActivity extends NativeActivity {
         return current == null ? 0 : current.revision();
     }
 
+    /** The Rust session submits only an explicitly approved script to the isolated service. */
+    public byte[] evaluateProfileScript(byte[] source, byte[] config) {
+        try {
+            return ProfileScriptWorker.evaluate(this, source, config);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return null;
+        } catch (IOException failure) {
+            return null;
+        }
+    }
+
     /** Invoked by the Rust worker, never performs blocking work on the UI thread. */
     public String request(String input) {
         try {

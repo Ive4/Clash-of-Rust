@@ -1,5 +1,6 @@
 use super::{
-    Session, core, effective_ipv6, mobile_runtime_with_override, validate_custom_rule_references,
+    Session, core, effective_ipv6, mobile_runtime_with_override, profile_rule_document,
+    validate_custom_rule_references,
 };
 use anyhow::{Context, Result, ensure};
 use clash_client_core::{
@@ -10,7 +11,7 @@ use clash_client_core::{
         documents::Recovery,
         overrides, read_profile, read_runtime_config, rule_sets,
     },
-    rule_manager::{Document, ProfileRules},
+    rule_manager::ProfileRules,
 };
 use serde_json::json;
 use std::{
@@ -257,7 +258,7 @@ impl Session {
         let document = plan
             .sources
             .get(rule_profile)
-            .map(|raw| Document::from_raw(rule_profile, false, raw))
+            .map(|raw| profile_rule_document(&self.store, &plan.settings, rule_profile, false, raw))
             .transpose()?;
         let route = prepared
             .active_payload
@@ -366,11 +367,11 @@ impl Session {
         Ok(())
     }
 
-    fn backup_generation(&self) -> Result<Option<u64>> {
+    pub(super) fn backup_generation(&self) -> Result<Option<u64>> {
         Ok(self.native.request(json!({"op":"backup-generation"}))?["generation"].as_u64())
     }
 
-    fn reload_backup(
+    pub(super) fn reload_backup(
         &self,
         payload: &str,
         settings: &Settings,
@@ -395,14 +396,14 @@ struct Fingerprint {
     digest: (String, u64),
 }
 
-struct StampSet {
+pub(super) struct StampSet {
     root: PathBuf,
     runtime: PathBuf,
     files: BTreeMap<PathBuf, (PathBuf, Option<Fingerprint>)>,
 }
 
 impl StampSet {
-    fn new(root: &Path, runtime: &Path) -> Result<Self> {
+    pub(super) fn new(root: &Path, runtime: &Path) -> Result<Self> {
         let root = root.canonicalize()?;
         let runtime = runtime.canonicalize()?;
         ensure!(runtime.starts_with(&root), "运行目录无效");
@@ -413,7 +414,7 @@ impl StampSet {
         })
     }
 
-    fn record(&mut self, path: &Path, required: bool) -> Result<()> {
+    pub(super) fn record(&mut self, path: &Path, required: bool) -> Result<()> {
         let prefix = if required && path.starts_with(&self.runtime) {
             &self.runtime
         } else {
@@ -430,7 +431,7 @@ impl StampSet {
         Ok(())
     }
 
-    fn providers(&mut self, payload: &str) -> Result<()> {
+    pub(super) fn providers(&mut self, payload: &str) -> Result<()> {
         let value = rule_sets::parse_compiled_payload(payload)?;
         for section in ["rule-providers", "proxy-providers"] {
             if let Some(providers) = value[section].as_mapping() {
@@ -454,7 +455,7 @@ impl StampSet {
         Ok(())
     }
 
-    fn matches(&self) -> bool {
+    pub(super) fn matches(&self) -> bool {
         self.files.iter().all(|(path, (prefix, expected))| {
             fingerprint(path, prefix).is_ok_and(|candidate| candidate == *expected)
         })

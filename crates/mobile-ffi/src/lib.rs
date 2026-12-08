@@ -17,10 +17,13 @@ pub mod application_rules;
 pub mod backup;
 pub mod documents;
 pub mod overview;
+pub mod profile_extensions;
 pub mod rule_sets;
 
 #[cfg(test)]
 mod backup_tests;
+#[cfg(test)]
+mod profile_extension_tests;
 
 pub const PROTECTION_RECOVERY_FILE: &str = "protection-recovery.json";
 
@@ -40,6 +43,9 @@ pub trait NativeHost: Send + Sync + 'static {
     }
     fn validate_backup_runtime(&self, _runtime: &std::path::Path, _config: &str) -> Result<()> {
         Ok(())
+    }
+    fn evaluate_profile_script(&self, _source: &str, _config: &Value) -> Result<Value> {
+        anyhow::bail!("当前平台不支持隔离订阅脚本")
     }
     fn notify(&self, title: &str, message: &str, interactive: bool) -> Result<()> {
         ensure!(
@@ -231,7 +237,9 @@ impl Session {
         let draft = ProfileRules::for_profile(&settings, id, builtin)
             .as_ref()
             .clone();
-        let document = Document::from_raw(
+        let document = profile_rule_document(
+            &store,
+            &settings,
             id,
             builtin,
             &core::config::read_profile(&store.profile_path(id)?)?,
@@ -274,8 +282,9 @@ impl Session {
     /// Persist settings that do not change the generated runtime configuration.
     /// Use `commit_settings` when the change may affect networking, protection,
     /// the active profile, or the running core.
-    pub fn save_preferences(&mut self, settings: Settings) -> Result<()> {
+    pub fn save_preferences(&mut self, mut settings: Settings) -> Result<()> {
         self.ensure_storage_ready()?;
+        settings.profile_extensions = self.settings.profile_extensions.clone();
         settings.validate()?;
         self.settings.require_settings_change(&settings)?;
         ensure!(
@@ -333,7 +342,8 @@ impl Session {
             .is_default();
         let source = core::config::read_profile(&store.profile_path(profile)?)?;
         let runtime = mobile_runtime(&store, &source, &settings, profile, builtin)?;
-        let expected = core::application_rules::runtime(
+        let expected = application_rules::application_runtime_with_extension(
+            &store,
             &source,
             &runtime,
             &settings,
@@ -470,8 +480,9 @@ impl Session {
         };
         Ok(manifest)
     }
-    pub fn commit_settings(&mut self, settings: Settings) -> Result<()> {
+    pub fn commit_settings(&mut self, mut settings: Settings) -> Result<()> {
         self.ensure_storage_ready()?;
+        settings.profile_extensions = self.settings.profile_extensions.clone();
         self.settings.require_settings_change(&settings)?;
         ensure!(
             settings.claude_protection == self.settings.claude_protection,
@@ -666,8 +677,17 @@ impl Session {
 
     fn apply_settings(
         &mut self,
+        settings: Settings,
+        change: Option<core::config::overrides::Change>,
+    ) -> Result<()> {
+        self.apply_settings_checked(settings, change, None)
+    }
+
+    fn apply_settings_checked(
+        &mut self,
         mut settings: Settings,
         change: Option<core::config::overrides::Change>,
+        preview: Option<profile_extensions::RuntimeReview<'_>>,
     ) -> Result<()> {
         settings.normalize();
         settings.direct_download_port = self.settings.direct_download_port;
@@ -710,6 +730,12 @@ impl Session {
         } else {
             self.runtime(&settings)?
         };
+        if let Some(preview) = &preview {
+            ensure!(
+                raw == preview.effective && preview.stamps.matches(),
+                profile_extensions::PreviewExpired
+            );
+        }
         let api = self.api.reconfigured(&settings)?;
         let route = core::active_route::root(&raw)?;
         let path = self.store.runtime().join("config.yaml");
@@ -717,7 +743,7 @@ impl Session {
             .running
             .then(|| core::config::read_runtime_config(&path))
             .transpose()?;
-        let restore_runtime = |raw: &str| {
+        let restore_runtime = |raw: &str, generation| {
             let profile = self
                 .settings
                 .active_profile
@@ -728,8 +754,14 @@ impl Session {
                 profile,
                 &self.store.runtime(),
             )?;
-            self.native
-                .request(json!({"op":"reload","config":raw,"ipv6":effective_ipv6(&self.settings)}))
+            if preview.is_some() {
+                self.reload_backup(raw, &self.settings, generation)?;
+            } else {
+                self.native.request(
+                    json!({"op":"reload","config":raw,"ipv6":effective_ipv6(&self.settings)}),
+                )?;
+            }
+            Ok::<_, anyhow::Error>(())
         };
         tx.stage(
             &self.store.root.join("settings.json"),
@@ -745,27 +777,52 @@ impl Session {
             tx.rollback()?;
             return Err(error);
         }
-        if let Some(old_raw) = &old_raw
-            && let Err(error) = self
-                .native
-                .request(json!({"op":"reload","config":raw,"ipv6":effective_ipv6(&settings)}))
-        {
-            let disk = tx.rollback();
-            let runtime = restore_runtime(old_raw);
-            if global_override {
-                return Err(Recovery::after_attempt(disk.is_ok(), runtime.is_ok())
-                    .with_failure(ApplyStage::Reload, &error));
+        let mut generation = preview.as_ref().and_then(|preview| preview.generation);
+        if let Some(old_raw) = &old_raw {
+            let reload = if preview.is_some() {
+                self.reload_backup(&raw, &settings, generation)
+            } else {
+                self.native
+                    .request(json!({"op":"reload","config":raw,"ipv6":effective_ipv6(&settings)}))
+                    .map(|_| None)
+            };
+            match reload {
+                Ok(updated) => generation = updated,
+                Err(error) => {
+                    let disk = tx.rollback();
+                    if error.is::<backup::PreviewExpired>() {
+                        disk.context("配置预览过期，磁盘恢复失败")?;
+                        return Err(profile_extensions::PreviewExpired.into());
+                    }
+                    let runtime = restore_runtime(old_raw, generation);
+                    if global_override {
+                        return Err(Recovery::after_attempt(disk.is_ok(), runtime.is_ok())
+                            .with_failure(ApplyStage::Reload, &error));
+                    }
+                    disk.context("配置写入失败，磁盘恢复也失败")?;
+                    runtime.context("内核拒绝配置后恢复失败")?;
+                    if protection_changed {
+                        self.native.request(json!({"op":"protection-sync"}))?;
+                    }
+                    return Err(error);
+                }
             }
-            disk.context("配置写入失败，磁盘恢复也失败")?;
-            runtime.context("内核拒绝配置后恢复失败")?;
-            if protection_changed {
-                self.native.request(json!({"op":"protection-sync"}))?;
-            }
-            return Err(error);
         }
-        if let Err(error) = tx.commit() {
+        let result = (|| {
+            if let Some(preview) = &preview {
+                ensure!(
+                    preview.stamps.matches() && self.backup_generation()? == generation,
+                    profile_extensions::PreviewExpired
+                );
+            }
+            tx.commit()
+        })();
+        if let Err(error) = result {
             let disk = tx.rollback();
-            let runtime = old_raw.as_deref().map(restore_runtime).transpose();
+            let runtime = old_raw
+                .as_deref()
+                .map(|raw| restore_runtime(raw, generation))
+                .transpose();
             if global_override {
                 return Err(Recovery::after_attempt(disk.is_ok(), runtime.is_ok())
                     .with_failure(ApplyStage::Commit, &error));
@@ -1064,21 +1121,48 @@ impl Session {
         let old_raw = (active && self.running)
             .then(|| core::config::read_runtime_config(&path))
             .transpose()?;
-        let runtime = mobile_runtime(&self.store, &raw, &self.settings, &id, false)?;
+        let mut settings = self.settings.clone();
+        let extension = self.refreshed_profile_extension(&id, &raw)?;
+        let refreshed = extension.is_some();
+        if let Some(extension) = extension {
+            settings
+                .profile_extensions
+                .insert(id.clone(), Arc::new(extension));
+        }
+        let runtime = mobile_runtime(&self.store, &raw, &settings, &id, false)?;
+        if refreshed {
+            let previous_raw = core::config::read_profile(&self.store.profile_path(&id)?)?;
+            let previous =
+                self.store
+                    .profile_extension_source(&id, &previous_raw, &self.settings)?;
+            core::config::profile_extensions::validate_profile_extension_references(
+                &previous, &runtime,
+            )?;
+            let effective = self.application_runtime(&raw, &runtime, &settings, &id)?;
+            self.native
+                .validate_backup_runtime(&self.store.runtime(), &effective)
+                .map_err(|_| anyhow::anyhow!("订阅扩展候选未通过 Android 配置检查"))?;
+        }
         let new_runtime = active
-            .then(|| self.application_runtime(&raw, &runtime, &self.settings, &id))
+            .then(|| self.application_runtime(&raw, &runtime, &settings, &id))
             .transpose()?;
         let new_route = new_runtime
             .as_deref()
             .map(core::active_route::root)
             .transpose()?;
-        let document = Document::from_raw(&id, false, &raw)?;
+        let document = profile_rule_document(&self.store, &settings, &id, false, &raw)?;
         let mut tx = core::profile_transaction::Transaction::new(&self.store.root)?;
         tx.stage(&self.store.profile_path(&id)?, raw.as_bytes())?;
         tx.stage(
             &self.store.root.join("profiles.json"),
             &serde_json::to_vec_pretty(&profiles)?,
         )?;
+        if refreshed {
+            tx.stage(
+                &self.store.root.join("settings.json"),
+                &serde_json::to_vec_pretty(&settings)?,
+            )?;
+        }
         if let Some(raw) = &new_runtime {
             tx.stage(&path, raw.as_bytes())?;
         }
@@ -1088,7 +1172,7 @@ impl Session {
                 && let Some(raw) = &new_runtime
             {
                 self.native.request(
-                    json!({"op":"reload","config":raw,"ipv6":effective_ipv6(&self.settings)}),
+                    json!({"op":"reload","config":raw,"ipv6":effective_ipv6(&settings)}),
                 )?;
             }
             tx.commit()
@@ -1108,6 +1192,7 @@ impl Session {
             return Err(error);
         }
         self.profiles = profiles;
+        self.settings = settings;
         if let Some(route) = new_route {
             self.route = route;
             self.node.clear();
@@ -1160,7 +1245,9 @@ impl Session {
                 self.profile_builtin(&self.rule_profile),
             );
         let document = if follow {
-            Some(Document::from_raw(
+            Some(profile_rule_document(
+                &self.store,
+                &next,
                 id,
                 self.profile_builtin(id),
                 &core::config::read_profile(&self.store.profile_path(id)?)?,
@@ -1192,6 +1279,7 @@ impl Session {
         let mut settings = self.settings.clone();
         settings.rule_profiles.remove(id);
         settings.application_rules.remove(id);
+        settings.profile_extensions.remove(id);
         if active {
             let default = self
                 .profiles
@@ -1208,7 +1296,9 @@ impl Session {
             .transpose()?;
         let replacement = if self.rule_profile == id {
             let next_id = settings.active_profile.as_deref().context("尚未选择订阅")?;
-            let document = Document::from_raw(
+            let document = profile_rule_document(
+                &self.store,
+                &settings,
                 next_id,
                 self.profile_builtin(next_id),
                 &core::config::read_profile(&self.store.profile_path(next_id)?)?,
@@ -1308,7 +1398,9 @@ impl Session {
             self.profile_builtin(&self.rule_profile),
         );
         ensure!(self.draft == *saved, "请先应用或放弃当前规则修改");
-        self.rule_document = Document::from_raw(
+        self.rule_document = profile_rule_document(
+            &self.store,
+            &self.settings,
             id,
             self.profile_builtin(id),
             &core::config::read_profile(&self.store.profile_path(id)?)?,
@@ -1459,6 +1551,17 @@ pub fn effective_ipv6(settings: &Settings) -> bool {
     settings.ipv6 || settings.claude_protection.is_some()
 }
 
+fn profile_rule_document(
+    store: &Store,
+    settings: &Settings,
+    id: &str,
+    builtin: bool,
+    raw: &str,
+) -> Result<Document> {
+    let source = store.profile_extension_source(id, raw, settings)?;
+    Document::from_raw(id, builtin, &source)
+}
+
 fn mobile_runtime(
     store: &Store,
     source: &str,
@@ -1497,6 +1600,25 @@ fn mobile_runtime_with_override(
 }
 
 fn mobile_runtime_with_catalog(
+    store: &Store,
+    source: &str,
+    settings: &Settings,
+    profile: &str,
+    builtin: bool,
+    overrides: Option<&core::config::overrides::GlobalOverride>,
+    catalog: &core::config::rule_sets::Catalog,
+) -> Result<String> {
+    let composed = store.profile_extension_source(profile, source, settings)?;
+    let runtime = compile_mobile_runtime(
+        store, &composed, settings, profile, builtin, overrides, catalog,
+    )?;
+    if settings.profile_extensions.contains_key(profile) {
+        core::config::profile_extensions::validate_profile_extension_references(source, &runtime)?;
+    }
+    Ok(runtime)
+}
+
+fn compile_mobile_runtime(
     store: &Store,
     source: &str,
     settings: &Settings,

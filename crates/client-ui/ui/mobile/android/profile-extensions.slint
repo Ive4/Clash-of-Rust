@@ -1,0 +1,130 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../../theme/palette.slint";
+import { MButton, MCard, MField, MHeading, MParagraph, MSelect, MScroll, MSmall } from "../shared/controls.slint";
+import { MobileData, MobileActions, MobileIntent } from "../shared/state.slint";
+import { MobileTypography } from "../shared/typography.slint";
+import { AndroidProfileExtensions } from "state.slint";
+
+component ExtensionText inherits Rectangle {
+    in property <bool> editable;
+    in property <string> label;
+    in-out property <string> text;
+    callback edited();
+    background: Theme.surface;
+    border-width: 1px;
+    border-radius: 6px;
+    border-color: input.has-focus ? Theme.accent : Theme.line;
+    scroller := ScrollView {
+        x: 1px; y: 1px; width: max(0px, parent.width - 2px); height: max(0px, parent.height - 2px);
+        content-width: self.visible-width;
+        content-height: max(self.visible-height, input.preferred-height + 12px);
+        forward-focus: input;
+        input := TextInput {
+            x: 8px; y: 6px; width: max(0px, scroller.content-width - 16px);
+            height: max(0px, scroller.content-height - 12px);
+            font-family: "monospace"; font-size: MobileTypography.font-size(14);
+            line-height-factor: 1.25; color: Theme.ink;
+            selection-background-color: Theme.accent;
+            single-line: false; wrap: char-wrap;
+            read-only: !root.editable;
+            accessible-label: root.label;
+            page-height: scroller.visible-height;
+            text <=> root.text;
+            edited => { root.edited(); }
+            cursor-position-changed(position) => {
+                if position.y + self.y + scroller.content-y < 6px { scroller.content-y = min(0px, 6px - position.y - self.y); }
+                if position.y + self.y + scroller.content-y > scroller.visible-height - 18px { scroller.content-y = max(scroller.visible-height - scroller.content-height, scroller.visible-height - position.y - self.y - 18px); }
+            }
+        }
+    }
+}
+
+export component AndroidProfileExtensionPanel inherits Rectangle {
+    property <bool> mutable: AndroidProfileExtensions.loaded && !AndroidProfileExtensions.busy && !MobileData.protected && !MobileData.protection-pending;
+    property <bool> includes-script: AndroidProfileExtensions.mode != "standard";
+    MScroll {
+        VerticalLayout {
+            alignment: start; spacing: MobileTypography.gap; padding-bottom: MobileTypography.padding;
+            MCard {
+                MHeading { text: @tr("扩展模式"); }
+                MSelect {
+                    geometry-key: "profile-extension-mode";
+                    keyed-options: [{id: "standard", label: @tr("标准")}, {id: "script", label: @tr("脚本")}, {id: "combined", label: @tr("组合")}];
+                    value: AndroidProfileExtensions.mode;
+                    value-label: self.keyed-options[AndroidProfileExtensions.mode == "script" ? 1 : AndroidProfileExtensions.mode == "combined" ? 2 : 0].label;
+                    enabled: root.mutable;
+                    selected(index, mode) => {
+                        AndroidProfileExtensions.mode = mode;
+                        AndroidProfileExtensions.command("edited", "");
+                    }
+                }
+                MParagraph { text: @tr("标准模式筛选、重命名节点和修改策略组。组合模式先运行脚本，再应用标准扩展。"); }
+            }
+            MCard {
+                MHeading { text: @tr("扩展 YAML"); }
+                MSmall { text: @tr("使用 standard 设置 include、exclude、rename、groups。使用 custom 设置 providers、groups、dialers。预览时下载 HTTPS 节点来源。"); wrap: word-wrap; }
+                ExtensionText {
+                    height: 166px;
+                    label: @tr("扩展 YAML");
+                    editable: root.mutable;
+                    text <=> AndroidProfileExtensions.yaml;
+                    edited => { AndroidProfileExtensions.command("edited", ""); }
+                }
+                if AndroidProfileExtensions.sources.length > 0: HorizontalLayout {
+                    spacing: MobileTypography.small-gap;
+                    local-source := MSelect {
+                        keyed-options: AndroidProfileExtensions.sources;
+                        value: AndroidProfileExtensions.local-source;
+                        value-label: self.keyed-options.length > self.selected-index && AndroidProfileExtensions.local-source != "" ? self.keyed-options[self.selected-index].label : @tr("选择本地节点来源");
+                        property <int> selected-index: 0;
+                        enabled: root.mutable;
+                        selected(index, value) => { local-source.selected-index = index; AndroidProfileExtensions.local-source = value; }
+                    }
+                    MButton {
+                        text: @tr("复制订阅编号"); compact: true; quiet: true;
+                        enabled: root.mutable && AndroidProfileExtensions.local-source != "";
+                        clicked => { MobileActions.request(MobileIntent.copy, AndroidProfileExtensions.local-source, ""); }
+                    }
+                }
+            }
+            if root.includes-script: MCard {
+                MHeading { text: @tr("订阅脚本"); }
+                MParagraph { text: @tr("脚本可读取订阅配置并修改节点、策略组和规则。请核对全文，然后批准此版本。"); }
+                HorizontalLayout {
+                    spacing: MobileTypography.small-gap;
+                    MField { placeholder: @tr("脚本 HTTPS 地址"); text <=> AndroidProfileExtensions.script-url; enabled: root.mutable; }
+                    MButton { text: @tr("下载脚本"); compact: true; quiet: true;
+                        enabled: root.mutable && AndroidProfileExtensions.script-url != "";
+                        clicked => { AndroidProfileExtensions.command("download", ""); }
+                    }
+                }
+                ExtensionText {
+                    height: 190px; label: @tr("脚本正文"); editable: root.mutable;
+                    text <=> AndroidProfileExtensions.script;
+                    edited => { AndroidProfileExtensions.command("edited-script", ""); }
+                }
+                if AndroidProfileExtensions.script-digest != "": MSmall {
+                    text: @tr("已批准版本") + " " + AndroidProfileExtensions.script-id + "\nSHA-256 " + AndroidProfileExtensions.script-digest; wrap: char-wrap;
+                }
+                MButton { text: @tr("批准此脚本版本"); enabled: root.mutable && AndroidProfileExtensions.script != "" && AndroidProfileExtensions.script-digest == "";
+                    clicked => { AndroidProfileExtensions.command("approve", ""); }
+                }
+            }
+            MCard {
+                if AndroidProfileExtensions.summary != "": MParagraph { text: AndroidProfileExtensions.summary; }
+                if AndroidProfileExtensions.status != "": MSmall { text: AndroidProfileExtensions.status; wrap: word-wrap;
+                    color: AndroidProfileExtensions.error ? Theme.danger : Theme.muted;
+                }
+                MButton { geometry-key: "profile-extension-preview";
+                    text: AndroidProfileExtensions.busy ? @tr("正在处理扩展…") : @tr("预览扩展");
+                    enabled: root.mutable && (!root.includes-script || AndroidProfileExtensions.script-digest != "");
+                    clicked => { AndroidProfileExtensions.command("preview", ""); }
+                }
+                if AndroidProfileExtensions.ticket != "": MButton { geometry-key: "profile-extension-apply";
+                    text: @tr("确认应用扩展"); primary: true; enabled: root.mutable;
+                    clicked => { AndroidProfileExtensions.command("apply", AndroidProfileExtensions.ticket); }
+                }
+            }
+        }
+    }
+}

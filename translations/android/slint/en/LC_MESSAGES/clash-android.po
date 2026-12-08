@@ -13,6 +13,66 @@ msgstr "Override"
 msgid "订阅源码"
 msgstr "Subscription source"
 
+msgid "订阅扩展"
+msgstr "Profile extensions"
+
+msgid "扩展模式"
+msgstr "Extension mode"
+
+msgid "标准"
+msgstr "Standard"
+
+msgid "脚本"
+msgstr "Script"
+
+msgid "组合"
+msgstr "Combined"
+
+msgid "标准模式筛选、重命名节点和修改策略组。组合模式先运行脚本，再应用标准扩展。"
+msgstr "Standard mode filters and renames nodes and edits policy groups. Combined mode runs the script first, then applies standard extensions."
+
+msgid "扩展 YAML"
+msgstr "Extension YAML"
+
+msgid "使用 standard 设置 include、exclude、rename、groups。使用 custom 设置 providers、groups、dialers。预览时下载 HTTPS 节点来源。"
+msgstr "Use standard for include, exclude, rename, and groups. Use custom for providers, groups, and dialers. Preview downloads HTTPS node sources."
+
+msgid "选择本地节点来源"
+msgstr "Select a local source"
+
+msgid "复制订阅编号"
+msgstr "Copy profile ID"
+
+msgid "订阅脚本"
+msgstr "Profile script"
+
+msgid "脚本可读取订阅配置并修改节点、策略组和规则。请核对全文，然后批准此版本。"
+msgstr "Scripts can read the profile and change nodes, policy groups, and rules. Review the full source before approving this version."
+
+msgid "脚本 HTTPS 地址"
+msgstr "Script HTTPS URL"
+
+msgid "下载脚本"
+msgstr "Download script"
+
+msgid "脚本正文"
+msgstr "Script source"
+
+msgid "已批准版本"
+msgstr "Approved version"
+
+msgid "批准此脚本版本"
+msgstr "Approve this script version"
+
+msgid "正在处理扩展…"
+msgstr "Processing extension…"
+
+msgid "预览扩展"
+msgstr "Preview extension"
+
+msgid "确认应用扩展"
+msgstr "Confirm and apply"
+
 msgid "重新打开外部编辑器"
 msgstr "Reopen external editor"
 

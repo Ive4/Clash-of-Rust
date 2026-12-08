@@ -28,7 +28,7 @@ use core::{api, config, model::contains_query, proxy_order, rule_manager};
 use futures_util::{StreamExt, stream};
 use jni::{
     EnvUnowned, JValue, jni_sig, jni_str,
-    objects::{JClass, JObject, JString},
+    objects::{JByteArray, JClass, JObject, JString},
     refs::Global,
     strings::JNIStr,
     vm::JavaVM,
@@ -56,6 +56,8 @@ mod fonts;
 mod language_ui;
 #[path = "live_language.rs"]
 mod live_language;
+#[path = "profile_extensions.rs"]
+mod profile_extensions;
 #[path = "rule_sets.rs"]
 mod rule_sets;
 #[path = "../../../../crates/client-ui/shared/theme_pack.rs"]
@@ -157,6 +159,34 @@ impl NativeHost for AndroidHost {
 
     fn validate_backup_runtime(&self, runtime: &std::path::Path, raw: &str) -> Result<()> {
         crate::mobile_core::validate_backup_runtime(runtime, raw)
+    }
+
+    fn evaluate_profile_script(&self, source: &str, config: &Value) -> Result<Value> {
+        let config = config::profile_extensions::encode_script_config(config)?;
+        self.vm
+            .attach_current_thread(|env| -> Result<_> {
+                let source = env.byte_array_from_slice(source.as_bytes())?;
+                let config = env.byte_array_from_slice(&config)?;
+                let reply = env
+                    .call_method(
+                        self.activity.as_obj(),
+                        jni_str!("evaluateProfileScript"),
+                        jni_sig!("([B[B)[B"),
+                        &[
+                            JValue::Object(source.as_ref()),
+                            JValue::Object(config.as_ref()),
+                        ],
+                    )?
+                    .l()?;
+                ensure!(!reply.is_null(), "隔离脚本执行失败或已超时");
+                let reply = env.cast_local::<JByteArray>(reply)?;
+                ensure!(
+                    reply.len(env)? <= config::PROFILE_LIMIT,
+                    "订阅脚本输出超过 10 MiB 限制"
+                );
+                Ok(serde_json::from_slice(&env.convert_byte_array(&reply)?)?)
+            })
+            .map_err(|_| anyhow::anyhow!("隔离脚本执行失败或已超时"))
     }
 
     fn request(&self, value: Value) -> Result<Value> {
@@ -577,6 +607,7 @@ fn run(app: slint::android::AndroidApp) -> Result<()> {
     window.global::<MobileData>().set_working(true);
     let (commands, receive) = mpsc::channel::<Request>(32);
     let yaml_requests = yaml_ui::bind(&window);
+    let extension_requests = profile_extensions::bind(&window);
     let (show_detail, visible_detail) = watch::channel(None);
     let (diagnostics_view, diagnostics_requests) =
         watch::channel(request_diagnostics::Request::default());
@@ -795,7 +826,7 @@ fn run(app: slint::android::AndroidApp) -> Result<()> {
                         run_loop(
                             startup,
                             session,
-                            SessionInputs { receive, native_events, visibility, visible_detail, diagnostics_requests, yaml_requests },
+                            SessionInputs { receive, native_events, visibility, visible_detail, diagnostics_requests, yaml_requests, extension_requests },
                             weak,
                             profile_gate,
                             recovery,
@@ -879,6 +910,7 @@ enum Update {
     Downloaded(u64, std::result::Result<(), String>),
     IncidentPresented(u64),
     YamlFinished(yaml_ui::Outcome),
+    ProfileExtensionFinished(profile_extensions::Outcome),
 }
 
 #[derive(Clone)]
@@ -1206,6 +1238,7 @@ struct SessionInputs {
     visible_detail: watch::Receiver<Option<ConnectionSelection>>,
     diagnostics_requests: watch::Receiver<request_diagnostics::Request>,
     yaml_requests: mpsc::Receiver<yaml_ui::Request>,
+    extension_requests: mpsc::Receiver<profile_extensions::Request>,
 }
 
 async fn run_loop(
@@ -1223,7 +1256,9 @@ async fn run_loop(
         mut visible_detail,
         mut diagnostics_requests,
         mut yaml_requests,
+        mut extension_requests,
     } = inputs;
+    let mut extension_editor = profile_extensions::Editor::default();
     let OpenedSession {
         session,
         incidents,
@@ -1380,6 +1415,21 @@ async fn run_loop(
         let mut yaml_incident = None;
         let mut yaml_notice_cancel = None;
         tokio::select! {
+            Some(request) = extension_requests.recv() => {
+                let protection_pending = state.protection_change.is_some()
+                    || state.saved_protection_recovery.is_active();
+                let suspended = protection_pending || !*visibility.borrow();
+                if extension_editor.run(&mut state.session, request, suspended, &weak, &updates) {
+                    state.rule_rows = None;
+                    state.overview_epoch = state.overview_epoch.wrapping_add(1);
+                    reset_subscription_results(&mut state, &mut checks, &mut claude_jobs);
+                    cancel_delay(&mut state, &mut delay_job);
+                    if let Some(job) = refresh_job.take() { job.abort(); }
+                    refresh_generation += 1;
+                    refresh_requested = true;
+                    immediate = true;
+                }
+            }
             Some(request) = yaml_requests.recv() => {
                 let protection_pending = state.protection_change.is_some()
                     || state.saved_protection_recovery.is_active();
@@ -1858,6 +1908,9 @@ async fn run_loop(
                                 }
                             }
                         }
+                    }
+                    Some(Update::ProfileExtensionFinished(outcome)) => {
+                        extension_editor.finish(outcome, &weak);
                     }
                     Some(Update::YamlFinished(outcome)) => {
                         let (saved, failure) = outcome.finish(&weak);

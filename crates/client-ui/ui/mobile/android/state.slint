@@ -1,4 +1,25 @@
 // Android-only presentation and native requests. iOS does not import this file.
+import { SelectOption } from "../shared/state.slint";
+
+export global AndroidProfileExtensions {
+    callback command(string, string);
+    in-out property <string> profile;
+    in-out property <string> yaml;
+    in-out property <string> mode: "standard";
+    in-out property <[SelectOption]> sources;
+    in-out property <string> local-source;
+    in-out property <string> script-url;
+    in-out property <string> script;
+    in-out property <string> script-id;
+    in-out property <string> script-digest;
+    in-out property <string> ticket;
+    in-out property <string> summary;
+    in-out property <string> status;
+    in-out property <bool> error;
+    in-out property <bool> loaded;
+    in-out property <bool> busy;
+}
+
 export enum AndroidIntent { vpn-settings, application-routing, application-query, application-system, application-filter, application-mode, application-toggle, application-select, application-revert, application-save, application-refresh, application-permissions, notification-speeds, battery-settings, check-update, save-ports, backup-export, backup-profiles, backup-portable, backup-confirm, backup-cancel, background }
 export global AndroidActions { callback request(AndroidIntent, string); }
 export struct ApplicationItem { name: string, package: string, selected: bool, icon: image, has-icon: bool }

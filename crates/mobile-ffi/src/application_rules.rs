@@ -21,7 +21,15 @@ impl Session {
         profile: &str,
     ) -> Result<String> {
         let supported = self.application_runtime_supported(settings, profile)?;
-        core::application_rules::runtime(source, raw, settings, profile, supported)
+        application_runtime_with_extension(&self.store, source, raw, settings, profile, supported)
+    }
+
+    pub fn application_policy_targets(&self) -> Result<Vec<core::application_rules::Target>> {
+        let raw = self.raw()?;
+        let source =
+            self.store
+                .profile_extension_source(&self.profile().id, &raw, &self.settings)?;
+        core::application_rules::targets(&source)
     }
 
     pub(crate) fn application_runtime_supported(
@@ -66,6 +74,21 @@ impl Session {
         }
         self.commit_settings(next)
     }
+}
+
+pub(super) fn application_runtime_with_extension(
+    store: &core::config::Store,
+    source: &str,
+    raw: &str,
+    settings: &core::config::Settings,
+    profile: &str,
+    supported: bool,
+) -> Result<String> {
+    if !supported {
+        return Ok(raw.into());
+    }
+    let source = store.profile_extension_source(profile, source, settings)?;
+    core::application_rules::runtime(&source, raw, settings, profile, true)
 }
 
 #[cfg(test)]

@@ -33,7 +33,8 @@ impl SubscriptionSource {
                     self.builtin,
                     self.overrides.as_ref(),
                 )?;
-                core::application_rules::runtime(
+                super::application_rules::application_runtime_with_extension(
+                    &self.store,
                     source,
                     &runtime,
                     &self.settings,

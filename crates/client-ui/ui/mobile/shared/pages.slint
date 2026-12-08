@@ -311,6 +311,8 @@ component MobileOverrideButton inherits MButton {
 }
 
 export component MobileSubscriptions inherits PageSurface {
+    in property <bool> extensions-available;
+    callback open-extension(string);
     motion-revision: PageViews.profiles-list ? 1 : 0;
     motion-enabled: Motion.layout-active;
     property <string> expanded-id;
@@ -411,6 +413,11 @@ export component MobileSubscriptions inherits PageSurface {
                     }
                     MButton { geometry-key: "profile-delete:" + profile.id; text: @tr("删除"); compact: true; danger: !profile.builtin; enabled: !profile.builtin && card.mutable;
                         clicked => { MobileView.selected-id = profile.id; MobileView.profile-name = profile.name; MobileView.profile-active = profile.active; MobileView.detail = 4; } }
+                }
+                if root.extensions-available && !profile.builtin: MButton {
+                    geometry-key: "profile-extension:" + profile.id; text: @tr("订阅扩展"); quiet: true;
+                    enabled: card.mutable;
+                    clicked => { root.open-extension(profile.id); }
                 }
               }
             }
