@@ -12,6 +12,16 @@ mod macos_dns;
 #[path = "support/protected_dns.rs"]
 mod protected_dns;
 
+#[cfg(target_os = "linux")]
+#[path = "../../../crates/client-runtime/src/platform/linux/application_capture.rs"]
+mod linux_capture;
+
+#[cfg(target_os = "linux")]
+#[test]
+fn application_capture_linux() {
+    linux_capture::tests::application_capture_linux();
+}
+
 #[path = "support/application_outbound.rs"]
 mod application_outbound;
 
