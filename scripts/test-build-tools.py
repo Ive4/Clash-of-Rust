@@ -3192,6 +3192,27 @@ class BuildTests(unittest.TestCase):
             save.assert_called_once()
             self.assertFalse(Path(manifest['certificate']).exists())
 
+    def test_pac_smoke_fixture_serves_validated_rules_without_a_benchmark_report(self):
+        import ssl
+        import urllib.request
+        with proxy_benchmark.fixture(benchmark=False) as environment:
+            self.assertNotIn('CLASH_PROXY_BENCHMARK_FIXTURE', environment)
+            manifest = json.loads(Path(environment['CLASH_PAC_SMOKE_FIXTURE']).read_text())
+            certificate = Path(manifest['certificate'])
+            context = ssl.create_default_context(cafile=certificate)
+            context.verify_flags |= ssl.VERIFY_X509_STRICT
+            opener = urllib.request.build_opener(
+                urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context))
+            with opener.open(manifest['pac_rules_url'], timeout=5) as response:
+                self.assertTrue(response.geturl().startswith('https://127.0.0.1:'))
+                self.assertEqual(response.read(), (
+                    b'[AutoProxy 0.2.9]\n||proxy.pac.example.test\n'
+                    b'||secure.pac.example.test/pac-probe\n@@||direct.proxy.pac.example.test\n'))
+            for url in manifest['urls']:
+                with opener.open(url.removesuffix('/payload') + '/pac-probe', timeout=5) as response:
+                    self.assertEqual(response.read(), b'cor-pac-loopback\n')
+        self.assertFalse(certificate.exists())
+
     def test_proxy_benchmark_rejects_missing_or_partial_reports_without_masking_test_failure(self):
         for report in (None, {'complete': False}):
             with self.subTest(report=report), \

@@ -519,6 +519,31 @@ pub async fn refresh_pac(shared: &Arc<OwnerMutex<Engine>>) -> Result<PacStatus> 
     refresh_pac_cancellable(shared, None).await
 }
 
+#[cfg(any(test, feature = "pac-test-support"))]
+#[doc(hidden)]
+pub async fn refresh_pac_with_loopback_ca(
+    shared: &Arc<OwnerMutex<Engine>>,
+    certificate: reqwest::Certificate,
+) -> Result<PacStatus> {
+    change_with(shared, None, None, None, |url, ports| async move {
+        ensure!(
+            url.host_str() == Some("127.0.0.1"),
+            "PAC fixture must use loopback"
+        );
+        download_routes(
+            url,
+            crate::network::available_routes(ports, "https"),
+            || {
+                reqwest::Client::builder()
+                    .tls_certs_only([certificate.clone()])
+                    .redirect(reqwest::redirect::Policy::none())
+            },
+        )
+        .await
+    })
+    .await
+}
+
 pub(crate) async fn set_pac_source_cancellable(
     shared: &Arc<OwnerMutex<Engine>>,
     source: PacSource,
@@ -1141,5 +1166,30 @@ mod tests {
                 .await
                 .is_err()
         );
+
+        let root = tempfile::tempdir().unwrap();
+        let shared = Arc::new(OwnerMutex::new(fixture(
+            Store::at(root.path().to_owned()).unwrap(),
+        )));
+        let expected = shared.lock().await.view_revision();
+        let source = PacSource::subscription(origin.join("good").unwrap().as_str(), false).unwrap();
+        let initial = change_with(
+            &shared,
+            Some((source, expected)),
+            None,
+            None,
+            |_, _| async { Ok(b"[AutoProxy 0.2.9]\n||initial.test".to_vec()) },
+        )
+        .await
+        .unwrap();
+        let refreshed = refresh_pac_with_loopback_ca(&shared, certificate)
+            .await
+            .unwrap();
+        assert_ne!(refreshed.revision, initial.revision);
+        assert_eq!(refreshed.revision, accepted.status.revision);
+        assert!(refresh_pac(&shared).await.is_err());
+        let retained = shared.lock().await.pac_status();
+        assert_eq!(retained.revision, refreshed.revision);
+        assert!(retained.last_error.is_some());
     }
 }

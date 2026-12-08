@@ -22,6 +22,7 @@ pub(super) struct State {
     pub preview: Option<PacPreview>,
     status_error: String,
     base_source: Option<PacSource>,
+    source_conflict: bool,
     expected: u64,
     dirty: bool,
     last_poll: Option<Instant>,
@@ -77,7 +78,12 @@ impl State {
                     };
                     self.dirty = false;
                 }
-                if !self.dirty || rebase || self.base_source.as_ref() == Some(&status.source) {
+                if !self.dirty || rebase {
+                    self.source_conflict = false;
+                } else if self.base_source.as_ref() != Some(&status.source) {
+                    self.source_conflict = true;
+                }
+                if !self.source_conflict {
                     self.expected = status.view_revision;
                     self.base_source = Some(status.source.clone());
                 }
@@ -151,6 +157,10 @@ impl App {
             }
             Intent::PacSave => {
                 if state.status.is_none() {
+                    return Task::none();
+                }
+                if state.source_conflict {
+                    state.error = "PAC 设置已变更，请刷新后重试".into();
                     return Task::none();
                 }
                 let source = if state.subscription {
@@ -259,10 +269,11 @@ impl Reply {
 #[test]
 fn pac_settings_preserves_source_draft_across_owner_changes() {
     let mut state = State::default();
-    state.accept(Reply::fixture(PacStatus {
+    let original = PacStatus {
         view_revision: 1,
         ..PacStatus::default()
-    }));
+    };
+    state.accept(Reply::fixture(original.clone()));
     state.select_source(true);
     assert_eq!(state.url, DEFAULT_PAC_SUBSCRIPTION_URL);
     assert!(state.auto_update);
@@ -284,9 +295,29 @@ fn pac_settings_preserves_source_draft_across_owner_changes() {
         },
     });
     assert_eq!(state.url, "https://draft.example.test/rules");
+
+    let restored = PacStatus {
+        view_revision: 3,
+        ..original
+    };
+    state.accept(Reply::fixture(restored.clone()));
+    assert_eq!(
+        state.expected, 1,
+        "a conflicting source was already observed"
+    );
+    assert!(state.source_conflict);
+    assert_eq!(state.url, "https://draft.example.test/rules");
     state.accept(Reply {
-        status: Ok(actual),
+        status: Ok(restored.clone()),
         effect: Effect::Read { rebase: true },
     });
-    assert_eq!(state.expected, 2);
+    assert_eq!(state.expected, 3);
+    assert!(!state.source_conflict);
+    assert_eq!(state.url, "https://draft.example.test/rules");
+
+    state.accept(Reply::fixture(PacStatus {
+        view_revision: 4,
+        ..restored
+    }));
+    assert_eq!(state.expected, 4, "same-source progress may advance again");
 }

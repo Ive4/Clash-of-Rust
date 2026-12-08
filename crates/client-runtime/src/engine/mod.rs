@@ -2,6 +2,8 @@ mod control;
 pub(crate) mod downloads;
 mod pac;
 pub(crate) mod pac_subscription;
+#[cfg(feature = "pac-test-support")]
+pub use pac_subscription::refresh_pac_with_loopback_ca;
 pub use pac_subscription::{
     DEFAULT_PAC_SUBSCRIPTION_URL, PacEffective, PacPreview, PacSource, PacStatus,
     localize_pac_error, refresh_pac, set_pac_source,

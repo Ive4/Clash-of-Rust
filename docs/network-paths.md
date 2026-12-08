@@ -25,7 +25,7 @@ Windows、macOS、GNOME 和 KDE 可在首页、托盘、TUI 或通过 `cor proxy
 
 ### PAC 规则订阅
 
-桌面「网络」页的「PAC 规则」可保存内置 PAC 或 HTTPS 订阅。选择订阅时会建议 [GFWList 地址](https://raw.githubusercontent.com/gfwlist/gfwlist/master/gfwlist.txt)，也可输入其他兼容的 AutoProxy HTTPS 来源。内置 PAC 对回环地址及不带域后缀的主机名直连，其他请求走代理。订阅先应用相同的本机直连规则，再应用 `@@` 例外，命中代理规则时走混合端口，其余请求直连。
+桌面「网络」页的「PAC 规则」可保存内置 PAC 或 HTTPS 订阅。选择订阅时会建议 [GFWList 地址](https://raw.githubusercontent.com/gfwlist/gfwlist/master/gfwlist.txt)，也可输入其他兼容的 AutoProxy HTTPS 来源。编辑时若检测到其他入口更改来源，草稿会保留。点击「读取 PAC 状态」查看当前来源后可继续保存。内置 PAC 对回环地址及不带域后缀的主机名直连，其他请求走代理。订阅先应用相同的本机直连规则，再应用 `@@` 例外，命中代理规则时走混合端口，其余请求直连。
 
 订阅默认每六小时检查一次，可关闭自动更新或手动刷新。下载会校验原文、解码大小和规则格式，再保存成功版本。本机已启用 PAC 时，新脚本通过回环读取检查并完成原生切换后才替代旧脚本。下载、解析或切换失败时保留上次成功规则，显示最近成功时间和失败原因。Claude 保护开启时可查看状态和预览，来源保存及刷新锁定。系统仅部分生效或状态未知时，界面隐藏版本及规则计数，预览会提示先检查系统代理。
 

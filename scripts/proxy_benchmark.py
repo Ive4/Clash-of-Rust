@@ -19,6 +19,8 @@ from build_support import ROOT, host_arch, host_system
 BLOCK = bytes(range(256)) * 256
 BODY_SIZE = 16 * 1024 * 1024
 LATENCY_SECONDS = 0.025
+PAC_RULES = (b'[AutoProxy 0.2.9]\n||proxy.pac.example.test\n'
+             b'||secure.pac.example.test/pac-probe\n@@||direct.proxy.pac.example.test\n')
 
 
 def openssl_executable():
@@ -51,6 +53,14 @@ class Payload(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self):
+        if self.path in ('/pac-rules', '/pac-probe'):
+            body = PAC_RULES if self.path == '/pac-rules' else b'cor-pac-loopback\n'
+            self.send_response(200)
+            self.send_header('Content-Length', str(len(body)))
+            self.send_header('Content-Type', 'text/plain; charset=ascii')
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path not in ('/payload', '/small'):
             self.send_error(404)
             return
@@ -150,7 +160,7 @@ def save_report(path):
 
 
 @contextlib.contextmanager
-def fixture(*, uid=None, gid=None):
+def fixture(*, uid=None, gid=None, benchmark=True):
     with tempfile.TemporaryDirectory(prefix='cor-proxy-benchmark-') as folder:
         root = Path(folder)
         if host_system() == 'windows':
@@ -215,6 +225,8 @@ def fixture(*, uid=None, gid=None):
             manifest.write_text(json.dumps({
                 'urls': servers, 'size': BODY_SIZE, 'sha256': digest.hexdigest(),
                 'latency_url': servers[0].removesuffix('/payload') + '/latency',
+                'pac_rules_url': servers[1].removesuffix('/payload') + '/pac-rules',
+                'node': shutil.which('node') or shutil.which('nodejs'),
                 'certificate': str(certificate), 'report': str(report),
                 'system': host_system(), 'arch': host_arch(),
                 'host': {'release': platform.release(), 'logical_cpus': os.cpu_count(),
@@ -222,17 +234,22 @@ def fixture(*, uid=None, gid=None):
             }), encoding='utf-8')
             if host_system() != 'windows':
                 manifest.chmod(0o644)
+            environment = {'CLASH_PAC_SMOKE_FIXTURE': str(manifest)}
+            if benchmark:
+                environment['CLASH_PROXY_BENCHMARK_FIXTURE'] = str(manifest)
             try:
-                yield {'CLASH_PROXY_BENCHMARK_FIXTURE': str(manifest)}
+                yield environment
             except BaseException:
-                try:
-                    save_report(report)
-                except (OSError, ValueError, KeyError) as error:
-                    print(f'Could not preserve partial proxy benchmark report: {error}', flush=True)
+                if benchmark:
+                    try:
+                        save_report(report)
+                    except (OSError, ValueError, KeyError) as error:
+                        print(f'Could not preserve partial proxy benchmark report: {error}', flush=True)
                 raise
             else:
-                if not report.is_file():
-                    raise RuntimeError('Proxy throughput test did not produce a report')
-                save_report(report)
-                if json.loads(report.read_text(encoding='utf-8')).get('complete') is not True:
-                    raise RuntimeError('Proxy throughput test did not complete all samples')
+                if benchmark:
+                    if not report.is_file():
+                        raise RuntimeError('Proxy throughput test did not produce a report')
+                    save_report(report)
+                    if json.loads(report.read_text(encoding='utf-8')).get('complete') is not True:
+                        raise RuntimeError('Proxy throughput test did not complete all samples')

@@ -1637,9 +1637,11 @@ async fn pac_commands_parse_and_report_errors_through_authenticated_control() {
     assert!(human.contains("Last failure"));
     assert!(human.contains("PAC subscription download failed"));
     let output = command(&["refresh"], true).output().await.unwrap();
-    assert!(!output.status.success());
+    assert_eq!(output.status.code(), Some(1));
     let error = String::from_utf8(output.stderr).unwrap();
-    let report: Value = serde_json::from_str(error.lines().next().unwrap()).unwrap();
+    let report: Value = serde_json::from_str(&error).unwrap_or_else(|problem| {
+        panic!("PAC stderr is not a single JSON object: {problem}\n{error}")
+    });
     assert_eq!(report["error"]["operation"], "pac refresh");
     assert!(
         report["error"]["message"]
@@ -1653,5 +1655,10 @@ async fn pac_commands_parse_and_report_errors_through_authenticated_control() {
             .unwrap()
             .contains("cor pac status")
     );
+    let output = command(&["refresh"], false).output().await.unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.starts_with("cor: "));
+    assert!(error.contains("built-in PAC"));
     server.abort();
 }

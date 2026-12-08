@@ -12,6 +12,15 @@ use clash_client_runtime::{
 pub(crate) use maintenance::install_selected_update;
 use serde_json::{Value, json};
 
+#[derive(Debug)]
+pub(crate) struct PacJsonError(Value);
+
+impl std::fmt::Display for PacJsonError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.0, formatter)
+    }
+}
+
 pub async fn execute(args: &Args) -> Result<()> {
     if args.flag("all-users") && args.path == "profile list" {
         return output::emit(args, crate::users::profiles(args)?);
@@ -318,22 +327,17 @@ async fn pac(args: &Args) -> Result<()> {
             } else {
                 crate::messages::pac_operation_hint(args.language())
             };
-            let detail = clash_client_runtime::engine::localize_pac_error(
-                &output::localized_error(&error, args.language()),
-                args.language(),
-            );
             if output::writes_json(args) {
-                eprintln!(
-                    "{}",
-                    output::redact(json!({
-                        "error": {
-                            "code": "pac_operation_failed",
-                            "operation": args.path,
-                            "message": detail,
-                            "next_action": hint
-                        }
-                    }))
-                );
+                let message = output::localized_error(&error, args.language());
+                let report = output::redact(json!({
+                    "error": {
+                        "code": "pac_operation_failed",
+                        "operation": args.path,
+                        "message": message,
+                        "next_action": hint
+                    }
+                }));
+                return Err(error.context(PacJsonError(report)));
             }
             Err(error.context(hint))
         }

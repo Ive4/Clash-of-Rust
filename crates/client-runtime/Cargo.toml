@@ -5,6 +5,9 @@ edition.workspace = true
 description = "Shared desktop and command-line runtime with native network integration"
 license.workspace = true
 
+[features]
+pac-test-support = []
+
 [dependencies]
 clash-client-core = { path = "../client-core" }
 anyhow = { workspace = true }

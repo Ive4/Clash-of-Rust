@@ -66,7 +66,7 @@ Linux 服务器可直接安装现有 DEB 并在 SSH 中使用 `cor`，无需启�
 
 `pac status` 与 `pac test` 通过当前用户后台执行只读请求。后台未运行时，先用 `cor run --no-core` 启动控制服务，或用 `cor start` 启动内核。保存来源、刷新和切回内置走同一认证控制接口，PAC 接管由 `cor proxy pac` 启用。Claude 保护开启时允许状态查询和预览，保存、刷新及切回内置会返回保护锁定错误。
 
-`pac status --json` 返回来源、生效状态、缓存或激活版本、计数、最近成功时间和最近失败。`pac test TARGET --json` 返回 `decision`（`direct` / `proxy`）及 `revision`（内置时为 `null`）。`effective` 为 `partial` 或 `unknown` 时，版本为 `null`，计数为占位的 `0`，预览返回错误。后台请求失败时，JSON 模式通过标准错误输出 `error` 对象，其中包含错误代码、操作、原因和处理提示，并返回非零退出码。
+`pac status --json` 返回来源、生效状态、缓存或激活版本、计数、最近成功时间和最近失败。`pac test TARGET --json` 返回 `decision`（`direct` / `proxy`）及 `revision`（内置时为 `null`）。`effective` 为 `partial` 或 `unknown` 时，版本为 `null`，计数为占位的 `0`，预览返回错误。后台请求失败时，JSON 模式通过标准错误输出一个 JSON 对象，并返回非零退出码。对象的 `error` 字段包含错误代码、操作、原因和处理提示。
 
 每六小时检查、失败后保留缓存、浏览器可能省略 HTTPS 路径，以及其他规则匹配边界见[桌面 PAC 规则订阅](../network-paths.md#pac-规则订阅)。
 

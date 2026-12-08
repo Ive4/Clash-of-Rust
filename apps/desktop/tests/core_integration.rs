@@ -12,6 +12,9 @@ mod macos_dns;
 #[path = "support/protected_dns.rs"]
 mod protected_dns;
 
+#[path = "support/native_pac.rs"]
+mod native_pac;
+
 #[path = "support/proxy_benchmark.rs"]
 mod proxy_benchmark;
 
@@ -384,131 +387,6 @@ async fn check_macos_proxy_bypass_edits(engine: &mut Engine, store: &Store) {
     println!("PASS: macOS proxy status and helper restoration preserve later bypass edits");
 }
 
-// Use the on-disk format produced by a successful download to stage a known
-// subscription revision. The test has no external feed or certificate setup.
-async fn native_pac_subscription_fixture(store: &Store, mixed_port: u16) -> Engine {
-    use clash_client_core::pac_rules::{Decision, Rules};
-    use clash_of_rust::engine::{PacEffective, PacSource, refresh_pac, set_pac_source};
-    use sha2::{Digest, Sha256};
-    use std::sync::Arc;
-    use std::time::Duration;
-    use tokio::sync::Mutex;
-
-    let filters = b"[AutoProxy 0.2.9]\n||proxy.example.test\n|https://path.example.test/private/*\n@@||direct.proxy.example.test";
-    let rules = Rules::parse(filters).unwrap();
-    let revision = clash_client_core::file_hash::hex(Sha256::digest(filters));
-    let cache = store.root.join("pac-cache").join(&revision);
-    std::fs::create_dir_all(&cache).unwrap();
-    std::fs::write(cache.join("pac-rules.txt"), filters).unwrap();
-
-    // Every refresh route targets this loopback socket, which closes each
-    // connection before the TLS handshake. Its occupied port rules out races.
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .unwrap();
-    let origin = listener.local_addr().unwrap();
-    let failure = tokio::spawn(async move {
-        while let Ok((socket, _)) = listener.accept().await {
-            drop(socket);
-        }
-    });
-    std::fs::write(
-        store.root.join("pac-source.json"),
-        serde_json::to_vec(&serde_json::json!({
-            "source": { "type": "subscription", "url": format!("https://{origin}/rules"), "auto_update": false },
-            "revision": revision,
-            "last_success_unix": 1_700_000_000,
-        })).unwrap(),
-    ).unwrap();
-
-    let mut engine = Engine::with_resources(store.clone(), test_resources()).unwrap();
-    assert_eq!(engine.pac_status().effective, PacEffective::Cached);
-    engine.start_with_proxy_mode().await.unwrap();
-    let status = engine.pac_status();
-    assert_eq!(status.effective, PacEffective::Active);
-    assert_eq!(status.revision.as_deref(), Some(revision.as_str()));
-    assert_eq!((status.rules, status.exceptions), (3, 1));
-
-    let read_url = || {
-        let contents = std::fs::read(store.root.join("system-proxy.json")).unwrap();
-        let journal: serde_json::Value = serde_json::from_slice(&contents).unwrap();
-        journal["pac_url"].as_str().unwrap().to_owned()
-    };
-    let old_url = read_url();
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(3))
-        .build()
-        .unwrap();
-    let old_script = client
-        .get(&old_url)
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .text()
-        .await
-        .unwrap();
-    assert_eq!(old_script, rules.render(mixed_port).unwrap());
-    for (target, decision) in [
-        ("http://proxy.example.test/", Decision::Proxy),
-        ("https://path.example.test/private/task", Decision::Proxy),
-        ("https://path.example.test/", Decision::Direct),
-        ("http://direct.proxy.example.test/", Decision::Direct),
-    ] {
-        let preview = engine.preview_pac(target).unwrap();
-        assert_eq!(preview.decision, decision, "{target}");
-        assert_eq!(preview.revision, status.revision);
-    }
-
-    let owner = Arc::new(Mutex::new(engine));
-    assert!(refresh_pac(&owner).await.is_err());
-    let retained = owner.lock().await.pac_status();
-    assert_eq!(retained.revision, status.revision);
-    assert_eq!(retained.last_success_unix, status.last_success_unix);
-    assert!(retained.last_error.is_some());
-    assert_eq!(read_url(), old_url);
-    assert_eq!(
-        client
-            .get(&old_url)
-            .send()
-            .await
-            .unwrap()
-            .text()
-            .await
-            .unwrap(),
-        old_script
-    );
-    failure.abort();
-    let _ = failure.await;
-
-    let builtin = set_pac_source(&owner, PacSource::Builtin, retained.view_revision)
-        .await
-        .unwrap();
-    assert_eq!(builtin.effective, PacEffective::Active);
-    assert_eq!(builtin.source, PacSource::Builtin);
-    let new_url = read_url();
-    assert_ne!(new_url, old_url);
-    assert!(client.get(&old_url).send().await.is_err());
-    let new_script = client
-        .get(new_url)
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .text()
-        .await
-        .unwrap();
-    assert!(new_script.contains(&format!("PROXY 127.0.0.1:{mixed_port}")));
-    assert_ne!(old_script, new_script);
-    println!(
-        "PASS: native PAC selects cached rules, retains them on TLS failure and switches to a new built-in URL"
-    );
-    Arc::try_unwrap(owner).ok().unwrap().into_inner()
-}
-
 #[tokio::test]
 #[ignore = "Requires the disposable native proxy/TUN CI wrapper"]
 async fn basic_system_proxy_and_tun() {
@@ -705,7 +583,7 @@ async fn basic_system_proxy_and_tun() {
     engine.stop().await.unwrap();
     assert!(!store.root.join("system-proxy.json").exists());
     drop(engine);
-    let mut engine = native_pac_subscription_fixture(&store, mixed_port).await;
+    let mut engine = native_pac::check(&store, mixed_port).await;
     engine.select_proxy_mode(ProxyMode::System).await.unwrap();
     assert_eq!(
         engine.poll(Scope::Home).await.unwrap().proxy_mode(),

@@ -65,6 +65,7 @@ semver = "1"
 serde_json = { workspace = true }
 
 [dev-dependencies]
+clash-client-runtime = { path = "../../crates/client-runtime", features = ["pac-test-support"] }
 slint.workspace = true
 clash-client-ui = { path = "../../crates/client-ui" }
 clash-desktop-ui = { path = "../desktop-ui" }

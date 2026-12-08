@@ -853,11 +853,9 @@ def main():
                 print('Checking the installed CLI across local accounts', flush=True)
                 account_cli_matrix()
             run(['/opt/clash-of-rust/clash-of-rust', '--authorize-tun'])
-            benchmark = contextlib.nullcontext({})
-            if args.proxy_benchmark:
-                from proxy_benchmark import fixture
-                benchmark = fixture(uid=user.pw_uid, gid=user.pw_gid)
-            with benchmark as benchmark_environment:
+            from proxy_benchmark import fixture
+            with fixture(uid=user.pw_uid, gid=user.pw_gid,
+                         benchmark=args.proxy_benchmark) as proxy_environment:
                 print(f'Checking native proxy and TUN traffic with a {tun_timeout}s deadline', flush=True)
                 run([binary, args.test_case, '--exact',
                      '--ignored', '--test-threads=1', '--nocapture'],
@@ -865,7 +863,7 @@ def main():
                              MEOW_TEST_RESOURCES='/opt/clash-of-rust/resources', MEOW_TEST_CLI='/opt/clash-of-rust/cor',
                              GSETTINGS_BACKEND='memory', SSL_CERT_FILE=str(ca_bundle),
                              CLASH_TUN_TEST_ARM_TCG='1' if arm_tcg else '0',
-                             SSL_CERT_DIR='/etc/ssl/certs', **benchmark_environment),
+                             SSL_CERT_DIR='/etc/ssl/certs', **proxy_environment),
                     preexec_fn=ordinary_user, timeout=tun_timeout)
         return
 
