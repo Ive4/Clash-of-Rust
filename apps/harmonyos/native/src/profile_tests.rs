@@ -105,3 +105,137 @@ fn prepare_profile_yaml_keeps_mobile_dns_authoritative_over_profile_modules() {
     assert_eq!(config["dns"]["listen"], "127.0.0.1:0");
     assert_eq!(config["dns"]["enable"], true);
 }
+
+#[test]
+fn prepare_profile_yaml_rejects_malformed_modules_without_replacing_the_saved_profile() {
+    let root = tempfile::tempdir().unwrap();
+    let private = root.path().join("private");
+    let chosen = root.path().join("selected.yaml");
+    let original = "proxies: []\nprofile-modules: [{name: overrides, enabled: false, hosts: {one.test: 'other.test', two.test: ['192.0.2.1', '192.0.2.2']}}]\n";
+    std::fs::write(&chosen, original).unwrap();
+    import_file(&private, File::open(&chosen).unwrap()).unwrap();
+    assert!(saved_profile(&private).unwrap());
+    let saved = private.join("profiles/imported.yaml");
+    let prepared: Value =
+        yaml_serde::from_str(&prepare_profile_yaml(original, &Settings::default()).unwrap())
+            .unwrap();
+    assert_eq!(prepared["profile-modules"][0]["enabled"], false);
+    assert_eq!(
+        prepared["profile-modules"][0]["hosts"]["one.test"],
+        "other.test"
+    );
+    assert_eq!(
+        prepared["profile-modules"][0]["hosts"]["two.test"][1],
+        "192.0.2.2"
+    );
+
+    for modules in [
+        "[{name: malformed, rules: {rule: DIRECT}}]",
+        "[{rules: ['MATCH,DIRECT']}]",
+        "[{name: ' '}]",
+        "[{name: ' padded '}]",
+        "[{name: repeated}, {name: repeated}]",
+        "[{name: malformed, enabled: 'false'}]",
+        "[{name: malformed, rules: [1]}]",
+        "[{name: malformed, hosts: {one.test: {invalid: value}}}]",
+        "[{name: malformed, extra: value}]",
+    ] {
+        let bad = format!("proxies: []\nprofile-modules: {modules}\n");
+        std::fs::write(&chosen, &bad).unwrap();
+        assert!(
+            import_file(&private, File::open(&chosen).unwrap()).is_err(),
+            "{modules}"
+        );
+        assert_eq!(std::fs::read_to_string(&saved).unwrap(), original);
+        assert!(saved_profile(&private).unwrap());
+    }
+
+    std::fs::write(
+        &saved,
+        "proxies: []\nprofile-modules: [{name: invalid, rules: {rule: DIRECT}}]\n",
+    )
+    .unwrap();
+    assert!(saved_profile(&private).is_err());
+}
+
+#[test]
+fn prepare_profile_yaml_assigns_safe_cache_paths_for_implicit_http_providers() {
+    let root = tempfile::tempdir().unwrap();
+    let private = root.path().join("private");
+    let chosen = root.path().join("selected.yaml");
+    let raw = "proxy-providers: {'../external/标签': {type: http, url: 'https://example.invalid/proxy'}}\nrule-providers: {'../external/标签': {type: http, behavior: domain, url: 'https://example.invalid/rule', path: null}}\n";
+    std::fs::write(&chosen, raw).unwrap();
+    import_file(&private, File::open(&chosen).unwrap()).unwrap();
+    assert!(saved_profile(&private).unwrap());
+    let saved = std::fs::read_to_string(private.join("profiles/imported.yaml")).unwrap();
+    assert_eq!(saved, raw);
+    let prefs = Settings::default();
+    let runtime = |source| -> Value {
+        yaml_serde::from_str(&prepare_profile_yaml(source, &prefs).unwrap()).unwrap()
+    };
+    let prepared = runtime(&saved);
+    let repeated = runtime(&saved);
+    let mut paths = std::collections::BTreeSet::new();
+    for kind in ["proxy-providers", "rule-providers"] {
+        let path = prepared[kind]["../external/标签"]["path"]
+            .as_str()
+            .unwrap_or_default();
+        let file = path
+            .strip_prefix("providers/")
+            .expect("HTTP provider needs an explicit cache path");
+        assert!(!file.contains(['/', '\\']));
+        assert!(file.ends_with(".yaml"));
+        assert!(!file.contains("标签"));
+        assert!(paths.insert(path));
+        assert_eq!(repeated[kind]["../external/标签"]["path"], path);
+    }
+}
+
+#[test]
+fn prepare_profile_yaml_rejects_colliding_http_cache_paths_before_saving() {
+    let root = tempfile::tempdir().unwrap();
+    let private = root.path().join("private");
+    let chosen = root.path().join("selected.yaml");
+    std::fs::write(&chosen, VALID).unwrap();
+    import_file(&private, File::open(&chosen).unwrap()).unwrap();
+    let saved = private.join("profiles/imported.yaml");
+
+    let sources = |path| {
+        format!(
+            "proxy-providers: {{left: {{type: http, url: 'https://example.invalid/proxy', path: './cache/a.yaml'}}}}\nrule-providers: {{right: {{type: http, behavior: domain, url: 'https://example.invalid/rule', path: '{path}'}}}}\n"
+        )
+    };
+    let implicit = "proxy-providers: {left: {type: http, url: 'https://example.invalid/proxy'}}\n";
+
+    let assert_rejected = |bad: &str| {
+        std::fs::write(&chosen, bad).unwrap();
+        assert!(
+            import_file(&private, File::open(&chosen).unwrap()).is_err(),
+            "{bad}"
+        );
+        assert_eq!(std::fs::read_to_string(&saved).unwrap(), VALID);
+        assert!(saved_profile(&private).unwrap());
+    };
+    assert_rejected(&sources("providers//cache/./a.yaml"));
+    assert_rejected(&sources("providers/cache/a.yaml/child.yaml"));
+    assert_rejected(&sources("./providers/cache/./a.yaml.subscription-userinfo"));
+    assert_rejected(&sources(
+        "providers/cache/a.yaml.subscription-userinfo/child.yaml",
+    ));
+
+    let prepared: Value =
+        yaml_serde::from_str(&prepare_profile_yaml(implicit, &Settings::default()).unwrap())
+            .unwrap();
+    let path = prepared["proxy-providers"]["left"]["path"]
+        .as_str()
+        .unwrap();
+    assert_rejected(&format!(
+        "{implicit}rule-providers: {{right: {{type: http, behavior: domain, url: 'https://example.invalid/rule', path: './{path}'}}}}\n"
+    ));
+
+    let distinct_path = sources("providers/cache/A.yaml.subscription-userinfo");
+    std::fs::write(&chosen, &distinct_path).unwrap();
+    import_file(&private, File::open(&chosen).unwrap()).unwrap();
+    assert!(saved_profile(&private).unwrap());
+    assert_eq!(std::fs::read_to_string(&saved).unwrap(), distinct_path);
+}

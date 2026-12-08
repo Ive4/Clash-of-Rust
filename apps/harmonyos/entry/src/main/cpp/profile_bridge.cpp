@@ -43,16 +43,19 @@ void execute(napi_env, void *data) {
 
 void complete(napi_env env, napi_status status, void *data) {
     std::unique_ptr<ProfileWork> work(static_cast<ProfileWork *>(data));
-    if (status == napi_ok && work->result >= 0) {
-        napi_value result;
-        napi_get_boolean(env, work->result == 1, &result);
+    napi_value result = nullptr;
+    if (status == napi_ok && work->result >= 0 &&
+        napi_get_boolean(env, work->result == 1, &result) == napi_ok && result != nullptr) {
         napi_resolve_deferred(env, work->deferred, result);
     } else {
-        napi_value reason;
-        napi_create_string_utf8(env, "Unable to process the local profile", NAPI_AUTO_LENGTH, &reason);
-        napi_value error;
-        napi_create_error(env, nullptr, reason, &error);
-        napi_reject_deferred(env, work->deferred, error);
+        constexpr char message[] = "Unable to process the local profile";
+        napi_value reason = nullptr;
+        napi_value error = nullptr;
+        if ((napi_create_string_utf8(env, message, NAPI_AUTO_LENGTH, &reason) == napi_ok && reason != nullptr &&
+             napi_create_error(env, nullptr, reason, &error) == napi_ok && error != nullptr) ||
+            (napi_get_undefined(env, &error) == napi_ok && error != nullptr)) {
+            napi_reject_deferred(env, work->deferred, error);
+        }
     }
     napi_delete_async_work(env, work->work);
 }

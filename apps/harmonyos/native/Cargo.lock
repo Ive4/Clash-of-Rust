@@ -176,6 +176,7 @@ dependencies = [
  "anyhow",
  "clash-client-core",
  "serde_json",
+ "sha2",
  "tempfile",
  "url",
  "yaml_serde",

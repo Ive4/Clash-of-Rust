@@ -13,6 +13,7 @@ crate-type = ["rlib", "staticlib"]
 [dependencies]
 anyhow = "1"
 clash-client-core = { path = "../../../crates/client-core" }
+sha2 = "0.11"
 url = "2"
 yaml_serde = "0.10"
 
