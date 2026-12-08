@@ -39,12 +39,19 @@ fn native_capture(uid: u32) {
     );
     let lab_id = std::env::var("COR_D2_LINUX_GUEST_ID").expect("verified Noble guest ID");
     assert!(lab_id.len() == 32 && lab_id.bytes().all(|byte| byte.is_ascii_hexdigit()));
-    assert_eq!(
-        fs::read_to_string("/etc/cor-sdd-lab-id").unwrap().trim(),
-        lab_id
-    );
+    let lab_marker = Path::new("/etc/cor-sdd-lab-id");
+    let metadata = lab_marker.metadata().unwrap();
+    assert_eq!(metadata.uid(), 0);
+    assert_eq!(metadata.mode() & 0o777, 0o444);
+    assert_eq!(fs::read_to_string(lab_marker).unwrap().trim(), lab_id);
     let virtualization = fixed_command("/usr/bin/systemd-detect-virt", &["--vm"], None).unwrap();
-    assert!(matches!(virtualization.as_slice(), b"qemu\n" | b"kvm\n"));
+    // The owned QEMU guest reports the hypervisor vendor under WHPX.
+    let qemu_on_whpx = virtualization == b"microsoft\n"
+        && fs::read_to_string("/sys/class/dmi/id/sys_vendor")
+            .is_ok_and(|name| name.trim() == "QEMU")
+        && fs::read_to_string("/sys/class/dmi/id/product_name")
+            .is_ok_and(|name| name.trim() == "Standard PC (Q35 + ICH9, 2009)");
+    assert!(matches!(virtualization.as_slice(), b"qemu\n" | b"kvm\n") || qemu_on_whpx);
     assert_ne!(
         fs::read_link("/proc/1/ns/net").unwrap(),
         fs::read_link("/proc/self/ns/net").unwrap(),
