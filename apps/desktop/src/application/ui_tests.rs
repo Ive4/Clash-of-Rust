@@ -7,6 +7,109 @@ use clash_client_ui::{
 use slint::{ComponentHandle, Model};
 
 #[test]
+fn profile_extension_editor_opens_from_subscription_details() {
+    ui_testing::initialize(950, 700);
+    let app = fixture(Page::Profiles);
+    let window = AppWindow::new().unwrap();
+    let data = window.global::<UiData>();
+    let mut models = ViewModels::default();
+    models.attach(&data);
+    app.present_slint(&data, &mut models);
+    let events = pointer_events(&window);
+    window.show().unwrap();
+    motion_frame(&window, 0);
+    click_target(&window, "profile-detail:fixture");
+    motion_frame(&window, 0);
+    click_target(&window, "profile-extension:fixture");
+    assert_eq!(
+        events.borrow().as_slice(),
+        &[(Intent::ProfileExtension, "open".into(), "fixture".into())]
+    );
+    window.hide().unwrap();
+}
+
+#[test]
+fn profile_extension_preview_reports_stale_candidate() {
+    use clash_client_runtime::engine::{ProfileExtensionDocument, ProfileExtensionPreviewResult};
+
+    let mut editor = profile_extension::Editor::new("fixture".into());
+    editor.load(ProfileExtensionDocument {
+        draft: Default::default(),
+        base_revision: 4,
+        editable: true,
+    });
+    let preview = |revision| ProfileExtensionPreviewResult {
+        diff: Default::default(),
+        base_revision: revision,
+        sha256: "a".repeat(64),
+    };
+    let original = editor.revision();
+    assert!(editor.accept_preview(original, preview(4)));
+    assert!(editor.apply_request().is_some());
+    assert!(editor.edited().is_some());
+    assert!(editor.apply_request().is_none());
+    assert!(!editor.accept_preview(original, preview(4)));
+    assert!(!editor.accept_preview(editor.revision(), preview(5)));
+    assert!(editor.accept_preview(editor.revision(), preview(4)));
+    assert!(matches!(
+        editor.apply_request(),
+        Some(clash_client_runtime::control::Command::ProfileExtensionApply {
+            profile_id, expected: 4, preview_sha256, ..
+        }) if profile_id == "fixture" && preview_sha256 == "a".repeat(64)
+    ));
+}
+
+#[test]
+fn profile_extension_renderer_projects_only_reviewable_metadata() {
+    use clash_client_core::config::profile_extensions::{
+        CustomProfile, ExtensionMode, ProfileExtension, ProviderRef, ProviderSource, ScriptDraft,
+    };
+    use clash_client_runtime::engine::ProfileExtensionDocument;
+
+    let mut app = fixture(Page::Profiles);
+    let script_id = uuid::Uuid::new_v4();
+    let digest = "a".repeat(64);
+    let mut editor = profile_extension::Editor::new("fixture".into());
+    editor.load(ProfileExtensionDocument {
+        draft: ProfileExtension {
+            mode: ExtensionMode::Combined,
+            custom: Some(CustomProfile {
+                providers: vec![ProviderRef {
+                    id: uuid::Uuid::new_v4(),
+                    label: "Safe source name".into(),
+                    source: ProviderSource::Https {
+                        url: "https://example.invalid/?token=source-fixture-secret"
+                            .parse()
+                            .unwrap(),
+                    },
+                }],
+                groups: Vec::new(),
+                dialers: Default::default(),
+            }),
+            ..Default::default()
+        },
+        base_revision: 4,
+        editable: true,
+    });
+    editor.script = Some(ScriptDraft {
+        id: script_id,
+        source: "function main(config) { /* private fixture source */ return config; }".into(),
+        origin: None,
+        content_sha256: digest.clone(),
+    });
+    app.profile_extension = Some(editor);
+    let data = clash_desktop_protocol::UiData::default();
+    let mut models = clash_desktop_protocol::models::ViewModels::default();
+    models.attach(&data);
+    app.present(&data, &mut models);
+    let frame = serde_json::to_string(&data.snapshot()).unwrap();
+    assert!(frame.contains("Safe source name"));
+    assert!(frame.contains(&format!("{script_id}:{digest}")));
+    assert!(!frame.contains("source-fixture-secret"));
+    assert!(!frame.contains("private fixture source"));
+}
+
+#[test]
 fn network_report_is_replaced_and_late_results_cannot_reappear_after_navigation() {
     let report = || network_tools::Report {
         schema: 1,

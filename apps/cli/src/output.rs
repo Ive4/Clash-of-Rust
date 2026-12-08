@@ -108,6 +108,30 @@ fn write_output(out: &mut dyn Write, args: &Args, value: &Value) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn extension_preview_summary(
+    diff: &clash_client_core::config::profile_extensions::ExtensionDiff,
+    language: clash_client_core::config::Language,
+) -> String {
+    let lines = [
+        (language.text("新增", "Added"), &diff.added),
+        (language.text("移除", "Removed"), &diff.removed),
+        (language.text("修改", "Changed"), &diff.changed),
+    ]
+    .into_iter()
+    .flat_map(|(label, changes)| {
+        changes
+            .iter()
+            .map(move |change| format!("{label}  {change}"))
+    })
+    .collect::<Vec<_>>();
+    if lines.is_empty() {
+        return language
+            .text("配置内容没有差异", "No configuration differences")
+            .into();
+    }
+    lines.join("\n")
+}
+
 pub async fn confirm(args: &Args, message: &str) -> Result<()> {
     if args.flag("yes") {
         return Ok(());

@@ -38,6 +38,7 @@ export enum Intent {
     confirm, cancel-confirm, close-detail, copy, escape, focus-search, quit, rule-drop,
     overview-refresh, overview-privacy, group-pagination, profile-pagination,
     dismiss-seasonal-greeting, open-website, import-theme, remove-theme, export-theme-prompt,
+    profile-extension,
 }
 export struct Choice { id: string, label: string }
 export struct ConnectionRecordItem { id: string, host: string, detail: string, outcome: string, rule: string, policy: string, outbound: string }
@@ -55,6 +56,19 @@ export global UiActions {
     }
 }
 export global UiData {
+    in-out property <string> profile-extension-mode: "standard";
+    in-out property <string> profile-extension-include;
+    in-out property <string> profile-extension-exclude;
+    in-out property <string> profile-extension-digest;
+    in-out property <string> profile-extension-approved;
+    in-out property <string> profile-extension-approval-key;
+    in-out property <string> profile-extension-diff;
+    in-out property <bool> profile-extension-editable;
+    in-out property <bool> profile-extension-busy;
+    in-out property <bool> profile-extension-preview;
+    in-out property <[string]> profile-extension-profile-names;
+    in-out property <[string]> profile-extension-profile-ids;
+    in-out property <[Choice]> profile-extension-sources;
     pure callback controls-modal-blocked <=> ControlAccess.modal-blocked;
     controls-modal-blocked => { (self.modal != 0 && self.modal != 10) || YamlDocument.confirm-close || YamlDocument.confirm-stop-external }
     pure callback controls-notice-blocked <=> ControlAccess.notice-blocked;

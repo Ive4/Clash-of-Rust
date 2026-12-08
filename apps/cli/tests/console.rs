@@ -604,6 +604,135 @@ async fn mock_control_backend(
     })
 }
 
+#[tokio::test]
+async fn profile_extension_cli_requires_confirmation_and_applies_the_reviewed_candidate() {
+    use serde_json::{Value, json};
+    use std::sync::{Arc, Mutex};
+
+    let root = tempfile::tempdir().unwrap();
+    let policy = root.path().join("extension.yaml");
+    std::fs::write(
+        &policy,
+        "mode: standard\nstandard:\n  include: '^Example'\n",
+    )
+    .unwrap();
+    let saved_url = "https://example.invalid/check?token=sample-fixture-secret";
+    let sha = "b".repeat(64);
+    let operations = Arc::new(Mutex::new(Vec::new()));
+    let server = mock_control_backend(root.path(), {
+        let sha = sha.clone();
+        let operations = Arc::clone(&operations);
+        move |operation| {
+            let command = operation["command"].as_str().unwrap();
+            if command.starts_with("profile-extension-") {
+                operations.lock().unwrap().push(command.to_owned());
+            }
+            if command != "meta" && command != "profile-extension-cancel" {
+                assert_eq!(operation["profile_id"], "fixture");
+            }
+            match command {
+                "meta" => json!({"result": {
+                    "profiles": [{"id": "fixture", "name": "Test subscription", "source": "/fixture.yaml",
+                        "updated": 0, "usage": null, "builtin": false}],
+                    "settings": {}, "running": false,
+                    "geo": {"version": "test", "updated": 0, "files": []},
+                    "version": "test", "owner": "daemon", "executable": "",
+                }}),
+                "profile-extension-show" => json!({"result": {
+                    "draft": {"mode": "standard", "standard": {"groups": [{"name": "Test", "kind": "url-test",
+                        "health_check": {"url": saved_url, "interval_seconds": 60}}]}},
+                    "base_revision": 19, "editable": true,
+                }}),
+                "profile-extension-preview" => {
+                    assert_eq!(operation["expected"], 19);
+                    assert_eq!(operation["draft"]["standard"]["include"], "^Example");
+                    json!({"result": {"base_revision": 19, "sha256": sha,
+                        "diff": {"added": [], "removed": [], "changed": ["proxies[1]"]}}})
+                }
+                "profile-extension-apply" => {
+                    assert_eq!(operation["expected"], 19);
+                    assert_eq!(operation["preview_sha256"], sha);
+                    assert_eq!(operation["draft"]["standard"]["include"], "^Example");
+                    json!({"result": {}})
+                }
+                "profile-extension-cancel" => {
+                    assert_eq!(operation["preview_sha256"], sha);
+                    json!({"result": {}})
+                }
+                other => panic!("unexpected operation {other}"),
+            }
+        }
+    }).await;
+
+    let invoke = |subcommand: &str| {
+        let mut command = tokio::process::Command::from(cor());
+        command
+            .args(["--json", "--timeout=2", "--data-dir"])
+            .arg(root.path());
+        command.args(["profile", "extension", subcommand, "Test subscription"]);
+        if subcommand != "show" {
+            command.arg(&policy);
+        }
+        command
+    };
+    let shown = invoke("show").output().await.unwrap();
+    assert!(
+        shown.status.success(),
+        "{}",
+        String::from_utf8_lossy(&shown.stderr)
+    );
+    let result: Value = serde_json::from_slice(&shown.stdout).unwrap();
+    assert_eq!(
+        result["data"]["draft"]["standard"]["groups"][0]["health_check"]["url"],
+        "[redacted]"
+    );
+    let preview = invoke("preview").output().await.unwrap();
+    assert!(
+        preview.status.success(),
+        "{}",
+        String::from_utf8_lossy(&preview.stderr)
+    );
+    let result: Value = serde_json::from_slice(&preview.stdout).unwrap();
+    assert_eq!(result["data"]["sha256"], sha);
+    assert_eq!(result["data"]["diff"]["changed"][0], "proxies[1]");
+
+    let denied = invoke("apply").output().await.unwrap();
+    assert!(!denied.status.success());
+    assert!(
+        !operations
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|operation| operation == "profile-extension-apply")
+    );
+
+    let applied = invoke("apply").arg("--yes").output().await.unwrap();
+    assert!(
+        applied.status.success(),
+        "{}",
+        String::from_utf8_lossy(&applied.stderr)
+    );
+    let result: Value = serde_json::from_slice(&applied.stdout).unwrap();
+    assert_eq!(result["data"]["applied"], true);
+    assert_eq!(result["data"]["sha256"], sha);
+    assert_eq!(
+        &operations.lock().unwrap()[..],
+        [
+            "profile-extension-show",
+            "profile-extension-show",
+            "profile-extension-preview",
+            "profile-extension-cancel",
+            "profile-extension-show",
+            "profile-extension-preview",
+            "profile-extension-cancel",
+            "profile-extension-show",
+            "profile-extension-preview",
+            "profile-extension-apply",
+        ]
+    );
+    server.abort();
+}
+
 async fn subscription_backend(root: &std::path::Path) -> tokio::task::JoinHandle<()> {
     use clash_client_core::{config, rule_manager::Document};
     use serde_json::json;

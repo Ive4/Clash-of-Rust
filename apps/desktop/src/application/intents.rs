@@ -275,6 +275,7 @@ impl App {
             Intent::UpdateProfile => Message::Action(Action::UpdateProfile(a.into())),
             Intent::DeleteProfile => return self.confirm_delete(a.into()),
             Intent::EditProfile => Message::EditProfile(a.into()),
+            Intent::ProfileExtension => return self.profile_extension_intent(a, b),
             Intent::AddProfile => Message::ImportDialog(true),
             Intent::EditName => Message::EditName(a.into()),
             Intent::EditSource => Message::EditSource(a.into()),
@@ -493,6 +494,14 @@ impl App {
         if self.confirmation.is_some() {
             return self.update(Message::Confirm);
         }
+        if let Some(editor) = &self.profile_extension {
+            let action = if editor.preview.is_some() {
+                "apply"
+            } else {
+                "preview"
+            };
+            return self.profile_extension_intent(action, "");
+        }
         if self.profile_editor.is_some() {
             return self.update(Message::SaveProfileEdit);
         }
@@ -517,6 +526,9 @@ impl App {
     fn cancel_dialog(&mut self) -> Task<Message> {
         if self.confirmation.is_some() {
             return self.update(Message::CancelConfirm);
+        }
+        if self.profile_extension.is_some() {
+            return self.close_profile_extension();
         }
         if self.profile_editor.is_some() {
             return self.update(Message::CloseProfileEdit);

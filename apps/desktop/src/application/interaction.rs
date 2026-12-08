@@ -569,6 +569,8 @@ impl App {
                         } else if self.accent_open {
                             self.accent_open = false;
                             none()
+                        } else if self.profile_extension.is_some() {
+                            self.close_profile_extension()
                         } else if self.profile_editor.is_some() {
                             self.desktop_message(&Message::CloseProfileEdit).unwrap()
                         } else if self.log_detail.is_some() {

@@ -21,6 +21,7 @@ mod notice;
 mod overview;
 mod pac_settings;
 mod presentation;
+mod profile_extension;
 mod request_diagnostics;
 mod rule_library;
 mod rules;
@@ -300,6 +301,7 @@ enum Message {
     TraySpeed(bool),
     Confirm,
     Noop,
+    ProfileExtensionReply(uuid::Uuid, profile_extension::Reply),
     CancelConfirm,
     ConnectionDetail(String),
     CloseConnectionDetail,
@@ -480,6 +482,7 @@ impl NetworkResult {
 struct App {
     confirmation: Option<desktop_view::Confirmation>,
     profile_editor: Option<desktop_view::ProfileEditor>,
+    profile_extension: Option<profile_extension::Editor>,
     import_open: bool,
     accent_open: bool,
     connection_detail: Option<String>,
@@ -736,6 +739,7 @@ impl App {
         Self {
             confirmation: None,
             profile_editor: None,
+            profile_extension: None,
             import_open: false,
             accent_open: false,
             connection_detail: None,
@@ -1161,6 +1165,9 @@ impl App {
         }
         match message {
             Message::Noop => {}
+            Message::ProfileExtensionReply(session, reply) => {
+                return self.profile_extension_reply(session, reply);
+            }
             Message::Key(_)
             | Message::SystemTheme(_)
             | Message::Appearance(_)
@@ -1591,6 +1598,11 @@ impl App {
                 }
             }
             Message::Navigate(page) => {
+                let close_extension = if page == Page::Profiles {
+                    Task::none()
+                } else {
+                    self.close_profile_extension()
+                };
                 if self.page == Page::Tests && page != Page::Tests {
                     self.clear_network_test();
                 }
@@ -1627,20 +1639,27 @@ impl App {
                 if page == Page::Rules {
                     if let Some(doc) = &self.rule_state.document {
                         let id = doc.profile_id.clone();
-                        return self.dispatch_scope(Action::LoadRules(id), Scope::Rules);
+                        return Task::batch([
+                            close_extension,
+                            self.dispatch_scope(Action::LoadRules(id), Scope::Rules),
+                        ]);
                     }
                     if let Some(id) = self.settings.active_profile.clone() {
-                        return self.dispatch_scope(Action::LoadRules(id), Scope::Rules);
+                        return Task::batch([
+                            close_extension,
+                            self.dispatch_scope(Action::LoadRules(id), Scope::Rules),
+                        ]);
                     }
                 }
                 let refresh = self.dispatch(Action::Refresh);
                 if page == Page::Tests && self.pac_settings.open {
                     return Task::batch([
+                        close_extension,
                         refresh,
                         self.pac_request(clash_of_rust::control::Command::PacStatus),
                     ]);
                 }
-                return refresh;
+                return Task::batch([close_extension, refresh]);
             }
             Message::Query(value) => {
                 if self.page == Page::Connections && !self.live_connection_view() {

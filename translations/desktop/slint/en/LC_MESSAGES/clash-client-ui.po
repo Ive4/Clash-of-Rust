@@ -1425,3 +1425,81 @@ msgstr "Outcome"
 
 msgid "DNS 服务器"
 msgstr "DNS server"
+
+msgid "订阅扩展"
+msgstr "Subscription extension"
+
+msgid "扩展模式"
+msgstr "Extension mode"
+
+msgid "脚本"
+msgstr "Script"
+
+msgid "组合"
+msgstr "Combined"
+
+msgid "标准"
+msgstr "Standard"
+
+msgid "重新加载扩展设置"
+msgstr "Reload settings"
+
+msgid "节点来源"
+msgstr "Node sources"
+
+msgid "重命名与策略组"
+msgstr "Renames and groups"
+
+msgid "保留节点的正则表达式"
+msgstr "Include nodes matching this regex"
+
+msgid "移除节点的正则表达式"
+msgstr "Exclude nodes matching this regex"
+
+msgid "添加已有订阅"
+msgstr "Add a saved subscription"
+
+msgid "节点来源 HTTPS 地址"
+msgstr "Node source HTTPS URL"
+
+msgid "添加来源"
+msgstr "Add source"
+
+msgid "复制当前选项，在 YAML 中编辑重命名、策略组和来源引用。"
+msgstr "Copy the current options to edit renames, groups, and source references in YAML."
+
+msgid "复制当前选项"
+msgstr "Copy current options"
+
+msgid "载入编辑后的选项"
+msgstr "Load edited options"
+
+msgid "脚本 HTTPS 地址"
+msgstr "Script HTTPS URL"
+
+msgid "下载草稿"
+msgstr "Download draft"
+
+msgid "或粘贴 JavaScript 源码"
+msgstr "Or paste JavaScript source"
+
+msgid "使用粘贴的草稿"
+msgstr "Use pasted draft"
+
+msgid "已批准的 SHA-256：{}"
+msgstr "Approved SHA-256: {}"
+
+msgid "草稿的 SHA-256：{}"
+msgstr "Draft SHA-256: {}"
+
+msgid "复制草稿源码"
+msgstr "Copy draft source"
+
+msgid "批准这个摘要"
+msgstr "Approve this digest"
+
+msgid "扩展差异"
+msgstr "Extension changes"
+
+msgid "正在处理扩展设置…"
+msgstr "Processing extension settings…"

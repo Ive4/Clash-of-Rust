@@ -197,6 +197,19 @@ pub(super) fn write(out: &mut dyn Write, args: &Args, value: &Value) -> Result<(
             network_notice(out, &value["host_routes"], language)
         }
         "profile list" => lists::profiles(out, value, language),
+        "profile extension show" => {
+            writeln!(out, "{}", serde_json::to_string_pretty(&value["draft"])?).map_err(Into::into)
+        }
+        "profile extension preview" => {
+            let diff = serde_json::from_value(value["diff"].clone())?;
+            writeln!(out, "{}", super::extension_preview_summary(&diff, language)).map_err(Into::into)
+        }
+        "profile extension apply" => field_in(
+            out,
+            language.text("已应用订阅扩展", "Applied the subscription extension"),
+            &text_in(value, "profile_id", language),
+            language,
+        ),
         "profile add" | "profile import" => field_in(
             out,
             language.text("已添加订阅", "Added subscription"),

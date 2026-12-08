@@ -169,6 +169,30 @@ pub static COMMANDS: &[Spec] = &[
         "view offset revision show-secrets"
     ),
     command!(
+        "profile extension show",
+        help_describe_profile_extension_show,
+        "profile extension show PROFILE [--show-secrets]",
+        1,
+        1,
+        "show-secrets"
+    ),
+    command!(
+        "profile extension preview",
+        help_describe_profile_extension_preview,
+        "profile extension preview PROFILE FILE",
+        2,
+        2,
+        ""
+    ),
+    command!(
+        "profile extension apply",
+        help_describe_profile_extension_apply,
+        "profile extension apply PROFILE FILE [--yes]",
+        2,
+        2,
+        ""
+    ),
+    command!(
         "profile directory",
         help_describe_profile_directory,
         "profile directory",
@@ -1622,6 +1646,35 @@ mod tests {
 
     fn args(line: &[&str]) -> Result<Args> {
         parse(line.iter().map(|s| (*s).into()))
+    }
+
+    #[test]
+    fn profile_extension_commands_validate_intent() {
+        let show = args(&["profile", "extension", "show", "fixture"]).unwrap();
+        assert_eq!(show.path, "profile extension show");
+        assert_eq!(show.positional, ["fixture"]);
+        assert!(args(&["profile", "extension", "show"]).is_err());
+
+        let preview = args(&["profile", "extension", "preview", "fixture", "draft.json"]).unwrap();
+        assert_eq!(preview.path, "profile extension preview");
+        assert!(args(&["profile", "extension", "preview", "fixture"]).is_err());
+
+        let apply = args(&[
+            "profile",
+            "extension",
+            "apply",
+            "fixture",
+            "draft.json",
+            "--yes",
+        ])
+        .unwrap();
+        assert_eq!(apply.path, "profile extension apply");
+        assert!(apply.flag("yes"));
+        assert!(args(&["profile", "extension", "apply", "fixture"]).is_err());
+        assert_eq!(
+            complete(&["profile".into(), "extension".into(), "pre".into()]),
+            "preview\n"
+        );
     }
 
     #[test]

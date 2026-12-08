@@ -6,6 +6,7 @@ import { UiData, UiActions, Intent } from "../state.slint";
 import { PageScroll, Label, Caption, Paragraph, Heading, Panel, ContentPanel, ActionButton, Field, Select, SettingRow, Divider } from "../components/controls.slint";
 import { CopyButton } from "../components/desktop-copy.slint";
 import { YamlDocument } from "../components/yaml-document.slint";
+import { ProfileExtensionEditor } from "profile-extension-editor.slint";
 export component AppDialog inherits Rectangle {
     property <length> action-width: max(88px, max(copy-measure.preferred-width, max(disconnect-measure.preferred-width, dismiss-measure.preferred-width)) + 28px);
     copy-measure := Label { visible: false; text: root.kind == 15 ? @tr("复制规则原文") : root.kind == 13 ? @tr("复制全文") : @tr("复制详情"); }
@@ -79,6 +80,7 @@ export component AppDialog inherits Rectangle {
                             Label { text: UiData.modal-country; }
                         }
                         if (root.opened ? root.source-description : root.last-description) != "": Paragraph { text: root.opened ? root.source-description : root.last-description; }
+                        if root.kind == 17: ProfileExtensionEditor { }
                         if root.kind == 2: VerticalLayout {
                             width: body.width - Theme.content-gap;
                             horizontal-stretch: 1;

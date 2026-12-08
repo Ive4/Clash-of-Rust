@@ -3,7 +3,12 @@ use anyhow::Context;
 use clash_client_core::config;
 use std::io::Read;
 
+mod extensions;
+
 pub(super) async fn execute(args: &Args) -> Result<()> {
+    if args.path.starts_with("profile extension ") {
+        return extensions::execute(args).await;
+    }
     let meta = backend::meta(args).await?;
     match args.path.as_str() {
         "profile list" => {

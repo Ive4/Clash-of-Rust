@@ -1,0 +1,154 @@
+import { TextEdit } from "std-widgets.slint";
+import { UiData, UiActions, Intent } from "../state.slint";
+import { Theme } from "../theme/palette.slint";
+import { ActionButton, Caption, Divider, Field, Label, Paragraph, Select } from "../components/controls.slint";
+
+export component ProfileExtensionEditor inherits VerticalLayout {
+    property <string> section: "standard";
+    property <bool> editable: UiData.profile-extension-editable;
+    spacing: Theme.page-gap;
+    HorizontalLayout {
+        spacing: Theme.content-gap;
+        cross-axis-alignment: center;
+        Label { text: @tr("扩展模式"); }
+        Select {
+            geometry-key: "profile-extension-mode";
+            modal-control: true;
+            options: ["standard", "script", "combined"];
+            value: UiData.profile-extension-mode;
+            display-value(key) => {
+                key == "script" ? @tr("脚本") : key == "combined" ? @tr("组合") : @tr("标准")
+            }
+            enabled: root.editable;
+            selected(index, key) => {
+                UiActions.dispatch(Intent.profile-extension, "mode", key);
+                root.section = key == "script" || key == "combined" ? "script" : "standard";
+            }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        ActionButton {
+            modal-control: true; compact: true; quiet: true;
+            text: @tr("重新加载扩展设置");
+            enabled: !UiData.profile-extension-busy;
+            clicked => { UiActions.dispatch(Intent.profile-extension, "reload", ""); }
+        }
+    }
+    HorizontalLayout {
+        spacing: Theme.content-gap;
+        ActionButton { modal-control: true; compact: true; text: @tr("标准"); selected: root.section == "standard"; clicked => { root.section = "standard"; } }
+        ActionButton { modal-control: true; compact: true; text: @tr("节点来源"); selected: root.section == "sources"; clicked => { root.section = "sources"; } }
+        ActionButton { modal-control: true; compact: true; text: @tr("脚本"); selected: root.section == "script"; clicked => { root.section = "script"; } }
+        ActionButton { modal-control: true; compact: true; text: @tr("重命名与策略组"); selected: root.section == "structure"; clicked => { root.section = "structure"; } }
+    }
+    if root.section == "standard": VerticalLayout {
+        spacing: Theme.content-gap;
+        Caption { text: @tr("保留节点的正则表达式"); }
+        Field {
+            modal-control: true; focus-id: "profile-extension-include";
+            text <=> UiData.profile-extension-include;
+            enabled: root.editable && UiData.profile-extension-mode != "script";
+            edited(value) => { UiActions.dispatch(Intent.profile-extension, "include", value); }
+        }
+        Caption { text: @tr("移除节点的正则表达式"); }
+        Field {
+            modal-control: true; focus-id: "profile-extension-exclude";
+            text <=> UiData.profile-extension-exclude;
+            enabled: root.editable && UiData.profile-extension-mode != "script";
+            edited(value) => { UiActions.dispatch(Intent.profile-extension, "exclude", value); }
+        }
+    }
+    if root.section == "sources": VerticalLayout {
+        spacing: Theme.content-gap;
+        for source in UiData.profile-extension-sources: HorizontalLayout {
+            cross-axis-alignment: center; spacing: Theme.content-gap;
+            Label { text: source.label; }
+            ActionButton {
+                modal-control: true; compact: true; quiet: true;
+                text: @tr("移除");
+                enabled: root.editable;
+                clicked => { UiActions.dispatch(Intent.profile-extension, "source-remove", source.id); }
+            }
+        }
+        if UiData.profile-extension-profile-names.length > 0: Select {
+            geometry-key: "profile-extension-source-profile";
+            modal-control: true;
+            display-value(value) => { value == "" ? @tr("添加已有订阅") : value }
+            options: UiData.profile-extension-profile-names;
+            enabled: root.editable;
+            selected(index, name) => {
+                UiActions.dispatch(Intent.profile-extension, "source-profile", UiData.profile-extension-profile-ids[index]);
+            }
+        }
+        HorizontalLayout {
+            spacing: Theme.content-gap;
+            remote := Field { modal-control: true; secret: true; enabled: root.editable; placeholder: @tr("节点来源 HTTPS 地址"); }
+            ActionButton {
+                modal-control: true; compact: true; text: @tr("添加来源");
+                enabled: root.editable && remote.text != "";
+                clicked => { UiActions.dispatch(Intent.profile-extension, "source-https", remote.text); remote.text = ""; }
+            }
+        }
+    }
+    if root.section == "structure": VerticalLayout {
+        spacing: Theme.content-gap;
+        Caption { text: @tr("复制当前选项，在 YAML 中编辑重命名、策略组和来源引用。"); wrap: word-wrap; }
+        ActionButton {
+            modal-control: true; compact: true; quiet: true; text: @tr("复制当前选项");
+            enabled: root.editable;
+            clicked => { UiActions.dispatch(Intent.profile-extension, "copy-structure", ""); }
+        }
+        structured := TextEdit { height: 110px * Theme.text-scale; enabled: root.editable; }
+        ActionButton {
+            modal-control: true; compact: true; text: @tr("载入编辑后的选项");
+            enabled: root.editable && structured.text != "";
+            clicked => { UiActions.dispatch(Intent.profile-extension, "structure", structured.text); }
+        }
+    }
+    if root.section == "script": VerticalLayout {
+        spacing: Theme.content-gap;
+        HorizontalLayout {
+            spacing: Theme.content-gap;
+            address := Field { modal-control: true; secret: true; enabled: root.editable; placeholder: @tr("脚本 HTTPS 地址"); }
+            ActionButton {
+                modal-control: true; compact: true; text: @tr("下载草稿");
+                enabled: root.editable && address.text != "";
+                clicked => { UiActions.dispatch(Intent.profile-extension, "script-fetch", address.text); address.text = ""; }
+            }
+        }
+        Caption { text: @tr("或粘贴 JavaScript 源码"); }
+        script := TextEdit { height: 100px * Theme.text-scale; enabled: root.editable; }
+        ActionButton {
+            modal-control: true; compact: true; text: @tr("使用粘贴的草稿");
+            enabled: root.editable && script.text != "";
+            clicked => { UiActions.dispatch(Intent.profile-extension, "script-paste", script.text); }
+        }
+        if UiData.profile-extension-approved != "": Caption {
+            wrap: word-wrap;
+            text: @tr("已批准的 SHA-256：{}", UiData.profile-extension-approved);
+        }
+        if UiData.profile-extension-digest != "": VerticalLayout {
+            spacing: Theme.content-gap;
+            Caption { wrap: word-wrap; text: @tr("草稿的 SHA-256：{}", UiData.profile-extension-digest); }
+            HorizontalLayout {
+                spacing: Theme.content-gap;
+                ActionButton {
+                    modal-control: true; compact: true; quiet: true; text: @tr("复制草稿源码");
+                    enabled: root.editable;
+                    clicked => { UiActions.dispatch(Intent.profile-extension, "script-copy", ""); }
+                }
+                ActionButton {
+                    modal-control: true; compact: true; text: @tr("批准这个摘要");
+                    enabled: root.editable && UiData.profile-extension-approval-key != "";
+                    clicked => { UiActions.dispatch(Intent.profile-extension, "script-approve", UiData.profile-extension-approval-key); }
+                }
+            }
+        }
+    }
+    if UiData.profile-extension-preview: VerticalLayout {
+        spacing: Theme.content-gap;
+        Divider { }
+        Label { text: @tr("扩展差异"); }
+        Paragraph { text: UiData.profile-extension-diff; }
+    }
+    if UiData.profile-extension-busy: Caption { text: @tr("正在处理扩展设置…"); }
+}

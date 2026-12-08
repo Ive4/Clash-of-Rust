@@ -1601,6 +1601,118 @@ impl App {
                 desktop_view::Pending::NotificationSettings
                     | desktop_view::Pending::InstallUpdate(_)
             ));
+        } else if let Some(editor) = &self.profile_extension {
+            kind = 17;
+            data.set_modal_title(language.text("订阅扩展", "Subscription extensions").into());
+            let name = self
+                .profiles
+                .iter()
+                .find(|profile| profile.id == editor.profile_id)
+                .map_or("", |profile| profile.display_name(language));
+            data.set_modal_description(name.into());
+            let draft = editor.document.as_ref().map(|document| &document.draft);
+            let approved = draft.and_then(|draft| draft.script.as_ref());
+            let standard = draft.map(|draft| &draft.standard);
+            let unlocked = !self.working
+                && !self.exiting
+                && self.settings.claude_protection.is_none()
+                && self.claude.protection_pending.is_none();
+            let editable = unlocked && editor.editable();
+            data.set_profile_extension_editable(editable);
+            data.set_profile_extension_busy(editor.busy);
+            data.set_profile_extension_mode(
+                draft
+                    .map_or("standard", |draft| profile_extension::mode_key(draft.mode))
+                    .into(),
+            );
+            data.set_profile_extension_include(
+                standard
+                    .and_then(|standard| standard.include.as_deref())
+                    .unwrap_or("")
+                    .into(),
+            );
+            data.set_profile_extension_exclude(
+                standard
+                    .and_then(|standard| standard.exclude.as_deref())
+                    .unwrap_or("")
+                    .into(),
+            );
+            data.set_profile_extension_digest(
+                editor
+                    .script
+                    .as_ref()
+                    .map_or("", |draft| draft.content_sha256.as_str())
+                    .into(),
+            );
+            data.set_profile_extension_approved(
+                approved
+                    .map_or("", |approval| approval.content_sha256.as_str())
+                    .into(),
+            );
+            data.set_profile_extension_approval_key(
+                editor
+                    .script
+                    .as_ref()
+                    .filter(|script| approved != Some(&profile_extension::approval(script)))
+                    .map(profile_extension::script_approval_key)
+                    .unwrap_or_default()
+                    .into(),
+            );
+            let profiles = self
+                .profiles
+                .iter()
+                .filter(|profile| profile.id != editor.profile_id && !profile.is_default());
+            data.set_profile_extension_profile_names(strings(
+                data.get_profile_extension_profile_names(),
+                profiles
+                    .clone()
+                    .map(|profile| profile.display_name(language)),
+            ));
+            data.set_profile_extension_profile_ids(strings(
+                data.get_profile_extension_profile_ids(),
+                profiles.map(|profile| profile.id.as_str()),
+            ));
+            let sources =
+                draft
+                    .and_then(|draft| draft.custom.as_ref())
+                    .map_or_else(Vec::new, |custom| {
+                        custom
+                            .providers
+                            .iter()
+                            .map(|provider| Choice {
+                                id: provider.id.to_string().into(),
+                                label: provider.label.as_str().into(),
+                            })
+                            .collect()
+                    });
+            data.set_profile_extension_sources(model(
+                data.get_profile_extension_sources(),
+                sources,
+            ));
+            data.set_profile_extension_preview(editor.preview.is_some());
+            data.set_profile_extension_diff(
+                editor
+                    .preview
+                    .as_ref()
+                    .map_or_else(String::new, |preview| {
+                        profile_extension::summary(preview, language)
+                    })
+                    .into(),
+            );
+            data.set_modal_error(
+                profile_extension::translated_error(&editor.error, language).into(),
+            );
+            if editor.document.is_some() {
+                data.set_modal_accept(
+                    if editor.preview.is_some() {
+                        language.text("应用此预览", "Apply this preview")
+                    } else {
+                        language.text("预览扩展", "Preview extension")
+                    }
+                    .into(),
+                );
+            }
+            data.set_modal_can_accept(editable);
         } else if let Some(editor) = &self.profile_editor {
             kind = 2;
             data.set_modal_title(messages::subscription_edit_title(language).into());

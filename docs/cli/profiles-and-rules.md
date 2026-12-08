@@ -31,6 +31,29 @@ stdin 导入保存在数据目录 `imports/`，作为可再次导入的本机来
 
 订阅更新的下载或校验失败时[保留原订阅和运行状态](../development.md#修改前后都要检查)。`profile update --all` 继续更新其余订阅，逐项输出结果；有失败项则返回非零退出码，成功项正常保存。
 
+## 订阅扩展
+
+| 命令 | 作用 |
+| --- | --- |
+| `profile extension show PROFILE` | 查看已保存的扩展配置。人类输出可直接保存为扩展配置文件 |
+| `profile extension preview PROFILE FILE` | 使用当前订阅版本预检 YAML 或 JSON 文件，显示脱敏差异 |
+| `profile extension apply PROFILE FILE [--yes]` | 重新预览同一份文件，确认后应用该预览。自动化调用用 `--yes` 明确同意 |
+
+`PROFILE` 可用订阅名称或 ID。文件是完整的扩展配置，省略的设置按默认值处理。如需修改已有配置，先导出当前配置再编辑。`show` 默认遮盖来源和测速 URL，显式添加 `--show-secrets` 可保留其完整值。开启 `--json` 时，扩展配置位于 `data.draft`。应用时如果来源、审批内容或配置版本发生变化，需重新确认新的预览。[订阅扩展模式与脚本授权](../subscriptions.md#订阅扩展)
+
+```yaml
+mode: standard
+standard:
+  include: '^(Tokyo|Seoul)'
+  rename:
+    Tokyo 01: Tokyo
+```
+
+```sh
+cor profile extension preview my-subscription extension.yaml
+cor profile extension apply my-subscription extension.yaml
+```
+
 ## 节点与规则
 
 | 命令 | 作用 |

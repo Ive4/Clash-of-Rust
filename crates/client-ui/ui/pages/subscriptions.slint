@@ -85,6 +85,12 @@ component ProfileCard inherits ContentPanel {
             }
             HorizontalLayout {
                 spacing: 4px; alignment: start;
+                if !root.profile.builtin: ActionButton {
+                    text: @tr("订阅扩展"); compact: true; quiet: true;
+                    geometry-key: "profile-extension:" + root.profile.id;
+                    enabled: !UiData.working && !UiData.protected && !UiData.protection-pending;
+                    clicked => { UiActions.dispatch(Intent.profile-extension, "open", root.profile.id); }
+                }
                 if YamlDocument.available: ActionButton {
                     text: @tr("订阅源码"); compact: true; quiet: true;
                     geometry-key: "profile-yaml:" + root.profile.id;
