@@ -15,7 +15,7 @@ import { MobileNetworkInfo, MobileServices } from "overview.slint";
 import { MobileReportBlocks } from "reports.slint";
 import { HomeConnections } from "../../components/home-section.slint";
 import { NodeItem, ProfileItem, CategoryItem, ConnectionItem, RuleItem, LogItem } from "../../models.slint";
-import { MobileData, MobileView, MobileActions, MobileIntent, RequestDiagnosticsRow, RequestDiagnosticsStatus } from "state.slint";
+import { MobileData, MobileView, MobileActions, MobileIntent, RequestDiagnosticsRow, RequestDiagnosticsStatus, RequestDiagnosticsSnapshotStatus } from "state.slint";
 import { YamlDocument } from "../../components/yaml-document.slint";
 import { MText, MSmall, MHeading, MParagraph, MCard, MButton, MPagination, MRow, MDivider, MSwitch, MField, MSelect, MTag, MNav, MScroll, ListView, ListHeader, MProgress, MCopyButton, MDragHandle, MToolHeading } from "controls.slint";
 
@@ -709,8 +709,10 @@ component RequestDiagnosticsList inherits Panel {
                     item: MobileData.request-diagnostics-rows[index - 1];
                 }
                 if index == 1 && MobileData.request-diagnostics-rows.length == 0
-                    && MobileData.request-diagnostics-status == RequestDiagnosticsStatus.enabled: MSmall {
-                    text: !MobileData.request-diagnostics-rows-ready ? @tr("正在读取诊断记录…")
+                    && (MobileData.request-diagnostics-status == RequestDiagnosticsStatus.enabled
+                        || MobileData.request-diagnostics-status == RequestDiagnosticsStatus.checking): MSmall {
+                    text: MobileData.request-diagnostics-snapshot-status == RequestDiagnosticsSnapshotStatus.checking ? @tr("正在读取诊断记录…")
+                        : MobileData.request-diagnostics-snapshot-status == RequestDiagnosticsSnapshotStatus.unavailable ? @tr("请求诊断暂不可用。")
                         : root.dns ? @tr("没有匹配的 DNS 缓存结果") : @tr("没有匹配的诊断记录");
                     height: 64px; horizontal-alignment: center;
                 }
@@ -735,7 +737,9 @@ component RequestDiagnosticsList inherits Panel {
 export component MobileConnections inherits PageSurface {
     property <bool> show-diagnostics: MobileData.request-diagnostics-controls && MobileData.core-running
         && !MobileData.protected && !MobileData.protection-pending && MobileView.request-diagnostics-view != 0
-        && (MobileData.request-diagnostics-status == RequestDiagnosticsStatus.enabled || MobileData.request-diagnostics-status == RequestDiagnosticsStatus.unavailable);
+        && (MobileData.request-diagnostics-status == RequestDiagnosticsStatus.enabled
+            || MobileData.request-diagnostics-status == RequestDiagnosticsStatus.unavailable
+            || MobileData.request-diagnostics-status == RequestDiagnosticsStatus.checking);
     if root.show-diagnostics: RequestDiagnosticsList { width: parent.width; height: parent.height; }
     if !root.show-diagnostics: LiveConnections { width: parent.width; height: parent.height; }
 }

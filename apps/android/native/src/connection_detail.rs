@@ -190,6 +190,11 @@ impl Detail {
         }
     }
 
+    #[cfg(target_os = "android")]
+    pub(crate) fn clear_resolved_address(&mut self) {
+        self.address = None;
+    }
+
     pub(crate) fn wait_for_close_confirmation(&mut self, id: &str) {
         if self.selection.id == id {
             self.wait_for_all_close_confirmation();
@@ -260,15 +265,33 @@ impl Detail {
     }
 
     pub(crate) fn values(&self, language: Language) -> Option<Vec<(&'static str, String)>> {
+        let mut values = self.base_values(language, true)?;
+        values.extend(self.diagnostic_values(language));
+        Some(values)
+    }
+
+    #[cfg(target_os = "android")]
+    pub(crate) fn copy_values(
+        &self,
+        language: Language,
+        context_current: bool,
+    ) -> Option<Vec<(&'static str, String)>> {
+        if context_current {
+            self.values(language)
+        } else if self.status() == Status::Available {
+            self.base_values(language, false)
+        } else {
+            None
+        }
+    }
+
+    fn base_values(
+        &self,
+        language: Language,
+        use_resolved_address: bool,
+    ) -> Option<Vec<(&'static str, String)>> {
         if let Observation::Recorded(record) = &self.observation {
-            let mut values = detail_values_in(&record.connection, "", language);
-            values.extend(diagnostic_values(record.diagnostic.as_ref(), language));
-            let elapsed = record.elapsed().map_or_else(
-                || messages::connection_diagnostic_unknown(language).into(),
-                |elapsed| format!("{} ms", elapsed.as_millis()),
-            );
-            values.push((messages::connection_diagnostic_elapsed(language), elapsed));
-            return Some(values);
+            return Some(detail_values_in(&record.connection, "", language));
         }
         let Observation::Available(connection) = &self.observation else {
             return None;
@@ -276,13 +299,29 @@ impl Detail {
         let resolved = self
             .address
             .as_ref()
-            .filter(|address| self.address_host() == Some(address.request.host.as_str()))
+            .filter(|address| {
+                use_resolved_address && self.address_host() == Some(address.request.host.as_str())
+            })
             .map_or("", |address| address.value.as_str());
-        let mut values = detail_values_in(connection, resolved, language);
-        if let Some(diagnostic) = &self.diagnostic {
-            values.extend(diagnostic_values(diagnostic.as_ref(), language));
+        Some(detail_values_in(connection, resolved, language))
+    }
+
+    fn diagnostic_values(&self, language: Language) -> Vec<(&'static str, String)> {
+        if let Observation::Recorded(record) = &self.observation {
+            let mut values = diagnostic_values(record.diagnostic.as_ref(), language).to_vec();
+            let elapsed = record.elapsed().map_or_else(
+                || messages::connection_diagnostic_unknown(language).into(),
+                |elapsed| format!("{} ms", elapsed.as_millis()),
+            );
+            values.push((messages::connection_diagnostic_elapsed(language), elapsed));
+            values
+        } else {
+            self.diagnostic
+                .as_ref()
+                .map_or_else(Vec::new, |diagnostic| {
+                    diagnostic_values(diagnostic.as_ref(), language).into()
+                })
         }
-        Some(values)
     }
 }
 
@@ -344,15 +383,107 @@ fn diagnostic_values(
 
 #[cfg(any(target_os = "android", all(test, feature = "mobile-ui-tests")))]
 pub(crate) mod ui {
+    use super::{Detail, Language, Selection, Status};
     #[cfg(target_os = "android")]
     use crate::android::{
-        AndroidWindow, ConnectionDetailSnapshot, ConnectionDetailStatus, MobileData,
+        AndroidWindow, ConnectionDetailSnapshot, ConnectionDetailStatus, DetailItem, MobileData,
+        MobileView,
     };
+    use crate::list_presentation::ui::stable;
     #[cfg(not(target_os = "android"))]
     use crate::test_ui::{
-        AndroidWindow, ConnectionDetailSnapshot, ConnectionDetailStatus, MobileData,
+        AndroidWindow, ConnectionDetailSnapshot, ConnectionDetailStatus, DetailItem, MobileData,
+        MobileView,
     };
-    use slint::{ComponentHandle, SharedString};
+    use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+
+    pub(crate) struct Projection {
+        selection: Selection,
+        status: Status,
+        rows: Vec<(&'static str, String)>,
+        diagnostics: Vec<(&'static str, String)>,
+    }
+
+    impl Projection {
+        pub(crate) fn new(detail: &Detail, language: Language) -> Self {
+            Self {
+                selection: detail.selection.clone(),
+                status: detail.status(),
+                rows: detail.base_values(language, true).unwrap_or_default(),
+                diagnostics: detail.diagnostic_values(language),
+            }
+        }
+
+        pub(crate) fn apply(
+            mut self,
+            ui: &AndroidWindow,
+            context_current: bool,
+            diagnostics_current: bool,
+        ) {
+            if ui.get_current_detail() != 5
+                || !self.selection.matches(
+                    ui.get_selected_id().as_str(),
+                    ui.global::<MobileView>().get_connection_detail_request(),
+                )
+            {
+                return;
+            }
+            let status = match self.status {
+                Status::Unavailable => ConnectionDetailStatus::Unavailable,
+                Status::Loading => ConnectionDetailStatus::Loading,
+                Status::Available if !context_current => {
+                    self.rows.clear();
+                    ConnectionDetailStatus::Loading
+                }
+                Status::Available => ConnectionDetailStatus::Available,
+                Status::Ended => ConnectionDetailStatus::Ended,
+                Status::Recorded if !diagnostics_current => {
+                    self.rows.clear();
+                    ConnectionDetailStatus::Ended
+                }
+                Status::Recorded => ConnectionDetailStatus::Recorded,
+            };
+            if context_current
+                && diagnostics_current
+                && matches!(
+                    status,
+                    ConnectionDetailStatus::Available | ConnectionDetailStatus::Recorded
+                )
+            {
+                self.rows.extend(self.diagnostics);
+            }
+            let rows = self
+                .rows
+                .into_iter()
+                .map(|(label, value)| DetailItem {
+                    label: label.into(),
+                    value: if value.is_empty() {
+                        "—".into()
+                    } else {
+                        value.into()
+                    },
+                })
+                .collect::<Vec<_>>();
+            let rows = ModelRc::new(VecModel::from(rows));
+            let data = ui.global::<MobileData>();
+            let previous = data.get_connection_detail();
+            let rows = if self
+                .selection
+                .matches(previous.id.as_str(), previous.request)
+                && previous.status == status
+            {
+                stable(previous.rows, rows)
+            } else {
+                rows
+            };
+            data.set_connection_detail(ConnectionDetailSnapshot {
+                id: self.selection.id.into(),
+                request: self.selection.request,
+                status,
+                rows,
+            });
+        }
+    }
 
     pub(crate) fn begin_loading(ui: &AndroidWindow, id: SharedString, request: i32) {
         ui.global::<MobileData>()

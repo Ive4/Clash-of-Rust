@@ -1,4 +1,7 @@
-use crate::application_route_policy::{ApplicationDecision, ApplicationRoute, TargetStatus};
+use crate::{
+    application_route_policy::{ApplicationDecision, ApplicationRoute, TargetStatus},
+    request_diagnostics::CoreContext,
+};
 use anyhow::{Context, Result, bail, ensure};
 use flclash::{
     engine::Engine,
@@ -33,12 +36,14 @@ use std::{
     },
     time::{SystemTime, UNIX_EPOCH},
 };
-use tokio::sync::{Mutex, broadcast};
+use tokio::sync::{Mutex, broadcast, watch};
 use tracing_subscriber::prelude::*;
 
 type Routes = Arc<RwLock<HashMap<u32, ApplicationRoute>>>;
 type Callback = RwLock<Option<Arc<JavaCallback>>>;
 static CORE: Mutex<Option<RunningCore>> = Mutex::const_new(None);
+static DIAGNOSTICS_CONTEXT: LazyLock<watch::Sender<CoreContext>> =
+    LazyLock::new(|| watch::channel(CoreContext::default()).0);
 static READY: AtomicBool = AtomicBool::new(false);
 static PROTECTOR: Callback = RwLock::new(None);
 static OWNERS: Callback = RwLock::new(None);
@@ -321,6 +326,25 @@ struct RunningCore {
     tun_running: bool,
 }
 
+pub(crate) fn diagnostics_context() -> watch::Receiver<CoreContext> {
+    DIAGNOSTICS_CONTEXT.subscribe()
+}
+
+pub(crate) fn diagnostics_context_current(captured: CoreContext) -> bool {
+    DIAGNOSTICS_CONTEXT.borrow().permits(captured)
+}
+
+pub(crate) async fn suspend_request_diagnostics() -> Result<()> {
+    let core = tokio::time::timeout(std::time::Duration::from_secs(3), CORE.lock()).await?;
+    let current = core.as_ref().context("Android core is not running")?;
+    current
+        .engine
+        .state
+        .tunnel
+        .set_session_connection_notes(false);
+    Ok(())
+}
+
 async fn apply(home: PathBuf, raw: &str) -> Result<()> {
     let yaml = clash_client_core::config::rule_sets::parse_compiled_payload(raw)?;
     let mut document = serde_json::to_value(yaml)?;
@@ -347,8 +371,12 @@ async fn apply(home: PathBuf, raw: &str) -> Result<()> {
     let dns = document["dns"].clone();
     flclash::mobile::patch_system_dns(&mut document);
     let system_dns_template = (document["dns"] != dns).then_some(dns);
+    ensure!(
+        core.as_ref().is_none_or(|current| current.home == home),
+        "Android runtime directory changed"
+    );
+    let _context_change = CoreContext::begin_change(&DIAGNOSTICS_CONTEXT);
     if let Some(current) = core.as_mut() {
-        ensure!(current.home == home, "Android runtime directory changed");
         current.engine.reload(&document).await?;
         current.engine.stop_listeners().await;
         if let Err(error) = current.engine.start_listeners(&document).await {
@@ -414,6 +442,7 @@ async fn refresh_system_dns() -> Result<()> {
     document["dns"] = dns.clone();
     flclash::mobile::patch_system_dns(&mut document);
     if document["dns"] != current.document["dns"] {
+        let _context_change = CoreContext::begin_change(&DIAGNOSTICS_CONTEXT);
         current.engine.reload(&document).await?;
         current.document = document;
     }
@@ -440,6 +469,7 @@ async fn start_tun(fd: jint, ipv6: bool) -> Result<()> {
     });
     // Java keeps its ParcelFileDescriptor open through stopTun. The packet worker
     // duplicates the borrowed fd and closes its own copy during teardown.
+    let _context_change = CoreContext::begin_change(&DIAGNOSTICS_CONTEXT);
     mobile_tun::start(fd, current.engine.state.tunnel.clone(), options, owners).await?;
     current.engine.state.tunnel.resolver().reset_connections();
     current.tun_running = true;
@@ -448,6 +478,10 @@ async fn start_tun(fd: jint, ipv6: bool) -> Result<()> {
 
 async fn stop_tun() -> Result<()> {
     let mut core = CORE.lock().await;
+    let _context_change = core
+        .as_ref()
+        .filter(|current| current.tun_running)
+        .map(|_| CoreContext::begin_change(&DIAGNOSTICS_CONTEXT));
     let stopped = mobile_tun::stop().await;
     if let Some(current) = core.as_mut() {
         current.tun_running = false;

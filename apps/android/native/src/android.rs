@@ -4,7 +4,7 @@ use crate::{
         self, CONNECTIONS_PAGE, Detail, Selection as ConnectionSelection, Status as DetailStatus,
     },
     list_presentation::{
-        self, CONNECTION_PAGE_SIZE, ConnectionPageCursor, ConnectionPager, LogMessage,
+        self, CONNECTION_PAGE_SIZE, ConnectionPageCursor, ConnectionPager, LogMessage, ui::stable,
     },
     network_probe::NetworkProbe,
     profile_picker::{self, Outcome, ProfilePicker, Settlement},
@@ -386,6 +386,7 @@ struct State {
     connection_detail: Option<Detail>,
     diagnostics: request_diagnostics::Sample,
     diagnostics_revision: i32,
+    diagnostics_context: request_diagnostics::CoreContext,
     ip_results: Vec<core::ip_report::ResultSlot>,
     claude: claude_results::Results,
     claude_status: ClaudeStatus,
@@ -817,6 +818,7 @@ enum Update {
     ),
     RequestDiagnostics(
         u64,
+        request_diagnostics::CoreContext,
         request_diagnostics::Request,
         Option<ConnectionSelection>,
         request_diagnostics::Sample,
@@ -1228,6 +1230,7 @@ async fn run_loop(
         connection_detail: None,
         diagnostics: request_diagnostics::Sample::default(),
         diagnostics_revision: 0,
+        diagnostics_context: request_diagnostics::CoreContext::default(),
         ip_results: vec![None; core::ip_check::services().len()],
         claude: Default::default(),
         claude_status: ClaudeStatus::NotChecked,
@@ -1315,7 +1318,9 @@ async fn run_loop(
     let mut rollback_dns_job: Option<ProtectionJob> = None;
     let mut address_job: Option<tokio::task::JoinHandle<()>> = None;
     let mut diagnostics_job: Option<tokio::task::JoinHandle<()>> = None;
-    let mut diagnostics_generation = 0u64;
+    let (diagnostics_generation, _) = watch::channel(0u64);
+    let mut native_diagnostics_context = crate::mobile_core::diagnostics_context();
+    state.diagnostics_context = *native_diagnostics_context.borrow_and_update();
     let mut log_job: Option<tokio::task::JoinHandle<()>> = None;
     let geo_gate = RequestGate::default();
     let mut geo_job: Option<tokio::task::JoinHandle<()>> = None;
@@ -1372,11 +1377,8 @@ async fn run_loop(
                     if let Some(job) = subscription_job.take() { job.abort(); let _ = job.await; }
                 }
                 immediate = true;
-                if matches!(intent, MobileIntent::RequestDiagnostics | MobileIntent::RestartCore | MobileIntent::ClaudeProtection) {
-                    if let Some(job) = diagnostics_job.take() { job.abort(); }
-                    diagnostics_generation = diagnostics_generation.wrapping_add(1);
-                    state.diagnostics = request_diagnostics::Sample::default();
-                    if let Some(detail) = state.connection_detail.as_mut() { detail.clear_diagnostics(); }
+                if matches!(intent, MobileIntent::RequestDiagnostics | MobileIntent::ClaudeProtection) {
+                    invalidate_diagnostics(&mut state, &mut diagnostics_job, &diagnostics_generation);
                     diagnostics_requested = true;
                 }
                 if matches!(intent, MobileIntent::Connect | MobileIntent::Disconnect
@@ -1655,18 +1657,10 @@ async fn run_loop(
                         state.protection_status="正在确认当前代理节点…".into();
                         let api=state.session.api.clone();let settings=state.session.settings.clone();
                         let raw=state.session.raw();let send=updates.clone();
-                        let language = state.presentation_language;
                         let job = ProtectionJob::spawn(None, |ticket| async move {
                             let result=async {
                                 let raw=raw?;
-                                if !tokio::time::timeout(Duration::from_secs(3), request_diagnostics::suspend(&api))
-                                    .await.is_ok_and(|result| result.is_ok())
-                                {
-                                    anyhow::bail!("{}", crate::messages::connection_diagnostic_toggle_failed(language));
-                                }
-                                tokio::time::timeout(Duration::from_secs(20),
-                                    clash_mobile_runtime::prepare_protection(&api,&settings,&raw))
-                                    .await.context("确认保护节点超时")?
+                                crate::startup_protection::prepare_enable(&api, &settings, &raw).await
                             }.await.map_err(|error|format!("{error:#}"));
                             let _=send.send(Update::ProtectionPrepared(ticket, result)).await;
                         });
@@ -1754,9 +1748,13 @@ async fn run_loop(
                 refresh_requested = true;
             }
             Ok(()) = diagnostics_requests.changed() => {
-                if let Some(job) = diagnostics_job.take() { job.abort(); }
-                diagnostics_generation = diagnostics_generation.wrapping_add(1);
+                invalidate_diagnostics(&mut state, &mut diagnostics_job, &diagnostics_generation);
+                state.diagnostics_revision = diagnostics_requests.borrow_and_update().revision;
                 diagnostics_requested = true;
+                immediate = true;
+            }
+            Ok(()) = native_diagnostics_context.changed() => {
+                refresh_requested = true;
             }
             Ok(()) = visible_detail.changed() => {
                 connection_detail::discard_hidden(
@@ -1982,16 +1980,19 @@ async fn run_loop(
                             }
                         }
                     }
-                    Some(Update::RequestDiagnostics(generation, request, selection, mut sample))
-                        if generation == diagnostics_generation =>
+                    Some(Update::RequestDiagnostics(generation, context, request, selection, mut sample))
+                        if generation == *diagnostics_generation.borrow() =>
                     {
                         diagnostics_job = None;
                         if diagnostics_visible(&state, *visibility.borrow())
                             && !visibility.has_changed().unwrap_or(true)
                             && request == *diagnostics_requests.borrow()
+                            && native_diagnostics_context.borrow().permits(context)
                         {
+                            sample.retain_confirmed_status(&state.diagnostics.status);
                             if let Some(detail) = state.connection_detail.as_mut() {
                                 if state.diagnostics.status != sample.status
+                                    || sample.snapshot == request_diagnostics::SnapshotStatus::Unavailable
                                     || (detail.status() == DetailStatus::Recorded
                                         && !sample.records.iter().any(|record| record.connection.id.as_ref() == detail.selection.id))
                                 {
@@ -2196,14 +2197,7 @@ async fn run_loop(
             state.page = recovery.page();
         }
         if visibility_changed || visibility.has_changed().unwrap_or(false) {
-            if let Some(job) = diagnostics_job.take() {
-                job.abort();
-            }
-            diagnostics_generation = diagnostics_generation.wrapping_add(1);
-            state.diagnostics = request_diagnostics::Sample::default();
-            if let Some(detail) = state.connection_detail.as_mut() {
-                detail.clear_diagnostics();
-            }
+            invalidate_diagnostics(&mut state, &mut diagnostics_job, &diagnostics_generation);
             diagnostics_requested = true;
             immediate = true;
         }
@@ -2215,6 +2209,24 @@ async fn run_loop(
             }
             immediate = true;
             refresh_requested = true;
+        }
+        let native_context = *native_diagnostics_context.borrow_and_update();
+        if state.diagnostics_context != native_context {
+            state.diagnostics_context = native_context;
+            state.diagnostics.status = request_diagnostics::Status::Checking;
+            invalidate_diagnostics(&mut state, &mut diagnostics_job, &diagnostics_generation);
+            if let Some(job) = address_job.take() {
+                job.abort();
+            }
+            if let Some(job) = refresh_job.take() {
+                job.abort();
+            }
+            refresh_generation = refresh_generation.wrapping_add(1);
+            if let Some(detail) = state.connection_detail.as_mut() {
+                detail.clear_resolved_address();
+            }
+            refresh_requested = true;
+            immediate = true;
         }
         if refresh_requested {
             let was_running = state.session.running;
@@ -2355,6 +2367,7 @@ async fn run_loop(
                 refresh_generation += 1;
                 state.session.clear_snapshot();
                 if !state.session.running {
+                    state.diagnostics.status = request_diagnostics::Status::Checking;
                     if let Some(job) = address_job.take() {
                         job.abort();
                     }
@@ -2362,7 +2375,9 @@ async fn run_loop(
                         detail.core_stopped();
                     }
                 }
-            } else if state.session.running && refresh_job.is_none() {
+            } else if refresh_job.is_none()
+                && native_diagnostics_context.borrow().permits(native_context)
+            {
                 let api = state.session.api.clone();
                 let page = if state.visible { state.page } else { -1 };
                 let selection = state
@@ -2389,19 +2404,17 @@ async fn run_loop(
             }
         }
         if !diagnostics_visible(&state, state.visible) {
-            if let Some(job) = diagnostics_job.take() {
-                job.abort();
-                diagnostics_generation = diagnostics_generation.wrapping_add(1);
-            }
-            if state.diagnostics.status != request_diagnostics::Status::Checking {
-                state.diagnostics = request_diagnostics::Sample::default();
-                if let Some(detail) = state.connection_detail.as_mut() {
-                    detail.clear_diagnostics();
-                }
+            if diagnostics_job.is_some()
+                || state.diagnostics.snapshot != request_diagnostics::SnapshotStatus::Checking
+            {
+                invalidate_diagnostics(&mut state, &mut diagnostics_job, &diagnostics_generation);
                 immediate = true;
             }
-        } else if (refresh_requested || diagnostics_requested) && diagnostics_job.is_none() {
-            let generation = diagnostics_generation;
+        } else if native_diagnostics_context.borrow().permits(native_context)
+            && (refresh_requested || diagnostics_requested)
+            && diagnostics_job.is_none()
+        {
+            let generation = *diagnostics_generation.borrow();
             let request = diagnostics_requests.borrow().clone();
             let selection = state
                 .connection_detail
@@ -2415,7 +2428,11 @@ async fn run_loop(
                 let sample = request_diagnostics::read(&api, &request, active).await;
                 let _ = send
                     .send(Update::RequestDiagnostics(
-                        generation, request, selection, sample,
+                        generation,
+                        native_context,
+                        request,
+                        selection,
+                        sample,
                     ))
                     .await;
             }));
@@ -2588,6 +2605,8 @@ async fn run_loop(
         let recovery = recovery.clone();
         let clear_startup_notice = std::mem::take(&mut recovered);
         let frame_visibility = visibility.clone();
+        let frame_diagnostics_generation = diagnostics_generation.subscribe();
+        let frame_native_context = native_diagnostics_context.clone();
         slint::invoke_from_event_loop(move || {
             if let Some(ui) = weak.upgrade() {
                 if let Some(ticket) = profile_completed {
@@ -2602,9 +2621,18 @@ async fn run_loop(
                     view.set_notice("".into());
                 }
                 let page = view.page;
-                let diagnostics_current = *frame_visibility.borrow()
-                    && frame_visibility.has_changed().is_ok_and(|changed| !changed);
-                apply(&ui, view, diagnostics_current);
+                apply(
+                    &ui,
+                    view,
+                    || {
+                        *frame_visibility.borrow()
+                            && frame_visibility.has_changed().is_ok_and(|changed| !changed)
+                            && frame_diagnostics_generation
+                                .has_changed()
+                                .is_ok_and(|changed| !changed)
+                    },
+                    &frame_native_context,
+                );
                 ui.global::<YamlDocument>().set_available(true);
                 if ui.get_current_page() == page {
                     recovery.publish(page);
@@ -2730,6 +2758,21 @@ fn diagnostics_visible(state: &State, visible: bool) -> bool {
         && state.session.running
         && state.session.settings.claude_protection.is_none()
         && can_run_active_probe(state)
+}
+
+fn invalidate_diagnostics(
+    state: &mut State,
+    job: &mut Option<tokio::task::JoinHandle<()>>,
+    generation: &watch::Sender<u64>,
+) {
+    if let Some(job) = job.take() {
+        job.abort();
+    }
+    generation.send_modify(|generation| *generation = generation.wrapping_add(1));
+    state.diagnostics.clear_snapshot();
+    if let Some(detail) = state.connection_detail.as_mut() {
+        detail.clear_diagnostics();
+    }
 }
 
 fn restore_saved_protection(state: &mut State) -> bool {
@@ -3295,7 +3338,7 @@ async fn native_event(state: &mut State, value: &Value) -> Result<()> {
                 rollback_protection(state, reason);
                 return Ok(());
             }
-            let applied = (|| -> Result<()> {
+            let applied = async {
                 let retry = state.protection_rollback_error.is_some();
                 let change = state
                     .protection_change
@@ -3320,12 +3363,23 @@ async fn native_event(state: &mut State, value: &Value) -> Result<()> {
                     .saved_protection_recovery
                     .begin(&state.session, before_vpn)?;
                 change.deadline = ProtectionDeadline::after(Duration::from_secs(120));
-                if let ProtectionAuthorization::Enable(mut protection) = authorization {
-                    before_vpn.save_for_disable(&mut protection);
-                    state.session.commit_protection(
-                        Some(Arc::new(*protection)),
-                        state.session.settings.run_mode.clone(),
-                    )?;
+                if let ProtectionAuthorization::Enable(protection) = authorization {
+                    let diagnostics_status = &mut state.diagnostics.status;
+                    crate::startup_protection::commit_authorized_enable(
+                        &mut state.session,
+                        before_vpn,
+                        *protection,
+                        async {
+                            crate::mobile_core::suspend_request_diagnostics()
+                                .await
+                                .with_context(|| {
+                                    crate::messages::connection_diagnostic_toggle_failed(language)
+                                })?;
+                            *diagnostics_status = request_diagnostics::Status::Disabled;
+                            Ok(())
+                        },
+                    )
+                    .await?;
                 } else if retry {
                     state.session.restore_protection(
                         state.session.settings.claude_protection.clone(),
@@ -3339,8 +3393,9 @@ async fn native_event(state: &mut State, value: &Value) -> Result<()> {
                     change.deadline,
                 )?);
                 state.protection_status = "正在连接保护 VPN…".into();
-                Ok(())
-            })();
+                Ok::<(), anyhow::Error>(())
+            }
+            .await;
             if let Err(error) = applied {
                 rollback_protection(state, &format!("保护开启失败：{error:#}"));
             }
@@ -3793,6 +3848,7 @@ async fn handle(state: &mut State, request: Request, updates: &mpsc::Sender<Upda
             let detail = if let Some(revision) = record_revision {
                 let record = (revision == state.diagnostics_revision
                     && state.page == CONNECTIONS_PAGE
+                    && crate::mobile_core::diagnostics_context_current(state.diagnostics_context)
                     && matches!(
                         state.diagnostics.status,
                         request_diagnostics::Status::Enabled(_)
@@ -3818,16 +3874,15 @@ async fn handle(state: &mut State, request: Request, updates: &mpsc::Sender<Upda
                 language.text("请先启动内核", "Start the core first")
             );
             let enabled: bool = a.parse()?;
-            ensure!(
-                tokio::time::timeout(
-                    Duration::from_secs(3),
-                    request_diagnostics::set_enabled(&session.api, enabled)
-                )
-                .await
-                .is_ok_and(|result| result.is_ok()),
-                "{}",
-                crate::messages::connection_diagnostic_toggle_failed(language),
-            );
+            state.diagnostics.status = request_diagnostics::Status::Checking;
+            state.diagnostics.status = tokio::time::timeout(
+                Duration::from_secs(3),
+                request_diagnostics::set_enabled(&session.api, enabled),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .with_context(|| crate::messages::connection_diagnostic_toggle_failed(language))?;
         }
         MobileIntent::Copy => {
             let key = a.clone();
@@ -3836,7 +3891,14 @@ async fn handle(state: &mut State, request: Request, updates: &mpsc::Sender<Upda
                     .connection_detail
                     .as_ref()
                     .filter(|detail| detail.selection.id == id)
-                    .and_then(|detail| detail.values(language))
+                    .and_then(|detail| {
+                        detail.copy_values(
+                            language,
+                            crate::mobile_core::diagnostics_context_current(
+                                state.diagnostics_context,
+                            ),
+                        )
+                    })
                     .context(
                         language.text("连接详情暂不可用。", "Connection details are unavailable."),
                     )?
@@ -4295,23 +4357,6 @@ fn blocked_during_protection(state: &mut State) -> bool {
 fn rows<T: Clone + 'static>(values: Vec<T>) -> ModelRc<T> {
     Rc::new(VecModel::from(values)).into()
 }
-fn stable<T: Clone + PartialEq + 'static>(old: ModelRc<T>, next: ModelRc<T>) -> ModelRc<T> {
-    if let Some(model) = old.as_any().downcast_ref::<VecModel<T>>() {
-        for (index, row) in next.iter().enumerate() {
-            if index >= model.row_count() {
-                model.push(row);
-            } else if model.row_data(index).as_ref() != Some(&row) {
-                model.set_row_data(index, row);
-            }
-        }
-        while model.row_count() > next.row_count() {
-            model.remove(model.row_count() - 1);
-        }
-        old
-    } else {
-        next
-    }
-}
 fn bytes(value: u64) -> String {
     let units = ["B", "KiB", "MiB", "GiB"];
     let mut size = value as f64;
@@ -4380,11 +4425,6 @@ struct GroupView {
     page: usize,
     testing: bool,
 }
-struct ConnectionDetailProjection {
-    selection: ConnectionSelection,
-    status: DetailStatus,
-    rows: Vec<(&'static str, String)>,
-}
 struct Projection {
     data_root: PathBuf,
     language: config::Language,
@@ -4417,8 +4457,8 @@ struct Projection {
     rule_set_pending: bool,
     rule_set_result: Option<rule_sets::ReadResult>,
     logs: Vec<(String, String)>,
-    connection_detail: Option<ConnectionDetailProjection>,
-    diagnostics: (i32, RequestDiagnosticsStatus, Vec<RequestDiagnosticsRow>),
+    connection_detail: Option<connection_detail::ui::Projection>,
+    diagnostics: request_diagnostics::ui::Projection,
     rates: (String, String),
     platform: Value,
     rule_profile: String,
@@ -4637,36 +4677,15 @@ fn project(state: &mut State, appearance: config::appearance::Appearance) -> Pro
         .take(100)
         .map(|(index, row)| (index, row.clone()))
         .collect();
-    let connection_detail =
-        state
-            .connection_detail
-            .as_ref()
-            .map(|detail| ConnectionDetailProjection {
-                selection: detail.selection.clone(),
-                status: detail.status(),
-                rows: detail.values(language).unwrap_or_default(),
-            });
-    let diagnostics_status = match state.diagnostics.status {
-        request_diagnostics::Status::Checking => RequestDiagnosticsStatus::Checking,
-        request_diagnostics::Status::Unavailable => RequestDiagnosticsStatus::Unavailable,
-        request_diagnostics::Status::Unsupported => RequestDiagnosticsStatus::Unsupported,
-        request_diagnostics::Status::Disabled => RequestDiagnosticsStatus::Disabled,
-        request_diagnostics::Status::Enabled(_) => RequestDiagnosticsStatus::Enabled,
-    };
-    let diagnostics = (
+    let connection_detail = state
+        .connection_detail
+        .as_ref()
+        .map(|detail| connection_detail::ui::Projection::new(detail, language));
+    let diagnostics = request_diagnostics::ui::Projection::new(
+        &state.diagnostics,
         state.diagnostics_revision,
-        diagnostics_status,
-        state
-            .diagnostics
-            .rows(language)
-            .into_iter()
-            .map(|row| RequestDiagnosticsRow {
-                id: row.id.into(),
-                title: row.title.into(),
-                detail: row.detail.into(),
-                meta: row.meta.into(),
-            })
-            .collect(),
+        state.diagnostics_context,
+        language,
     );
     let report = core::ip_report::Report::from_results(&state.ip_results);
     let categories = report
@@ -5129,7 +5148,12 @@ fn project(state: &mut State, appearance: config::appearance::Appearance) -> Pro
     }
 }
 
-fn apply(ui: &AndroidWindow, p: Projection, diagnostics_current: bool) {
+fn apply(
+    ui: &AndroidWindow,
+    p: Projection,
+    diagnostics_current: impl FnOnce() -> bool,
+    native_context: &watch::Receiver<request_diagnostics::CoreContext>,
+) {
     if ui.get_current_page() != p.page {
         return;
     }
@@ -5686,66 +5710,12 @@ fn apply(ui: &AndroidWindow, p: Projection, diagnostics_current: bool) {
         data.get_rule_policies(),
         rows(p.policies.into_iter().map(Into::into).collect()),
     ));
-    let current_diagnostics_view = request_diagnostics::ui::should_publish(ui, p.diagnostics.0);
-    let diagnostic_rows_current = current_diagnostics_view && diagnostics_current;
-    if current_diagnostics_view
-        && (diagnostics_current || p.diagnostics.1 == RequestDiagnosticsStatus::Checking)
-    {
-        data.set_request_diagnostics_status(p.diagnostics.1);
-        data.set_request_diagnostics_rows(stable(
-            data.get_request_diagnostics_rows(),
-            rows(p.diagnostics.2),
-        ));
-        data.set_request_diagnostics_rows_ready(
-            p.diagnostics.1 != RequestDiagnosticsStatus::Checking,
-        );
-    }
-    if let Some(detail) = p.connection_detail
-        && (diagnostic_rows_current || p.diagnostics.1 != RequestDiagnosticsStatus::Enabled)
-        && ui.get_current_detail() == 5
-        && detail.selection.matches(
-            ui.get_selected_id().as_str(),
-            view.get_connection_detail_request(),
-        )
-    {
-        let status = match detail.status {
-            DetailStatus::Unavailable => ConnectionDetailStatus::Unavailable,
-            DetailStatus::Loading => ConnectionDetailStatus::Loading,
-            DetailStatus::Available => ConnectionDetailStatus::Available,
-            DetailStatus::Ended => ConnectionDetailStatus::Ended,
-            DetailStatus::Recorded => ConnectionDetailStatus::Recorded,
-        };
-        let next = rows(
-            detail
-                .rows
-                .into_iter()
-                .map(|(label, value)| DetailItem {
-                    label: label.into(),
-                    value: if value.is_empty() {
-                        "—".into()
-                    } else {
-                        value.into()
-                    },
-                })
-                .collect(),
-        );
-        let previous = data.get_connection_detail();
-        let rows = if detail
-            .selection
-            .matches(previous.id.as_str(), previous.request)
-            && previous.status == status
-        {
-            stable(previous.rows, next)
-        } else {
-            next
-        };
-        data.set_connection_detail(ConnectionDetailSnapshot {
-            id: detail.selection.id.into(),
-            request: detail.selection.request,
-            status,
-            rows,
-        });
-    }
+    p.diagnostics.apply(
+        ui,
+        diagnostics_current(),
+        native_context,
+        p.connection_detail,
+    );
     data.set_profiles(stable(
         data.get_profiles(),
         rows(

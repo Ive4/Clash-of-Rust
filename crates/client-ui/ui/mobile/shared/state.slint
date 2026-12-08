@@ -30,6 +30,7 @@ export struct ConnectionDetailSnapshot {
 }
 
 export enum RequestDiagnosticsStatus { checking, unavailable, unsupported, disabled, enabled }
+export enum RequestDiagnosticsSnapshotStatus { checking, ready, unavailable }
 export struct RequestDiagnosticsRow {
     id: string,
     title: string,
@@ -96,7 +97,7 @@ export global MobileData {
     in-out property <bool> request-diagnostics-controls;
     in-out property <RequestDiagnosticsStatus> request-diagnostics-status;
     in-out property <[RequestDiagnosticsRow]> request-diagnostics-rows;
-    in-out property <bool> request-diagnostics-rows-ready;
+    in-out property <RequestDiagnosticsSnapshotStatus> request-diagnostics-snapshot-status;
     in-out property <[RuleItem]> rules;
     in-out property <[SelectOption]> rule-profiles;
     in-out property <string> rule-profile;
@@ -287,7 +288,7 @@ export global MobileView {
     refresh-request-diagnostics-view => {
         self.request-diagnostics-revision += 1;
         MobileData.request-diagnostics-rows = [];
-        MobileData.request-diagnostics-rows-ready = false;
+        MobileData.request-diagnostics-snapshot-status = RequestDiagnosticsSnapshotStatus.checking;
         MobileActions.request-diagnostics-view(self.request-diagnostics-view, self.request-diagnostics-query, self.request-diagnostics-revision);
     }
     callback select-request-diagnostics-view(int);

@@ -1,11 +1,10 @@
 use crate::messages;
 use anyhow::{Context, Result, ensure};
-#[cfg(test)]
-use clash_mobile_runtime::core::config::Settings;
 use clash_mobile_runtime::{
     PROTECTION_RECOVERY_FILE as RECOVERY_FILE, ProtectionRecoveryCommit, Session,
     core::{
-        config::{Language, atomic_write},
+        api::Api,
+        config::{Language, Settings, atomic_write},
         protection::Protection,
     },
     protection_request_id,
@@ -101,6 +100,33 @@ pub(crate) fn active_probe_allowed(
     recovery: &SavedProtectionRecovery,
 ) -> bool {
     !change_pending && !recovery.is_active()
+}
+
+pub(crate) async fn prepare_enable(
+    api: &Api,
+    settings: &Settings,
+    raw: &str,
+) -> Result<Protection> {
+    tokio::time::timeout(
+        Duration::from_secs(20),
+        clash_mobile_runtime::prepare_protection(api, settings, raw),
+    )
+    .await
+    .context("确认保护节点超时")?
+}
+
+pub(crate) async fn commit_authorized_enable(
+    session: &mut Session,
+    before_vpn: VpnBaseline,
+    mut protection: Protection,
+    suspend_diagnostics: impl Future<Output = Result<()>>,
+) -> Result<()> {
+    before_vpn.save_for_disable(&mut protection);
+    suspend_diagnostics.await?;
+    session.commit_protection(
+        Some(Arc::new(protection)),
+        session.settings.run_mode.clone(),
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1528,6 +1554,62 @@ mod tests {
             .unwrap();
         session.attach_or_initialize().unwrap();
         session
+    }
+
+    #[tokio::test]
+    async fn authorized_enable_requires_recording_suspension_before_committing_protection() {
+        let root = tempfile::tempdir().unwrap();
+        let host = Arc::new(Host::new(root.path()));
+        let mut session = protected_session(root.path(), host.clone()).await;
+        let protection = session
+            .settings
+            .claude_protection
+            .as_deref()
+            .unwrap()
+            .clone();
+        session
+            .commit_protection(None, session.settings.run_mode.clone())
+            .unwrap();
+        session.observe_native().unwrap();
+        let baseline = VpnBaseline::capture(&session).unwrap();
+        let previous_settings = session.store.load_settings().unwrap();
+        host.take_operations();
+
+        let failed = commit_authorized_enable(&mut session, baseline, protection.clone(), async {
+            anyhow::bail!("fixture core is unavailable")
+        })
+        .await;
+        assert!(
+            failed
+                .unwrap_err()
+                .to_string()
+                .contains("fixture core is unavailable")
+        );
+        assert!(host.take_operations().is_empty());
+        assert_eq!(session.store.load_settings().unwrap(), previous_settings);
+
+        commit_authorized_enable(&mut session, baseline, protection, async {
+            assert!(host.take_operations().is_empty());
+            let saved: Settings =
+                serde_json::from_slice(&fs::read(root.path().join("settings.json"))?)?;
+            assert!(saved.claude_protection.is_none());
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert!(
+            host.take_operations()
+                .iter()
+                .any(|operation| operation == "reload")
+        );
+        let saved = session
+            .store
+            .load_settings()
+            .unwrap()
+            .claude_protection
+            .unwrap();
+        assert_eq!(saved.node, "Test");
+        assert_eq!(VpnBaseline::target_for_disable(&saved), baseline);
     }
 
     #[tokio::test]

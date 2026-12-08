@@ -9,6 +9,32 @@ use clash_mobile_runtime::core::{
 };
 use std::collections::{BTreeMap, VecDeque};
 
+#[cfg(any(target_os = "android", all(test, feature = "mobile-ui-tests")))]
+pub(crate) mod ui {
+    use slint::{Model, ModelRc, VecModel};
+
+    pub(crate) fn stable<T: Clone + PartialEq + 'static>(
+        old: ModelRc<T>,
+        next: ModelRc<T>,
+    ) -> ModelRc<T> {
+        if let Some(model) = old.as_any().downcast_ref::<VecModel<T>>() {
+            for (index, row) in next.iter().enumerate() {
+                if index >= model.row_count() {
+                    model.push(row);
+                } else if model.row_data(index).as_ref() != Some(&row) {
+                    model.set_row_data(index, row);
+                }
+            }
+            while model.row_count() > next.row_count() {
+                model.remove(model.row_count() - 1);
+            }
+            old
+        } else {
+            next
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum LogMessage {
     Raw(String),

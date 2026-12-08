@@ -1,5 +1,5 @@
 use crate::{connection_detail, messages};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result};
 use clash_mobile_runtime::core::{
     api::{
         Api, ConnectionDiagnostic, ConnectionOutcome, DnsCacheRecord, HistoryPage, HistoryQuery,
@@ -10,6 +10,10 @@ use clash_mobile_runtime::core::{
     model::contains_query,
 };
 use std::time::Duration;
+use tokio::{
+    sync::watch,
+    time::{Instant, timeout_at},
+};
 
 const PAGE_LIMIT: u16 = 128;
 
@@ -41,35 +45,95 @@ pub(crate) struct Request {
     pub(crate) search: String,
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Status {
     #[default]
     Checking,
     Unavailable,
     Unsupported,
     Disabled,
-    Enabled(String),
+    Enabled(Option<String>),
 }
 
 impl Status {
     fn from_page(page: &HistoryPage) -> Self {
         match page.enabled {
-            Some(true) => Self::Enabled(page.epoch.clone()),
+            Some(true) => Self::Enabled(Some(page.epoch.clone())),
             Some(false) => Self::Disabled,
             None => Self::Unsupported,
         }
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CoreContext {
+    generation: u64,
+    changing: bool,
+}
+
+impl CoreContext {
+    pub(crate) fn begin_change(context: &watch::Sender<Self>) -> CoreContextChange<'_> {
+        context.send_modify(|current| {
+            current.generation = current.generation.wrapping_add(1);
+            current.changing = true;
+        });
+        CoreContextChange(context)
+    }
+
+    pub(crate) fn ready(self) -> bool {
+        !self.changing
+    }
+
+    pub(crate) fn permits(self, captured: Self) -> bool {
+        self.ready() && self == captured
+    }
+}
+
+pub(crate) struct CoreContextChange<'a>(&'a watch::Sender<CoreContext>);
+
+impl Drop for CoreContextChange<'_> {
+    fn drop(&mut self) {
+        self.0.send_modify(|current| current.changing = false);
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SnapshotStatus {
+    #[default]
+    Checking,
+    Ready,
+    Unavailable,
+}
+
 #[derive(Default)]
 pub(crate) struct Sample {
     pub(crate) status: Status,
+    pub(crate) snapshot: SnapshotStatus,
     pub(crate) records: Vec<RecordedConnection>,
     pub(crate) active: Option<Option<ConnectionDiagnostic>>,
     dns: Vec<DnsCacheRecord>,
 }
 
 impl Sample {
+    pub(crate) fn retain_confirmed_status(&mut self, previous: &Status) {
+        if self.status == Status::Unavailable
+            && matches!(
+                previous,
+                Status::Enabled(_) | Status::Disabled | Status::Unsupported
+            )
+        {
+            self.status = previous.clone();
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    pub(crate) fn clear_snapshot(&mut self) {
+        *self = Self {
+            status: std::mem::take(&mut self.status),
+            ..Self::default()
+        };
+    }
+
     pub(crate) fn rows(&self, language: Language) -> Vec<Row> {
         let unknown = messages::connection_diagnostic_unknown(language);
         self.records
@@ -128,57 +192,60 @@ pub(crate) struct Row {
 }
 
 pub(crate) async fn read(api: &Api, request: &Request, active: Option<&str>) -> Sample {
-    tokio::time::timeout(Duration::from_secs(3), load(api, request, active))
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .unwrap_or_else(|| Sample {
-            status: Status::Unavailable,
-            ..Sample::default()
-        })
-}
-
-async fn load(api: &Api, request: &Request, active: Option<&str>) -> Result<Sample> {
+    let deadline = Instant::now() + Duration::from_secs(3);
     let records = matches!(request.view, View::Recent | View::Failed);
-    let Some(mut page) = api
-        .connection_history(HistoryQuery {
+    let mut page = match timeout_at(
+        deadline,
+        api.connection_history(HistoryQuery {
             before: None,
             limit: if records { PAGE_LIMIT } else { 1 },
-        })
-        .await?
-    else {
-        return Ok(Sample {
-            status: Status::Unsupported,
-            ..Sample::default()
-        });
+        }),
+    )
+    .await
+    {
+        Ok(Ok(Some(page))) => page,
+        Ok(Ok(None)) => {
+            return Sample {
+                status: Status::Unsupported,
+                ..Sample::default()
+            };
+        }
+        _ => {
+            return Sample {
+                status: Status::Unavailable,
+                snapshot: SnapshotStatus::Unavailable,
+                ..Sample::default()
+            };
+        }
     };
     let mut sample = Sample {
         status: Status::from_page(&page),
+        snapshot: SnapshotStatus::Ready,
         ..Sample::default()
     };
     if !matches!(sample.status, Status::Enabled(_)) {
-        return Ok(sample);
+        return sample;
     }
     if records {
         if let Some(before) = page.next_before {
-            let Some(next) = api
-                .connection_history(HistoryQuery {
+            let Ok(Ok(Some(next))) = timeout_at(
+                deadline,
+                api.connection_history(HistoryQuery {
                     before: Some(before),
                     limit: PAGE_LIMIT,
-                })
-                .await?
+                }),
+            )
+            .await
             else {
-                return Ok(Sample {
-                    status: Status::Unsupported,
-                    ..Sample::default()
-                });
+                sample.snapshot = SnapshotStatus::Unavailable;
+                return sample;
             };
             let status = Status::from_page(&next);
             if status != sample.status {
-                return Ok(Sample {
+                return Sample {
                     status,
                     ..Sample::default()
-                });
+                };
             }
             page.entries
                 .extend(next.entries.into_iter().filter(|entry| entry.seq < before));
@@ -191,13 +258,22 @@ async fn load(api: &Api, request: &Request, active: Option<&str>) -> Result<Samp
             .collect();
     } else if request.view == View::Dns {
         let search = request.search.trim();
-        sample.dns = api
-            .dns_cache((!search.is_empty()).then_some(search), PAGE_LIMIT)
-            .await?;
+        match timeout_at(
+            deadline,
+            api.dns_cache((!search.is_empty()).then_some(search), PAGE_LIMIT),
+        )
+        .await
+        {
+            Ok(Ok(dns)) => sample.dns = dns,
+            _ => sample.snapshot = SnapshotStatus::Unavailable,
+        }
     } else if let Some(id) = active {
-        sample.active = Some(api.connection_diagnostic(id).await?);
+        match timeout_at(deadline, api.connection_diagnostic(id)).await {
+            Ok(Ok(active)) => sample.active = Some(active),
+            _ => sample.snapshot = SnapshotStatus::Unavailable,
+        }
     }
-    Ok(sample)
+    sample
 }
 
 fn record_matches(record: &RecordedConnection, view: View, search: &str) -> bool {
@@ -234,12 +310,16 @@ fn record_matches(record: &RecordedConnection, view: View, search: &str) -> bool
     .any(|value| contains_query(value, search))
 }
 
-pub(crate) async fn set_enabled(api: &Api, enabled: bool) -> Result<()> {
+pub(crate) async fn set_enabled(api: &Api, enabled: bool) -> Result<Status> {
     if tokio::time::timeout(Duration::from_secs(2), api.set_request_diagnostics(enabled))
         .await
         .is_ok_and(|result| result.is_ok_and(|actual| actual == enabled))
     {
-        return Ok(());
+        return Ok(if enabled {
+            Status::Enabled(None)
+        } else {
+            Status::Disabled
+        });
     }
     let page = api
         .connection_history(HistoryQuery {
@@ -247,24 +327,106 @@ pub(crate) async fn set_enabled(api: &Api, enabled: bool) -> Result<()> {
             limit: 1,
         })
         .await?;
-    ensure!(
-        page.and_then(|page| page.enabled) == Some(enabled),
-        "Meow did not confirm the request diagnostics switch"
-    );
-    Ok(())
+    let page = page
+        .filter(|page| page.enabled == Some(enabled))
+        .context("Meow did not confirm the request diagnostics switch")?;
+    Ok(Status::from_page(&page))
 }
 
 #[cfg(any(target_os = "android", all(test, feature = "mobile-ui-tests")))]
 pub(crate) mod ui {
+    use super::{CoreContext, Language, Sample, SnapshotStatus, Status, watch};
     #[cfg(target_os = "android")]
-    use crate::android::{AndroidWindow, MobileView};
+    use crate::android::{
+        AndroidWindow, MobileData, MobileView, RequestDiagnosticsRow,
+        RequestDiagnosticsSnapshotStatus, RequestDiagnosticsStatus,
+    };
     #[cfg(not(target_os = "android"))]
-    use crate::test_ui::{AndroidWindow, MobileView};
-    use slint::ComponentHandle;
+    use crate::test_ui::{
+        AndroidWindow, MobileData, MobileView, RequestDiagnosticsRow,
+        RequestDiagnosticsSnapshotStatus, RequestDiagnosticsStatus,
+    };
+    use crate::{connection_detail, list_presentation::ui::stable};
+    use slint::{ComponentHandle, ModelRc, VecModel};
 
     pub(crate) fn should_publish(ui: &AndroidWindow, revision: i32) -> bool {
         ui.get_current_page() == crate::connection_detail::CONNECTIONS_PAGE
             && ui.global::<MobileView>().get_request_diagnostics_revision() == revision
+    }
+
+    pub(crate) struct Projection {
+        revision: i32,
+        context: CoreContext,
+        status: RequestDiagnosticsStatus,
+        snapshot: RequestDiagnosticsSnapshotStatus,
+        rows: Vec<RequestDiagnosticsRow>,
+    }
+
+    impl Projection {
+        pub(crate) fn new(
+            sample: &Sample,
+            revision: i32,
+            context: CoreContext,
+            language: Language,
+        ) -> Self {
+            let status = match sample.status {
+                Status::Checking => RequestDiagnosticsStatus::Checking,
+                Status::Unavailable => RequestDiagnosticsStatus::Unavailable,
+                Status::Unsupported => RequestDiagnosticsStatus::Unsupported,
+                Status::Disabled => RequestDiagnosticsStatus::Disabled,
+                Status::Enabled(_) => RequestDiagnosticsStatus::Enabled,
+            };
+            let snapshot = match sample.snapshot {
+                SnapshotStatus::Checking => RequestDiagnosticsSnapshotStatus::Checking,
+                SnapshotStatus::Ready => RequestDiagnosticsSnapshotStatus::Ready,
+                SnapshotStatus::Unavailable => RequestDiagnosticsSnapshotStatus::Unavailable,
+            };
+            let rows = sample
+                .rows(language)
+                .into_iter()
+                .map(|row| RequestDiagnosticsRow {
+                    id: row.id.into(),
+                    title: row.title.into(),
+                    detail: row.detail.into(),
+                    meta: row.meta.into(),
+                })
+                .collect();
+            Self {
+                revision,
+                context,
+                status,
+                snapshot,
+                rows,
+            }
+        }
+
+        pub(crate) fn apply(
+            self,
+            ui: &AndroidWindow,
+            current: bool,
+            native_context: &watch::Receiver<CoreContext>,
+            detail: Option<connection_detail::ui::Projection>,
+        ) {
+            // Keep a queued frame from publishing while a native reload starts.
+            let native_context = native_context.borrow();
+            let context_current = native_context.permits(self.context);
+            let current_view = current && should_publish(ui, self.revision);
+            if current_view && *native_context == self.context {
+                let data = ui.global::<MobileData>();
+                data.set_request_diagnostics_status(self.status);
+                data.set_request_diagnostics_rows(stable(
+                    data.get_request_diagnostics_rows(),
+                    ModelRc::new(VecModel::from(self.rows)),
+                ));
+                data.set_request_diagnostics_snapshot_status(self.snapshot);
+            }
+            if let Some(detail) = detail {
+                let diagnostics_current = context_current
+                    && current_view
+                    && self.status == RequestDiagnosticsStatus::Enabled;
+                detail.apply(ui, context_current, diagnostics_current);
+            }
+        }
     }
 }
 
@@ -276,12 +438,20 @@ mod tests {
     use tokio::{
         io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
         net::TcpListener,
+        sync::oneshot,
         task::JoinHandle,
     };
 
     struct Response(&'static str, &'static str, Value);
 
     async fn controller(responses: Vec<Response>) -> (Api, JoinHandle<()>) {
+        controller_pausing(responses, None).await
+    }
+
+    async fn controller_pausing(
+        responses: Vec<Response>,
+        mut pause: Option<(usize, oneshot::Sender<()>, oneshot::Receiver<()>)>,
+    ) -> (Api, JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let api = Api::new(&Settings {
             controller_port: listener.local_addr().unwrap().port(),
@@ -290,7 +460,7 @@ mod tests {
         })
         .unwrap();
         let server = tokio::spawn(async move {
-            for Response(request, status, body) in responses {
+            for (index, Response(request, status, body)) in responses.into_iter().enumerate() {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 let mut reader = BufReader::new(&mut stream);
                 let mut line = String::new();
@@ -322,6 +492,11 @@ mod tests {
                 } else {
                     body.to_string()
                 };
+                if let Some((_, arrived, resume)) = pause.take_if(|(paused, _, _)| *paused == index)
+                {
+                    arrived.send(()).unwrap();
+                    resume.await.unwrap();
+                }
                 stream.write_all(format!(
                     "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()
                 ).as_bytes()).await.unwrap();
@@ -415,12 +590,12 @@ mod tests {
             ..Request::default()
         };
         let recent = read(&api, &request, None).await;
-        assert_eq!(recent.status, Status::Enabled(EPOCH.into()));
+        assert_eq!(recent.status, Status::Enabled(Some(EPOCH.into())));
         assert_eq!(recent.records.len(), 256);
         assert_eq!(recent.records[0].seq, 256);
         assert_eq!(recent.records[255].seq, 1);
         let changed = read(&api, &request, None).await;
-        assert_eq!(changed.status, Status::Enabled(NEXT_EPOCH.into()));
+        assert_eq!(changed.status, Status::Enabled(Some(NEXT_EPOCH.into())));
         assert!(changed.records.is_empty());
         server.await.unwrap();
     }
@@ -478,18 +653,174 @@ mod tests {
         );
         server.await.unwrap();
     }
-}
 
-#[cfg(target_os = "android")]
-pub(crate) async fn suspend(api: &Api) -> Result<()> {
-    let page = api
-        .connection_history(HistoryQuery {
-            before: None,
-            limit: 1,
-        })
-        .await?;
-    if page.and_then(|page| page.enabled) == Some(true) {
-        set_enabled(api, false).await?;
+    #[tokio::test]
+    async fn unavailable_dns_still_allows_disabling_confirmed_recording() {
+        let (api, server) = controller(vec![
+            Response(
+                "GET /connections/history?limit=1 HTTP/1.1",
+                "200 OK",
+                page(EPOCH, true, vec![], None),
+            ),
+            Response(
+                "GET /dns/results?limit=128 HTTP/1.1",
+                "503 Service Unavailable",
+                json!({"message":"DNS cache unavailable"}),
+            ),
+            Response(
+                "PATCH /connections/history HTTP/1.1",
+                "200 OK",
+                json!({"requested":false, "enabled":false, "epoch":NEXT_EPOCH}),
+            ),
+            Response(
+                "GET /connections/history?limit=1 HTTP/1.1",
+                "200 OK",
+                page(NEXT_EPOCH, false, vec![], None),
+            ),
+        ])
+        .await;
+        let request = Request {
+            view: View::Dns,
+            ..Request::default()
+        };
+        let sample = read(&api, &request, None).await;
+        assert_eq!(sample.status, Status::Enabled(Some(EPOCH.into())));
+        assert_eq!(sample.snapshot, SnapshotStatus::Unavailable);
+        assert!(sample.rows(Language::English).is_empty());
+        set_enabled(&api, false).await.unwrap();
+        assert_eq!(read(&api, &request, None).await.status, Status::Disabled);
+        server.await.unwrap();
     }
-    Ok(())
+
+    #[tokio::test]
+    async fn unavailable_live_notes_preserve_confirmed_recording() {
+        let (api, server) = controller(vec![
+            Response(
+                "GET /connections/history?limit=1 HTTP/1.1",
+                "200 OK",
+                page(EPOCH, true, vec![], None),
+            ),
+            Response(
+                "GET /connections/live HTTP/1.1",
+                "503 Service Unavailable",
+                json!({"message":"Live notes unavailable"}),
+            ),
+        ])
+        .await;
+        let sample = read(&api, &Request::default(), Some("live")).await;
+        assert_eq!(sample.status, Status::Enabled(Some(EPOCH.into())));
+        assert_eq!(sample.snapshot, SnapshotStatus::Unavailable);
+        assert!(sample.active.is_none());
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_late_dns_response_from_the_previous_resolver_context_is_stale() {
+        let (arrived, request_arrived) = oneshot::channel();
+        let (resume, send_response) = oneshot::channel();
+        let (api, server) = controller_pausing(
+            vec![
+                Response(
+                    "GET /connections/history?limit=1 HTTP/1.1",
+                    "200 OK",
+                    page(EPOCH, true, vec![], None),
+                ),
+                Response(
+                    "GET /dns/results?limit=128 HTTP/1.1",
+                    "200 OK",
+                    json!([{"name":"fixture.test", "ips":["192.0.2.2"], "ttl":5}]),
+                ),
+            ],
+            Some((1, arrived, send_response)),
+        )
+        .await;
+        let request = Request {
+            view: View::Dns,
+            ..Request::default()
+        };
+        let previous = CoreContext::default();
+        let (send, receive) = watch::channel(previous);
+        let pending = tokio::spawn(async move { read(&api, &request, None).await });
+        tokio::time::timeout(Duration::from_secs(3), request_arrived)
+            .await
+            .unwrap()
+            .unwrap();
+        let reload = CoreContext::begin_change(&send);
+        assert!(!receive.borrow().permits(previous));
+        assert!(!receive.borrow().ready());
+        drop(reload);
+        resume.send(()).unwrap();
+        let delayed = pending.await.unwrap();
+        assert_eq!(delayed.status, Status::Enabled(Some(EPOCH.into())));
+        assert_eq!(delayed.rows(Language::English)[0].detail, "192.0.2.2");
+        assert!(receive.borrow().ready());
+        assert!(!receive.borrow().permits(previous));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn ordinary_read_failure_uses_confirmed_status_in_the_same_context() {
+        let (api, server) = controller(vec![
+            Response(
+                "GET /connections/history?limit=1 HTTP/1.1",
+                "200 OK",
+                page(EPOCH, true, vec![], None),
+            ),
+            Response(
+                "GET /connections/history?limit=1 HTTP/1.1",
+                "503 Service Unavailable",
+                json!({"message":"History temporarily unavailable"}),
+            ),
+            Response(
+                "GET /connections/history?limit=1 HTTP/1.1",
+                "200 OK",
+                page(NEXT_EPOCH, false, vec![], None),
+            ),
+        ])
+        .await;
+        let request = Request::default();
+        let previous = read(&api, &request, None).await;
+        let mut failed = read(&api, &request, None).await;
+        failed.retain_confirmed_status(&Status::Checking);
+        assert_eq!(failed.status, Status::Unavailable);
+        failed.retain_confirmed_status(&previous.status);
+        assert_eq!(failed.status, Status::Enabled(Some(EPOCH.into())));
+        assert_eq!(failed.snapshot, SnapshotStatus::Unavailable);
+
+        let mut disabled = read(&api, &request, None).await;
+        disabled.retain_confirmed_status(&previous.status);
+        assert_eq!(disabled.status, Status::Disabled);
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn direct_route_protection_rejection_leaves_recording_enabled() {
+        let (api, server) = controller(vec![
+            Response(
+                "GET /connections/history?limit=1 HTTP/1.1",
+                "200 OK",
+                page(EPOCH, true, vec![], None),
+            ),
+            Response("GET /proxies HTTP/1.1", "200 OK", json!({"proxies":{}})),
+            Response(
+                "GET /connections/history?limit=1 HTTP/1.1",
+                "200 OK",
+                page(EPOCH, true, vec![], None),
+            ),
+        ])
+        .await;
+        let request = Request::default();
+        let recording = Status::Enabled(Some(EPOCH.into()));
+        assert_eq!(read(&api, &request, None).await.status, recording);
+        let error = crate::startup_protection::prepare_enable(
+            &api,
+            &Settings::default(),
+            "rules: ['MATCH,DIRECT']\n",
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("代理节点"), "{error:#}");
+        assert_eq!(read(&api, &request, None).await.status, recording);
+        server.await.unwrap();
+    }
 }

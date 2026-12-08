@@ -1,7 +1,8 @@
 use crate::test_ui::{
     AndroidData, AndroidWindow, ConnectionDetailSnapshot, ConnectionDetailStatus, DetailItem,
     MobileActions, MobileData, MobileIntent, MobileView, RequestDiagnosticsRow,
-    RequestDiagnosticsStatus, SelectOption, Theme, UiGeometry, YamlDocument,
+    RequestDiagnosticsSnapshotStatus, RequestDiagnosticsStatus, SelectOption, Theme, UiGeometry,
+    YamlDocument,
 };
 use slint::{
     ComponentHandle, LogicalPosition, Model, PhysicalSize, Rgb8Pixel,
@@ -19,6 +20,205 @@ use std::{
 
 const WIDTH: u32 = 393;
 const HEIGHT: u32 = 852;
+
+#[test]
+fn live_detail_and_disconnect_work_before_diagnostics_for_the_live_view_arrive() {
+    use crate::{connection_detail, request_diagnostics};
+    use clash_mobile_runtime::core::{api, config::Language};
+    use tokio::sync::watch;
+
+    let controls = AndroidControls::new(connection_detail::CONNECTIONS_PAGE);
+    let ui = &controls.window;
+    let data = ui.global::<MobileData>();
+    let view = ui.global::<MobileView>();
+    data.set_core_running(true);
+    data.set_connection_detail_snapshots(true);
+    data.set_request_diagnostics_controls(true);
+    data.set_request_diagnostics_status(RequestDiagnosticsStatus::Enabled);
+    view.invoke_select_request_diagnostics_view(1);
+    let previous_view = view.get_request_diagnostics_revision();
+    view.invoke_select_request_diagnostics_view(0);
+    view.invoke_open_connection("active".into());
+    let selection = connection_detail::Selection {
+        id: "active".into(),
+        request: view.get_connection_detail_request(),
+    };
+    connection_detail::ui::begin_loading(ui, "active".into(), selection.request);
+    let mut detail = connection_detail::Detail::new(selection.clone());
+    let active: api::Connection = serde_json::from_value(serde_json::json!({
+        "id": "active", "metadata": {"host": "live.fixture.test"}
+    }))
+    .unwrap();
+    assert!(detail.confirm(&selection, std::slice::from_ref(&active)));
+    detail.set_diagnostic(
+        &selection,
+        Some(api::ConnectionDiagnostic {
+            outcome: api::ConnectionOutcome::Connected,
+            outbound: Some("obsolete-outbound".into()),
+            policy: None,
+            dns: None,
+        }),
+    );
+    let mut sample = request_diagnostics::Sample::default();
+    sample.status = request_diagnostics::Status::Enabled(None);
+    let context = request_diagnostics::CoreContext::default();
+    let (_send, receive) = watch::channel(context);
+    let present = |detail: &connection_detail::Detail| {
+        request_diagnostics::ui::Projection::new(
+            &sample,
+            previous_view,
+            context,
+            Language::English,
+        )
+        .apply(
+            ui,
+            true,
+            &receive,
+            Some(connection_detail::ui::Projection::new(
+                detail,
+                Language::English,
+            )),
+        );
+    };
+
+    present(&detail);
+    let live_snapshot = data.get_connection_detail();
+    assert_eq!(live_snapshot.status, ConnectionDetailStatus::Available);
+    assert!(
+        live_snapshot
+            .rows
+            .iter()
+            .any(|row| row.value == "live.fixture.test")
+    );
+    assert!(
+        !live_snapshot
+            .rows
+            .iter()
+            .any(|row| row.value == "obsolete-outbound")
+    );
+    controls.render();
+    controls.click("connection-detail-disconnect", None);
+    assert!(controls.requests.borrow().contains(&(
+        MobileIntent::CloseConnection,
+        "active".into(),
+        String::new()
+    )));
+
+    detail.wait_for_close_confirmation(&selection.id);
+    present(&detail);
+    assert_eq!(
+        data.get_connection_detail().status,
+        ConnectionDetailStatus::Loading
+    );
+    assert!(detail.confirm(&selection, &[]));
+    present(&detail);
+    assert_eq!(
+        data.get_connection_detail().status,
+        ConnectionDetailStatus::Ended
+    );
+}
+
+#[test]
+fn a_queued_diagnostic_frame_cannot_restore_rows_or_record_details_after_reload() {
+    use crate::{connection_detail, request_diagnostics};
+    use clash_mobile_runtime::core::{api::RecordedConnection, config::Language};
+    use tokio::sync::watch;
+
+    let controls = AndroidControls::new(connection_detail::CONNECTIONS_PAGE);
+    let ui = &controls.window;
+    let data = ui.global::<MobileData>();
+    let view = ui.global::<MobileView>();
+    data.set_core_running(true);
+    data.set_connection_detail_snapshots(true);
+    data.set_request_diagnostics_controls(true);
+    data.set_request_diagnostics_status(RequestDiagnosticsStatus::Enabled);
+    view.invoke_select_request_diagnostics_view(1);
+    view.invoke_open_recorded_connection("finished".into());
+    let selection = connection_detail::Selection {
+        id: "finished".into(),
+        request: view.get_connection_detail_request(),
+    };
+    let record: RecordedConnection = serde_json::from_value(serde_json::json!({
+        "seq": 1, "connection": { "id": "finished", "metadata": {"host": "old.fixture.test"}},
+        "diagnostic": {"outcome": "connected", "outbound": "old-outbound"}
+    }))
+    .unwrap();
+    let recorded = connection_detail::Detail::from_record(selection, Some(&record));
+    let mut sample = request_diagnostics::Sample::default();
+    sample.status = request_diagnostics::Status::Enabled(Some("same-history-epoch".into()));
+    sample.snapshot = request_diagnostics::SnapshotStatus::Ready;
+    sample.records = vec![record];
+    let original = request_diagnostics::CoreContext::default();
+    let (send, receive) = watch::channel(original);
+    let revision = view.get_request_diagnostics_revision();
+    let queued =
+        || request_diagnostics::ui::Projection::new(&sample, revision, original, Language::English);
+    let queued_detail = || {
+        Some(connection_detail::ui::Projection::new(
+            &recorded,
+            Language::English,
+        ))
+    };
+    let change = request_diagnostics::CoreContext::begin_change(&send);
+    queued().apply(ui, true, &receive, queued_detail());
+    assert_eq!(data.get_request_diagnostics_rows().row_count(), 0);
+    assert_eq!(
+        data.get_connection_detail().status,
+        ConnectionDetailStatus::Ended
+    );
+    drop(change);
+    queued().apply(ui, true, &receive, queued_detail());
+    assert_eq!(data.get_request_diagnostics_rows().row_count(), 0);
+    assert_eq!(data.get_connection_detail().rows.row_count(), 0);
+
+    let new_context = *receive.borrow();
+    request_diagnostics::ui::Projection::new(&sample, revision, new_context, Language::English)
+        .apply(ui, true, &receive, None);
+    assert_eq!(
+        data.get_request_diagnostics_rows().row_data(0).unwrap().id,
+        "finished"
+    );
+}
+
+#[test]
+fn a_failed_dns_snapshot_keeps_the_recording_off_control() {
+    use crate::request_diagnostics;
+    use clash_mobile_runtime::core::config::Language;
+    use tokio::sync::watch;
+
+    let controls = AndroidControls::new(3);
+    let ui = &controls.window;
+    let data = ui.global::<MobileData>();
+    let view = ui.global::<MobileView>();
+    data.set_core_running(true);
+    data.set_request_diagnostics_controls(true);
+    data.set_request_diagnostics_status(RequestDiagnosticsStatus::Enabled);
+    view.invoke_select_request_diagnostics_view(3);
+    let mut sample = request_diagnostics::Sample::default();
+    sample.status = request_diagnostics::Status::Enabled(None);
+    sample.snapshot = request_diagnostics::SnapshotStatus::Unavailable;
+    let context = request_diagnostics::CoreContext::default();
+    let (_send, receive) = watch::channel(context);
+    request_diagnostics::ui::Projection::new(
+        &sample,
+        view.get_request_diagnostics_revision(),
+        context,
+        Language::English,
+    )
+    .apply(ui, true, &receive, None);
+    assert_eq!(
+        data.get_request_diagnostics_snapshot_status(),
+        RequestDiagnosticsSnapshotStatus::Unavailable
+    );
+    assert_eq!(data.get_request_diagnostics_rows().row_count(), 0);
+    controls.render();
+    controls.click("request-diagnostics-disable", None);
+    assert!(controls.requests.borrow().contains(&(
+        MobileIntent::RequestDiagnostics,
+        "false".into(),
+        String::new()
+    )));
+}
 
 #[test]
 fn connection_diagnostics_only_apply_to_the_current_view_and_recorded_details_cannot_close() {
