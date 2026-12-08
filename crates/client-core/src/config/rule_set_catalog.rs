@@ -243,6 +243,15 @@ pub fn cache_directory(runtime: &Path) -> Result<PathBuf> {
 
 impl RuleSet {
     pub fn install_snapshot(&self, runtime: &Path, bytes: &[u8]) -> Result<bool> {
+        self.write_snapshot(runtime, bytes, false)
+    }
+
+    /// Restore a catalogued revision from independently validated bytes of the same digest.
+    pub fn restore_snapshot(&self, runtime: &Path, bytes: &[u8]) -> Result<bool> {
+        self.write_snapshot(runtime, bytes, true)
+    }
+
+    fn write_snapshot(&self, runtime: &Path, bytes: &[u8], repair: bool) -> Result<bool> {
         ensure!(bytes.len() <= SNAPSHOT_LIMIT, "规则集超过 8 MiB");
         ensure!(
             self.revision == Some(Sha256::digest(bytes).into()),
@@ -257,8 +266,19 @@ impl RuleSet {
         match temp.persist_noclobber(&path) {
             Ok(_) => Ok(true),
             Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {
-                self.snapshot_bytes(runtime)?;
-                Ok(false)
+                match self.snapshot_bytes(runtime) {
+                    Ok(_) => Ok(false),
+                    Err(error) if !repair => Err(error),
+                    Err(_) => {
+                        ensure!(
+                            fs::symlink_metadata(&path)?.is_file()
+                                && path.canonicalize()?.parent() == Some(dir.as_path()),
+                            "无效规则集快照路径"
+                        );
+                        e.file.persist(&path).map_err(|error| error.error)?;
+                        Ok(true)
+                    }
+                }
             }
             Err(e) => Err(e.error.into()),
         }

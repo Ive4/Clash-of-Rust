@@ -144,8 +144,12 @@ impl AndroidHost {
     }
 }
 impl NativeHost for AndroidHost {
-    fn validate_rule_set_snapshot(&self, behavior: &str, bytes: &[u8]) -> Result<()> {
-        flclash::extras::validate_provider_payload(&json!({"behavior":behavior}), bytes, true)
+    fn validate_rule_set_snapshot(
+        &self,
+        set: &config::rule_sets::RuleSet,
+        bytes: &[u8],
+    ) -> Result<()> {
+        rule_sets::validate_snapshot(set, bytes)
     }
 
     fn request(&self, value: Value) -> Result<Value> {

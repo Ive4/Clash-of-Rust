@@ -8,6 +8,20 @@ use core::config::{
     },
 };
 use serde_json::json;
+use std::path::Path;
+
+pub(super) fn verify_bound_snapshots(
+    catalog: &Catalog,
+    profile: &str,
+    runtime: &Path,
+) -> Result<()> {
+    for binding in catalog.view(profile).bindings {
+        let set = catalog.find(binding.set_id)?;
+        set.snapshot_bytes(runtime)
+            .with_context(|| format!("规则集快照不可用，请刷新或解除绑定：{}", set.label))?;
+    }
+    Ok(())
+}
 
 impl Session {
     pub fn rule_set_catalog(&self) -> Result<Catalog> {
@@ -32,20 +46,39 @@ impl Session {
         let previous = draft.id.map(|id| catalog.find(id).cloned()).transpose()?;
         let result = (|| {
             let set = catalog.candidate(draft, bytes, generation)?;
-            self.native
-                .validate_rule_set_snapshot(set.behavior.as_str(), bytes)?;
+            self.native.validate_rule_set_snapshot(&set, bytes)?;
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)?
                 .as_secs();
             catalog.select(set.clone(), now)?;
             let raw = self.rule_set_runtime(&catalog)?;
-            let created = set.install_snapshot(&self.store.runtime(), bytes)?;
-            if let Err(error) = self.commit_rule_set_catalog(generation, &catalog, &raw) {
+            let same_revision = previous
+                .as_ref()
+                .is_some_and(|old| old.snapshot_path() == set.snapshot_path());
+            let changed_snapshot = if same_revision {
+                set.restore_snapshot(&self.store.runtime(), bytes)?
+            } else {
+                set.install_snapshot(&self.store.runtime(), bytes)?
+            };
+            let repair_active = changed_snapshot
+                && same_revision
+                && self
+                    .settings
+                    .active_profile
+                    .as_deref()
+                    .is_some_and(|profile| {
+                        catalog
+                            .view(profile)
+                            .bindings
+                            .iter()
+                            .any(|binding| binding.set_id == set.id)
+                    });
+            if let Err(error) =
+                self.commit_rule_set_catalog(generation, &catalog, &raw, repair_active)
+            {
                 // An unconfirmed restore may still be using the candidate's file.
-                if created
-                    && previous
-                        .as_ref()
-                        .is_none_or(|old| old.snapshot_path() != set.snapshot_path())
+                if changed_snapshot
+                    && !same_revision
                     && !error
                         .downcast_ref::<Recovery>()
                         .is_some_and(|r| r.critical())
@@ -83,19 +116,15 @@ impl Session {
             self.profiles.iter().any(|p| p.id == profile),
             "Unknown profile"
         );
-        for binding in &bindings {
-            catalog
-                .find(binding.set_id)?
-                .snapshot_bytes(&self.store.runtime())?;
-        }
         if bindings.is_empty() {
             catalog.bindings.remove(profile);
         } else {
             catalog.bindings.insert(profile.into(), bindings);
         }
+        verify_bound_snapshots(&catalog, profile, &self.store.runtime())?;
         catalog.advance()?;
         let raw = self.rule_set_runtime(&catalog)?;
-        self.commit_rule_set_catalog(generation, &catalog, &raw)
+        self.commit_rule_set_catalog(generation, &catalog, &raw, false)
     }
 
     pub fn remove_rule_set(&mut self, generation: u64, id: RuleSetId) -> Result<()> {
@@ -103,7 +132,7 @@ impl Session {
         let old = catalog.find(id)?.clone();
         catalog.remove(id)?;
         let raw = self.rule_set_runtime(&catalog)?;
-        self.commit_rule_set_catalog(generation, &catalog, &raw)?;
+        self.commit_rule_set_catalog(generation, &catalog, &raw, false)?;
         self.retire_rule_set_snapshot(&old);
         Ok(())
     }
@@ -183,15 +212,33 @@ impl Session {
         generation: u64,
         catalog: &Catalog,
         raw: &str,
+        repair_active: bool,
     ) -> Result<()> {
-        let path = self.store.runtime().join("config.yaml");
-        let changed = self.runtime(&self.settings)? != raw;
-        let old_raw = (self.running && changed)
+        let previous = self.mutable_catalog(generation)?;
+        let runtime = self.store.runtime();
+        let profile = self
+            .settings
+            .active_profile
+            .as_deref()
+            .context("Missing active profile")?;
+        let before = previous.view(profile).bindings;
+        let after = catalog.view(profile).bindings;
+        let active_affected = repair_active
+            || before != after
+            || after.iter().any(|binding| {
+                previous.find(binding.set_id).ok() != catalog.find(binding.set_id).ok()
+            });
+        if active_affected {
+            verify_bound_snapshots(catalog, profile, &runtime)?;
+        }
+        let path = runtime.join("config.yaml");
+        let saved = (self.running && active_affected)
             .then(|| read_runtime_config(&path))
             .transpose()?;
+        let changed = active_affected && saved.as_deref() != Some(raw);
+        let live = self.running && (changed || repair_active);
         let route = core::active_route::root(raw)?;
         let mut tx = core::profile_transaction::Transaction::new(&self.store.root)?;
-        self.mutable_catalog(generation)?;
         tx.stage(
             &self.store.root.join("rule-sets.json"),
             &serde_json::to_vec_pretty(catalog)?,
@@ -204,22 +251,19 @@ impl Session {
             self.native
                 .request(json!({"op":"reload","config":yaml,"ipv6":effective_ipv6(&self.settings)}))
         };
-        if let Some(previous) = &old_raw
-            && let Err(error) = reload(raw)
-        {
+        let restore = || {
+            verify_bound_snapshots(&previous, profile, &runtime).is_ok()
+                && saved.as_deref().is_some_and(|yaml| reload(yaml).is_ok())
+        };
+        if live && let Err(error) = reload(raw) {
             let disk = tx.rollback();
-            return Err(
-                Recovery::after_attempt(disk.is_ok(), reload(previous).is_ok())
-                    .with_failure(ApplyStage::Reload, &error),
-            );
+            return Err(Recovery::after_attempt(disk.is_ok(), restore())
+                .with_failure(ApplyStage::Reload, &error));
         }
         if let Err(error) = tx.commit() {
             let disk = tx.rollback();
-            return Err(Recovery::after_attempt(
-                disk.is_ok(),
-                old_raw.as_ref().is_none_or(|old| reload(old).is_ok()),
-            )
-            .with_failure(ApplyStage::Commit, &error));
+            return Err(Recovery::after_attempt(disk.is_ok(), !live || restore())
+                .with_failure(ApplyStage::Commit, &error));
         }
         if changed {
             self.route = route;
@@ -275,6 +319,81 @@ dns:
     second.example: 9.9.9.9
 rules: ['RULE-SET,<<,DIRECT', 'MATCH,DIRECT']
 ";
+
+    #[tokio::test]
+    async fn mobile_rule_sets_reject_missing_and_altered_bound_files_and_allow_repair() {
+        let root = tempfile::tempdir().unwrap();
+        let native = Arc::new(Host::default());
+        let mut session = Session::open(root.path().into(), native.clone()).unwrap();
+        let fallback = session.profile().id.clone();
+        session
+            .save_profile(
+                None,
+                "Bound",
+                "",
+                Some("proxies: []\nrules: ['MATCH,DIRECT']\n"),
+            )
+            .await
+            .unwrap();
+        let bound = session.profiles.last().unwrap().id.clone();
+        let draft = RuleSetImport {
+            id: None,
+            label: "Cached".into(),
+            source: RuleSetSource::LocalSnapshot,
+            format: Format::Text,
+            behavior: Behavior::Domain,
+        };
+        let bytes = b"original.example\n";
+        let set = session.import_rule_set(0, &draft, bytes).unwrap();
+        session
+            .bind_rule_sets(
+                1,
+                &bound,
+                vec![Binding {
+                    set_id: set,
+                    target: "DIRECT".into(),
+                }],
+            )
+            .unwrap();
+        let catalog = session.rule_set_catalog().unwrap();
+        let path = session
+            .store
+            .runtime()
+            .join(catalog.find(set).unwrap().snapshot_path());
+
+        session.initialize().unwrap();
+        let saved_before = std::fs::read(session.store.runtime().join("config.yaml")).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(session.activate(&bound).is_err());
+        assert_eq!(session.profile().id, fallback);
+        assert_eq!(
+            std::fs::read(session.store.runtime().join("config.yaml")).unwrap(),
+            saved_before
+        );
+        assert!(native.reloads.lock().unwrap().is_empty());
+
+        let refresh = RuleSetImport {
+            id: Some(set),
+            ..draft
+        };
+        session.import_rule_set(2, &refresh, bytes).unwrap();
+        session.activate(&bound).unwrap();
+        assert!(Session::cold_android_runtime(root.path(), false).is_ok());
+        std::fs::write(&path, b"different-but-valid.example\n").unwrap();
+        assert!(Session::cold_android_runtime(root.path(), false).is_err());
+        assert!(session.runtime(&session.settings).is_err());
+        assert_eq!(
+            session.rule_set_catalog().unwrap().references(set),
+            [bound.as_str()]
+        );
+        assert!(session.preview_rule_set(3, set).is_err());
+
+        let reloads = native.reloads.lock().unwrap().len();
+        session.import_rule_set(3, &refresh, bytes).unwrap();
+        assert_eq!(native.reloads.lock().unwrap().len(), reloads + 1);
+        assert_eq!(std::fs::read(path).unwrap().as_slice(), bytes);
+        assert!(Session::cold_android_runtime(root.path(), false).is_ok());
+    }
 
     #[tokio::test]
     async fn mobile_rule_sets_round_trip_and_restore_on_reload_failure() {

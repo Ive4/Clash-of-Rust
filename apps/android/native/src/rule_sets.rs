@@ -1,8 +1,61 @@
 use super::*;
 use config::rule_sets::{
-    Behavior, Binding, Catalog, Format, RuleSetId, RuleSetImport, RuleSetSource, SNAPSHOT_LIMIT,
-    refresh_error_in,
+    Behavior, Binding, Catalog, Format, RuleSet, RuleSetId, RuleSetImport, RuleSetSource,
+    SNAPSHOT_LIMIT, refresh_error_in,
 };
+
+pub(super) fn validate_snapshot(set: &RuleSet, bytes: &[u8]) -> Result<()> {
+    let definition = meow_config::raw::RawRuleProvider {
+        provider_type: "file".into(),
+        behavior: set.behavior.as_str().into(),
+        format: Some(set.format.as_str().into()),
+        path: Some(set.snapshot_path()),
+        url: None,
+        interval: None,
+        proxy: None,
+        header: None,
+        payload: None,
+        extra: Default::default(),
+    };
+    meow_config::validate_candidate_rule_provider(
+        &definition,
+        bytes,
+        &meow_rules::ParserContext::empty(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_provider_validation_uses_the_declared_file_format() {
+        let mut set = Catalog::default()
+            .candidate(
+                &RuleSetImport {
+                    id: None,
+                    label: "IP routes".into(),
+                    source: RuleSetSource::LocalSnapshot,
+                    format: Format::Yaml,
+                    behavior: Behavior::IpCidr,
+                },
+                b"payload: ['192.0.2.0/24']\n",
+                0,
+            )
+            .unwrap();
+        assert!(validate_snapshot(&set, b"payload: ['192.0.2.0/24']\n").is_ok());
+        assert!(validate_snapshot(&set, b"payload: []\nrules: ['ignored.invalid']\n").is_ok());
+        assert!(validate_snapshot(&set, b"rules: ['192.0.2.0/24']\n").is_err());
+        assert!(
+            validate_snapshot(&set, b"payload: ['invalid']\nrules: ['192.0.2.0/24']\n").is_err()
+        );
+        assert!(validate_snapshot(&set, b"192.0.2.0/24\n").is_err());
+
+        set.format = Format::Text;
+        assert!(validate_snapshot(&set, b"# comment\n192.0.2.0/24\n").is_ok());
+        assert!(validate_snapshot(&set, b"rules: ['192.0.2.0/24']\n").is_err());
+    }
+}
 
 pub(super) struct Input {
     generation: u64,

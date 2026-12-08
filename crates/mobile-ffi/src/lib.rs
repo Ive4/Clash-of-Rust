@@ -27,7 +27,11 @@ pub enum ProtectionRecoveryCommit {
 
 pub trait NativeHost: Send + Sync + 'static {
     fn request(&self, value: Value) -> Result<Value>;
-    fn validate_rule_set_snapshot(&self, _behavior: &str, _bytes: &[u8]) -> Result<()> {
+    fn validate_rule_set_snapshot(
+        &self,
+        _set: &core::config::rule_sets::RuleSet,
+        _bytes: &[u8],
+    ) -> Result<()> {
         Ok(())
     }
     fn notify(&self, title: &str, message: &str, interactive: bool) -> Result<()> {
@@ -704,6 +708,20 @@ impl Session {
             .running
             .then(|| core::config::read_runtime_config(&path))
             .transpose()?;
+        let restore_runtime = |raw: &str| {
+            let profile = self
+                .settings
+                .active_profile
+                .as_deref()
+                .context("Missing active profile")?;
+            rule_sets::verify_bound_snapshots(
+                &self.rule_set_catalog()?,
+                profile,
+                &self.store.runtime(),
+            )?;
+            self.native
+                .request(json!({"op":"reload","config":raw,"ipv6":effective_ipv6(&self.settings)}))
+        };
         tx.stage(
             &self.store.root.join("settings.json"),
             &serde_json::to_vec_pretty(&settings)?,
@@ -724,9 +742,7 @@ impl Session {
                 .request(json!({"op":"reload","config":raw,"ipv6":effective_ipv6(&settings)}))
         {
             let disk = tx.rollback();
-            let runtime = self.native.request(
-                json!({"op":"reload","config":old_raw,"ipv6":effective_ipv6(&self.settings)}),
-            );
+            let runtime = restore_runtime(old_raw);
             if global_override {
                 return Err(Recovery::after_attempt(disk.is_ok(), runtime.is_ok())
                     .with_failure(ApplyStage::Reload, &error));
@@ -740,10 +756,7 @@ impl Session {
         }
         if let Err(error) = tx.commit() {
             let disk = tx.rollback();
-            let runtime = old_raw.as_ref().map(|old_raw| {
-                self.native
-                    .request(json!({"op":"reload","config":old_raw,"ipv6":effective_ipv6(&self.settings)}))
-            }).transpose();
+            let runtime = old_raw.as_deref().map(restore_runtime).transpose();
             if global_override {
                 return Err(Recovery::after_attempt(disk.is_ok(), runtime.is_ok())
                     .with_failure(ApplyStage::Commit, &error));
@@ -1468,6 +1481,7 @@ fn mobile_runtime_with_override(
     overrides: Option<&core::config::overrides::GlobalOverride>,
 ) -> Result<String> {
     let catalog = core::config::rule_sets::Catalog::load(&store.root)?;
+    rule_sets::verify_bound_snapshots(&catalog, profile, &store.runtime())?;
     mobile_runtime_with_catalog(
         store, source, settings, profile, builtin, overrides, &catalog,
     )
