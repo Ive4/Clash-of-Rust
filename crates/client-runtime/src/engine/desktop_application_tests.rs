@@ -60,6 +60,7 @@ struct Controller {
     reloads: usize,
     #[cfg(target_os = "linux")]
     config_reads: usize,
+    rejected_mode_patches: usize,
 }
 
 async fn attach(engine: &mut Engine, id: &str) -> Arc<Mutex<Controller>> {
@@ -79,7 +80,9 @@ async fn attach_with(
     engine.api = Api::new(&engine.settings).unwrap();
     engine.test_desktop = Some(test_support::DesktopController {
         qualified: true,
-        running: true,
+        running: Some(true),
+        #[cfg(target_os = "linux")]
+        start: None,
         system_proxy: Default::default(),
         validate: |yaml| {
             let config: Yaml = yaml_serde::from_str(yaml)?;
@@ -107,6 +110,7 @@ async fn attach_with(
         reloads: 0,
         #[cfg(target_os = "linux")]
         config_reads: 0,
+        rejected_mode_patches: 0,
     }));
     let server = state.clone();
     tokio::spawn(async move {
@@ -156,19 +160,27 @@ async fn attach_with(
                     }
                 } else if request.starts_with("PATCH /configs ") {
                     let body: Value = serde_json::from_slice(&body).unwrap();
-                    if let Some(mode) = body["mode"].as_str() {
-                        state.yaml["mode"] = mode.into();
+                    if body["mode"].is_string() && state.rejected_mode_patches > 0 {
+                        state.rejected_mode_patches -= 1;
+                        (
+                            "400 Bad Request",
+                            json!({"message":"fixture rejected mode"}),
+                        )
+                    } else {
+                        if let Some(mode) = body["mode"].as_str() {
+                            state.yaml["mode"] = mode.into();
+                        }
+                        if let Some(tun) = body["tun"]["enable"].as_bool()
+                            && !(if tun {
+                                state.block_enable_patch
+                            } else {
+                                state.block_disable_patch
+                            })
+                        {
+                            state.yaml["tun"]["enable"] = tun.into();
+                        }
+                        ("200 OK", Value::Null)
                     }
-                    if let Some(tun) = body["tun"]["enable"].as_bool()
-                        && !(if tun {
-                            state.block_enable_patch
-                        } else {
-                            state.block_disable_patch
-                        })
-                    {
-                        state.yaml["tun"]["enable"] = tun.into();
-                    }
-                    ("200 OK", Value::Null)
                 } else if request.starts_with("GET /configs ") {
                     #[cfg(target_os = "linux")]
                     {
@@ -318,7 +330,7 @@ async fn desktop_application_rules_save_is_transactional() {
             .desktop_application_rules[&id],
         doc.rules
     );
-    engine.test_desktop.as_mut().unwrap().running = false;
+    engine.test_desktop.as_mut().unwrap().running = Some(false);
     engine.settings.proxy_mode = ProxyMode::Off;
     engine.test_desktop.as_mut().unwrap().validate = |yaml| {
         ensure!(
@@ -631,7 +643,7 @@ async fn set_fixture_tun(engine: &Engine, enabled: bool) {
 async fn desktop_application_rules_runtime_source_uses_the_saved_or_applied_candidate() {
     let (_root, mut engine, id) = fixture();
     let _core = attach(&mut engine, &id).await;
-    engine.test_desktop.as_mut().unwrap().running = false;
+    engine.test_desktop.as_mut().unwrap().running = Some(false);
     let shared = Arc::new(tokio::sync::Mutex::new(engine));
     let request = source_view::Request {
         profile: id,
@@ -652,7 +664,7 @@ async fn desktop_application_rules_runtime_source_uses_the_saved_or_applied_cand
         .await
         .unwrap();
     assert!(!saved.applied && !saved.text.contains("local-application-rules:"));
-    shared.lock().await.test_desktop.as_mut().unwrap().running = true;
+    shared.lock().await.test_desktop.as_mut().unwrap().running = Some(true);
     let live = Engine::subscription_source(&shared, request, None)
         .await
         .unwrap();
@@ -975,8 +987,24 @@ async fn spawn_stop_fixture(
     engine: &mut Engine,
     stop_behavior: &str,
 ) -> PathBuf {
+    engine.child = Some(
+        stop_fixture_command(root.path(), stop_behavior)
+            .spawn()
+            .unwrap(),
+    );
     let ready = root.path().join("child-ready");
-    let marker = root.path().join("child-signal");
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !ready.is_file() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    root.path().join("child-signal")
+}
+
+#[cfg(target_os = "linux")]
+fn stop_fixture_command(directory: &std::path::Path, stop_behavior: &str) -> Command {
     let mut command = Command::new("/bin/sh");
     command
         .args([
@@ -994,19 +1022,184 @@ async fn spawn_stop_fixture(
         while :; do sleep 0.02; done"#,
             "fixture",
         ])
-        .arg(&ready)
-        .arg(&marker)
+        .arg(directory.join("child-ready"))
+        .arg(directory.join("child-signal"))
         .arg(stop_behavior)
-        .arg(root.path().join("allow-cleanup"))
-        .arg(root.path().join("cleanup-result"))
+        .arg(directory.join("allow-cleanup"))
+        .arg(directory.join("cleanup-result"))
         .kill_on_drop(true);
-    engine.child = Some(command.spawn().unwrap());
-    tokio::time::timeout(Duration::from_secs(2), async {
-        while !ready.is_file() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+    command
+}
+
+#[cfg(target_os = "linux")]
+mod geo {
+    use super::*;
+    use std::{fs, path::Path};
+
+    #[tokio::test]
+    async fn geo_linux_install_restarts_after_old_child_exits_nonzero() {
+        platform::with_test_system_proxy(async {
+            let (_root, mut engine, staged) = setup("fail", "exit", false).await;
+            let journal = fs::read(engine.journal()).unwrap();
+
+            engine.install_geo(&staged).await.unwrap();
+
+            assert_geo(&engine, "candidate", false);
+            assert_eq!(fs::read(engine.journal()).unwrap(), journal);
+            assert!(platform::is_owned(&engine.journal()).unwrap());
+            assert!(engine.running());
+            assert!(
+                engine
+                    .logs
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|line| line.contains("exit status: 7"))
+            );
+            engine.stop().await.unwrap();
+            assert!(!engine.journal().exists());
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn geo_linux_install_recovers_after_candidate_child_exits_nonzero() {
+        platform::with_test_system_proxy(async {
+            let (_root, mut engine, staged) = setup("exit", "fail", true).await;
+            let journal = fs::read(engine.journal()).unwrap();
+
+            let error = engine.install_geo(&staged).await.unwrap_err();
+
+            assert_geo(&engine, "original", false);
+            assert!(
+                format!("{error:#}").contains("400 Bad Request"),
+                "{error:#}"
+            );
+            assert_eq!(fs::read(engine.journal()).unwrap(), journal);
+            assert!(platform::is_owned(&engine.journal()).unwrap());
+            assert!(engine.running());
+            engine.stop().await.unwrap();
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn geo_linux_install_keeps_original_files_while_initial_child_is_running() {
+        platform::with_test_system_proxy(async {
+            let (root, mut engine, staged) = setup("delayed", "exit", false).await;
+            let pid = engine.child.as_ref().unwrap().id();
+
+            let error = engine.install_geo(&staged).await.unwrap_err();
+
+            assert_pending_stop(&mut engine, &error);
+            assert_eq!(engine.child.as_ref().unwrap().id(), pid);
+            assert_geo(&engine, "original", false);
+            fs::write(root.path().join("allow-cleanup"), []).unwrap();
+            engine.stop().await.unwrap();
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn geo_linux_install_keeps_transaction_while_candidate_child_is_running() {
+        platform::with_test_system_proxy(async {
+            let (root, mut engine, staged) = setup("exit", "delayed", true).await;
+
+            let error = engine.install_geo(&staged).await.unwrap_err();
+
+            assert_pending_stop(&mut engine, &error);
+            assert_geo(&engine, "candidate", true);
+            fs::write(root.path().join("candidate/allow-cleanup"), []).unwrap();
+            engine.stop().await.unwrap();
+            assets::recover(&engine.store.runtime()).unwrap();
+            assert_geo(&engine, "original", false);
+        })
+        .await;
+    }
+
+    fn assert_pending_stop(engine: &mut Engine, error: &anyhow::Error) {
+        assert!(format!("{error:#}").contains("清理超时"), "{error:#}");
+        assert!(engine.child.as_mut().unwrap().try_wait().unwrap().is_none());
+        assert!(platform::is_owned(&engine.journal()).unwrap());
+    }
+
+    fn assert_geo(engine: &Engine, version: &str, transaction: bool) {
+        let runtime = engine.store.runtime();
+        assert_eq!(assets::verify_geo(&runtime).unwrap().version, version);
+        for name in assets::GEO_FILES {
+            assert_eq!(fs::read_to_string(runtime.join(name)).unwrap(), version);
         }
-    })
-    .await
-    .unwrap();
-    marker
+        assert_eq!(runtime.join("geo-transaction.json").exists(), transaction);
+    }
+
+    async fn setup(
+        initial_stop: &str,
+        candidate_stop: &str,
+        reject_candidate: bool,
+    ) -> (tempfile::TempDir, Engine, PathBuf) {
+        let (root, mut engine, id) = fixture();
+        let controller = attach_with(&mut engine, &id, "global", false).await;
+        controller.lock().unwrap().rejected_mode_patches = usize::from(reject_candidate);
+        let fake = engine.test_desktop.as_mut().unwrap();
+        fake.running = None;
+        fake.start = Some(start_child);
+        spawn_stop_fixture(&root, &mut engine, initial_stop).await;
+        let staged = root.path().join("staged");
+        write_geo(&engine.store.runtime(), "original");
+        write_geo(&staged, "candidate");
+        fs::write(root.path().join("candidate-stop"), candidate_stop).unwrap();
+        platform::enable(&engine.journal(), engine.settings.mixed_port).unwrap();
+        (root, engine, staged)
+    }
+
+    fn start_child(engine: &mut Engine) -> Result<()> {
+        ensure!(
+            !engine.running(),
+            "fixture cannot start with an owned child"
+        );
+        let version = assets::verify_geo(&engine.store.runtime())?.version;
+        let directory = engine.store.root.join(&version);
+        fs::create_dir(&directory)?;
+        let behavior = if version == "candidate" {
+            fs::read_to_string(engine.store.root.join("candidate-stop"))?
+        } else {
+            "exit".into()
+        };
+        engine.child = Some(stop_fixture_command(&directory, &behavior).spawn()?);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !directory.join("child-ready").is_file() {
+            ensure!(Instant::now() < deadline, "fixture child failed to start");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Ok(())
+    }
+
+    fn write_geo(directory: &Path, version: &str) {
+        fs::create_dir_all(directory).unwrap();
+        let files = assets::GEO_FILES
+            .into_iter()
+            .map(|name| {
+                let path = directory.join(name);
+                fs::write(&path, version).unwrap();
+                let (sha256, size) = assets::hash_file(&path).unwrap();
+                assets::GeoFile {
+                    name: name.into(),
+                    source: "fixture".into(),
+                    sha256,
+                    size,
+                }
+            })
+            .collect();
+        fs::write(
+            directory.join(assets::MANIFEST),
+            serde_json::to_vec(&GeoManifest {
+                version: version.into(),
+                updated: 1,
+                installed_at: None,
+                files,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+    }
 }

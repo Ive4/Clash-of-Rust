@@ -416,8 +416,12 @@ impl Engine {
 
     pub fn running(&self) -> bool {
         #[cfg(test)]
-        if let Some(fixture) = &self.test_desktop {
-            return fixture.running;
+        if let Some(running) = self
+            .test_desktop
+            .as_ref()
+            .and_then(|fixture| fixture.running)
+        {
+            return running;
         }
         if self.is_remote() {
             self.remote_running
@@ -573,6 +577,10 @@ impl Engine {
         Ok(version["version"].as_str().unwrap_or("未知").to_owned())
     }
     pub async fn start(&mut self) -> Result<()> {
+        #[cfg(all(test, target_os = "linux"))]
+        if let Some(start) = self.test_desktop.as_ref().and_then(|fixture| fixture.start) {
+            return start(self);
+        }
         if self.remote.is_some() {
             self.remote_mutate(ControlCommand::Start).await?;
             return Ok(());
@@ -866,10 +874,15 @@ impl Engine {
         self.subscription_updates.cancel();
         self.unreachable_recovery.cancel();
         platform::restore(&self.journal()).context("恢复系统代理失败，暂不停止内核以避免断网")?;
-        self.stop_process().await
+        if let Some(status) = self.stop_process().await? {
+            bail!("内核未正常退出：{status}");
+        }
+        Ok(())
     }
 
-    async fn stop_process(&mut self) -> Result<()> {
+    // A reaped abnormal exit is safe for file replacement and restart. Errors
+    // leave teardown unconfirmed and must abort those operations.
+    async fn stop_process(&mut self) -> Result<Option<std::process::ExitStatus>> {
         #[cfg(target_os = "macos")]
         self.mac_protection_dns(false).await?;
         let disarm_error = if self.running() {
@@ -959,11 +972,15 @@ impl Engine {
         self.last_totals = None;
         self.version.clear();
         #[cfg(target_os = "linux")]
-        if let Some(status) = stopped {
-            ensure!(status.success(), "内核未正常退出：{status}");
+        let abnormal_exit = stopped.filter(|status| !status.success());
+        #[cfg(not(target_os = "linux"))]
+        let abnormal_exit = None;
+        if let Some(status) = abnormal_exit {
+            self.record_failure(&format!("内核未正常退出：{status}"));
+        } else {
+            append(&self.logs, "[客户端] 内核已停止");
         }
-        append(&self.logs, "[客户端] 内核已停止");
-        Ok(())
+        Ok(abnormal_exit)
     }
 
     pub async fn save_ports(&mut self, mixed_port: u16) -> Result<()> {

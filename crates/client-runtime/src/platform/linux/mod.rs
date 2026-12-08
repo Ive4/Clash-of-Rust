@@ -1,4 +1,16 @@
 use super::*;
+
+#[cfg(test)]
+tokio::task_local! {
+    static TEST_PROXY_STATE: std::cell::RefCell<ProxyState>;
+}
+
+#[cfg(test)]
+pub(crate) async fn with_test_system_proxy<T>(test: impl Future<Output = T>) -> T {
+    let original: ProxyState = desired(7890).into_keys().map(|key| (key, None)).collect();
+    TEST_PROXY_STATE.scope(original.into(), test).await
+}
+
 pub fn configured_proxy(scheme: &str) -> Result<Option<String>> {
     if super::kde::active() {
         return super::kde::configured_proxy(scheme);
@@ -80,6 +92,10 @@ fn cosmic_desktop(value: &str) -> bool {
 }
 
 pub(super) fn ensure_system_proxy_supported() -> Result<()> {
+    #[cfg(test)]
+    if TEST_PROXY_STATE.try_with(|_| ()).is_ok() {
+        return Ok(());
+    }
     if std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|value| cosmic_desktop(&value)) {
         bail!("COSMIC 桌面暂不支持系统代理，请使用 TUN 或在应用中配置代理");
     }
@@ -101,6 +117,10 @@ fn keys() -> [&'static str; 9] {
 }
 
 pub fn read() -> Result<ProxyState> {
+    #[cfg(test)]
+    if let Ok(state) = TEST_PROXY_STATE.try_with(|state| state.borrow().clone()) {
+        return Ok(state);
+    }
     if super::kde::active() {
         return super::kde::read();
     }
@@ -158,6 +178,13 @@ pub(super) fn owns_legacy(current: &ProxyState, owned: &ProxyState) -> bool {
 }
 
 pub fn write(state: &ProxyState) -> Result<()> {
+    #[cfg(test)]
+    if TEST_PROXY_STATE
+        .try_with(|current| current.borrow_mut().extend(state.clone()))
+        .is_ok()
+    {
+        return Ok(());
+    }
     if state.keys().any(|k| k.starts_with("kde|")) {
         return super::kde::write(state);
     }

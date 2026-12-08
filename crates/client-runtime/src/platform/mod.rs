@@ -64,6 +64,8 @@ pub use windows_process::{BackgroundChild, spawn as spawn_background_console};
 pub mod windows_service;
 #[cfg(target_os = "linux")]
 use linux as native;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use linux::with_test_system_proxy;
 #[cfg(target_os = "macos")]
 use macos as native;
 #[cfg(windows)]

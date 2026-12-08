@@ -52,7 +52,9 @@ pub(crate) fn fixture(store: Store) -> Engine {
 
 pub(super) struct DesktopController {
     pub qualified: bool,
-    pub running: bool,
+    pub running: Option<bool>,
+    #[cfg(target_os = "linux")]
+    pub start: Option<fn(&mut Engine) -> Result<()>>,
     pub system_proxy: Mutex<DesktopSystemProxy>,
     pub validate: fn(&str) -> Result<()>,
 }
