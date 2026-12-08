@@ -3,6 +3,7 @@ import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
 import { vpnExtension } from '@kit.NetworkKit';
 import native from 'libcor_harmony.so';
+import { ScopeCandidate } from './ApplicationScope';
 
 const BUNDLE = 'org.clashofrust.harmonyos';
 const EXTENSION = 'ClashVpnExtension';
@@ -19,7 +20,7 @@ export enum VpnPhase {
   Failed = 'failed'
 }
 
-export interface VpnReceipt {
+export interface VpnReceipt extends ScopeCandidate {
   generation: string;
   phase: VpnPhase;
 }

@@ -1,4 +1,6 @@
+use crate::scope::{ScopeCandidate, validate_candidate};
 use anyhow::{Context, Result, ensure};
+use clash_client_core::application_scope::Scope;
 use clash_client_core::config::atomic_write;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -8,7 +10,7 @@ use std::{
 };
 
 const RECEIPT: &str = "receipt.json";
-const MAX_RECEIPT: u64 = 512;
+const MAX_RECEIPT: u64 = 72 * 1024;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -27,10 +29,21 @@ impl Phase {
     }
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct Receipt {
     pub(crate) generation: String,
     pub(crate) phase: Phase,
+    #[serde(flatten)]
+    pub(crate) candidate: ScopeCandidate,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) last_applied: Option<AppliedScope>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct AppliedScope {
+    pub(crate) generation: String,
+    pub(crate) scope: Scope,
 }
 
 pub(crate) struct Lease {
@@ -40,7 +53,8 @@ pub(crate) struct Lease {
     _exclusive: File,
 }
 
-pub(crate) fn reserve(root: &Path, generation: &str) -> Result<()> {
+pub(crate) fn reserve(root: &Path, generation: &str, candidate: ScopeCandidate) -> Result<()> {
+    candidate.validate()?;
     let (dir, _exclusive) = lock_extension(root, generation)?;
     let previous = read_record(&dir)?;
     ensure!(
@@ -49,16 +63,23 @@ pub(crate) fn reserve(root: &Path, generation: &str) -> Result<()> {
         }),
         "The previous VPN request needs cleanup"
     );
-    write_record(&dir, generation, Phase::Requested)?;
-    if let Some(previous) = previous {
+    if let Some(previous) = &previous {
         let _ = fs::remove_file(live_path(&dir, &previous.generation));
     }
-    Ok(())
+    write_record(
+        &dir,
+        &Receipt {
+            generation: generation.into(),
+            phase: Phase::Requested,
+            candidate,
+            last_applied: previous.and_then(|record| record.last_applied),
+        },
+    )
 }
 
 pub(crate) fn retire(root: &Path, generation: &str, failed: bool) -> Result<()> {
     let (dir, _exclusive) = lock_extension(root, generation)?;
-    let current = read_record(&dir)?
+    let mut current = read_record(&dir)?
         .filter(|record| record.generation == generation)
         .context("VPN generation changed")?;
     let phase = if failed {
@@ -70,18 +91,18 @@ pub(crate) fn retire(root: &Path, generation: &str, failed: bool) -> Result<()> 
         current.phase != Phase::Stopped || !failed,
         "VPN cleanup already confirmed"
     );
-    write_record(&dir, generation, phase)
+    current.phase = phase;
+    current.candidate = ScopeCandidate::default();
+    write_record(&dir, &current)
 }
 
 impl Lease {
     pub(crate) fn begin(root: &Path, generation: &str) -> Result<Self> {
         let (dir, exclusive) = lock_extension(root, generation)?;
-        ensure!(
-            read_record(&dir)?.is_some_and(|record| {
-                record.phase == Phase::Requested && record.generation == generation
-            }),
-            "The VPN start request is no longer current"
-        );
+        let mut receipt = read_record(&dir)?
+            .filter(|record| record.phase == Phase::Requested && record.generation == generation)
+            .context("The VPN start request is no longer current")?;
+        receipt.phase = Phase::Starting;
         let live = OpenOptions::new()
             .read(true)
             .write(true)
@@ -91,17 +112,14 @@ impl Lease {
             dir,
             live: Some(live),
             _exclusive: exclusive,
-            receipt: Receipt {
-                generation: generation.into(),
-                phase: Phase::Starting,
-            },
+            receipt,
         };
         lease
             .live
             .as_ref()
             .expect("Lease has a live file")
             .try_lock()?;
-        write_record(&lease.dir, generation, Phase::Starting)?;
+        write_record(&lease.dir, &lease.receipt)?;
         Ok(lease)
     }
 
@@ -114,13 +132,27 @@ impl Lease {
             ),
             "Invalid VPN receipt transition"
         );
-        write_record(&self.dir, &self.receipt.generation, phase)?;
-        self.receipt.phase = phase;
+        let mut record = self.receipt.clone();
+        record.phase = phase;
+        if phase == Ready {
+            record.last_applied = Some(AppliedScope {
+                generation: record.generation.clone(),
+                scope: record.candidate.scope.clone(),
+            });
+        } else if phase.terminal() {
+            record.candidate = ScopeCandidate::default();
+        }
+        write_record(&self.dir, &record)?;
+        self.receipt = record;
         Ok(())
     }
 
     pub(crate) fn phase(&self) -> Phase {
         self.receipt.phase
+    }
+
+    pub(crate) fn candidate(&self) -> &ScopeCandidate {
+        &self.receipt.candidate
     }
 }
 
@@ -183,12 +215,8 @@ fn lock_extension(root: &Path, generation: &str) -> Result<(PathBuf, File)> {
     Ok((dir, lock))
 }
 
-fn write_record(dir: &Path, generation: &str, phase: Phase) -> Result<()> {
-    let record = Receipt {
-        generation: generation.into(),
-        phase,
-    };
-    atomic_write(&dir.join(RECEIPT), &serde_json::to_vec(&record)?)
+fn write_record(dir: &Path, record: &Receipt) -> Result<()> {
+    atomic_write(&dir.join(RECEIPT), &serde_json::to_vec(record)?)
 }
 
 fn read_record(dir: &Path) -> Result<Option<Receipt>> {
@@ -202,5 +230,13 @@ fn read_record(dir: &Path) -> Result<Option<Receipt>> {
     ensure!((bytes.len() as u64) <= MAX_RECEIPT, "Oversized VPN receipt");
     let record: Receipt = serde_json::from_slice(&bytes)?;
     ensure!(valid_generation(&record.generation), "Invalid VPN receipt");
+    record.candidate.validate()?;
+    if let Some(applied) = &record.last_applied {
+        ensure!(
+            valid_generation(&applied.generation),
+            "Invalid applied VPN generation"
+        );
+        validate_candidate(&applied.scope)?;
+    }
     Ok(Some(record))
 }

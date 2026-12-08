@@ -11,9 +11,12 @@
 #include <utility>
 
 extern "C" int cor_harmony_vpn_available();
-extern "C" int cor_harmony_vpn_reserve(const char *root, const char *generation);
+extern "C" int cor_harmony_scope_read(const char *root, char *output, size_t capacity);
+extern "C" int cor_harmony_scope_save(const char *root, const char *draft);
+extern "C" int cor_harmony_scope_resolve(const char *evidence, char *output, size_t capacity);
+extern "C" int cor_harmony_vpn_reserve(const char *root, const char *generation, const char *scope);
 extern "C" int cor_harmony_vpn_retire(const char *root, const char *generation, int failed);
-extern "C" int cor_harmony_vpn_begin(const char *root, const char *generation);
+extern "C" int cor_harmony_vpn_begin(const char *root, const char *generation, char *output, size_t capacity);
 extern "C" int cor_harmony_vpn_prepare(const char *generation, const char *token);
 extern "C" int cor_harmony_vpn_attach(const char *generation, int owned_fd);
 extern "C" int cor_harmony_vpn_cancel(const char *generation);
@@ -65,13 +68,20 @@ const MeowSymbols &meow() {
     return api;
 }
 
-enum class Action { Reserve, Retire, Begin, Prepare, Attach, Stop, Finish, Running, Receipt };
+enum class Action {
+    Reserve, Retire, Begin, Prepare, Attach, Stop, Finish, Running, Receipt,
+    ScopeRead, ScopeSave, ScopeResolve
+};
+
+// A receipt can contain two 256-entry scopes; the extra byte terminates the JSON.
+constexpr size_t JSON_CAPACITY = 72 * 1024 + 1;
 
 struct VpnWork {
     Action action;
     char first[PATH_MAX] = {};
     char second[65] = {};
-    char receipt[512] = {};
+    std::unique_ptr<char[]> payload;
+    std::unique_ptr<char[]> output;
     int fd = -1;
     bool failed = false;
     int result = -1;
@@ -101,15 +111,30 @@ bool string_arg(napi_env env, napi_value value, char *out, size_t capacity) {
 void execute(napi_env, void *data) {
     auto &work = *static_cast<VpnWork *>(data);
     switch (work.action) {
-        case Action::Reserve: work.result = cor_harmony_vpn_reserve(work.first, work.second); break;
+        case Action::Reserve:
+            work.result = cor_harmony_vpn_reserve(work.first, work.second, work.payload.get());
+            break;
         case Action::Retire: work.result = cor_harmony_vpn_retire(work.first, work.second, work.failed); break;
-        case Action::Begin: work.result = cor_harmony_vpn_begin(work.first, work.second); break;
+        case Action::Begin:
+            work.result = cor_harmony_vpn_begin(work.first, work.second, work.output.get(), JSON_CAPACITY);
+            break;
         case Action::Prepare: work.result = cor_harmony_vpn_prepare(work.first, work.second); break;
         case Action::Attach: work.result = cor_harmony_vpn_attach(work.first, std::exchange(work.fd, -1)); break;
         case Action::Stop: work.result = cor_harmony_vpn_stop(work.first); break;
         case Action::Finish: work.result = cor_harmony_vpn_finish(work.first, work.failed); break;
         case Action::Running: work.result = cor_harmony_vpn_running(work.first); break;
-        case Action::Receipt: work.result = cor_harmony_vpn_receipt(work.first, work.receipt, sizeof(work.receipt)); break;
+        case Action::Receipt:
+            work.result = cor_harmony_vpn_receipt(work.first, work.output.get(), JSON_CAPACITY);
+            break;
+        case Action::ScopeRead:
+            work.result = cor_harmony_scope_read(work.first, work.output.get(), JSON_CAPACITY);
+            break;
+        case Action::ScopeSave:
+            work.result = cor_harmony_scope_save(work.first, work.payload.get());
+            break;
+        case Action::ScopeResolve:
+            work.result = cor_harmony_scope_resolve(work.payload.get(), work.output.get(), JSON_CAPACITY);
+            break;
     }
 }
 
@@ -118,8 +143,11 @@ void complete(napi_env env, napi_status status, void *data) {
     napi_value value = nullptr;
     if (status == napi_ok && work->result >= 0) {
         switch (work->action) {
+            case Action::Begin:
             case Action::Receipt:
-                status = napi_create_string_utf8(env, work->receipt, NAPI_AUTO_LENGTH, &value);
+            case Action::ScopeRead:
+            case Action::ScopeResolve:
+                status = napi_create_string_utf8(env, work->output.get(), NAPI_AUTO_LENGTH, &value);
                 break;
             case Action::Prepare:
             case Action::Running:
@@ -148,41 +176,65 @@ template<Action action>
 napi_value queue(napi_env env, napi_callback_info info) {
     constexpr bool two_strings = action == Action::Begin || action == Action::Prepare ||
         action == Action::Reserve || action == Action::Retire;
-    constexpr size_t expected = action == Action::Retire ? 3 :
-        (two_strings || action == Action::Attach || action == Action::Finish ? 2 : 1);
+    constexpr bool reads_json = action == Action::Begin || action == Action::Receipt ||
+        action == Action::ScopeRead || action == Action::ScopeResolve;
+    constexpr bool sends_json = action == Action::Reserve || action == Action::ScopeSave ||
+        action == Action::ScopeResolve;
+    constexpr size_t expected = action == Action::Retire || action == Action::Reserve ? 3 :
+        (two_strings || action == Action::Attach || action == Action::Finish || action == Action::ScopeSave ? 2 : 1);
     size_t count = 4;
     napi_value args[4];
     if (napi_get_cb_info(env, info, &count, args, nullptr, nullptr) != napi_ok || count < expected) {
         return fail(env);
     }
 
-    VpnWork input {action};
+    int owned_fd = -1;
     if constexpr (action == Action::Attach) {
         double fd;
         if (napi_get_value_double(env, args[1], &fd) != napi_ok || !std::isfinite(fd) ||
             fd < 0 || fd > INT32_MAX || std::floor(fd) != fd) {
             return fail(env);
         }
-        input.fd = static_cast<int>(fd);
+        owned_fd = static_cast<int>(fd);
     }
-    if (count != expected || !string_arg(env, args[0], input.first, sizeof(input.first))) {
+    auto work = std::unique_ptr<VpnWork>(new (std::nothrow) VpnWork {action});
+    if (!work) {
+        if (owned_fd >= 0) {
+            close(owned_fd);
+        }
         return fail(env);
     }
+    work->fd = owned_fd;
+    if (count != expected) {
+        return fail(env);
+    }
+    if constexpr (action != Action::ScopeResolve) {
+        if (!string_arg(env, args[0], work->first, sizeof(work->first))) {
+            return fail(env);
+        }
+    }
     if constexpr (two_strings) {
-        if (!string_arg(env, args[1], input.second, sizeof(input.second))) {
+        if (!string_arg(env, args[1], work->second, sizeof(work->second))) {
             return fail(env);
         }
     }
     if constexpr (action == Action::Finish || action == Action::Retire) {
-        if (napi_get_value_bool(env, args[expected - 1], &input.failed) != napi_ok) {
+        if (napi_get_value_bool(env, args[expected - 1], &work->failed) != napi_ok) {
             return fail(env);
         }
     }
-    auto work = std::unique_ptr<VpnWork>(new (std::nothrow) VpnWork(input));
-    if (!work) {
-        return fail(env);
+    if constexpr (sends_json) {
+        work->payload.reset(new (std::nothrow) char[JSON_CAPACITY]);
+        if (!work->payload || !string_arg(env, args[expected - 1], work->payload.get(), JSON_CAPACITY)) {
+            return fail(env);
+        }
     }
-    input.fd = -1;
+    if constexpr (reads_json) {
+        work->output.reset(new (std::nothrow) char[JSON_CAPACITY]);
+        if (!work->output) {
+            return fail(env);
+        }
+    }
     napi_value promise;
     napi_value name;
     if (napi_create_promise(env, &work->deferred, &promise) != napi_ok ||
@@ -243,6 +295,9 @@ void define_vpn_exports(napi_env env, napi_value exports) {
         {"vpnFinish", nullptr, queue<Action::Finish>, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"vpnRunning", nullptr, queue<Action::Running>, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"vpnReceipt", nullptr, queue<Action::Receipt>, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"scopeRead", nullptr, queue<Action::ScopeRead>, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"scopeSave", nullptr, queue<Action::ScopeSave>, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"scopeResolve", nullptr, queue<Action::ScopeResolve>, nullptr, nullptr, nullptr, napi_default, nullptr},
     };
     napi_define_properties(env, exports, sizeof(properties) / sizeof(properties[0]), properties);
 }

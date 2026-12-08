@@ -2,10 +2,13 @@ use crate::{
     core::{CoreAbi, NativeCore},
     profile::prepare_saved_for_core,
     receipt::{self, Lease, Phase},
+    scope,
 };
 use anyhow::{Context, Result, ensure};
-use clash_client_core::config::atomic_write;
+use clash_client_core::{application_scope::Scope, config::atomic_write};
+use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeSet,
     ffi::{CStr, CString, c_char, c_int, c_void},
     fs::File,
     os::fd::FromRawFd,
@@ -137,15 +140,91 @@ fn input<'a>(ptr: *const c_char) -> Result<&'a str> {
     Ok(unsafe { CStr::from_ptr(ptr) }.to_str()?)
 }
 
+fn output_json(value: &impl Serialize, output: *mut c_char, capacity: usize) -> Result<c_int> {
+    let encoded = serde_json::to_vec(value)?;
+    ensure!(
+        !output.is_null() && capacity > encoded.len(),
+        "Invalid VPN output buffer"
+    );
+    // SAFETY: N-API owns the writable buffer for the duration of the call.
+    unsafe {
+        output
+            .cast::<u8>()
+            .copy_from_nonoverlapping(encoded.as_ptr(), encoded.len());
+        *output.add(encoded.len()) = 0;
+    }
+    Ok(0)
+}
+
+#[derive(Deserialize)]
+struct ScopeResolution {
+    scope: Scope,
+    verified: BTreeSet<String>,
+    confirmed_absent: BTreeSet<String>,
+    api_version: u32,
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn cor_harmony_scope_read(
+    root: *const c_char,
+    output: *mut c_char,
+    capacity: usize,
+) -> c_int {
+    ffi(|| {
+        output_json(
+            &scope::read_draft(Path::new(input(root)?))?,
+            output,
+            capacity,
+        )
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn cor_harmony_scope_save(root: *const c_char, draft: *const c_char) -> c_int {
+    ffi(|| {
+        scope::save_draft(
+            Path::new(input(root)?),
+            &serde_json::from_str(input(draft)?)?,
+        )?;
+        Ok(0)
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn cor_harmony_scope_resolve(
+    evidence: *const c_char,
+    output: *mut c_char,
+    capacity: usize,
+) -> c_int {
+    ffi(|| {
+        let evidence: ScopeResolution = serde_json::from_str(input(evidence)?)?;
+        let resolved = scope::ScopeCandidate::resolve(
+            &evidence.scope,
+            &evidence.verified,
+            &evidence.confirmed_absent,
+            evidence.api_version,
+        )?;
+        output_json(&resolved, output, capacity)
+    })
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn cor_harmony_vpn_available() -> c_int {
     c_int::from(Meow::available())
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn cor_harmony_vpn_reserve(root: *const c_char, generation: *const c_char) -> c_int {
+extern "C" fn cor_harmony_vpn_reserve(
+    root: *const c_char,
+    generation: *const c_char,
+    candidate: *const c_char,
+) -> c_int {
     ffi(|| {
-        receipt::reserve(Path::new(input(root)?), input(generation)?)?;
+        receipt::reserve(
+            Path::new(input(root)?),
+            input(generation)?,
+            serde_json::from_str(input(candidate)?)?,
+        )?;
         Ok(0)
     })
 }
@@ -163,13 +242,19 @@ extern "C" fn cor_harmony_vpn_retire(
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn cor_harmony_vpn_begin(root: *const c_char, generation: *const c_char) -> c_int {
+extern "C" fn cor_harmony_vpn_begin(
+    root: *const c_char,
+    generation: *const c_char,
+    output: *mut c_char,
+    capacity: usize,
+) -> c_int {
     ffi(|| {
         let root = PathBuf::from(input(root)?);
         let generation = input(generation)?;
         let mut active = ACTIVE.lock().unwrap();
         ensure!(active.is_none(), "VPN session already active");
         let lease = Lease::begin(&root, generation)?;
+        output_json(lease.candidate(), output, capacity)?;
         let cancelled = Arc::new(AtomicBool::new(false));
         *active = Some(Arc::new(Session {
             generation: generation.into(),
@@ -324,20 +409,6 @@ extern "C" fn cor_harmony_vpn_receipt(
     ffi(|| {
         let root = Path::new(input(root)?);
         ensure!(root.is_absolute(), "Missing application files directory");
-        let value = receipt::read_receipt(root)?;
-        let encoded = serde_json::to_vec(&value)?;
-        ensure!(
-            !output.is_null() && capacity > encoded.len(),
-            "Invalid receipt output buffer"
-        );
-        // SAFETY: N-API provides this writable buffer with the declared capacity. The
-        // Rust-owned source does not overlap it and the trailing terminator fits.
-        unsafe {
-            output
-                .cast::<u8>()
-                .copy_from_nonoverlapping(encoded.as_ptr(), encoded.len());
-            *output.add(encoded.len()) = 0;
-        }
-        Ok(0)
+        output_json(&receipt::read_receipt(root)?, output, capacity)
     })
 }

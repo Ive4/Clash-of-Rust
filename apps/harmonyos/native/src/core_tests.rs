@@ -188,7 +188,7 @@ fn harmony_core_receipt_requires_a_live_generation() {
     let first = "a".repeat(32);
     let next = "b".repeat(32);
     assert!(Lease::begin(root.path(), &first).is_err());
-    reserve(root.path(), &first).unwrap();
+    reserve(root.path(), &first, Default::default()).unwrap();
     let requested = read_receipt(root.path()).unwrap().unwrap();
     assert_eq!(requested.generation, first);
     assert_eq!(requested.phase, Phase::Requested);
@@ -199,7 +199,7 @@ fn harmony_core_receipt_requires_a_live_generation() {
     assert_eq!(active.generation, first);
     assert_eq!(active.phase, Phase::Ready);
     assert!(Lease::begin(root.path(), &next).is_err());
-    assert!(reserve(root.path(), &next).is_err());
+    assert!(reserve(root.path(), &next, Default::default()).is_err());
     assert!(retire(root.path(), &first, true).is_err());
     assert!(retire(root.path(), &first, false).is_err());
 
@@ -209,10 +209,10 @@ fn harmony_core_receipt_requires_a_live_generation() {
     assert_eq!(lost.generation, first);
     assert_eq!(lost.phase, Phase::Failed);
     assert!(Lease::begin(root.path(), &first).is_err());
-    assert!(reserve(root.path(), &next).is_err());
+    assert!(reserve(root.path(), &next, Default::default()).is_err());
     retire(root.path(), &first, false).unwrap();
 
-    reserve(root.path(), &next).unwrap();
+    reserve(root.path(), &next, Default::default()).unwrap();
     let mut lease = Lease::begin(root.path(), &next).unwrap();
     lease.publish(Phase::Stopping).unwrap();
     assert!(lease.publish(Phase::Ready).is_err());
@@ -228,13 +228,13 @@ fn harmony_core_retired_request_cannot_start_after_timeout() {
     let root = tempfile::tempdir().unwrap();
     let first = "a".repeat(32);
     let next = "b".repeat(32);
-    reserve(root.path(), &first).unwrap();
+    reserve(root.path(), &first, Default::default()).unwrap();
     retire(root.path(), &first, true).unwrap();
     assert!(Lease::begin(root.path(), &first).is_err());
-    assert!(reserve(root.path(), &next).is_err());
+    assert!(reserve(root.path(), &next, Default::default()).is_err());
 
     retire(root.path(), &first, false).unwrap();
-    reserve(root.path(), &next).unwrap();
+    reserve(root.path(), &next, Default::default()).unwrap();
     assert!(Lease::begin(root.path(), &first).is_err());
     assert!(retire(root.path(), &first, false).is_err());
     assert_eq!(

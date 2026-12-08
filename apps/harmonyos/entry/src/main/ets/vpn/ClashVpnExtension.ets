@@ -3,6 +3,9 @@ import { VpnExtensionAbility, connection, vpnExtension } from '@kit.NetworkKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import native from 'libcor_harmony.so';
+import { SystemApplicationDirectory } from './ApplicationDirectory';
+import { Scope, ScopeCandidate, sameScope, sourceScope, toVpnApplicationLists } from './ApplicationScope';
+import { checkApplicationScope } from './ScopeStore';
 import { vpnGeneration } from './VpnRequest';
 
 function defaultRoute(address: string, family: number): connection.RouteInfo {
@@ -15,7 +18,7 @@ function defaultRoute(address: string, family: number): connection.RouteInfo {
   };
 }
 
-function tunnelConfig(ipv6: boolean): vpnExtension.VpnConfig {
+function tunnelConfig(ipv6: boolean, scope: Scope): vpnExtension.VpnConfig {
   const addresses: connection.LinkAddress[] = [{ address: { address: '198.18.0.1', family: 1 }, prefixLength: 30 }];
   const routes: connection.RouteInfo[] = [defaultRoute('0.0.0.0', 1)];
   const dnsAddresses: string[] = ['198.18.0.2'];
@@ -24,8 +27,15 @@ function tunnelConfig(ipv6: boolean): vpnExtension.VpnConfig {
     routes.push(defaultRoute('::', 2));
     dnsAddresses.push('fdfe:dcba:9876::2');
   }
-  return { addresses: addresses, routes: routes, dnsAddresses: dnsAddresses,
+  const config: vpnExtension.VpnConfig = { addresses: addresses, routes: routes, dnsAddresses: dnsAddresses,
     mtu: 1500, isIPv4Accepted: true, isIPv6Accepted: ipv6 };
+  const lists = toVpnApplicationLists(scope);
+  if (lists.trustedApplications !== undefined) {
+    config.trustedApplications = lists.trustedApplications;
+  } else if (lists.blockedApplications !== undefined) {
+    config.blockedApplications = lists.blockedApplications;
+  }
+  return config;
 }
 
 async function authenticationToken(): Promise<string> {
@@ -71,7 +81,7 @@ export default class ClashVpnExtension extends VpnExtensionAbility {
     let vpn: vpnExtension.VpnConnection | undefined;
     let acquired = false;
     try {
-      await native.vpnBegin(this.context.filesDir, generation);
+      const selected = await native.vpnBegin(this.context.filesDir, generation);
       begun = true;
       if (this.destroyed) {
         return;
@@ -92,7 +102,15 @@ export default class ClashVpnExtension extends VpnExtensionAbility {
       if (this.destroyed) {
         return;
       }
-      const fd = await vpn.create(tunnelConfig(ipv6));
+      const candidate: ScopeCandidate = JSON.parse(selected);
+      const checked = await checkApplicationScope(sourceScope(candidate), new SystemApplicationDirectory());
+      if (this.destroyed) {
+        return;
+      }
+      if (checked.candidate === undefined || !sameScope(candidate.scope, checked.candidate.scope)) {
+        throw new Error('The VPN application identities changed before creation');
+      }
+      const fd = await vpn.create(tunnelConfig(ipv6, candidate.scope));
       acquired = true;
       // The native bridge takes the original even if creation completed after cancellation.
       await native.vpnAttach(generation, fd);

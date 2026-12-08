@@ -1,4 +1,5 @@
-use crate::scope::verified_scope;
+use crate::receipt::{self, Lease, Phase};
+use crate::scope::{ScopeCandidate, read_draft, save_draft, verified_scope};
 use clash_client_core::application_scope::{Scope, ScopeMode};
 use std::collections::BTreeSet;
 
@@ -57,4 +58,81 @@ fn harmony_scope_keeps_saved_rows_when_identities_are_unknown() {
         verified_scope(&scope, &verified, &absent, 26).unwrap(),
         previous
     );
+}
+
+#[test]
+fn harmony_scope_reconnect_keeps_last_applied_on_failure() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let first = "a".repeat(32);
+    let cancelled = "b".repeat(32);
+    let rejected = "c".repeat(32);
+    let restored = "d".repeat(32);
+    let previous = Scope::default();
+    let draft = Scope {
+        mode: ScopeMode::Only,
+        app_ids: BTreeSet::from(["org.example.one".into(), "org.example.removed".into()]),
+    };
+    let verified = BTreeSet::from(["org.example.one".into()]);
+    let absent = BTreeSet::from(["org.example.removed".into()]);
+    let candidate = ScopeCandidate::resolve(&draft, &verified, &absent, 26).unwrap();
+
+    assert_eq!(read_draft(dir).unwrap(), previous);
+    receipt::reserve(dir, &first, ScopeCandidate::default()).unwrap();
+    let mut lease = Lease::begin(dir, &first).unwrap();
+    lease.publish(Phase::Ready).unwrap();
+    save_draft(dir, &draft).unwrap();
+    assert!(receipt::reserve(dir, &cancelled, candidate.clone()).is_err());
+    let active = receipt::read_receipt(dir).unwrap().unwrap();
+    assert_eq!(active.phase, Phase::Ready);
+    assert_eq!(active.last_applied.unwrap().generation, first);
+    assert_eq!(read_draft(dir).unwrap(), draft);
+
+    // An explicit disconnect has completed; authorization rejects the first retry.
+    lease.publish(Phase::Stopping).unwrap();
+    lease.publish(Phase::Stopped).unwrap();
+    drop(lease);
+    receipt::reserve(dir, &cancelled, candidate.clone()).unwrap();
+    receipt::retire(dir, &cancelled, false).unwrap();
+    assert!(Lease::begin(dir, &cancelled).is_err());
+
+    // The system rejects creation after the next extension has started.
+    receipt::reserve(dir, &rejected, candidate.clone()).unwrap();
+    let mut lease = Lease::begin(dir, &rejected).unwrap();
+    assert_eq!(lease.candidate().scope.app_ids, verified);
+    assert_eq!(lease.candidate().confirmed_absent, absent);
+    lease.publish(Phase::Stopping).unwrap();
+    lease.publish(Phase::Failed).unwrap();
+    drop(lease);
+    let failed = receipt::read_receipt(dir).unwrap().unwrap();
+    assert_eq!(failed.phase, Phase::Failed);
+    assert!(failed.candidate.confirmed_absent.is_empty());
+    let applied = failed.last_applied.unwrap();
+    assert_eq!(applied.generation, first);
+    assert_eq!(applied.scope, previous);
+    assert_eq!(read_draft(dir).unwrap(), draft);
+    assert!(receipt::reserve(dir, &restored, ScopeCandidate::default()).is_err());
+    receipt::retire(dir, &rejected, false).unwrap();
+
+    // A controlled retry with the prior scope proves recovery only at ready.
+    receipt::reserve(dir, &restored, ScopeCandidate::default()).unwrap();
+    let mut lease = Lease::begin(dir, &restored).unwrap();
+    assert_eq!(
+        receipt::read_receipt(dir)
+            .unwrap()
+            .unwrap()
+            .last_applied
+            .unwrap()
+            .generation,
+        first
+    );
+    lease.publish(Phase::Ready).unwrap();
+    let applied = receipt::read_receipt(dir)
+        .unwrap()
+        .unwrap()
+        .last_applied
+        .unwrap();
+    assert_eq!(applied.generation, restored);
+    assert_eq!(applied.scope, previous);
+    assert_eq!(read_draft(dir).unwrap(), draft);
 }
