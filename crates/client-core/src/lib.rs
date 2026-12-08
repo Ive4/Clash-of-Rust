@@ -33,6 +33,7 @@ pub mod network;
 pub mod network_tools;
 #[path = "detection/overview.rs"]
 pub mod overview;
+pub mod pac_rules;
 #[path = "detection/probe.rs"]
 pub mod probe;
 #[path = "storage/transaction.rs"]
