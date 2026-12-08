@@ -7,6 +7,7 @@
   "backup_local_assets_not_included": "The archive does not include local provider files or subscription extensions",
   "backup_provider_missing": "A local provider required by the restored configuration is missing or outside the runtime directory",
   "backup_read_failed": "Could not read the selected backup as a local file",
+  "backup_archive_invalid": "Invalid backup archive. Select a valid backup ZIP.",
   "backup_replace_disabled_override": "The backup replaces the saved global override and keeps it disabled",
   "backup_replace_enabled_override": "The backup replaces the saved global override and keeps it active",
   "backup_rule_set_restart_required": "Restart the core to load the current rule sets before restoring this profile",

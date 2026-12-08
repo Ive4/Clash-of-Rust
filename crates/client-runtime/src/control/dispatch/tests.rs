@@ -101,6 +101,37 @@ async fn backup_wire_reports_expired_ticket() {
 }
 
 #[tokio::test]
+async fn backup_wire_localizes_invalid_archive_for_the_english_owner() {
+    use crate::config::{LanguagePreference, backup::RestoreScope};
+
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::at(root.path().join("state")).unwrap();
+    let mut engine = crate::engine::test_support::fixture(store.clone());
+    engine.settings.language = LanguagePreference::English;
+    let shared = Arc::new(Mutex::new(engine));
+    crate::control::serve(&shared, Owner::Daemon).await.unwrap();
+    let remote = crate::control::Remote::discover(&store, std::time::Duration::from_secs(2))
+        .unwrap()
+        .unwrap();
+    let path = root.path().join("invalid.zip");
+    std::fs::write(&path, "invalid archive fixture").unwrap();
+    let error = remote
+        .request::<Value>(Command::BackupPreview {
+            path,
+            scope: RestoreScope::ProfilesOnly,
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("Invalid backup archive. Select a valid backup ZIP."),
+        "{error:#}"
+    );
+    assert!(!store.root.join("profiles.json").exists());
+}
+
+#[tokio::test]
 async fn backup_wire_round_trip_does_not_replace_an_existing_archive() {
     use crate::config::backup::RestoreScope;
     use crate::engine::RestorePreview;

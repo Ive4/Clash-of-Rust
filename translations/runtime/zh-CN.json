@@ -7,6 +7,7 @@
   "backup_local_assets_not_included": "归档未包含本地提供者文件或订阅扩展",
   "backup_provider_missing": "恢复配置需要的本地提供者文件缺失或位于运行目录之外",
   "backup_read_failed": "无法读取所选本地备份文件",
+  "backup_archive_invalid": "备份归档无效。请选择有效的备份 ZIP 文件。",
   "backup_replace_disabled_override": "备份将替换已保存的全局覆写，覆写保持停用",
   "backup_replace_enabled_override": "备份将替换已保存的全局覆写，覆写保持启用",
   "backup_rule_set_restart_required": "请先重启内核加载当前规则集，再恢复此订阅",

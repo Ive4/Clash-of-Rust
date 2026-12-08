@@ -66,6 +66,7 @@ pub fn describe_restore<'a>(
 pub fn localize_backup_message(message: &str, language: Language) -> &str {
     const MESSAGES: &[fn(Language) -> &'static str] = &[
         messages::backup_absolute_file,
+        messages::backup_archive_invalid,
         messages::backup_cancelled,
         messages::backup_capture_failed,
         messages::backup_destination_exists,

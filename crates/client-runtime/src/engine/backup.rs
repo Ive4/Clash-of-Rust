@@ -126,7 +126,8 @@ impl Engine {
             let parent = path.parent().expect("absolute backup file has parent");
             let mut output = tempfile::NamedTempFile::new_in(parent)
                 .map_err(|_| anyhow::anyhow!(messages::backup_write_failed(language)))?;
-            write_zip(output.as_file_mut(), &snapshot)?;
+            write_zip(output.as_file_mut(), &snapshot)
+                .map_err(|_| anyhow::anyhow!(messages::backup_write_failed(language)))?;
             output
                 .as_file()
                 .sync_all()
@@ -160,7 +161,7 @@ impl Engine {
         let snapshot = tokio::task::spawn_blocking(move || {
             let file = open_backup_file(&path)
                 .map_err(|_| anyhow::anyhow!(messages::backup_read_failed(language)))?;
-            read_zip(file)
+            read_zip(file).map_err(|_| anyhow::anyhow!(messages::backup_archive_invalid(language)))
         })
         .await??;
         if disconnected.as_ref().is_some_and(|flag| *flag.borrow()) {
