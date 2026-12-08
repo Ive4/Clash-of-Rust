@@ -50,6 +50,17 @@ impl Server {
         })
     }
 
+    pub(super) async fn start_ready(
+        script: String,
+        revision: &str,
+        snapshot: Snapshot,
+    ) -> Result<Self> {
+        let mut server = Self::start(script, revision)?;
+        server.verify().await?;
+        server.set_snapshot(snapshot);
+        Ok(server)
+    }
+
     pub(super) fn url(&self) -> &str {
         &self.url
     }
@@ -90,10 +101,7 @@ pub(super) struct Servers {
 }
 
 impl Servers {
-    pub(super) fn has_servers(&self) -> bool {
-        self.active.is_some() || self.retained.is_some()
-    }
-
+    #[cfg(test)]
     pub(super) fn has_retained(&self) -> bool {
         self.retained.is_some()
     }
@@ -281,6 +289,27 @@ mod tests {
                 .status(),
             reqwest::StatusCode::NOT_FOUND
         );
+    }
+
+    #[tokio::test]
+    async fn pac_native_switch_prepare_serves_exact_script_before_returning() {
+        let script = builtin_script(17897).unwrap();
+        let ready = Server::start_ready(script.clone(), "fixture", Snapshot::default())
+            .await
+            .unwrap();
+        let read = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(ready.url())
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert_eq!(read, script);
+        assert!(read.contains("PROXY 127.0.0.1:17897"));
     }
 
     #[tokio::test]

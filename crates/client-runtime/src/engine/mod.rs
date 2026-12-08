@@ -2,7 +2,7 @@ mod control;
 pub(crate) mod downloads;
 mod pac;
 pub(crate) mod pac_subscription;
-pub use pac_subscription::{PacSource, PacStatus, refresh_pac, set_pac_source};
+pub use pac_subscription::{PacEffective, PacSource, PacStatus, refresh_pac, set_pac_source};
 mod recovery;
 pub mod rule_sets;
 mod startup;
@@ -589,7 +589,7 @@ impl Engine {
         #[cfg(target_os = "macos")]
         if std::mem::take(&mut self.retained_startup_proxy) {
             return result.map_err(|error| {
-                let restored = self.apply_system_proxy(ProxyMode::Off);
+                let restored = self.clear_system_proxy();
                 trace.cleanup(&restored);
                 match restored {
                     Ok(()) => error,
@@ -823,7 +823,7 @@ impl Engine {
                 self.mac_tun = None;
             }
             if std::mem::take(&mut self.retained_startup_proxy) {
-                let restored = self.apply_system_proxy(ProxyMode::Off);
+                let restored = self.clear_system_proxy();
                 trace.cleanup(&restored);
                 if let Err(restore) = restored {
                     return error.context(format!("启动失败后恢复系统代理也失败：{restore:#}"));
@@ -858,7 +858,7 @@ impl Engine {
         self.subscription_updates.cancel();
         self.pac_state.cancel();
         self.unreachable_recovery.cancel();
-        self.apply_system_proxy(ProxyMode::Off)
+        self.clear_system_proxy()
             .context("恢复系统代理失败，暂不停止内核以避免断网")?;
         self.stop_process().await
     }
@@ -2168,7 +2168,7 @@ impl Engine {
             } else {
                 #[cfg(target_os = "macos")]
                 self.mac_protection_dns(false).await?;
-                self.apply_system_proxy(ProxyMode::Off)?;
+                self.clear_system_proxy()?;
             }
             transaction.commit()?;
             Ok::<_, anyhow::Error>(())
@@ -2411,7 +2411,7 @@ impl Engine {
                 if let Some(state) = &state
                     && let Err(restart) = self.resume(state).await
                 {
-                    self.apply_system_proxy(ProxyMode::Off)?;
+                    self.clear_system_proxy()?;
                     bail!("Geo 文件已恢复，但内核重新启动失败：{restart}");
                 }
                 return Err(error.context("Geo 更新失败，已恢复旧数据"));
@@ -2787,7 +2787,7 @@ impl Engine {
         if enabled {
             self.proxy_mode(ProxyMode::System).await
         } else {
-            self.apply_system_proxy(ProxyMode::Off)
+            self.clear_system_proxy()
         }
     }
 
@@ -2815,7 +2815,7 @@ impl Engine {
             return remote.request(ControlCommand::Proxy { mode }).await;
         }
         if mode == ProxyMode::Off && !self.running() {
-            return self.apply_system_proxy(ProxyMode::Off);
+            return self.clear_system_proxy();
         }
         self.healthy().await?;
         crate::proxy::select(self, mode).await
@@ -2826,56 +2826,70 @@ impl Engine {
         let mode = platform::owned_proxy_mode(&journal)?;
         if mode == ProxyMode::Pac {
             let server = self.pac_server.lock().expect("PAC server lock");
-            if !platform::owned_pac_url(&journal)?.is_some_and(|url| server.contains(&url)) {
+            if !matches!(platform::pac_ownership(&journal)?, platform::PacOwnership::Owned(url) if server.contains(&url))
+            {
                 return Ok(ProxyMode::Off);
             }
         }
         Ok(mode)
     }
 
-    fn apply_system_proxy(&self, mode: ProxyMode) -> Result<()> {
-        ensure!(mode != ProxyMode::Tun, "无效的系统代理模式");
+    fn clear_system_proxy(&self) -> Result<()> {
         let mut servers = self.pac_server.lock().expect("PAC server lock");
+        platform::restore(&self.journal())?;
+        *servers = pac::Servers::default();
+        Ok(())
+    }
+
+    async fn apply_system_proxy(&self, mode: ProxyMode) -> Result<()> {
+        match mode {
+            ProxyMode::Off => return self.clear_system_proxy(),
+            ProxyMode::System => {
+                self.clear_system_proxy()?;
+                return platform::enable(&self.journal(), self.settings.mixed_port);
+            }
+            ProxyMode::Tun => bail!("无效的系统代理模式"),
+            ProxyMode::Pac => {}
+        }
+
         let journal = self.journal();
-        let candidate = if mode == ProxyMode::Pac {
-            let snapshot = self.pac_state.snapshot().clone();
-            let script = snapshot.script(self.settings.mixed_port)?;
-            let revision = pac_subscription::digest(script.as_bytes());
-            let current = platform::owned_pac_url(&journal)?;
-            if let Some(url) = &current
-                && servers.matches(url, &revision)
-            {
-                return Ok(());
-            }
-            let mut server = pac::Server::start(script, &revision)?;
-            server.set_snapshot(snapshot);
-            if let Some(url) = current
-                && servers.contains(&url)
-            {
-                servers.select(&url)?;
-                return servers.replace(
-                    server,
-                    |old, new| platform::replace_pac(&journal, old, new),
-                    || Ok(()),
-                );
-            }
-            Some(server)
-        } else {
-            None
-        };
+        let current = platform::pac_ownership(&journal)?;
+        let snapshot = self.pac_state.snapshot().clone();
+        let script = snapshot.script(self.settings.mixed_port)?;
+        let revision = pac_subscription::digest(script.as_bytes());
+        if let platform::PacOwnership::Owned(url) = &current
+            && self
+                .pac_server
+                .lock()
+                .expect("PAC server lock")
+                .matches(url, &revision)
+        {
+            return Ok(());
+        }
+        let server = pac::Server::start_ready(script, &revision, snapshot).await?;
+        ensure!(
+            platform::pac_ownership(&journal)? == current,
+            "系统 PAC 已被其他程序修改，请重试"
+        );
+        let mut servers = self.pac_server.lock().expect("PAC server lock");
+        if let platform::PacOwnership::Owned(url) = current
+            && servers.contains(&url)
+        {
+            servers.select(&url)?;
+            return servers.replace(
+                server,
+                |old, new| platform::replace_pac(&journal, old, new),
+                || Ok(()),
+            );
+        }
+
         platform::restore(&journal)?;
         *servers = pac::Servers::default();
-        match (mode, candidate) {
-            (ProxyMode::Off, _) => Ok(()),
-            (ProxyMode::Pac, Some(server)) => {
-                let result = platform::enable_pac(&journal, server.url());
-                if result.is_ok() || journal.exists() {
-                    servers.start(server);
-                }
-                result
-            }
-            _ => platform::enable(&journal, self.settings.mixed_port),
+        let result = platform::enable_pac(&journal, server.url());
+        if result.is_ok() || journal.exists() {
+            servers.start(server);
         }
+        result
     }
 
     async fn set_tun_state(&self, enabled: bool) -> Result<()> {
@@ -3110,7 +3124,7 @@ impl Engine {
             self.set_logs(false);
             #[cfg(target_os = "macos")]
             self.mac_protection_dns(false).await?;
-            self.apply_system_proxy(ProxyMode::Off)?;
+            self.clear_system_proxy()?;
             append(
                 &self.logs,
                 format!("[客户端] 内核意外退出：{status}，已尝试恢复系统代理"),
@@ -3265,8 +3279,8 @@ impl crate::proxy::Backend for Engine {
     async fn set_tun(&self, enabled: bool) -> Result<()> {
         self.set_tun_state(enabled).await
     }
-    fn set_system_mode(&self, mode: ProxyMode) -> Result<()> {
-        self.apply_system_proxy(mode)
+    async fn set_system_mode(&self, mode: ProxyMode) -> Result<()> {
+        self.apply_system_proxy(mode).await
     }
 }
 
@@ -3277,7 +3291,7 @@ impl Drop for Engine {
         }
         // Best-effort recovery also covers initialization/runtime errors. A failed
         // restore leaves its journal for the next launch.
-        let _ = self.apply_system_proxy(ProxyMode::Off);
+        let _ = self.clear_system_proxy();
         #[cfg(target_os = "macos")]
         let _ = platform::macos::service::protection_dns(false);
         if let Some(handle) = self.log_pump.take() {

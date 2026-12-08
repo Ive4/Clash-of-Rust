@@ -55,9 +55,21 @@ impl PacSource {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PacEffective {
+    #[default]
+    Cached,
+    Active,
+    Partial,
+    Unknown,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PacStatus {
     pub source: PacSource,
+    #[serde(default)]
+    pub effective: PacEffective,
     pub revision: Option<String>,
     pub rules: usize,
     pub exceptions: usize,
@@ -92,6 +104,7 @@ impl Snapshot {
         Ok(Self {
             status: PacStatus {
                 source,
+                effective: PacEffective::Cached,
                 revision: Some(digest(bytes)),
                 rules: count,
                 exceptions,
@@ -294,16 +307,12 @@ struct NetworkState {
 
 impl NetworkState {
     fn capture(owner: &Engine) -> Result<Self> {
-        let servers = owner.pac_server.lock().expect("PAC server lock");
-        let owned_pac = if servers.has_servers() {
-            let owned = platform::owned_pac_url(&owner.journal())?;
-            ensure!(
-                owned.is_some() || !servers.has_retained(),
-                "PAC 原生代理恢复尚未完成，请重新选择代理模式"
-            );
-            owned
-        } else {
-            None
+        let owned_pac = match platform::pac_ownership(&owner.journal())? {
+            platform::PacOwnership::Off => None,
+            platform::PacOwnership::Owned(url) => Some(url),
+            platform::PacOwnership::Partial => {
+                bail!("部分服务仍使用应用的 PAC，请重新选择代理模式")
+            }
         };
         Ok(Self {
             running: owner.running(),
@@ -320,17 +329,49 @@ impl Engine {
     }
 
     pub(super) fn effective_pac(&self) -> Snapshot {
-        let mut snapshot = self.pac_state.snapshot.clone();
         let servers = self.pac_server.lock().expect("PAC server lock");
-        if servers.has_retained()
-            && let Ok(Some(url)) = platform::owned_pac_url(&self.journal())
-            && let Some(effective) = servers.snapshot(&url)
-        {
-            let error = snapshot.status.last_error.take();
-            snapshot = effective.clone();
-            snapshot.status.last_error = error;
+        project_effective(
+            &self.pac_state.snapshot,
+            &servers,
+            platform::pac_ownership(&self.journal()),
+        )
+    }
+}
+
+fn project_effective(
+    cached: &Snapshot,
+    servers: &pac::Servers,
+    ownership: Result<platform::PacOwnership>,
+) -> Snapshot {
+    let (effective, message) = match ownership {
+        Ok(platform::PacOwnership::Off) => return cached.clone(),
+        Ok(platform::PacOwnership::Owned(url)) => {
+            if let Some(snapshot) = servers.snapshot(&url) {
+                let mut snapshot = snapshot.clone();
+                snapshot.status.effective = PacEffective::Active;
+                snapshot.status.last_error = cached.status.last_error.clone();
+                return snapshot;
+            }
+            (PacEffective::Unknown, "系统配置的本机 PAC 服务不可用")
         }
-        snapshot
+        Ok(platform::PacOwnership::Partial) => (
+            PacEffective::Partial,
+            "部分网络服务使用不同的代理设置，无法确定单一 PAC 版本",
+        ),
+        Err(_) => (PacEffective::Unknown, "无法确认系统 PAC 状态"),
+    };
+    Snapshot {
+        status: PacStatus {
+            effective,
+            source: cached.status.source.clone(),
+            last_success_unix: cached.status.last_success_unix,
+            last_error: Some(match &cached.status.last_error {
+                Some(error) => format!("{message}：{error}"),
+                None => message.into(),
+            }),
+            ..Default::default()
+        },
+        rules: None,
     }
 }
 
@@ -526,9 +567,7 @@ async fn publish(
             return result;
         }
     }
-    let mut candidate = pac::Server::start(script, &revision)?;
-    candidate.verify().await?;
-    candidate.set_snapshot(snapshot.clone());
+    let candidate = pac::Server::start_ready(script, &revision, snapshot.clone()).await?;
     check_current(owner)?;
     let journal = owner.journal();
     let mut servers = owner.pac_server.lock().expect("PAC server lock");
@@ -566,6 +605,64 @@ mod tests {
         )
         .await
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn pac_refresh_effective_status_distinguishes_mixed_routes_from_off() {
+        let cached = Snapshot::subscription(source("previous", true), GOOD, Some(100)).unwrap();
+        let candidate = Snapshot::subscription(
+            source("candidate", true),
+            b"[AutoProxy 0.2.9]\n||other.test",
+            Some(200),
+        )
+        .unwrap();
+        let mut servers = pac::Servers::default();
+        let old = pac::Server::start_ready(cached.script(7890).unwrap(), "old", cached.clone())
+            .await
+            .unwrap();
+        let old_url = old.url().to_owned();
+        servers.start(old);
+        let new =
+            pac::Server::start_ready(candidate.script(7890).unwrap(), "new", candidate.clone())
+                .await
+                .unwrap();
+        let new_url = new.url().to_owned();
+        assert!(
+            servers
+                .replace(
+                    new,
+                    |_, _| anyhow::bail!("split native services"),
+                    || Ok(())
+                )
+                .is_err()
+        );
+
+        let mixed = project_effective(&cached, &servers, Ok(platform::PacOwnership::Partial));
+        assert_eq!(mixed.status.effective, PacEffective::Partial);
+        assert_eq!(mixed.status.revision, None);
+        assert_eq!((mixed.status.rules, mixed.status.exceptions), (0, 0));
+        assert!(mixed.rules.is_none());
+        assert!(mixed.status.last_error.is_some());
+        assert!(servers.contains(&old_url) && servers.contains(&new_url));
+
+        let active = project_effective(
+            &cached,
+            &servers,
+            Ok(platform::PacOwnership::Owned(new_url)),
+        );
+        assert_eq!(active.status.effective, PacEffective::Active);
+        assert_eq!(active.status.revision, candidate.status.revision);
+        let offline = project_effective(&cached, &servers, Ok(platform::PacOwnership::Off));
+        assert_eq!(offline.status.effective, PacEffective::Cached);
+        assert_eq!(offline.status.revision, cached.status.revision);
+        let unknown = project_effective(
+            &cached,
+            &servers,
+            Err(anyhow::anyhow!("native read failed")),
+        );
+        assert_eq!(unknown.status.effective, PacEffective::Unknown);
+        assert!(unknown.status.revision.is_none());
+        assert!(unknown.rules.is_none());
     }
 
     #[tokio::test]

@@ -164,6 +164,30 @@ pub(crate) fn restoration(
     Ok(patch)
 }
 
+pub(crate) fn project_managed(
+    current: &ProxyState,
+    owned: &ProxyState,
+    previous: Option<&ProxyState>,
+) -> Result<ProxyState> {
+    let mut projection = ProxyState::new();
+    for (service, actual) in current {
+        let actual = properties(actual)?;
+        for expected in [
+            owned.get(service),
+            previous.and_then(|state| state.get(service)),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if matches_service(&actual, &properties(expected)?) {
+                projection.insert(service.clone(), expected.clone());
+                break;
+            }
+        }
+    }
+    Ok(projection)
+}
+
 pub(super) fn is_pac(state: &ProxyState) -> bool {
     !state.is_empty()
         && state.values().all(|value| {
@@ -196,6 +220,51 @@ mod tests {
     }
     fn value(state: &ProxyState, id: &str) -> Value {
         Value::Object(properties(&state[id]).unwrap())
+    }
+
+    #[test]
+    fn pac_native_switch_recovers_observed_prior_routes_on_retried_switch() {
+        let mut original = state(json!({"ExceptionsList": ["original.example"]}));
+        original.insert("lan".into(), None);
+        original.insert("vpn".into(), None);
+        let a = desired_pac(&original, "http://127.0.0.1:10000/a/proxy.pac").unwrap();
+        let b = desired_pac(&original, "http://127.0.0.1:10001/b/proxy.pac").unwrap();
+        let c = desired_pac(&original, "http://127.0.0.1:10002/c/proxy.pac").unwrap();
+
+        // A->B ran partially. The retry records the services it still actually
+        // owns before attempting C, including A that was absent from the B state.
+        let mut actual = a.clone();
+        let mut wifi = value(&a, "wifi");
+        wifi["ExceptionsList"] = json!(["edited.example"]);
+        actual.insert("wifi".into(), Some(ProxyValue::Text(wifi.to_string())));
+        actual.insert("lan".into(), b["lan"].clone());
+        actual.insert(
+            "vpn".into(),
+            Some(ProxyValue::Text(
+                json!({
+                    "ProxyAutoConfigEnable": 1,
+                    "ProxyAutoConfigURLString": "https://user.invalid/pac"
+                })
+                .to_string(),
+            )),
+        );
+        assert!(!matches_managed(&actual, &a).unwrap());
+        assert!(!matches_managed(&actual, &b).unwrap());
+
+        let observed = project_managed(&actual, &b, Some(&a)).unwrap();
+        let persisted = serde_json::to_vec(&(c, observed)).unwrap();
+        let (owned, previous): (ProxyState, ProxyState) =
+            serde_json::from_slice(&persisted).unwrap();
+        assert_eq!(previous["wifi"], a["wifi"]);
+        assert_eq!(previous["lan"], b["lan"]);
+        assert!(!previous.contains_key("vpn"));
+        let restored = restore_pac_alternates(&actual, &original, &owned, Some(&previous)).unwrap();
+        assert_eq!(
+            value(&restored, "wifi"),
+            json!({"ExceptionsList": ["edited.example"]})
+        );
+        assert_eq!(restored["lan"], None);
+        assert!(!restored.contains_key("vpn"));
     }
 
     #[test]

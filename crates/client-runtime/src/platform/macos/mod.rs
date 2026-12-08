@@ -22,7 +22,7 @@ mod native_proxy;
 mod proxy_preferences;
 pub mod service;
 pub use native_proxy::read;
-pub(super) use proxy_preferences::{desired, desired_pac, matches_managed};
+pub(super) use proxy_preferences::{desired, desired_pac, matches_managed, project_managed};
 pub fn description() -> &'static str {
     "macOS 网络服务代理（HTTP / HTTPS / SOCKS）"
 }
@@ -47,7 +47,7 @@ pub(super) fn write_pac_replacement(
     if super::is_elevated() {
         return native_proxy::replace_pac(state, owned, Some(previous));
     }
-    service::write_proxy_existing(state)
+    service::replace_pac(state)
 }
 
 pub(super) fn pac_replacement_rollback(

@@ -518,11 +518,36 @@ fn matching_pac<'a>(
     Ok(None)
 }
 
-pub(crate) fn owned_pac_url(path: &Path) -> Result<Option<String>> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PacOwnership {
+    Off,
+    Owned(String),
+    Partial,
+}
+
+pub(crate) fn pac_ownership(path: &Path) -> Result<PacOwnership> {
     let Some(journal) = read_journal(path)?.filter(|journal| journal.pac_url.is_some()) else {
-        return Ok(None);
+        return Ok(PacOwnership::Off);
     };
-    Ok(matching_pac(&journal, &read_proxy(true)?)?.map(|(url, _)| url.to_owned()))
+    let current = read_proxy(true)?;
+    let matched = matching_pac(&journal, &current)?;
+    #[cfg(target_os = "macos")]
+    let partial = {
+        let previous = journal
+            .previous_pac
+            .as_ref()
+            .map(|previous| &previous.owned);
+        let observed = native::project_managed(&current, &journal.owned, previous)?;
+        !observed.is_empty()
+            && !matches!(matched, Some((_, owned)) if native::project_managed(&observed, owned, None)?.len() == observed.len())
+    };
+    #[cfg(not(target_os = "macos"))]
+    let partial = false;
+    Ok(match (partial, matched) {
+        (true, _) => PacOwnership::Partial,
+        (false, Some((url, _))) => PacOwnership::Owned(url.to_owned()),
+        (false, None) => PacOwnership::Off,
+    })
 }
 
 pub(crate) fn owned_proxy_mode(path: &Path) -> Result<ProxyMode> {

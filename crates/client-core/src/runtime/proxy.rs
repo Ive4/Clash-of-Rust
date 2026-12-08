@@ -8,7 +8,7 @@ pub trait Backend {
     async fn tun_enabled(&self) -> Result<bool>;
     fn system_mode(&self) -> Result<ProxyMode>;
     async fn set_tun(&self, enabled: bool) -> Result<()>;
-    fn set_system_mode(&self, mode: ProxyMode) -> Result<()>;
+    async fn set_system_mode(&self, mode: ProxyMode) -> Result<()>;
 }
 
 async fn apply(backend: &impl Backend, mode: ProxyMode) -> Result<()> {
@@ -18,10 +18,10 @@ async fn apply(backend: &impl Backend, mode: ProxyMode) -> Result<()> {
     }
     if mode.uses_system_proxy() {
         if backend.system_mode()? != mode {
-            backend.set_system_mode(mode)?;
+            backend.set_system_mode(mode).await?;
         }
     } else {
-        backend.set_system_mode(ProxyMode::Off)?;
+        backend.set_system_mode(ProxyMode::Off).await?;
         if mode == ProxyMode::Tun && !tun {
             backend.set_tun(true).await?;
         }
@@ -77,7 +77,7 @@ mod tests {
             }
             Ok(())
         }
-        fn set_system_mode(&self, mode: ProxyMode) -> Result<()> {
+        async fn set_system_mode(&self, mode: ProxyMode) -> Result<()> {
             let mut state = self.0.lock().unwrap();
             assert!(
                 mode == ProxyMode::Off || !state.0,
@@ -140,8 +140,8 @@ mod tests {
         async fn set_tun(&self, enabled: bool) -> Result<()> {
             self.0.set_tun(enabled).await
         }
-        fn set_system_mode(&self, mode: ProxyMode) -> Result<()> {
-            self.0.set_system_mode(mode)?;
+        async fn set_system_mode(&self, mode: ProxyMode) -> Result<()> {
+            self.0.set_system_mode(mode).await?;
             if mode.uses_system_proxy() {
                 let mut state = self.0.0.lock().unwrap();
                 if state.2 {

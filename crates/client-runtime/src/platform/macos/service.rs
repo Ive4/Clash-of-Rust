@@ -42,6 +42,9 @@ enum Request {
         state: ProxyState,
         restore: bool,
     },
+    ReplacePac {
+        state: ProxyState,
+    },
     Tun {
         socket: PathBuf,
         token: String,
@@ -59,6 +62,7 @@ impl Request {
             Self::Adopt { .. } => "adopt_proxy",
             Self::Proxy { restore: true, .. } => "restore_proxy",
             Self::Proxy { restore: false, .. } => "set_proxy",
+            Self::ReplacePac { .. } => "replace_pac",
             Self::Tun { .. } => "open_tun",
         }
     }
@@ -92,6 +96,8 @@ impl std::fmt::Display for ExchangeStage {
 struct Response {
     protocol: u32,
     core_sha256: String,
+    #[serde(default)]
+    pac_replacement: bool,
     error: Option<String>,
 }
 
@@ -123,6 +129,37 @@ fn adopt_lease(
     }
 }
 
+impl ProxyLease {
+    fn prepare_pac_replacement(
+        &self,
+        state: ProxyState,
+        current: &ProxyState,
+        owner: u32,
+    ) -> Result<Self> {
+        ensure!(owner == self.owner, "当前网络助手租约属于其他进程");
+        ensure!(
+            super::proxy_preferences::is_pac(&self.owned)
+                && super::proxy_preferences::is_pac(&state),
+            "网络助手没有可替换的 PAC 租约"
+        );
+        let previous = super::proxy_preferences::project_managed(
+            current,
+            &self.owned,
+            self.previous_pac.as_ref(),
+        )?;
+        ensure!(
+            state.keys().all(|service| previous.contains_key(service)),
+            "部分网络服务的代理已被其他程序修改，请重新选择代理模式"
+        );
+        Ok(Self {
+            original: self.original.clone(),
+            owned: state,
+            previous_pac: Some(previous),
+            owner,
+        })
+    }
+}
+
 fn peer_pid(stream: &UnixStream) -> Result<u32> {
     use std::os::fd::AsRawFd;
     let mut pid: libc::pid_t = 0;
@@ -144,8 +181,13 @@ fn peer_pid(stream: &UnixStream) -> Result<u32> {
 }
 
 fn save_lease(path: &Path, lease: &ProxyLease) -> Result<()> {
+    let bytes = serde_json::to_vec(lease)?;
+    ensure!(
+        bytes.len() as u64 <= LIMIT,
+        "网络助手无法完整保存代理恢复记录，请重新选择代理模式"
+    );
     let mut file = tempfile::NamedTempFile::new_in(path.parent().context("代理恢复路径无效")?)?;
-    serde_json::to_writer(&mut file, lease)?;
+    file.write_all(&bytes)?;
     file.as_file().sync_all()?;
     file.persist(path).map_err(|error| error.error)?;
     Ok(())
@@ -248,9 +290,16 @@ fn bundled_core() -> Result<(PathBuf, String)> {
 }
 
 pub fn ensure_available(interactive: bool) -> Result<()> {
+    ensure_available_with(interactive, false)
+}
+
+fn ensure_available_with(interactive: bool, need_pac_replacement: bool) -> Result<()> {
     let (_, expected) = bundled_core()?;
     let check = || -> Result<()> {
         let status = exchange(&Request::Status {})?;
+        if need_pac_replacement {
+            require_pac_replacement(&status)?;
+        }
         if status.core_sha256 != expected {
             return Err(
                 anyhow::anyhow!("助手内核快照与当前应用不一致").context(ExchangeStage {
@@ -312,14 +361,29 @@ pub fn ensure_available(interactive: bool) -> Result<()> {
 
 pub fn write_proxy(state: &ProxyState) -> Result<()> {
     let interactive = !std::env::args_os().any(|argument| argument == "--background");
-    ensure_available(interactive)?;
-    write_proxy_existing(state)
-}
-
-pub(super) fn write_proxy_existing(state: &ProxyState) -> Result<()> {
+    ensure_available_with(interactive, super::proxy_preferences::is_pac(state))?;
     exchange(&Request::Proxy {
         state: state.clone(),
         restore: false,
+    })?;
+    Ok(())
+}
+
+fn require_pac_replacement(response: &Response) -> Result<()> {
+    ensure!(
+        response.pac_replacement,
+        "网络助手需要更新。请关闭并重新启用 PAC 模式，按提示安装新版网络助手"
+    );
+    Ok(())
+}
+
+pub(super) fn replace_pac(state: &ProxyState) -> Result<()> {
+    let status = exchange(&Request::Status {})?;
+    require_pac_replacement(&status)?;
+    // A helper replaced after the status request still has to recognize this
+    // operation before it can write settings. The old Proxy request is unsafe here.
+    exchange(&Request::ReplacePac {
+        state: state.clone(),
     })?;
     Ok(())
 }
@@ -846,8 +910,20 @@ pub fn serve(uid: u32) -> Result<()> {
                             return Ok(());
                         }
                         let owner = peer_pid(&stream)?;
-                        let mut next = match &lease {
-                            Some(lease) => lease.clone(),
+                        let next = match &lease {
+                            Some(previous) => {
+                                ensure!(
+                                    !super::proxy_preferences::is_pac(&previous.owned)
+                                        || !super::proxy_preferences::is_pac(&state),
+                                    "请使用网络助手的 PAC 替换请求"
+                                );
+                                ProxyLease {
+                                    original: previous.original.clone(),
+                                    owned: state.clone(),
+                                    previous_pac: None,
+                                    owner,
+                                }
+                            }
                             None => ProxyLease {
                                 original: super::native_proxy::read()?,
                                 owned: state.clone(),
@@ -855,27 +931,9 @@ pub fn serve(uid: u32) -> Result<()> {
                                 owner,
                             },
                         };
-                        let replacing = lease.is_some()
-                            && super::proxy_preferences::is_pac(&next.owned)
-                            && super::proxy_preferences::is_pac(&state);
-                        let prior = std::mem::replace(&mut next.owned, state.clone());
-                        let previous = if replacing {
-                            next.previous_pac.replace(prior)
-                        } else {
-                            None
-                        };
-                        next.owner = owner;
                         save_lease(&journal, &next)?;
                         lease = Some(next);
-                        if replacing {
-                            super::native_proxy::replace_pac(
-                                &state,
-                                lease.as_ref().unwrap().previous_pac.as_ref().unwrap(),
-                                previous.as_ref(),
-                            )?;
-                        } else {
-                            super::native_proxy::write(&state)?;
-                        }
+                        super::native_proxy::write(&state)?;
                         if lease.as_ref().is_some_and(|owned| owned.original == state) {
                             fs::remove_file(&journal).or_else(|error| {
                                 if error.kind() == std::io::ErrorKind::NotFound {
@@ -886,6 +944,21 @@ pub fn serve(uid: u32) -> Result<()> {
                             })?;
                             lease = None;
                         }
+                    }
+                    Request::ReplacePac { state } => {
+                        let current = super::native_proxy::read()?;
+                        let next = lease
+                            .as_ref()
+                            .context("网络助手没有可替换的 PAC 租约")?
+                            .prepare_pac_replacement(state, &current, peer_pid(&stream)?)?;
+                        save_lease(&journal, &next)?;
+                        lease = Some(next);
+                        let saved = lease.as_ref().unwrap();
+                        super::native_proxy::replace_pac(
+                            &saved.owned,
+                            saved.previous_pac.as_ref().unwrap(),
+                            None,
+                        )?;
                     }
                     Request::Tun {
                         socket,
@@ -929,6 +1002,7 @@ pub fn serve(uid: u32) -> Result<()> {
                 &mut stream,
                 &Response {
                     protocol: PROTOCOL,
+                    pac_replacement: true,
                     core_sha256: core_sha256.clone(),
                     error: result.err().map(|error| format!("{error:#}")),
                 },
@@ -1025,6 +1099,67 @@ mod tests {
             assert!(started.elapsed() < Duration::from_secs(3));
             assert!(error.to_string().contains("TUN 会话准备失败"), "{error:#}");
         }
+    }
+
+    #[test]
+    fn pac_replacement_requires_capability_and_uses_a_dedicated_request() {
+        let mut response = serde_json::from_value::<Response>(serde_json::json!({
+            "protocol": PROTOCOL, "core_sha256": "fixture", "error": null,
+        }))
+        .unwrap();
+        assert!(require_pac_replacement(&response).is_err());
+        response.pac_replacement = true;
+        assert!(require_pac_replacement(&response).is_ok());
+        let wire = serde_json::to_value(Request::ReplacePac {
+            state: ProxyState::new(),
+        })
+        .unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({"operation":"replace_pac","state":{}})
+        );
+        #[derive(Deserialize)]
+        #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+        enum LegacyRequest {
+            Proxy { state: ProxyState, restore: bool },
+        }
+        let legacy: LegacyRequest = serde_json::from_value(
+            serde_json::json!({"operation":"proxy","state":{},"restore":false}),
+        )
+        .unwrap();
+        let LegacyRequest::Proxy { state, restore } = legacy;
+        assert!(state.is_empty() && !restore);
+        assert!(serde_json::from_value::<LegacyRequest>(wire).is_err());
+    }
+
+    #[test]
+    fn pac_lease_saved_before_retry_recovers_the_still_native_old_url() {
+        use super::super::proxy_preferences::{desired_pac, restore_pac_alternates};
+        let original = ProxyState::from([("wifi".into(), None)]);
+        let a = desired_pac(&original, "http://127.0.0.1:10000/a/proxy.pac").unwrap();
+        let b = desired_pac(&original, "http://127.0.0.1:10001/b/proxy.pac").unwrap();
+        let c = desired_pac(&original, "http://127.0.0.1:10002/c/proxy.pac").unwrap();
+        let lease = ProxyLease {
+            original,
+            owned: a.clone(),
+            previous_pac: None,
+            owner: 42,
+        };
+        let failed = lease.prepare_pac_replacement(b, &a, 42).unwrap();
+        let retry = failed.prepare_pac_replacement(c, &a, 42).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let journal = root.path().join("proxy.json");
+        save_lease(&journal, &retry).unwrap();
+        let persisted: ProxyLease = serde_json::from_slice(&fs::read(journal).unwrap()).unwrap();
+        assert_eq!(persisted.previous_pac.as_ref(), Some(&a));
+        let patch = restore_pac_alternates(
+            &a,
+            &persisted.original,
+            &persisted.owned,
+            persisted.previous_pac.as_ref(),
+        )
+        .unwrap();
+        assert_eq!(patch["wifi"], None);
     }
 
     #[test]
