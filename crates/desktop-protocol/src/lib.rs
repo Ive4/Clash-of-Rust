@@ -90,7 +90,7 @@ impl<T: Clone> List<T> {
 }
 include!(concat!(env!("OUT_DIR"), "/contract.rs"));
 
-pub const PROTOCOL: u32 = 34;
+pub const PROTOCOL: u32 = 35;
 pub const LIMIT: usize = 8 * 1024 * 1024;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct Size {
@@ -487,6 +487,83 @@ mod tests {
         };
         assert_eq!(id, 37);
         assert_eq!(result.unwrap(), Some(path));
+    }
+    #[test]
+    fn application_capture_frame_and_intents_round_trip() {
+        let data = UiData::default();
+        let models = models::ViewModels::default();
+        models.attach(&data);
+        data.set_application_capture_summary("Stopped · 2 saved apps".into());
+        data.set_application_capture_mode_options(
+            vec!["All apps".into(), "Selected only".into()].into(),
+        );
+        data.set_application_capture_mode_values(vec!["all".into(), "only".into()].into());
+        data.set_application_capture_mode_label("Selected only".into());
+        data.set_application_capture_mode_needs_apps(true);
+        data.set_application_capture_status_text("Unqualified platform candidate".into());
+        data.set_application_capture_applied("Selected only (1)".into());
+        data.set_application_capture_query("browser".into());
+        let item = ApplicationCaptureItem {
+            name: "browser.exe".into(),
+            id: r"C:\Apps\browser.exe".into(),
+        };
+        data.set_application_capture_rows(vec![item.clone()].into());
+        data.set_application_capture_writable(true);
+        data.set_application_capture_can_add(true);
+        data.set_application_capture_busy(false);
+        data.set_application_capture_dirty(true);
+
+        let packet = HostPacket::Frame {
+            data: data.snapshot(),
+            view_ready: true,
+            accepted: 9,
+        };
+        let HostPacket::Frame { data: decoded, .. } = decode(&encode(&packet).unwrap()).unwrap()
+        else {
+            panic!("wrong packet")
+        };
+        assert_eq!(
+            decoded.application_capture_summary,
+            "Stopped · 2 saved apps"
+        );
+        assert_eq!(decoded.application_capture_mode_label, "Selected only");
+        assert!(decoded.application_capture_mode_needs_apps);
+        assert_eq!(decoded.application_capture_applied, "Selected only (1)");
+        assert_eq!(decoded.application_capture_rows.row_data(0), Some(item));
+        assert!(decoded.application_capture_writable);
+        assert!(decoded.application_capture_can_add);
+        assert!(decoded.application_capture_dirty);
+
+        for intent in [
+            Intent::ApplicationCaptureOpen,
+            Intent::ApplicationCaptureMode,
+            Intent::ApplicationCaptureSearch,
+            Intent::ApplicationCapturePick,
+            Intent::ApplicationCaptureRemove,
+            Intent::ApplicationCaptureRevert,
+            Intent::ApplicationCaptureRefresh,
+        ] {
+            let encoded = encode(&UiEvent::Intent {
+                revision: 9,
+                intent,
+                a: "only".into(),
+                b: String::new(),
+                view: ViewState::default(),
+            })
+            .unwrap();
+            let UiEvent::Intent {
+                revision,
+                intent: decoded_intent,
+                a,
+                ..
+            } = decode(&encoded).unwrap()
+            else {
+                panic!("wrong packet")
+            };
+            assert_eq!(revision, 9);
+            assert_eq!(decoded_intent, intent);
+            assert_eq!(a, "only");
+        }
     }
     #[test]
     fn binary_codec_rejects_truncation_trailing_data_and_forged_allocations() {

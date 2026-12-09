@@ -1,0 +1,78 @@
+import { Theme } from "../theme/palette.slint";
+import { UiData, UiActions, Intent } from "../state.slint";
+import { ActionButton, Caption, ContentPanel, Field, Label, Paragraph, Select } from "../components/controls.slint";
+
+export component ApplicationCaptureEditor inherits VerticalLayout {
+    spacing: Theme.page-gap;
+    HorizontalLayout {
+        cross-axis-alignment: center; spacing: Theme.content-gap;
+        Caption { text: @tr("接管范围"); }
+        Select {
+            geometry-key: "desktop-application-capture-mode";
+            modal-control: true; horizontal-stretch: 1;
+            enabled: UiData.application-capture-writable;
+            options: UiData.application-capture-mode-options;
+            value: UiData.application-capture-mode-label;
+            selected(index, value) => { UiActions.dispatch(Intent.application-capture-mode, UiData.application-capture-mode-values[index], ""); }
+        }
+        ActionButton {
+            geometry-key: "desktop-application-capture-refresh";
+            modal-control: true; compact: true; quiet: true; text: @tr("刷新");
+            enabled: !UiData.application-capture-busy;
+            clicked => { UiActions.dispatch(Intent.application-capture-refresh, "", ""); }
+        }
+    }
+    if UiData.application-capture-applied != "": Paragraph {
+        text: @tr("已生效：{}", UiData.application-capture-applied);
+        color: Theme.success; font-size: Theme.detail-size; wrap: char-wrap;
+    }
+    if UiData.application-capture-status-text != "": Paragraph {
+        text: UiData.application-capture-status-text;
+        color: Theme.secondary; font-size: Theme.detail-size; wrap: char-wrap;
+    }
+    Paragraph {
+        text: @tr("按所选可执行文件决定是否由 Clash-of-Rust 接管；未接管的连接继续沿用系统网络与 DNS。");
+        color: Theme.secondary; font-size: Theme.detail-size; wrap: char-wrap;
+    }
+    if UiData.application-capture-mode-needs-apps: VerticalLayout {
+        spacing: Theme.page-gap;
+        HorizontalLayout {
+            cross-axis-alignment: center; spacing: Theme.content-gap;
+            Field {
+                focus-id: "desktop-application-capture-search";
+                modal-control: true; placeholder: @tr("搜索应用或路径");
+                text <=> UiData.application-capture-query;
+                edited(value) => { UiActions.dispatch(Intent.application-capture-search, value, ""); }
+            }
+            ActionButton {
+                geometry-key: "desktop-application-capture-pick";
+                modal-control: true; text: @tr("选择可执行文件");
+                enabled: UiData.application-capture-can-add;
+                clicked => { UiActions.dispatch(Intent.application-capture-pick, "", ""); }
+            }
+        }
+        if UiData.application-capture-query != "" && UiData.application-capture-rows.length == 0: Caption { text: @tr("没有匹配的应用"); }
+        for app[index] in UiData.application-capture-rows: ContentPanel {
+            HorizontalLayout {
+                spacing: Theme.content-gap; cross-axis-alignment: center;
+                VerticalLayout {
+                    horizontal-stretch: 1; spacing: 2px;
+                    Label { text: app.name; font-weight: 600; }
+                    Paragraph { text: app.id; color: Theme.secondary; font-size: Theme.detail-size; wrap: char-wrap; }
+                }
+                ActionButton {
+                    geometry-key: "desktop-application-capture-remove:" + index;
+                    modal-control: true; compact: true; quiet: true; text: @tr("移除");
+                    enabled: UiData.application-capture-writable;
+                    clicked => { UiActions.dispatch(Intent.application-capture-remove, app.id, ""); }
+                }
+            }
+        }
+    }
+    if UiData.application-capture-dirty: ActionButton {
+        geometry-key: "desktop-application-capture-revert";
+        modal-control: true; compact: true; quiet: true; text: @tr("撤销草稿修改");
+        enabled: !UiData.application-capture-busy;
+        clicked => { UiActions.dispatch(Intent.application-capture-revert, "", ""); }
+    }
+}

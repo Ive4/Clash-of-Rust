@@ -138,6 +138,16 @@ export component SettingsPage inherits PageSurface {
                             }
                         }
                         Divider { }
+                        FormRow { title: @tr("应用接管");
+                            hint: UiData.application-capture-summary;
+                            ActionButton {
+                                geometry-key: "desktop-application-capture-open";
+                                text: @tr("管理"); compact: true;
+                                enabled: UiData.ready && !UiData.exiting;
+                                clicked => { UiActions.dispatch(Intent.application-capture-open, "", ""); }
+                            }
+                        }
+                        Divider { }
                         FormRow { title: @tr("混合端口");
                             Field { text <=> UiData.mixed-port; width: 96px; horizontal-stretch: 0; enabled: root.dns-locked; edited(value) => { UiActions.dispatch(Intent.mixed-port, value, ""); } }
                         }

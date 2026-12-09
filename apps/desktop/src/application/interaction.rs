@@ -38,6 +38,7 @@ pub(crate) enum Pending {
     CloseImport,
     Rules(rules_view::Event),
     ApplicationRules(application_rules_view::Leave),
+    ApplicationCapture(application_capture_view::Leave),
     Exit,
     NotificationSettings,
     InstallUpdate(String),
@@ -51,6 +52,7 @@ pub(super) enum Picker {
     OpenBackup,
     SaveBackup,
     Application(u64),
+    ApplicationCapture(u64),
 }
 
 impl Picker {
@@ -61,7 +63,7 @@ impl Picker {
             Self::Theme => Kind::Theme,
             Self::OpenBackup => Kind::OpenBackup,
             Self::SaveBackup => Kind::SaveBackup,
-            Self::Application(_) => Kind::Executable,
+            Self::Application(_) | Self::ApplicationCapture(_) => Kind::Executable,
         }
     }
 }
@@ -143,6 +145,7 @@ impl App {
             && self.connection_detail.is_none()
             && self.log_detail.is_none()
             && self.application_rules.editor.is_none()
+            && self.application_capture.editor.is_none()
             && self.claude.guide.is_none()
             && !(self.page == Page::Rules && self.rule_state.modal_open())
             && self.site_detail.is_none()
@@ -216,7 +219,7 @@ impl App {
         )
     }
     pub(crate) fn request_exit(&mut self) -> Task<Message> {
-        if self.application_rules.saving() {
+        if self.application_rules.saving() || self.application_capture.saving() {
             return Task::none();
         }
         if (self.import_open
@@ -226,6 +229,7 @@ impl App {
             || self.rule_state.dirty()
             || self.rule_state.editor_modified()
             || self.application_rules.dirty()
+            || self.application_capture.dirty()
             || self
                 .profile_editor
                 .as_ref()
@@ -398,9 +402,9 @@ impl App {
                         self.update(Message::InstallUpdateConfirmed(version))
                     }
                     Some(Pending::RemoveRuleSet(id, expected)) => {
-                        self.dispatch(Action::RuleLibrary(
+                        self.dispatch(Action::RuleLibrary(Box::new(
                             clash_client_runtime::control::Command::RuleSetRemove { id, expected },
-                        ))
+                        )))
                     }
                     Some(Pending::RestoreBackup(ticket, expected)) => {
                         self.dispatch(Action::RestoreBackup { ticket, expected })
@@ -420,6 +424,9 @@ impl App {
                     }
                     Some(Pending::Rules(event)) => self.update_rules(event),
                     Some(Pending::ApplicationRules(leave)) => self.finish_application_rules(leave),
+                    Some(Pending::ApplicationCapture(leave)) => {
+                        self.finish_application_capture(leave)
+                    }
                     Some(Pending::Exit) => self.exit(),
                     Some(Pending::NotificationSettings) => Task::perform(
                         async {
@@ -602,6 +609,10 @@ impl App {
                     self.application_file_picked(*generation, result);
                     return Some(none());
                 }
+                if let Picker::ApplicationCapture(generation) = picker {
+                    self.application_capture_file_picked(*generation, result);
+                    return Some(none());
+                }
                 match (picker, result) {
                     (Picker::Theme, Ok(Some(path))) => {
                         return Some(self.install_theme(path.clone()));
@@ -656,6 +667,7 @@ impl App {
                             && !self.accent_open
                             && self.connection_detail.is_none()
                             && self.application_rules.editor.is_none()
+                            && self.application_capture.editor.is_none()
                             && self.claude.guide.is_none()
                             && !(self.page == Page::Rules && self.rule_state.modal_open())
                         {
@@ -686,6 +698,8 @@ impl App {
                             self.desktop_message(&Message::CloseProfileEdit).unwrap()
                         } else if self.application_rules.editor.is_some() {
                             self.leave_application_rules(application_rules_view::Leave::Close)
+                        } else if self.application_capture.editor.is_some() {
+                            self.leave_application_capture(application_capture_view::Leave::Close)
                         } else if self.log_detail.is_some() {
                             self.log_detail = None;
                             none()

@@ -1638,3 +1638,15 @@ msgstr "Reject if the outbound is unavailable"
 
 msgid "撤销草稿修改"
 msgstr "Revert draft changes"
+
+msgid "应用接管"
+msgstr "Application capture"
+
+msgid "接管范围"
+msgstr "Capture scope"
+
+msgid "已生效：{}"
+msgstr "Active: {}"
+
+msgid "按所选可执行文件决定是否由 Clash-of-Rust 接管；未接管的连接继续沿用系统网络与 DNS。"
+msgstr "Choose which executables are captured by Clash-of-Rust; non-captured connections keep using system networking and DNS."

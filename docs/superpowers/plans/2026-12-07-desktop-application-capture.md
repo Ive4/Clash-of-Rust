@@ -92,6 +92,12 @@ Clash `431d432b` 和 Meow `c5719be7` 的可信入口源码已通过独立复查�
 
 - [ ] 写 `desktop_application_capture_editor_waits_for_effective_state`。覆盖应用清单不完整、空「仅选中」、选中应用卸载、无变化草稿，以及后台先保存后就绪的状态展示。
 - [ ] 增加双 DNS 夹具。显式 DNS 套接字可归属时断言选中应用走代理设置且排除应用走系统设置。用共享系统解析器运行另一轮，确认排除应用的实际解析与隔离来宾基线一致。
-- [ ] 先让窗口测试失败，再接入「应用接管」入口、范围编辑、系统授权反馈与相应翻译。撤销、错误和退出均复用现有草稿行为。
+- [x] 先让窗口测试失败，再接入「应用接管」入口、范围编辑、系统授权反馈与相应翻译。撤销、错误和退出均复用现有草稿行为。
 - [ ] 运行 `cargo test --release --locked -p clash-of-rust --lib desktop_application_capture`。在对应平台先人工操作再跑受控对端与 DNS 用例。复验 D1、内核恢复、权限清理和旧客户端的停止命令。
 - [ ] 更新桌面使用、诊断、配置与权限文档，执行同提交适用检查。发布能力按安装制品通过的组合列出。提交界面和验收记录。
+
+## Task 6 界面、Unix 契约对齐与 Meow 固定说明（当前工作树）
+
+- 已完成 `clash_client_core::capture_wire`（`CWP1`/`ACT1`/`MAF1`、`MEOW_CLASH_CAPTURE_INSTANCE`）抽取并接入 Windows Capture 服务，Linux（`SO_PEERCRED`）与 macOS（`LOCAL_PEERPID`）已完成 Unix 传输契约对齐，但两平台原生能力门禁与签名资格仍保持关闭直至真机/来宾环境验收。
+- 已完成桌面「设置 → 网络 → 应用接管」（`modal == 19`、`CaptureChange`/`CaptureSnapshot`、`EmptyOnly`/无效路径校验、未确认/过滤计数展示、脏草稿确认、协议 `PROTOCOL = 35` 往返与双语翻译）。
+- `Cargo.toml`、`Cargo.lock` 与 `.github/build-versions.json` 保持固定在已推送的 `meow-rs` `b570e3d5cd0ed991e29fddd355797a0b9ff8587b`；后续固定步骤见[内核备选方案评估](../../core-alternatives.md#meow-rs-更新固定清单)。

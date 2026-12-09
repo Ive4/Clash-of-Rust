@@ -7,6 +7,7 @@ use std::{
 };
 
 pub(crate) fn application_capture_linux() {
+    assert_unix_wire_readiness();
     let executable = Path::new("/proc/self/exe").canonicalize().unwrap();
     assert_eq!(
         exact_application(&executable)
@@ -360,4 +361,41 @@ impl Drop for Peer {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+fn assert_unix_wire_readiness() {
+    use clash_client_core::capture_wire::{PROTO_TCP, decode_flow_header};
+
+    assert!(!QUALIFIED);
+    assert_eq!(WIRE_CONTRACT, CAPTURE_WIRE_CONTRACT);
+    let (a, _b) = UnixStream::pair().unwrap();
+    let pid = std::process::id();
+    // SAFETY: geteuid takes no pointers and always succeeds.
+    let uid = unsafe { libc::geteuid() };
+    assert!(verify_peer_credentials(&a, pid, uid).is_ok());
+    assert!(verify_peer_credentials(&a, pid.wrapping_add(1), uid).is_err());
+    assert!(verify_peer_credentials(&a, pid, uid.wrapping_add(1)).is_err());
+
+    let generation = Uuid::new_v4();
+    let hello = encode_cohort_control_hello(generation, true);
+    assert_eq!(&hello[..4], b"CWP1");
+    assert_eq!(&hello[4..20], generation.as_bytes());
+    assert_eq!(hello[20], 1);
+    assert_eq!(&encode_cohort_activate(), b"ACT1");
+    let header = encode_cohort_flow(
+        generation,
+        PROTO_TCP,
+        "127.0.0.1:41234".parse().unwrap(),
+        "93.184.216.34:443".parse().unwrap(),
+        Some("/usr/bin/curl"),
+    )
+    .unwrap();
+    let decoded = decode_flow_header(&header).unwrap();
+    assert_eq!(decoded.generation, generation);
+    assert_eq!(decoded.image.as_deref(), Some("/usr/bin/curl"));
+}
+
+#[test]
+fn application_capture_linux_unix_wire_readiness() {
+    assert_unix_wire_readiness();
 }

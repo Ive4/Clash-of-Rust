@@ -36,6 +36,10 @@ fn allowed_during_protection(intent: Intent, value: &str) -> bool {
             | Intent::ApplicationRulesSearch
             | Intent::ApplicationRulesRevert
             | Intent::ApplicationRulesRefresh
+            | Intent::ApplicationCaptureOpen
+            | Intent::ApplicationCaptureSearch
+            | Intent::ApplicationCaptureRevert
+            | Intent::ApplicationCaptureRefresh
             | Intent::Query
             | Intent::DismissNotice
             | Intent::SystemNotification
@@ -122,6 +126,7 @@ impl App {
             .map_or(RegionFilter::All, RegionFilter::Country)
     }
     pub(super) fn intent(&mut self, intent: Intent, a: &str, b: &str) -> Task<Message> {
+        use application_capture_view::Event as AC;
         use application_rules_view::Event as A;
         use claude_view::Event as C;
         use rules_view::Event as R;
@@ -189,6 +194,13 @@ impl App {
             Intent::ApplicationRulesRemove => Message::ApplicationRules(A::Remove(a.into())),
             Intent::ApplicationRulesRevert => Message::ApplicationRules(A::Revert),
             Intent::ApplicationRulesRefresh => Message::ApplicationRules(A::Refresh),
+            Intent::ApplicationCaptureOpen => Message::ApplicationCapture(AC::Open),
+            Intent::ApplicationCaptureMode => Message::ApplicationCapture(AC::Mode(a.into())),
+            Intent::ApplicationCaptureSearch => Message::ApplicationCapture(AC::Search(a.into())),
+            Intent::ApplicationCapturePick => Message::ApplicationCapture(AC::Pick),
+            Intent::ApplicationCaptureRemove => Message::ApplicationCapture(AC::Remove(a.into())),
+            Intent::ApplicationCaptureRevert => Message::ApplicationCapture(AC::Revert),
+            Intent::ApplicationCaptureRefresh => Message::ApplicationCapture(AC::Refresh),
             Intent::PickFile => {
                 if !boolean(a) {
                     self.import_open = true;
@@ -540,6 +552,7 @@ impl App {
                         | desktop_view::Pending::NotificationSettings
                         | desktop_view::Pending::Rules(_)
                         | desktop_view::Pending::ApplicationRules(_)
+                        | desktop_view::Pending::ApplicationCapture(_)
                 )
             });
             return if safe_confirmation {
@@ -568,6 +581,11 @@ impl App {
         if self.application_rules.editor.is_some() {
             return self.update(Message::ApplicationRules(
                 application_rules_view::Event::Save,
+            ));
+        }
+        if self.application_capture.editor.is_some() {
+            return self.update(Message::ApplicationCapture(
+                application_capture_view::Event::Save,
             ));
         }
         if self.rule_state.pending_profile.is_some() {
@@ -600,6 +618,9 @@ impl App {
         }
         if self.application_rules.editor.is_some() {
             return self.leave_application_rules(application_rules_view::Leave::Close);
+        }
+        if self.application_capture.editor.is_some() {
+            return self.leave_application_capture(application_capture_view::Leave::Close);
         }
         if self.rule_state.pending_profile.is_some() {
             return self.update(Message::Rules(rules_view::Event::CancelProfile));

@@ -671,7 +671,7 @@ fn target_label(target: &Target, lang: Language) -> String {
     }
 }
 
-fn image_name(path: &str) -> &str {
+pub(super) fn image_name(path: &str) -> &str {
     if path.starts_with('/') {
         path.rsplit('/').next().unwrap_or(path)
     } else {

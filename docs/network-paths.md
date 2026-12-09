@@ -51,7 +51,7 @@ Windows、macOS、GNOME 和 KDE 可在首页、托盘、TUI 或通过 `cor proxy
 
 原生适配器先在私有传输上核验对端进程，再交付运行代次、协议、原始本地和目的地址，以及经系统核验的完整应用映像路径。每个内核实例只接纳一个运行代次。停用、授权传输失效、停止或更换内核时撤销入口，候选重试使用新代次。限制范围的接管要求有身份；全部应用接管可将身份未知的流量交给普通规则。
 
-取得该内核入口的候选可以编译 `IN-TYPE,MANAGED-APPLICATION` 应用规则。Meow 在处理 Fake-IP 前接收原始四元组，核验后的映像路径只供受管表使用。混合 HTTP/SOCKS 端口沿用订阅规则，订阅进程查询模式沿用原配置。D1 的 TUN 路径仍使用 `IN-TYPE,TUN` 与区分大小写的完整路径条件。此处的源码接口经回环夹具验证，原生捕获适配器与发行内核须经各平台验收。
+取得该内核入口的候选可以编译 `IN-TYPE,MANAGED-APPLICATION` 应用规则。Meow 在处理 Fake-IP 前接收原始四元组，核验后的映像路径只供受管表使用。混合 HTTP/SOCKS 端口沿用订阅规则，订阅进程查询模式沿用原配置。D1 的 TUN 路径仍使用 `IN-TYPE,TUN` 与区分大小写的完整路径条件。桌面共享通道契约集中在 `clash_client_core::capture_wire`（`CWP1` / `ACT1` / `MAF1`、`MEOW_CLASH_CAPTURE_INSTANCE`）；Linux 已补充 `SO_PEERCRED`、macOS 已补充 `LOCAL_PEERPID` 的传输前置校验封装，各平台能力门禁仍保持关闭直至原生隔离验收通过。此处的源码接口经回环夹具验证，原生捕获适配器与发行内核须经各平台验收。
 
 ## 应用升级后的 Geo 数据
 

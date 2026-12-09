@@ -645,6 +645,322 @@ fn desktop_application_rules_editor_explains_availability() {
     assert!(data.get_application_rules_dirty());
 }
 
+fn capture_state(
+    status: clash_of_rust::control::CaptureStatus,
+    modes: Vec<clash_client_core::application_scope::ScopeMode>,
+    reason: Option<&str>,
+    saved: clash_client_core::application_scope::Scope,
+    applied: Option<clash_client_core::application_scope::Scope>,
+    revision: u64,
+    selected: bool,
+) -> clash_of_rust::control::CaptureState {
+    use clash_of_rust::control::{CaptureCapability, CaptureSnapshot, CaptureState, CaptureStatus};
+    let applied_revision =
+        (status == CaptureStatus::Applied && applied.is_some()).then_some(revision);
+    CaptureState {
+        snapshot: CaptureSnapshot {
+            saved,
+            applied,
+            revision,
+        },
+        selected,
+        applied_revision,
+        status,
+        capability: CaptureCapability {
+            modes,
+            reason: reason.map(str::to_owned),
+        },
+    }
+}
+
+#[test]
+fn desktop_application_capture_editor_opens_from_network_settings() {
+    ui_testing::initialize(950, 700);
+    let window = AppWindow::new().unwrap();
+    let data = window.global::<UiData>();
+    data.set_page(9);
+    data.set_ready(true);
+    let opened = std::rc::Rc::new(std::cell::Cell::new(false));
+    let clicked = opened.clone();
+    window
+        .global::<UiActions>()
+        .on_dispatch(move |intent, _, _| {
+            if intent == Intent::ApplicationCaptureOpen {
+                clicked.set(true);
+            }
+        });
+    track_targets(&window);
+    window.show().unwrap();
+    motion_frame(&window, 300);
+    click_target(&window, "settings-section:1");
+    motion_frame(&window, 300);
+    click_target(&window, "desktop-application-capture-open");
+    assert!(opened.get());
+    window.hide().unwrap();
+}
+
+#[test]
+fn desktop_application_capture_editor_explains_unqualified_and_protected_states() {
+    use clash_client_core::application_scope::{Scope, ScopeMode};
+    use clash_of_rust::control::CaptureStatus;
+
+    ui_testing::initialize(950, 700);
+    let window = AppWindow::new().unwrap();
+    let data = window.global::<UiData>();
+    let mut models = ViewModels::default();
+    models.attach(&data);
+    let mut app = fixture(Page::Settings);
+    app.presentation_language = Language::English;
+
+    let _ = app.ui_intent(Intent::ApplicationCaptureOpen, "", "");
+    let _ = app.update(Message::ApplicationCaptureLoaded(1, Ok(None)));
+    app.present_slint(&data, &mut models);
+    assert_eq!(data.get_modal(), 19);
+    assert!(
+        data.get_modal_error()
+            .contains("Update the desktop background service")
+    );
+    assert!(!data.get_application_capture_writable());
+    assert!(!data.get_modal_can_accept());
+
+    let _ = app.ui_intent(Intent::ApplicationCaptureRefresh, "", "");
+    let _ = app.update(Message::ApplicationCaptureLoaded(
+        2,
+        Ok(Some(capture_state(
+            CaptureStatus::Unavailable,
+            Vec::new(),
+            Some("windows_native_capture_unqualified"),
+            Scope::default(),
+            None,
+            1,
+            false,
+        ))),
+    ));
+    app.present_slint(&data, &mut models);
+    assert!(data.get_modal_description().contains("not qualified"));
+    assert!(
+        data.get_application_capture_status_text()
+            .contains("WFP capture")
+    );
+    assert!(!data.get_application_capture_writable());
+    assert!(!data.get_modal_can_accept());
+
+    let _ = app.ui_intent(Intent::ApplicationCaptureRefresh, "", "");
+    let _ = app.update(Message::ApplicationCaptureLoaded(
+        3,
+        Ok(Some(capture_state(
+            CaptureStatus::Unavailable,
+            Vec::new(),
+            Some("custom_gate_reason"),
+            Scope::default(),
+            None,
+            1,
+            false,
+        ))),
+    ));
+    app.present_slint(&data, &mut models);
+    assert!(
+        data.get_application_capture_status_text()
+            .contains("custom_gate_reason")
+    );
+    assert!(!data.get_application_capture_writable());
+
+    let mut saved = Scope {
+        mode: ScopeMode::Only,
+        app_ids: Default::default(),
+    };
+    saved.app_ids.insert(r"C:\Apps\browser.exe".into());
+    let _ = app.ui_intent(Intent::ApplicationCaptureRefresh, "", "");
+    let _ = app.update(Message::ApplicationCaptureLoaded(
+        4,
+        Ok(Some(capture_state(
+            CaptureStatus::Protected,
+            vec![ScopeMode::All, ScopeMode::Only, ScopeMode::Exclude],
+            None,
+            saved,
+            None,
+            1,
+            true,
+        ))),
+    ));
+    app.present_slint(&data, &mut models);
+    assert!(data.get_modal_description().contains("Claude protection"));
+    assert!(data.get_application_capture_applied().is_empty());
+    assert!(
+        data.get_application_capture_status_text()
+            .contains("Saved scope")
+    );
+    assert!(!data.get_application_capture_writable());
+    assert!(!data.get_modal_can_accept());
+}
+
+#[test]
+fn desktop_application_capture_editor_waits_for_effective_state() {
+    use clash_client_core::application_scope::{Scope, ScopeMode};
+    use clash_of_rust::control::CaptureStatus;
+
+    ui_testing::initialize(950, 700);
+    let window = AppWindow::new().unwrap();
+    let data = window.global::<UiData>();
+    let mut models = ViewModels::default();
+    models.attach(&data);
+    let mut app = fixture(Page::Settings);
+    app.presentation_language = Language::English;
+
+    let modes = vec![ScopeMode::All, ScopeMode::Only, ScopeMode::Exclude];
+    let mut initial_scope = Scope {
+        mode: ScopeMode::Only,
+        app_ids: Default::default(),
+    };
+    initial_scope.app_ids.insert(r"C:\Apps\first.exe".into());
+
+    let _ = app.ui_intent(Intent::ApplicationCaptureOpen, "", "");
+    let _ = app.update(Message::ApplicationCaptureLoaded(
+        1,
+        Ok(Some(capture_state(
+            CaptureStatus::Stopped,
+            modes.clone(),
+            None,
+            initial_scope.clone(),
+            None,
+            1,
+            true,
+        ))),
+    ));
+    app.present_slint(&data, &mut models);
+    assert_eq!(data.get_modal(), 19);
+    assert!(data.get_application_capture_writable());
+    assert!(!data.get_application_capture_dirty());
+    assert!(
+        !data.get_modal_can_accept(),
+        "unchanged selected draft cannot be re-submitted"
+    );
+    assert!(data.get_application_capture_applied().is_empty());
+
+    // Emptying a Selected-only scope must fail validation before apply.
+    let _ = app.ui_intent(Intent::ApplicationCaptureRemove, r"C:\Apps\first.exe", "");
+    app.present_slint(&data, &mut models);
+    assert!(data.get_application_capture_dirty());
+    assert!(!data.get_modal_can_accept());
+    assert!(data.get_modal_error().contains("at least one"));
+
+    // Invalid relative path pick must be rejected without mutating the draft.
+    let generation = app.application_capture.generation;
+    let _ = app.update(Message::FilePicked(
+        desktop_view::Picker::ApplicationCapture(generation),
+        Ok(Some(std::path::PathBuf::from("relative.exe"))),
+    ));
+    app.present_slint(&data, &mut models);
+    assert_eq!(data.get_application_capture_rows().row_count(), 0);
+    assert!(data.get_modal_error().contains("valid full path"));
+
+    let browser = r"C:\Apps\browser.exe";
+    let missing = r"C:\Apps\missing.exe";
+    for path in [browser, missing] {
+        let _ = app.update(Message::FilePicked(
+            desktop_view::Picker::ApplicationCapture(generation),
+            Ok(Some(std::path::PathBuf::from(path))),
+        ));
+    }
+    app.present_slint(&data, &mut models);
+    assert!(data.get_modal_error().is_empty());
+    assert_eq!(data.get_application_capture_rows().row_count(), 2);
+    assert!(data.get_modal_can_accept());
+
+    // Search filters rows non-destructively.
+    let _ = app.ui_intent(Intent::ApplicationCaptureSearch, "missing", "");
+    app.present_slint(&data, &mut models);
+    assert_eq!(data.get_application_capture_rows().row_count(), 1);
+    let _ = app.ui_intent(Intent::ApplicationCaptureSearch, "", "");
+    app.present_slint(&data, &mut models);
+    assert_eq!(data.get_application_capture_rows().row_count(), 2);
+
+    // Apply draft and verify stale-generation save ACK is ignored.
+    let mut saved_two = Scope {
+        mode: ScopeMode::Only,
+        app_ids: Default::default(),
+    };
+    saved_two.app_ids.insert(browser.into());
+    saved_two.app_ids.insert(missing.into());
+    let mut applied_one = Scope {
+        mode: ScopeMode::Only,
+        app_ids: Default::default(),
+    };
+    applied_one.app_ids.insert(browser.into());
+
+    let _ = app.ui_intent(Intent::Confirm, "", "");
+    let waiting_state = capture_state(
+        CaptureStatus::Stopped,
+        modes.clone(),
+        None,
+        saved_two.clone(),
+        None,
+        2,
+        true,
+    );
+    let _ = app.update(Message::ApplicationCaptureSaved(
+        generation.wrapping_sub(1),
+        Ok((
+            Some(waiting_state.snapshot.clone()),
+            Some(waiting_state.clone()),
+        )),
+    ));
+    app.present_slint(&data, &mut models);
+    assert!(
+        data.get_application_capture_applied().is_empty(),
+        "stale save ack must be ignored"
+    );
+
+    // Backend saves first while native capture is still waiting for readiness.
+    let _ = app.update(Message::ApplicationCaptureSaved(
+        generation,
+        Ok((Some(waiting_state.snapshot.clone()), Some(waiting_state))),
+    ));
+    app.present_slint(&data, &mut models);
+    assert!(data.get_application_capture_applied().is_empty());
+    assert!(
+        data.get_modal_description().contains("waiting"),
+        "saved scope must not look active before native readiness"
+    );
+    assert!(!data.get_application_capture_dirty());
+    assert!(!data.get_modal_can_accept());
+
+    // Later refresh observes active capture with missing app filtered out.
+    let _ = app.ui_intent(Intent::ApplicationCaptureRefresh, "", "");
+    let live_filtered = capture_state(
+        CaptureStatus::Applied,
+        modes,
+        None,
+        saved_two,
+        Some(applied_one),
+        2,
+        true,
+    );
+    let _ = app.update(Message::ApplicationCaptureLoaded(
+        2,
+        Ok(Some(live_filtered)),
+    ));
+    app.present_slint(&data, &mut models);
+    assert!(
+        data.get_modal_description()
+            .contains("skipped from capture")
+    );
+    assert!(data.get_application_capture_applied().contains("1 of 2"));
+    assert!(data.get_application_capture_summary().contains("1/2"));
+
+    // Dirty edits ask for discard confirmation on cancel/close.
+    let _ = app.ui_intent(Intent::ApplicationCaptureRemove, missing, "");
+    app.present_slint(&data, &mut models);
+    assert!(data.get_application_capture_dirty());
+    let _ = app.ui_intent(Intent::CancelConfirm, "", "");
+    app.present_slint(&data, &mut models);
+    assert_eq!(data.get_modal(), 1);
+    assert!(data.get_modal_title().contains("Discard"));
+    let _ = app.ui_intent(Intent::Confirm, "", "");
+    app.present_slint(&data, &mut models);
+    assert_eq!(data.get_modal(), 0);
+}
+
 #[test]
 fn profile_extension_preview_reports_stale_candidate() {
     use clash_client_runtime::engine::{ProfileExtensionDocument, ProfileExtensionPreviewResult};
@@ -2296,6 +2612,7 @@ fn connection_sort_clicks_redraw_the_header_immediately_and_third_click_restores
                 snapshot: Some(snapshot),
                 rule_document: None,
                 rule_library: None,
+                application_capture: None,
                 rules_applied: false,
                 notice: Ok(String::new()),
                 running: true,
@@ -2846,6 +3163,7 @@ fn connection_detail_exposes_all_fields_and_copies_the_same_values() {
         }),
         rule_document: None,
         rule_library: None,
+        application_capture: None,
         rules_applied: false,
         notice: Ok(String::new()),
         running: true,
@@ -3957,6 +4275,7 @@ fn appearance_remains_interactive_while_geo_owns_the_engine_and_late_reply_canno
         profiles: None,
         rule_document: None,
         rule_library: None,
+        application_capture: None,
         rules_applied: false,
         snapshot: None,
         notice: Ok("Geo 数据已更新".into()),
@@ -6467,6 +6786,7 @@ fn synchronized_reply(app: &App) -> Reply {
         snapshot: Some(app.snapshot.clone()),
         rule_document: None,
         rule_library: None,
+        application_capture: None,
         rules_applied: false,
         notice: Ok(String::new()),
         running: app.snapshot.running,
@@ -7922,10 +8242,13 @@ fn rule_sets_show_update_errors_and_inactive_references() {
     let _ = app.intent(Intent::RuleSetTarget, "Removed policy", "");
     let _ = app.intent(Intent::RuleSetBind, "", "");
     assert!(matches!(
-        app.queued_actions.pop_front(),
-        Some(Action::RuleLibrary(clash_client_runtime::control::Command::RuleSetBindings {
+        app.queued_actions.pop_front().map(|action| match action {
+            Action::RuleLibrary(command) => *command,
+            other => panic!("unexpected action: {other:?}"),
+        }),
+        Some(clash_client_runtime::control::Command::RuleSetBindings {
             profile_id, bindings, expected: 7,
-        })) if profile_id == "inactive" && bindings == [Binding { set_id: id, target: "Removed policy".into() }]
+        }) if profile_id == "inactive" && bindings == [Binding { set_id: id, target: "Removed policy".into() }]
     ));
 
     let mut reply = synchronized_reply(&app);

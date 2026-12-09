@@ -11,7 +11,7 @@ pub(super) enum Action {
     SavePorts(u16),
     SaveRules(String, ProfileRules, Arc<ProfileRules>),
     LoadRules(String),
-    RuleLibrary(Command),
+    RuleLibrary(Box<Command>),
     RestoreBackup { ticket: uuid::Uuid, expected: u64 },
     Appearance(ThemeMode),
     ThemeChoice(clash_client_core::config::appearance::ThemeChoice),
@@ -71,13 +71,19 @@ impl Action {
                 | Self::GroupPagination(_)
                 | Self::ProfilePagination(_)
                 | Self::LoadRules(_)
-                | Self::RuleLibrary(Command::RuleSetList | Command::RuleSetPreview { .. })
                 | Self::RefreshTray
                 | Self::OpenProfiles
                 | Self::Delay(_)
                 | Self::ClearLogs
                 | Self::ExportLogs
                 | Self::ClaudeProtection(false)
+        ) || matches!(
+            self,
+            Self::RuleLibrary(command)
+                if matches!(
+                    command.as_ref(),
+                    Command::RuleSetList | Command::RuleSetPreview { .. }
+                )
         )
     }
 
@@ -111,6 +117,7 @@ pub(super) struct Reply {
     pub(super) rule_document: Option<Arc<rule_manager::Document>>,
     pub(super) rules_applied: bool,
     pub(super) rule_library: Option<rule_library::Reply>,
+    pub(super) application_capture: Option<clash_of_rust::control::CaptureState>,
     pub(super) notice: Result<String, String>,
     pub(super) running: bool,
     pub(super) geo_status: String,
@@ -214,14 +221,17 @@ pub(super) async fn execute(
         _ => None,
     };
     let library_command = matches!(action, Action::RuleLibrary(_));
-    let mut library_effect = if let Action::RuleLibrary(
-        command @ (Command::RuleSetImport { .. } | Command::RuleSetRefresh { .. }),
-    ) = &action
-    {
-        let importing =
-            matches!(command, Command::RuleSetImport { draft, .. } if draft.id.is_none());
+    let mut library_effect = if let Action::RuleLibrary(command) = &action
+        && matches!(
+            command.as_ref(),
+            Command::RuleSetImport { .. } | Command::RuleSetRefresh { .. }
+        ) {
+        let importing = matches!(
+            command.as_ref(),
+            Command::RuleSetImport { draft, .. } if draft.id.is_none()
+        );
         Some(
-            Engine::acquire_rule_set(&engine, command.clone(), None)
+            Engine::acquire_rule_set(&engine, command.as_ref().clone(), None)
                 .await
                 .map(|status| {
                     if importing {
@@ -279,7 +289,7 @@ pub(super) async fn execute(
                 Ok(messages::action_backup_restored(language).into())
             }
             Action::RuleLibrary(command) => {
-                match command {
+                match *command {
                     Command::RuleSetPreview {
                         id,
                         include_revision,
@@ -680,6 +690,7 @@ pub(super) async fn execute(
     } else {
         None
     };
+    let application_capture = engine.application_capture_state();
     Reply {
         view_revision: engine.view_revision(),
         request_diagnostics_enabled: engine.request_diagnostics_enabled(),
@@ -697,6 +708,7 @@ pub(super) async fn execute(
         rule_document,
         rules_applied,
         rule_library,
+        application_capture,
         notice,
         running: engine.running(),
         geo_status: engine.geo_manifest.display_status(),

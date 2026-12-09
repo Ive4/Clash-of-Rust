@@ -507,7 +507,10 @@ impl Core {
         let system = windows_directory()?;
         let mut environment = Vec::new();
         if let Some(instance) = capture_instance {
-            environment.extend(wide(format!("MEOW_CLASH_CAPTURE_INSTANCE={instance}")));
+            environment.extend(wide(format!(
+                "{}={instance}",
+                clash_client_core::capture_wire::ENV_CAPTURE_INSTANCE
+            )));
         }
         for (key, value) in [
             ("PATH", system.join("System32")),

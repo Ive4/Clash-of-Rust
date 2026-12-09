@@ -5,6 +5,7 @@ pub mod active_route;
 pub mod api;
 pub mod application_rules;
 pub mod application_scope;
+pub mod capture_wire;
 #[path = "detection/claude/mod.rs"]
 pub mod claude_check;
 pub mod config;

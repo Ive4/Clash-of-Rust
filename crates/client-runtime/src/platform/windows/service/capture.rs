@@ -7,7 +7,12 @@ use super::application_capture::{
 };
 use super::security::{self, Descriptor};
 use anyhow::{Result, ensure};
-use clash_client_core::application_scope::{Scope, ScopeMode};
+use clash_client_core::{
+    application_scope::{Scope, ScopeMode},
+    capture_wire::{
+        MAX_FRAME, PROTO_TCP, encode_activate, encode_control_hello, encode_flow_header,
+    },
+};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::File,
@@ -38,7 +43,6 @@ use windows_sys::Win32::{
 
 const MAX_FLOWS: usize = 64;
 const HANDSHAKE: Duration = Duration::from_secs(8);
-const FRAME: usize = 8192;
 
 pub(super) const PREPARING: u8 = 0;
 pub(super) const PREPARED: u8 = 1;
@@ -307,9 +311,12 @@ async fn serve(
     timeout(HANDSHAKE, async {
         control.connect().await?;
         verify_core(&control, core_pid)?;
-        control.write_all(b"CWP1").await?;
-        control.write_all(authority.generation.as_bytes()).await?;
-        control.write_u8(u8::from(authority.restricted)).await?;
+        control
+            .write_all(&encode_control_hello(
+                authority.generation,
+                authority.restricted,
+            ))
+            .await?;
         receive_generation(&mut control, authority.generation).await
     })
     .await??;
@@ -323,7 +330,7 @@ async fn serve(
         };
     }
     timeout(HANDSHAKE, async {
-        control.write_all(b"ACT1").await?;
+        control.write_all(&encode_activate()).await?;
         receive_generation(&mut control, authority.generation).await
     })
     .await??;
@@ -511,7 +518,7 @@ async fn relay(
         pipe.write_u32(redirect.records.len().try_into()?).await?;
         pipe.write_all(&redirect.records).await?;
         let frame = flow_header(generation, &redirect, image.as_deref())?;
-        for chunk in frame.chunks(FRAME) {
+        for chunk in frame.chunks(MAX_FRAME) {
             pipe.write_u16(chunk.len().try_into()?).await?;
             pipe.write_all(chunk).await?;
         }
@@ -533,7 +540,7 @@ async fn write_body(
     mut read: impl AsyncRead + Unpin,
     mut write: impl AsyncWrite + Unpin,
 ) -> Result<()> {
-    let mut buffer = [0; FRAME];
+    let mut buffer = [0; MAX_FRAME];
     loop {
         let size = read.read(&mut buffer).await?;
         write.write_u16(size.try_into()?).await?;
@@ -548,7 +555,7 @@ async fn read_body(
     mut read: impl AsyncRead + Unpin,
     mut write: impl AsyncWrite + Unpin,
 ) -> Result<()> {
-    let mut buffer = [0; FRAME];
+    let mut buffer = [0; MAX_FRAME];
     loop {
         let size = read.read_u16().await? as usize;
         ensure!(size <= buffer.len(), "Invalid Windows capture frame");
@@ -561,31 +568,13 @@ async fn read_body(
 }
 
 fn flow_header(generation: Uuid, redirect: &Redirect, image: Option<&str>) -> Result<Vec<u8>> {
-    let image = image.unwrap_or_default().as_bytes();
-    ensure!(
-        image.len() <= 128 * 1024,
-        "Windows capture image is too large"
-    );
-    let mut frame = Vec::new();
-    frame.extend_from_slice(b"MAF1");
-    frame.extend_from_slice(generation.as_bytes());
-    frame.push(6);
-    for address in [redirect.source, redirect.destination] {
-        match address {
-            SocketAddr::V4(ip) => {
-                frame.push(4);
-                frame.extend_from_slice(&ip.ip().octets());
-            }
-            SocketAddr::V6(ip) => {
-                frame.push(6);
-                frame.extend_from_slice(&ip.ip().octets());
-            }
-        }
-        frame.extend_from_slice(&address.port().to_be_bytes());
-    }
-    frame.extend_from_slice(&u32::try_from(image.len())?.to_be_bytes());
-    frame.extend_from_slice(image);
-    Ok(frame)
+    encode_flow_header(
+        generation,
+        PROTO_TCP,
+        redirect.source,
+        redirect.destination,
+        image,
+    )
 }
 
 #[cfg(test)]

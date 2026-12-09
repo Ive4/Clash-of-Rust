@@ -3,6 +3,10 @@
 //! The fixed supervisor owns the root cgroups and the private TUN queues. A
 //! user-delegated cgroup or a PID moved after launch cannot attest a socket.
 use anyhow::{Context, Result, bail, ensure};
+use clash_client_core::capture_wire::{
+    CAPTURE_WIRE_CONTRACT, TransportContract, encode_activate, encode_control_hello,
+    encode_flow_header,
+};
 use serde_json::Value;
 use std::{
     ffi::CString,
@@ -25,6 +29,67 @@ const NFT: &str = "/usr/sbin/nft";
 const FAMILIES: [(&str, &str); 2] = [("-4", "ip"), ("-6", "ip6")];
 // Included in exact route and rule removal selectors.
 const ROUTE_PROTOCOL: &str = "186";
+
+/// Linux native capture remains disabled until OS-native isolation verification
+/// signs off on an executable bundle.
+#[allow(dead_code)]
+pub(crate) const QUALIFIED: bool = false;
+
+/// Shared `CWP1`/`ACT1`/`MAF1` transport wire contract exposed for the future
+/// Linux supervisor-to-core channel.
+#[allow(dead_code)]
+pub(crate) const WIRE_CONTRACT: TransportContract = CAPTURE_WIRE_CONTRACT;
+
+#[allow(dead_code)]
+pub(crate) fn verify_peer_credentials(
+    stream: &UnixStream,
+    expected_pid: u32,
+    expected_uid: u32,
+) -> Result<()> {
+    // SAFETY: `libc::ucred` is plain-old-data and receives SO_PEERCRED bytes
+    // synchronously while `stream` stays alive.
+    let mut credentials: libc::ucred = unsafe { std::mem::zeroed() };
+    let mut length = std::mem::size_of_val(&credentials) as libc::socklen_t;
+    let status = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&mut credentials as *mut libc::ucred).cast(),
+            &mut length,
+        )
+    };
+    ensure!(
+        status == 0
+            && length as usize == std::mem::size_of::<libc::ucred>()
+            && credentials.pid > 0
+            && credentials.pid as u32 == expected_pid
+            && credentials.uid == expected_uid,
+        "Unverified Linux capture peer"
+    );
+    Ok(())
+}
+
+#[allow(dead_code)]
+pub(crate) fn encode_cohort_control_hello(generation: Uuid, restricted: bool) -> [u8; 21] {
+    encode_control_hello(generation, restricted)
+}
+
+#[allow(dead_code)]
+pub(crate) const fn encode_cohort_activate() -> [u8; 4] {
+    encode_activate()
+}
+
+#[allow(dead_code)]
+pub(crate) fn encode_cohort_flow(
+    generation: Uuid,
+    protocol: u8,
+    source: std::net::SocketAddr,
+    destination: std::net::SocketAddr,
+    image: Option<&str>,
+) -> Result<Vec<u8>> {
+    encode_flow_header(generation, protocol, source, destination, image)
+}
 
 pub(crate) struct Cohort {
     application: PathBuf,

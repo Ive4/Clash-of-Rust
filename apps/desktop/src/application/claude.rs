@@ -822,6 +822,7 @@ mod tests {
             profiles: None,
             rule_document: None,
             rule_library: None,
+            application_capture: None,
             rules_applied: false,
             snapshot: None,
             notice: Ok("Claude 保护已关闭".into()),

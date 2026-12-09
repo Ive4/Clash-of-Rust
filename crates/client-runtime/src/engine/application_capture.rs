@@ -345,6 +345,16 @@ impl Engine {
         ))
     }
 
+    pub async fn refresh_application_capture_state(&mut self) -> Result<Option<CaptureState>> {
+        if let Some(remote) = self.remote.clone() {
+            let meta = remote.request(crate::control::Command::Meta).await?;
+            self.apply_meta(meta)?;
+            return Ok(self.capture.remote.clone());
+        }
+        self.reap_application_capture();
+        Ok(self.application_capture_state())
+    }
+
     pub(crate) fn reap_application_capture(&mut self) {
         let Some(active) = &self.capture.active else {
             return;

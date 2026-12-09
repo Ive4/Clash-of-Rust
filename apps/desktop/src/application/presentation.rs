@@ -1132,6 +1132,7 @@ impl App {
             reconcile(&models.claude_results, Vec::new());
         }
         self.present_application_rules(data);
+        self.present_application_capture(data);
         self.present_dialog(data);
     }
 
@@ -1758,6 +1759,9 @@ impl App {
         } else if let Some(editor) = &self.application_rules.editor {
             kind = 18;
             self.present_application_rules_dialog(data, editor);
+        } else if let Some(editor) = &self.application_capture.editor {
+            kind = 19;
+            self.present_application_capture_dialog(data, editor);
         } else if let Some(profile) = self
             .rule_state
             .pending_profile
