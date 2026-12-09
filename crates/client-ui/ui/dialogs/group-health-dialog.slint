@@ -33,7 +33,7 @@ export component GroupHealthDialog inherits VerticalLayout {
     if UiData.health-group-strategy != "": ContentPanel {
         vertical-padding: 8px; horizontal-padding: 12px; gap: 4px;
         Label { text: UiData.health-counts; font-weight: 600; }
-        Caption { text: UiData.health-group-strategy + " · " + UiData.health-probe-meta; wrap: word-wrap; }
+        Caption { text: UiData.health-group-strategy + (UiData.health-probe-meta != "" ? " · " + UiData.health-probe-meta : ""); wrap: word-wrap; }
         if UiData.health-failover-summary != "": Paragraph {
             text: UiData.health-failover-summary;
             color: Theme.accent;
@@ -57,7 +57,7 @@ export component GroupHealthDialog inherits VerticalLayout {
                 HorizontalLayout {
                     spacing: Theme.content-gap; cross-axis-alignment: center;
                     Label { text: member.name; font-weight: 600; horizontal-stretch: 1; }
-                    Badge {
+                    if member.source-label != "" || member.source != "": Badge {
                         text: member.source-label != "" ? member.source-label : member.source;
                         tone: 4;
                     }

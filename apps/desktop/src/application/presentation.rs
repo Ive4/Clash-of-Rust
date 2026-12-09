@@ -342,7 +342,7 @@ impl App {
                         .into(),
                     expanded,
                     testing: self.testing_groups.contains(group.as_str()),
-                    health_available: proxy.kind == "LoadBalance",
+                    health_available: matches!(proxy.kind.as_str(), "LoadBalance" | "Auto"),
                     page: if expanded {
                         messages::proxy_group_page(
                             language,
@@ -1806,118 +1806,31 @@ impl App {
         } else if let Some(viewer) = &self.group_health {
             kind = 21;
             data.set_modal_title(
-                language
-                    .text("负载均衡健康诊断", "Load-balance group health")
-                    .into(),
+                if viewer.is_auto {
+                    language.text("自动切换质量诊断", "Auto-switch quality diagnostics")
+                } else {
+                    language.text("负载均衡健康诊断", "Load-balance group health")
+                }
+                .into(),
             );
             data.set_health_group_name(viewer.group.as_str().into());
             data.set_health_busy(viewer.busy);
-            if let Some(snap) = &viewer.snapshot {
-                let (status_label, tone) = match snap.group_status.as_str() {
-                    "available" => (language.text("可用", "Available"), 1),
-                    "probing" => (language.text("探测中", "Probing"), 2),
-                    "no-healthy-nodes" => (language.text("无健康节点", "No healthy nodes"), 3),
-                    "no-matched-nodes" => (language.text("无匹配节点", "No matched nodes"), 3),
-                    other => (other, 4),
-                };
-                data.set_health_group_status(status_label.into());
-                data.set_health_group_tone(tone);
-                data.set_health_group_strategy(snap.strategy.as_str().into());
-                let lazy_text = if snap.lazy {
-                    language.text("惰性探测", "Lazy")
-                } else {
-                    language.text("常驻探测", "Active")
-                };
-                data.set_health_probe_meta(
-                    format!(
-                        "{} · HTTP {} · {}s / {}ms · {lazy_text}",
-                        snap.probe_url, snap.expected_status, snap.interval_secs, snap.timeout_ms
-                    )
-                    .into(),
-                );
-                data.set_health_counts(
-                    format!(
-                        "{} {} · {} {} · {} {} · {} {}",
-                        language.text("匹配", "Matched"),
-                        snap.matched_count,
-                        language.text("健康", "Healthy"),
-                        snap.healthy_count,
-                        language.text("探测中", "Probing"),
-                        snap.probing_count,
-                        language.text("已剔除", "Evicted"),
-                        snap.evicted_count,
-                    )
-                    .into(),
-                );
-                let failover = snap.last_failover.as_ref().map_or_else(String::new, |f| {
-                    let outcome = if f.succeeded {
-                        language.text("成功", "succeeded")
-                    } else {
-                        language.text("失败", "failed")
-                    };
-                    format!(
-                        "{}: [{}] {} → [{}] {} ({}) · {}",
-                        language.text("最近拨号补位", "Last dial failover"),
-                        f.from_source,
-                        f.from_name,
-                        f.to_source,
-                        f.to_name,
-                        outcome,
-                        f.reason
-                    )
-                });
-                data.set_health_failover_summary(failover.into());
-                let members: Vec<LbMemberHealthItem> = snap
-                    .members
-                    .iter()
-                    .map(|m| {
-                        let (m_status, m_tone) = match m.status.as_str() {
-                            "healthy" => (language.text("健康", "Healthy"), 1),
-                            "probing" => (language.text("探测中", "Probing"), 2),
-                            "evicted" => (language.text("已剔除", "Evicted"), 3),
-                            other => (other, 4),
-                        };
-                        let delay = m.last_delay_ms.map_or_else(
-                            || language.text("未测出", "—").to_owned(),
-                            |ms| format!("{ms} ms"),
-                        );
-                        let counters = format!(
-                            "{} {} / {} {}",
-                            language.text("连胜", "OK"),
-                            m.consecutive_successes,
-                            language.text("连败", "Fail"),
-                            m.consecutive_failures
-                        );
-                        let err = m
-                            .last_error
-                            .as_deref()
-                            .or(m.reason.as_deref())
-                            .unwrap_or("")
-                            .to_owned();
-                        LbMemberHealthItem {
-                            source: m.source.as_str().into(),
-                            source_label: m.source_label.as_deref().unwrap_or("").into(),
-                            name: m.name.as_str().into(),
-                            kind: m.proxy_type.as_str().into(),
-                            udp: m.udp,
-                            status: m_status.into(),
-                            delay: delay.into(),
-                            counters: counters.into(),
-                            error: err.into(),
-                            checked_at: m.last_checked_at.as_deref().unwrap_or("").into(),
-                            tone: m_tone,
-                        }
-                    })
-                    .collect();
-                data.set_health_members(model(data.get_health_members(), members));
-            } else {
-                data.set_health_group_status("".into());
-                data.set_health_group_tone(4);
-                data.set_health_group_strategy("".into());
-                data.set_health_probe_meta("".into());
-                data.set_health_counts("".into());
-                data.set_health_failover_summary("".into());
-                data.set_health_members(model(data.get_health_members(), Vec::new()));
+            match &viewer.snapshot {
+                Some(load_balance::GroupHealthSnapshotKind::LoadBalance(snap)) => {
+                    present_lb_health(data, snap, language);
+                }
+                Some(load_balance::GroupHealthSnapshotKind::Auto(proxy)) => {
+                    present_auto_health(data, proxy, &self.snapshot.proxies, language);
+                }
+                None => {
+                    data.set_health_group_status("".into());
+                    data.set_health_group_tone(4);
+                    data.set_health_group_strategy("".into());
+                    data.set_health_probe_meta("".into());
+                    data.set_health_counts("".into());
+                    data.set_health_failover_summary("".into());
+                    data.set_health_members(model(data.get_health_members(), Vec::new()));
+                }
             }
             data.set_health_error(
                 clash_client_core::error_message::localize(&viewer.error, language)
@@ -2258,4 +2171,294 @@ impl App {
         }
         data.set_modal(kind);
     }
+}
+
+fn present_lb_health(
+    data: &UiData,
+    snap: &clash_client_core::api::GroupHealthSnapshot,
+    language: Language,
+) {
+    let (status_label, tone) = match snap.group_status.as_str() {
+        "available" => (language.text("可用", "Available"), 1),
+        "probing" => (language.text("探测中", "Probing"), 2),
+        "no-healthy-nodes" => (language.text("无健康节点", "No healthy nodes"), 3),
+        "no-matched-nodes" => (language.text("无匹配节点", "No matched nodes"), 3),
+        other => (other, 4),
+    };
+    data.set_health_group_status(status_label.into());
+    data.set_health_group_tone(tone);
+    data.set_health_group_strategy(snap.strategy.as_str().into());
+    let lazy_text = if snap.lazy {
+        language.text("惰性探测", "Lazy")
+    } else {
+        language.text("常驻探测", "Active")
+    };
+    data.set_health_probe_meta(
+        format!(
+            "{} · HTTP {} · {}s / {}ms · {lazy_text}",
+            snap.probe_url, snap.expected_status, snap.interval_secs, snap.timeout_ms
+        )
+        .into(),
+    );
+    data.set_health_counts(
+        format!(
+            "{} {} · {} {} · {} {} · {} {}",
+            language.text("匹配", "Matched"),
+            snap.matched_count,
+            language.text("健康", "Healthy"),
+            snap.healthy_count,
+            language.text("探测中", "Probing"),
+            snap.probing_count,
+            language.text("已剔除", "Evicted"),
+            snap.evicted_count,
+        )
+        .into(),
+    );
+    let failover = snap.last_failover.as_ref().map_or_else(String::new, |f| {
+        let outcome = if f.succeeded {
+            language.text("成功", "succeeded")
+        } else {
+            language.text("失败", "failed")
+        };
+        format!(
+            "{}: [{}] {} → [{}] {} ({}) · {}",
+            language.text("最近拨号补位", "Last dial failover"),
+            f.from_source,
+            f.from_name,
+            f.to_source,
+            f.to_name,
+            outcome,
+            f.reason
+        )
+    });
+    data.set_health_failover_summary(failover.into());
+    let members: Vec<LbMemberHealthItem> = snap
+        .members
+        .iter()
+        .map(|m| {
+            let (m_status, m_tone) = match m.status.as_str() {
+                "healthy" => (language.text("健康", "Healthy"), 1),
+                "probing" => (language.text("探测中", "Probing"), 2),
+                "evicted" => (language.text("已剔除", "Evicted"), 3),
+                other => (other, 4),
+            };
+            let delay = m.last_delay_ms.map_or_else(
+                || language.text("未测出", "—").to_owned(),
+                |ms| format!("{ms} ms"),
+            );
+            let counters = format!(
+                "{} {} / {} {}",
+                language.text("连胜", "OK"),
+                m.consecutive_successes,
+                language.text("连败", "Fail"),
+                m.consecutive_failures
+            );
+            let err = m
+                .last_error
+                .as_deref()
+                .or(m.reason.as_deref())
+                .unwrap_or("")
+                .to_owned();
+            LbMemberHealthItem {
+                source: m.source.as_str().into(),
+                source_label: m.source_label.as_deref().unwrap_or("").into(),
+                name: m.name.as_str().into(),
+                kind: m.proxy_type.as_str().into(),
+                udp: m.udp,
+                status: m_status.into(),
+                delay: delay.into(),
+                counters: counters.into(),
+                error: err.into(),
+                checked_at: m.last_checked_at.as_deref().unwrap_or("").into(),
+                tone: m_tone,
+            }
+        })
+        .collect();
+    data.set_health_members(model(data.get_health_members(), members));
+}
+
+fn present_auto_health(
+    data: &UiData,
+    proxy: &clash_client_core::api::Proxy,
+    proxies: &clash_client_core::api::Proxies,
+    language: Language,
+) {
+    let strategy = if !proxy.fixed.is_empty() {
+        format!(
+            "Auto · {} · {}: {}",
+            language.text("已手动固定", "Pinned"),
+            language.text("当前", "Active"),
+            proxy.fixed
+        )
+    } else if !proxy.now.is_empty() {
+        format!("Auto · {}: {}", language.text("当前", "Active"), proxy.now)
+    } else {
+        "Auto".to_owned()
+    };
+    data.set_health_group_strategy(strategy.into());
+
+    let mut probe_parts = Vec::new();
+    if !proxy.test_url.is_empty() {
+        probe_parts.push(proxy.test_url.as_str().to_owned());
+    }
+    if !proxy.expected_status.is_empty() {
+        probe_parts.push(format!("HTTP {}", proxy.expected_status));
+    }
+    data.set_health_probe_meta(probe_parts.join(" · ").into());
+
+    let Some(aq) = &proxy.auto_quality else {
+        data.set_health_group_status(language.text("暂无质量数据", "No quality data").into());
+        data.set_health_group_tone(4);
+        data.set_health_counts(
+            format!("{} {}", language.text("成员", "Members"), proxy.all.len()).into(),
+        );
+        data.set_health_failover_summary("".into());
+        data.set_health_members(model(data.get_health_members(), Vec::new()));
+        return;
+    };
+
+    let (mut healthy, mut half_open, mut open) = (0usize, 0usize, 0usize);
+    for member in aq.members.values() {
+        match member.circuit_state.as_str() {
+            "healthy" => healthy += 1,
+            "half_open" => half_open += 1,
+            "open" => open += 1,
+            _ => {}
+        }
+    }
+    let (status_label, tone) = if aq.members.is_empty() {
+        (language.text("暂无探测数据", "No probe data"), 4)
+    } else if healthy > 0 || half_open > 0 {
+        (language.text("可用", "Available"), 1)
+    } else {
+        (language.text("全员熔断", "All circuits open"), 3)
+    };
+    data.set_health_group_status(status_label.into());
+    data.set_health_group_tone(tone);
+    data.set_health_counts(
+        format!(
+            "{} {} · {} {} · {} {} · {} {}",
+            language.text("成员", "Members"),
+            proxy.all.len().max(aq.members.len()),
+            language.text("健康", "Healthy"),
+            healthy,
+            language.text("半开", "Half-open"),
+            half_open,
+            language.text("熔断", "Open"),
+            open,
+        )
+        .into(),
+    );
+
+    let summary = aq
+        .last_switch_reason
+        .as_ref()
+        .map_or_else(String::new, |reason| {
+            let reason_label = match reason.as_str() {
+                "initial" => language.text("初始选择", "Initial selection"),
+                "circuit_open" => language.text("故障熔断切换", "Circuit-breaker failover"),
+                "promoted" => language.text("质量优势晋升", "Quality promotion"),
+                "pinned" => language.text("手动固定", "Manual pin"),
+                other => other,
+            };
+            let timestamp = aq
+                .last_switch_at
+                .and_then(|secs| i64::try_from(secs).ok())
+                .and_then(|secs| chrono::DateTime::from_timestamp(secs, 0))
+                .map(|ts| {
+                    ts.with_timezone(&chrono::Local)
+                        .format("%Y-%m-%d %H:%M:%S")
+                        .to_string()
+                });
+            match timestamp {
+                Some(ts) => format!(
+                    "{}: {} · {}",
+                    language.text("最近切换", "Last switch"),
+                    reason_label,
+                    ts
+                ),
+                None => format!(
+                    "{}: {}",
+                    language.text("最近切换", "Last switch"),
+                    reason_label
+                ),
+            }
+        });
+    data.set_health_failover_summary(summary.into());
+
+    let mut ordered_names: Vec<&str> = proxy.all.iter().map(|n| n.as_str()).collect();
+    for name in aq.members.keys() {
+        if !ordered_names.contains(&name.as_str()) {
+            ordered_names.push(name.as_str());
+        }
+    }
+    let members: Vec<LbMemberHealthItem> = ordered_names
+        .into_iter()
+        .map(|name| {
+            let quality = aq.members.get(name);
+            let node = proxies.proxies.get(name);
+            let (m_status, m_tone) = match quality.map(|q| q.circuit_state.as_str()) {
+                Some("healthy") => (language.text("健康", "Healthy"), 1),
+                Some("half_open") => (language.text("半开探测", "Half-open"), 2),
+                Some("open") => (language.text("熔断", "Open"), 3),
+                Some(other) if !other.is_empty() => (other, 4),
+                _ => (language.text("未探测", "Unprobed"), 4),
+            };
+            let delay = match quality {
+                Some(q) => match (q.effective_cost_ms, q.rtt_ewma_ms) {
+                    (Some(cost), Some(rtt)) => format!(
+                        "{} {:.0} ms · RTT {:.0} ms",
+                        language.text("综合", "Cost"),
+                        cost,
+                        rtt
+                    ),
+                    (Some(cost), None) => {
+                        format!("{} {:.0} ms", language.text("综合", "Cost"), cost)
+                    }
+                    (None, Some(rtt)) => format!("RTT {:.0} ms", rtt),
+                    (None, None) => language.text("未测出", "—").to_owned(),
+                },
+                None => language.text("未测出", "—").to_owned(),
+            };
+            let mut metric_parts = Vec::new();
+            if let Some(q) = quality {
+                if q.jitter_ms > 0.0 {
+                    metric_parts.push(format!(
+                        "{} {:.0} ms",
+                        language.text("抖动", "Jitter"),
+                        q.jitter_ms
+                    ));
+                }
+                if let Some(ttfb) = q.ttfb_ewma_ms {
+                    metric_parts.push(format!("TTFB {:.0} ms", ttfb));
+                }
+                metric_parts.push(format!(
+                    "{} {:.0}%",
+                    language.text("失败率", "Fail"),
+                    q.fail_rate * 100.0
+                ));
+                if let Some(kbps) = q.throughput_kbps {
+                    metric_parts.push(format!("{:.0} KiB/s", kbps));
+                }
+            }
+            LbMemberHealthItem {
+                source: "".into(),
+                source_label: if proxy.now.as_str() == name {
+                    language.text("当前使用", "Active").into()
+                } else {
+                    "".into()
+                },
+                name: name.into(),
+                kind: node.map_or("Proxy", |n| n.kind.as_str()).into(),
+                udp: node.is_some_and(|n| n.udp),
+                status: m_status.into(),
+                delay: delay.into(),
+                counters: metric_parts.join(" · ").into(),
+                error: "".into(),
+                checked_at: "".into(),
+                tone: m_tone,
+            }
+        })
+        .collect();
+    data.set_health_members(model(data.get_health_members(), members));
 }

@@ -21,7 +21,7 @@ fn group(row: &Value) -> bool {
     row["members"].as_u64().unwrap_or(0) > 0
         || matches!(
             kind(row),
-            "Selector" | "URLTest" | "Fallback" | "LoadBalance" | "Relay"
+            "Selector" | "URLTest" | "Auto" | "Fallback" | "LoadBalance" | "Relay"
         )
 }
 fn builtin(row: &Value) -> bool {
@@ -37,6 +37,7 @@ fn group_kind(row: &Value, language: Language) -> String {
     clean(match kind(row) {
         "Selector" => messages::output_group_selector(language),
         "URLTest" => messages::output_group_url_test(language),
+        "Auto" => messages::output_group_auto(language),
         "Fallback" => messages::output_group_fallback(language),
         "LoadBalance" => messages::output_group_load_balance(language),
         "Relay" => messages::output_group_relay(language),

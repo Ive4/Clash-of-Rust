@@ -449,7 +449,7 @@ impl Protection {
             .proxies
             .iter()
             .filter(|(_, p)| {
-                matches!(p.kind.as_str(), "URLTest" | "Fallback")
+                matches!(p.kind.as_str(), "URLTest" | "Auto" | "Fallback")
                     && !p.now.is_empty()
                     && !p.fixed.is_empty()
             })
@@ -459,8 +459,10 @@ impl Protection {
             .proxies
             .iter()
             .filter(|(_, proxy)| {
-                matches!(proxy.kind.as_str(), "URLTest" | "Fallback" | "LoadBalance")
-                    && !proxy.now.is_empty()
+                matches!(
+                    proxy.kind.as_str(),
+                    "URLTest" | "Auto" | "Fallback" | "LoadBalance"
+                ) && !proxy.now.is_empty()
             })
             .map(|(name, proxy)| (name.to_string(), proxy.now.to_string()))
             .collect();
@@ -482,9 +484,14 @@ fn lock_automatic_group(group: &mut Mapping, selected: &str, static_proxies: &BT
         .get("proxies")
         .and_then(Value::as_sequence)
         .is_some_and(|members| {
-            members
-                .iter()
-                .any(|member| member.as_str() == Some(selected))
+            members.iter().any(|member| {
+                member.as_str().is_some_and(|pattern| {
+                    pattern == selected
+                        || (static_proxies.contains(selected)
+                            && crate::config::is_wildcard_pattern(pattern)
+                            && crate::config::wildcard_matches(pattern, selected))
+                })
+            })
         });
     let static_member =
         explicit_member || (include_all_proxies && static_proxies.contains(selected));
@@ -598,7 +605,7 @@ pub fn apply(map: &mut Mapping, settings: &Settings) -> Result<()> {
         };
         if !matches!(
             group.get("type").and_then(Value::as_str),
-            Some("url-test" | "fallback" | "load-balance")
+            Some("url-test" | "auto" | "fallback" | "load-balance")
         ) {
             continue;
         }
@@ -1663,5 +1670,44 @@ mod tests {
             );
             assert!(!recover(&store.root).unwrap());
         }
+    }
+
+    #[test]
+    fn protection_captures_and_locks_auto_group_with_wildcard_members() {
+        let proxies: crate::api::Proxies = serde_json::from_str(
+            r#"{"proxies":{"AutoBest":{"type":"Auto","now":"HK-01","fixed":"","all":["HK-01","SG-01"]}}}"#,
+        )
+        .unwrap();
+        let mut protection = Protection::new(
+            uuid::Uuid::new_v4().to_string(),
+            "HK-01".into(),
+            Previous {
+                mode: "rule".into(),
+                proxy_mode: ProxyMode::Off,
+                selectors: Vec::new(),
+            },
+        );
+        protection.capture_automatic_groups(&proxies);
+        assert_eq!(
+            protection.locked_groups.get("AutoBest").map(String::as_str),
+            Some("HK-01")
+        );
+
+        let mut map: Mapping = yaml_serde::from_str(
+            "proxies:\n  - {name: HK-01, type: direct}\n  - {name: SG-01, type: direct}\nproxy-groups:\n  - {name: AutoBest, type: auto, proxies: ['HK-*', 'SG-*']}\nrules: ['MATCH,AutoBest']\ndns: {}\ntun: {}\n",
+        )
+        .unwrap();
+        let settings = Settings {
+            active_profile: Some(protection.profile_id.clone()),
+            claude_protection: Some(std::sync::Arc::new(protection)),
+            ..Default::default()
+        };
+        apply(&mut map, &settings).unwrap();
+        let groups = map["proxy-groups"].as_sequence().unwrap();
+        assert_eq!(groups[0]["type"], "select");
+        assert_eq!(
+            groups[0]["proxies"],
+            yaml_serde::Value::Sequence(vec!["HK-01".into()])
+        );
     }
 }

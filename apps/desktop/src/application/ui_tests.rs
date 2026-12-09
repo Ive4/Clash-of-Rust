@@ -8882,3 +8882,92 @@ fn cross_sub_lb_editor_delete_protection_and_group_health_render_cleanly() {
     assert!(data.get_health_failover_summary().contains("香港 01"));
     assert_eq!(data.get_health_members().row_count(), 2);
 }
+
+#[test]
+fn auto_group_exposes_diagnostics_button_and_auto_quality_dialog() {
+    use clash_client_core::api::{AutoMemberQuality, AutoQuality, Proxies, Proxy};
+    use std::collections::BTreeMap;
+
+    ui_testing::initialize(950, 700);
+    let window = AppWindow::new().unwrap();
+    let data = window.global::<UiData>();
+    let mut models = ViewModels::default();
+    models.attach(&data);
+    let mut app = fixture(Page::Proxies);
+    app.presentation_language = Language::SimplifiedChinese;
+    app.snapshot.proxies = Proxies {
+        proxies: BTreeMap::from([
+            (
+                "AutoBest".into(),
+                Proxy {
+                    kind: "Auto".into(),
+                    now: "HK-01".into(),
+                    test_url: "https://www.gstatic.com/generate_204".into(),
+                    expected_status: "204".into(),
+                    all: vec!["HK-01".into(), "SG-01".into()],
+                    auto_quality: Some(AutoQuality {
+                        last_switch_reason: Some("circuit_open".into()),
+                        last_switch_at: Some(1_700_000_000),
+                        members: BTreeMap::from([
+                            (
+                                "HK-01".into(),
+                                AutoMemberQuality {
+                                    circuit_state: "healthy".into(),
+                                    effective_cost_ms: Some(42.0),
+                                    rtt_ewma_ms: Some(38.0),
+                                    jitter_ms: 3.0,
+                                    ttfb_ewma_ms: Some(44.0),
+                                    fail_rate: 0.0,
+                                    throughput_kbps: Some(850.0),
+                                },
+                            ),
+                            (
+                                "SG-01".into(),
+                                AutoMemberQuality {
+                                    circuit_state: "open".into(),
+                                    effective_cost_ms: None,
+                                    rtt_ewma_ms: Some(90.0),
+                                    jitter_ms: 15.0,
+                                    ttfb_ewma_ms: None,
+                                    fail_rate: 0.5,
+                                    throughput_kbps: None,
+                                },
+                            ),
+                        ]),
+                    }),
+                    ..Default::default()
+                },
+            ),
+            (
+                "HK-01".into(),
+                Proxy {
+                    kind: "AnyTLS".into(),
+                    udp: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                "SG-01".into(),
+                Proxy {
+                    kind: "Trojan".into(),
+                    udp: false,
+                    ..Default::default()
+                },
+            ),
+        ]),
+    };
+
+    let (_, groups) = app.proxy_rows();
+    assert_eq!(groups.len(), 1);
+    assert!(groups[0].0.health_available);
+
+    let _ = app.ui_intent(Intent::GroupHealthOpen, "AutoBest", "");
+    app.present_slint(&data, &mut models);
+
+    assert_eq!(data.get_modal(), 21);
+    assert_eq!(data.get_health_group_name(), "AutoBest");
+    assert_eq!(data.get_health_group_status(), "可用");
+    assert!(data.get_health_group_strategy().contains("HK-01"));
+    assert!(data.get_health_failover_summary().contains("故障熔断切换"));
+    assert_eq!(data.get_health_members().row_count(), 2);
+}

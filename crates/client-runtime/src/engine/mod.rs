@@ -2629,7 +2629,10 @@ impl Engine {
             }
             match self.api.proxy_nodes(&node).await {
                 Ok(proxy) if !proxy.now.is_empty() => {
-                    if matches!(proxy.kind.as_str(), "URLTest" | "Fallback" | "LoadBalance") {
+                    if matches!(
+                        proxy.kind.as_str(),
+                        "URLTest" | "Auto" | "Fallback" | "LoadBalance"
+                    ) {
                         route_groups.insert(node.clone(), proxy.now.to_string());
                     }
                     node = proxy.now.to_string();
@@ -2645,6 +2648,7 @@ impl Engine {
                                     | "Compatible"
                                     | "Selector"
                                     | "URLTest"
+                                    | "Auto"
                                     | "Fallback"
                                     | "LoadBalance"
                             ),
@@ -2666,6 +2670,7 @@ impl Engine {
                                 | "Pass"
                                 | "Selector"
                                 | "URLTest"
+                                | "Auto"
                                 | "Fallback"
                                 | "LoadBalance"
                         ),

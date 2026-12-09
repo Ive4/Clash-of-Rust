@@ -292,6 +292,7 @@
   "output_export_diagnosis_hint": "Export diagnostics: cor diagnose --output cor-diagnose.json",
   "output_failure_reason": "Error",
   "output_field_separator": ": ",
+  "output_group_auto": "Adaptive auto",
   "output_group_fallback": "Fallback",
   "output_group_load_balance": "Load balancing",
   "output_group_relay": "Relay",

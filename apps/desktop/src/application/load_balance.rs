@@ -78,12 +78,19 @@ impl LbEditor {
     }
 }
 
+#[derive(Debug, Clone)]
+pub(super) enum GroupHealthSnapshotKind {
+    LoadBalance(GroupHealthSnapshot),
+    Auto(clash_client_core::api::Proxy),
+}
+
 #[derive(Debug)]
 pub(super) struct GroupHealthViewer {
     pub session: Uuid,
     pub group: String,
+    pub is_auto: bool,
     pub busy: bool,
-    pub snapshot: Option<GroupHealthSnapshot>,
+    pub snapshot: Option<GroupHealthSnapshotKind>,
     pub error: String,
 }
 
@@ -93,6 +100,7 @@ pub(crate) enum LbReply {
     Saved(Uuid, Result<(), String>),
     HealthLoaded(Uuid, Result<Option<GroupHealthSnapshot>, String>),
     HealthRetested(Uuid, Result<GroupHealthSnapshot, String>),
+    AutoHealthLoaded(Uuid, Result<clash_client_core::api::Proxy, String>),
 }
 
 fn select_group_names(raw_yaml: &str) -> Vec<String> {
@@ -439,14 +447,42 @@ impl App {
         self.profile_editor = None;
         self.profile_extension = None;
         self.lb_editor = None;
+        let auto_proxy = self
+            .snapshot
+            .proxies
+            .proxies
+            .get(group_name)
+            .filter(|proxy| proxy.kind == "Auto")
+            .cloned();
+        let is_auto = auto_proxy.is_some();
+        let has_engine = self.engine.is_some();
         self.group_health = Some(GroupHealthViewer {
             session,
             group: group_name.to_owned(),
-            busy: true,
-            snapshot: None,
+            is_auto,
+            busy: has_engine,
+            snapshot: auto_proxy.map(GroupHealthSnapshotKind::Auto),
             error: String::new(),
         });
-        self.fetch_group_health(session, group_name.to_owned())
+        if is_auto {
+            self.fetch_auto_group_health(session, group_name.to_owned())
+        } else {
+            self.fetch_group_health(session, group_name.to_owned())
+        }
+    }
+
+    fn fetch_auto_group_health(&self, session: Uuid, group: String) -> Task<Message> {
+        let Some(engine) = self.engine.clone() else {
+            return Task::none();
+        };
+        Task::perform(
+            async move {
+                let api = engine.lock().await.api.clone();
+                let result = api.proxy_nodes(&group).await;
+                LbReply::AutoHealthLoaded(session, result.map_err(format_err))
+            },
+            |reply| Message::LoadBalanceReply(Box::new(reply)),
+        )
     }
 
     fn fetch_group_health(&self, session: Uuid, group: String) -> Task<Message> {
@@ -467,14 +503,18 @@ impl App {
         let Some(viewer) = self.group_health.as_mut() else {
             return Task::none();
         };
-        if viewer.busy {
+        if viewer.busy || self.engine.is_none() {
             return Task::none();
         }
         viewer.busy = true;
         viewer.error.clear();
         let session = viewer.session;
         let group = viewer.group.clone();
-        self.fetch_group_health(session, group)
+        if viewer.is_auto {
+            self.fetch_auto_group_health(session, group)
+        } else {
+            self.fetch_group_health(session, group)
+        }
     }
 
     pub(super) fn handle_group_health_retest(&mut self, source: &str, name: &str) -> Task<Message> {
@@ -491,6 +531,25 @@ impl App {
         viewer.error.clear();
         let session = viewer.session;
         let group = viewer.group.clone();
+        if viewer.is_auto {
+            let member = (!name.is_empty()).then(|| name.to_owned());
+            return Task::perform(
+                async move {
+                    let api = engine.lock().await.api.clone();
+                    let result = async {
+                        if let Some(member) = member {
+                            api.delay(&member).await?;
+                        } else {
+                            api.delay_group(&group).await?;
+                        }
+                        api.proxy_nodes(&group).await
+                    }
+                    .await;
+                    LbReply::AutoHealthLoaded(session, result.map_err(format_err))
+                },
+                |reply| Message::LoadBalanceReply(Box::new(reply)),
+            );
+        }
         let source = (!source.is_empty()).then(|| source.to_owned());
         let member = (!name.is_empty()).then(|| name.to_owned());
         Task::perform(
@@ -561,7 +620,9 @@ impl App {
                 };
                 viewer.busy = false;
                 match result {
-                    Ok(snapshot) => viewer.snapshot = snapshot,
+                    Ok(snapshot) => {
+                        viewer.snapshot = snapshot.map(GroupHealthSnapshotKind::LoadBalance);
+                    }
                     Err(err) => viewer.error = err,
                 }
             }
@@ -572,7 +633,22 @@ impl App {
                 };
                 viewer.busy = false;
                 match result {
-                    Ok(snapshot) => viewer.snapshot = Some(snapshot),
+                    Ok(snapshot) => {
+                        viewer.snapshot = Some(GroupHealthSnapshotKind::LoadBalance(snapshot));
+                    }
+                    Err(err) => viewer.error = err,
+                }
+            }
+            LbReply::AutoHealthLoaded(session, result) => {
+                let Some(viewer) = self.group_health.as_mut().filter(|v| v.session == session)
+                else {
+                    return Task::none();
+                };
+                viewer.busy = false;
+                match result {
+                    Ok(proxy) => {
+                        viewer.snapshot = Some(GroupHealthSnapshotKind::Auto(proxy));
+                    }
                     Err(err) => viewer.error = err,
                 }
             }

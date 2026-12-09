@@ -423,6 +423,7 @@ pub(super) fn validate_candidate(input: &Value, mut candidate: Value) -> Result<
                 let had_reference = previous.contains(member);
                 let resolved = if field == "proxies" {
                     target_resolves(member, had_reference)
+                        || crate::config::is_wildcard_pattern(member)
                 } else {
                     had_reference
                         || proxy_providers.is_some_and(|providers| providers.contains_key(member))
@@ -695,5 +696,17 @@ mod tests {
         assert!(evaluate("function main() { return new Promise(() => {}); }", &input).is_err());
         let error = evaluate("async function main(c) { throw c.secret; }", &input).unwrap_err();
         assert!(!format!("{error:#}").contains("fixture-controller-credential"));
+    }
+
+    #[test]
+    fn scripts_may_emit_auto_groups_with_wildcard_members() {
+        let input = profile();
+        let output = evaluate(
+            "function main(c) { c['proxy-groups'].push({name: 'Auto', type: 'auto', proxies: ['f*']}); return c; }",
+            &input,
+        )
+        .unwrap();
+        assert_eq!(output["proxy-groups"][1]["type"], "auto");
+        assert_eq!(output["proxy-groups"][1]["proxies"], json!(["f*"]));
     }
 }

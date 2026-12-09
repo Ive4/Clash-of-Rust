@@ -57,6 +57,7 @@ impl StandardExtension {
 pub enum GroupKind {
     Select,
     UrlTest,
+    Auto,
     Fallback,
 }
 
@@ -65,6 +66,7 @@ impl GroupKind {
         match self {
             Self::Select => "select",
             Self::UrlTest => "url-test",
+            Self::Auto => "auto",
             Self::Fallback => "fallback",
         }
     }
@@ -231,13 +233,7 @@ fn standard_candidate(
             if !edits.contains_key(&index) && !changes.is_empty() {
                 let path = format!("proxy-groups[{}]", index + 1);
                 rewrite_members(
-                    group,
-                    &path,
-                    &changes,
-                    &targets,
-                    providers,
-                    retained.len(),
-                    &mut diff,
+                    group, &path, &changes, &targets, providers, &retained, &mut diff,
                 )?;
             }
         }
@@ -358,7 +354,7 @@ fn rewrite_members(
     changes: &NodeChanges<'_>,
     targets: &BTreeSet<&str>,
     providers: Option<&Mapping>,
-    static_count: usize,
+    retained: &[(usize, &str)],
     diff: &mut ExtensionDiff,
 ) -> Result<()> {
     let member_path = format!("{path}.proxies");
@@ -382,12 +378,24 @@ fn rewrite_members(
     }
     let implicit = includes_static(group);
     if updated.len() < members.len() || (implicit && !diff.removed.is_empty()) {
-        let explicit = updated
+        let explicit: usize = updated
             .iter()
             .filter_map(Value::as_str)
-            .filter(|name| targets.contains(name))
-            .count();
-        let available = explicit + usize::from(implicit) * static_count;
+            .map(|name| {
+                if targets.contains(name) {
+                    1
+                } else if super::is_wildcard_pattern(name) {
+                    usize::from(
+                        retained
+                            .iter()
+                            .any(|(_, leaf)| super::wildcard_matches(name, leaf)),
+                    )
+                } else {
+                    0
+                }
+            })
+            .sum();
+        let available = explicit + usize::from(implicit) * retained.len();
         let relay = group["type"].as_str() == Some("relay");
         let provider_slots = providers.is_some_and(|providers| {
             if includes_providers(group) {
@@ -448,8 +456,9 @@ fn build_group(
                 .flatten()
                 .unwrap_or(name)
         };
+        let valid_target = targets.contains(name) || super::is_wildcard_pattern(name);
         ensure!(
-            targets.contains(name) && seen.insert(name),
+            valid_target && seen.insert(name),
             "{path}.proxies[{}] 引用的策略不存在或重复",
             index + 1
         );
@@ -1625,5 +1634,39 @@ profile-modules:
                 interval_seconds: 60,
             }),
         }
+    }
+
+    #[test]
+    fn adaptive_auto_group_and_wildcard_members_round_trip() {
+        let source = "\
+proxies:
+  - {name: HK-01, type: direct}
+  - {name: SG-01, type: direct}
+proxy-groups:
+  - {name: Existing, type: auto, proxies: ['HK-*', SG-01]}
+rules:
+  - MATCH,Existing
+";
+        let mut map = parse_profile(source).unwrap();
+        let extension = StandardExtension {
+            exclude: Some("^SG-01$".into()),
+            groups: vec![GroupEdit {
+                name: "AutoNew".into(),
+                kind: GroupKind::Auto,
+                proxies: vec!["HK-*".into()],
+                providers: Vec::new(),
+                health_check: Some(HealthCheck {
+                    url: "https://example.test/204".parse().unwrap(),
+                    interval_seconds: 180,
+                }),
+            }],
+            ..StandardExtension::default()
+        };
+        apply_standard(&mut map, &extension).unwrap();
+        let groups = map["proxy-groups"].as_sequence().unwrap();
+        assert_eq!(groups[0]["proxies"], names(["HK-*"]));
+        assert_eq!(groups[1]["name"], "AutoNew");
+        assert_eq!(groups[1]["type"], "auto");
+        assert_eq!(groups[1]["proxies"], names(["HK-*"]));
     }
 }

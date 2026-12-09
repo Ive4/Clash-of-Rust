@@ -41,6 +41,7 @@ fn insert(proxies: &mut Proxies, node: &Value) -> Result<Text> {
     let kind = match kind {
         "select" => "Selector",
         "url-test" => "URLTest",
+        "auto" => "Auto",
         "fallback" => "Fallback",
         "load-balance" => "LoadBalance",
         "relay" => "Relay",
@@ -69,8 +70,9 @@ fn from_yaml(raw: &str) -> Result<Proxies> {
             },
         );
     }
+    let mut leaf_nodes = Vec::new();
     for node in entries(&root["proxies"]) {
-        insert(&mut proxies, node)?;
+        leaf_nodes.push(insert(&mut proxies, node)?);
     }
     let mut providers = BTreeMap::new();
     if let Some(mapping) = root["proxy-providers"].as_mapping() {
@@ -87,9 +89,26 @@ fn from_yaml(raw: &str) -> Result<Proxies> {
             }
         }
     }
+    let group_names: std::collections::BTreeSet<_> = entries(&root["proxy-groups"])
+        .filter_map(|group| group["name"].as_str())
+        .collect();
     for group in entries(&root["proxy-groups"]) {
         let name = insert(&mut proxies, group)?;
-        let mut members: Vec<_> = names(&group["proxies"]).collect();
+        let mut members = Vec::new();
+        for member in names(&group["proxies"]) {
+            let exact_exists = proxies.proxies.contains_key(member.as_str())
+                || group_names.contains(member.as_str());
+            if !exact_exists && config::is_wildcard_pattern(member.as_str()) {
+                members.extend(
+                    leaf_nodes
+                        .iter()
+                        .filter(|leaf| config::wildcard_matches(member.as_str(), leaf.as_str()))
+                        .cloned(),
+                );
+            } else {
+                members.push(member);
+            }
+        }
         for provider in names(&group["use"]) {
             if let Some(nodes) = providers.get(provider.as_str()) {
                 members.extend(nodes.iter().cloned());
@@ -151,5 +170,26 @@ proxy-groups:
         assert!(saved(&store).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), b"broken");
         assert_eq!(std::fs::read_dir(temporary.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn saved_catalog_recognizes_auto_groups_and_literal_first_wildcards() {
+        let proxies = from_yaml(
+            r#"proxies:
+  - {name: 'HK-IEPL-01', type: anytls}
+  - {name: 'HK-02', type: anytls}
+  - {name: 'HK *2x', type: trojan}
+  - {name: 'SG-01', type: socks5}
+proxy-groups:
+  - {name: AutoBest, type: auto, proxies: ['HK-IEPL-*', 'HK-*', 'HK *2x', 'DIRECT']}
+"#,
+        )
+        .unwrap();
+        let group = &proxies.proxies["AutoBest"];
+        assert_eq!(group.kind.as_str(), "Auto");
+        assert_eq!(
+            group.all.iter().map(Text::as_str).collect::<Vec<_>>(),
+            ["HK-IEPL-01", "HK-02", "HK *2x", "DIRECT"]
+        );
     }
 }

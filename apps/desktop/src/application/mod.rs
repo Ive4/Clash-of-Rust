@@ -2087,7 +2087,9 @@ impl App {
                         .proxies
                         .proxies
                         .get(node.as_str())
-                        .is_some_and(|proxy| matches!(proxy.kind.as_str(), "URLTest" | "Fallback"))
+                        .is_some_and(|proxy| {
+                            matches!(proxy.kind.as_str(), "URLTest" | "Auto" | "Fallback")
+                        })
                 {
                     return self.update(Message::GroupDelay(node.clone()));
                 }

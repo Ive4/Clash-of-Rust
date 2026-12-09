@@ -312,10 +312,38 @@ fn serialize_delay<S: serde::Serializer>(
     }
     seq.end()
 }
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+pub struct AutoMemberQuality {
+    #[serde(rename = "circuitState", default)]
+    pub circuit_state: Text,
+    #[serde(rename = "effectiveCostMs", default)]
+    pub effective_cost_ms: Option<f64>,
+    #[serde(rename = "rttEwmaMs", default)]
+    pub rtt_ewma_ms: Option<f64>,
+    #[serde(rename = "jitterMs", default)]
+    pub jitter_ms: f64,
+    #[serde(rename = "ttfbEwmaMs", default)]
+    pub ttfb_ewma_ms: Option<f64>,
+    #[serde(rename = "failRate", default)]
+    pub fail_rate: f64,
+    #[serde(rename = "throughputKbps", default)]
+    pub throughput_kbps: Option<f64>,
+}
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+pub struct AutoQuality {
+    #[serde(rename = "lastSwitchReason", default)]
+    pub last_switch_reason: Option<Text>,
+    #[serde(rename = "lastSwitchAt", default)]
+    pub last_switch_at: Option<u64>,
+    #[serde(default)]
+    pub members: BTreeMap<Text, AutoMemberQuality>,
+}
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct Proxy {
     #[serde(rename = "type", default)]
     pub kind: Text,
+    #[serde(default)]
+    pub udp: bool,
     #[serde(default)]
     pub now: Text,
     #[serde(rename = "testUrl", default)]
@@ -333,6 +361,8 @@ pub struct Proxy {
         serialize_with = "serialize_delay"
     )]
     pub delay: Option<u32>,
+    #[serde(rename = "autoQuality", default)]
+    pub auto_quality: Option<AutoQuality>,
 }
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct Delay {
@@ -341,7 +371,7 @@ pub struct Delay {
 }
 
 fn automatic(proxy: &Proxy) -> bool {
-    matches!(proxy.kind.as_str(), "URLTest" | "Fallback") && !proxy.all.is_empty()
+    matches!(proxy.kind.as_str(), "URLTest" | "Auto" | "Fallback") && !proxy.all.is_empty()
 }
 
 fn recovery_targets(proxies: &Proxies) -> std::collections::BTreeSet<Text> {
@@ -1182,7 +1212,7 @@ impl Api {
         let mut measurement = Measurement::new("node");
         let result = async {
             let proxy = self.proxy_selection(name).await?;
-            if proxy.is_some_and(|p| matches!(p.kind.as_str(), "URLTest" | "Fallback")) {
+            if proxy.is_some_and(|p| matches!(p.kind.as_str(), "URLTest" | "Auto" | "Fallback")) {
                 self.delay_group_measured(name, &mut measurement).await
             } else {
                 measurement.phase("measure");
@@ -2340,5 +2370,52 @@ rules: ['MATCH,group']\n";
             .await
             .unwrap();
         server.await.unwrap();
+    }
+
+    #[test]
+    fn auto_group_deserializes_auto_quality_and_counts_as_automatic() {
+        let proxies: Proxies = serde_json::from_str(
+            r#"{
+                "proxies": {
+                    "AutoBest": {
+                        "type": "Auto",
+                        "now": "HK-01",
+                        "fixed": "",
+                        "testUrl": "https://www.gstatic.com/generate_204",
+                        "expectedStatus": "204",
+                        "all": ["HK-01", "SG-01"],
+                        "autoQuality": {
+                            "lastSwitchReason": "promoted",
+                            "lastSwitchAt": 1700000000,
+                            "members": {
+                                "HK-01": {
+                                    "circuitState": "healthy",
+                                    "effectiveCostMs": 42.5,
+                                    "rttEwmaMs": 38.0,
+                                    "jitterMs": 2.0,
+                                    "ttfbEwmaMs": 45.0,
+                                    "failRate": 0.0,
+                                    "throughputKbps": 1200.0
+                                },
+                                "SG-01": {
+                                    "circuitState": "open",
+                                    "jitterMs": 12.0,
+                                    "failRate": 0.5
+                                }
+                            }
+                        }
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+        let group = &proxies.proxies["AutoBest"];
+        assert!(automatic(group));
+        let aq = group.auto_quality.as_ref().unwrap();
+        assert_eq!(aq.last_switch_reason.as_deref(), Some("promoted"));
+        assert_eq!(aq.last_switch_at, Some(1700000000));
+        assert_eq!(aq.members["HK-01"].circuit_state.as_str(), "healthy");
+        assert_eq!(aq.members["HK-01"].effective_cost_ms, Some(42.5));
+        assert_eq!(aq.members["SG-01"].circuit_state.as_str(), "open");
     }
 }

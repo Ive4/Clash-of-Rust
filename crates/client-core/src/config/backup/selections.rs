@@ -71,7 +71,7 @@ impl std::error::Error for UnavailableBackupSelection {}
 fn manual_selection(proxy: &Proxy) -> &str {
     match proxy.kind.as_str() {
         "Selector" => proxy.now.as_str(),
-        "URLTest" | "Fallback" => proxy.fixed.as_str(),
+        "URLTest" | "Auto" | "Fallback" => proxy.fixed.as_str(),
         _ => "",
     }
 }

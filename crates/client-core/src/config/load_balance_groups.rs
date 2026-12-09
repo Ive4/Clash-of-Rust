@@ -658,8 +658,8 @@ pub fn inject_load_balance_groups(
             let mut provider = Mapping::new();
             if inline_providers {
                 provider.insert("type".into(), Value::from("inline"));
-                let parsed: Mapping = yaml_serde::from_str(&snapshot.leaf_yaml)
-                    .context("无法解析来源快照 YAML")?;
+                let parsed: Mapping =
+                    yaml_serde::from_str(&snapshot.leaf_yaml).context("无法解析来源快照 YAML")?;
                 let nodes = parsed
                     .get("proxies")
                     .and_then(Value::as_sequence)
@@ -965,10 +965,8 @@ mod tests {
     #[test]
     fn inline_providers_emit_sequence_payload_for_sandboxed_tun() {
         let p_a = sample_profile(&Uuid::from_u128(1).to_string(), "Airport A");
-        let snap_a = extract_source_snapshot(
-            &p_a,
-            Some("proxies:\n  - {name: 香港 01, type: direct}\n"),
-        );
+        let snap_a =
+            extract_source_snapshot(&p_a, Some("proxies:\n  - {name: 香港 01, type: direct}\n"));
         let snapshots = BTreeMap::from([(p_a.id.clone(), snap_a)]);
         let group = CrossSubLoadBalanceGroup {
             id: Uuid::from_u128(11),

@@ -32,6 +32,41 @@ mod profile;
 pub use profile::{Profile, encode_profiles};
 pub mod profile_extensions;
 
+/// Return whether a `proxy-groups[].proxies` entry contains glob wildcards.
+pub fn is_wildcard_pattern(pattern: &str) -> bool {
+    pattern.contains(['*', '?'])
+}
+
+/// Glob matcher supporting `*` (0 or more chars) and `?` (single char).
+pub fn wildcard_matches(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star_idx: Option<usize> = None;
+    let mut match_idx: usize = 0;
+
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_idx = Some(pi);
+            match_idx = ti;
+            pi += 1;
+        } else if let Some(si) = star_idx {
+            pi = si + 1;
+            match_idx += 1;
+            ti = match_idx;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
 pub const YAML_INDENT: &str = "    ";
 
 pub const SUBSCRIPTION_RULES: [&str; 5] = [

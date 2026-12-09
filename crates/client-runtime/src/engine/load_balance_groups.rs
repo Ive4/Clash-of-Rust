@@ -570,7 +570,10 @@ mod tests {
             "{reqs:?}"
         );
         assert!(reqs[0].contains("\"payload\""), "{reqs:?}");
-        assert!(reqs[0].contains("香港 01") || reqs[0].contains("\\u9999\\u6e2f 01"), "{reqs:?}");
+        assert!(
+            reqs[0].contains("香港 01") || reqs[0].contains("\\u9999\\u6e2f 01"),
+            "{reqs:?}"
+        );
     }
 
     #[tokio::test]

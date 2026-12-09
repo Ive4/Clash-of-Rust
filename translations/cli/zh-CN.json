@@ -292,6 +292,7 @@
   "output_export_diagnosis_hint": "导出诊断：cor diagnose --output cor-diagnose.json",
   "output_failure_reason": "失败原因",
   "output_field_separator": "：",
+  "output_group_auto": "自适应",
   "output_group_fallback": "故障转移",
   "output_group_load_balance": "负载均衡",
   "output_group_relay": "链式代理",

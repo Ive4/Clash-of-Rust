@@ -313,7 +313,7 @@ fn collect_source_group(
     ensure!(
         matches!(
             group["type"].as_str(),
-            Some("select" | "url-test" | "fallback" | "load-balance" | "relay")
+            Some("select" | "url-test" | "auto" | "fallback" | "load-balance" | "relay")
         ),
         "{path}.type 无法用作静态前置策略组"
     );
