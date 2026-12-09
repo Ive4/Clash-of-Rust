@@ -6,7 +6,12 @@ use clash_desktop_protocol::{self as wire, HostPacket, UiData, UiEvent, models::
 use futures_util::StreamExt;
 use runtime::native::Host as _;
 use runtime::{Size, native, window};
-use std::{process::Stdio, time::Instant};
+use std::{
+    collections::VecDeque,
+    process::Stdio,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Instant,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 #[cfg(target_os = "macos")]
 use winit::{
@@ -29,23 +34,288 @@ enum HostEvent {
         Option<tempfile::TempDir>,
     ),
 }
+const OUTBOUND_COMMAND_LIMIT: usize = 128;
+#[cfg(not(target_os = "macos"))]
+const HOST_EVENT_LIMIT: usize = 1024;
+
 #[cfg(target_os = "macos")]
 type HostProxy = EventLoopProxy<HostEvent>;
 #[cfg(not(target_os = "macos"))]
+#[derive(Default)]
+struct HostEventQueue {
+    critical: VecDeque<HostEvent>,
+    pending_geometry: Option<(window::Id, UiEvent)>,
+    pending_tick: bool,
+    closed: bool,
+}
+#[cfg(not(target_os = "macos"))]
+impl HostEventQueue {
+    fn pop_next(&mut self) -> Option<HostEvent> {
+        if let Some(event) = self.critical.pop_front() {
+            return Some(event);
+        }
+        if let Some((id, event)) = self.pending_geometry.take() {
+            return Some(HostEvent::Ui(id, event));
+        }
+        if self.pending_tick {
+            self.pending_tick = false;
+            return Some(HostEvent::Message(Message::Tick));
+        }
+        None
+    }
+}
+#[cfg(not(target_os = "macos"))]
+struct HostProxyGuard(Arc<(std::sync::Mutex<HostEventQueue>, std::sync::Condvar)>);
+#[cfg(not(target_os = "macos"))]
+impl Drop for HostProxyGuard {
+    fn drop(&mut self) {
+        let mut queue = self.0.0.lock().unwrap_or_else(|e| e.into_inner());
+        queue.closed = true;
+        self.0.1.notify_all();
+    }
+}
+#[cfg(not(target_os = "macos"))]
 #[derive(Clone)]
-struct HostProxy(std::sync::mpsc::Sender<HostEvent>);
+struct HostProxy(Arc<HostProxyGuard>);
+#[cfg(not(target_os = "macos"))]
+struct HostEventReceiver(Arc<(std::sync::Mutex<HostEventQueue>, std::sync::Condvar)>);
+#[cfg(not(target_os = "macos"))]
+fn host_channel() -> (HostProxy, HostEventReceiver) {
+    let shared = Arc::new((
+        std::sync::Mutex::new(HostEventQueue::default()),
+        std::sync::Condvar::new(),
+    ));
+    (
+        HostProxy(Arc::new(HostProxyGuard(Arc::clone(&shared)))),
+        HostEventReceiver(shared),
+    )
+}
+#[cfg(not(target_os = "macos"))]
+fn is_critical_host_event(event: &HostEvent) -> bool {
+    matches!(
+        event,
+        HostEvent::Ui(_, UiEvent::Close(_))
+            | HostEvent::Message(
+                Message::ExitWindowState(_)
+                    | Message::ExitFinished(_)
+                    | Message::WindowStateSaved(_)
+                    | Message::Tray(tray::Command::Exit)
+            )
+    )
+}
 #[cfg(not(target_os = "macos"))]
 impl HostProxy {
     fn send_event(&self, event: HostEvent) -> std::io::Result<()> {
-        self.0
-            .send(event)
-            .map_err(|_| std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+        let mut queue = self.0.0.0.lock().unwrap_or_else(|e| e.into_inner());
+        if queue.closed {
+            return Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe));
+        }
+        match event {
+            HostEvent::Message(Message::Tick) => {
+                queue.pending_tick = true;
+            }
+            HostEvent::Ui(id, event @ UiEvent::Geometry { .. }) => {
+                queue.pending_geometry = Some((id, event));
+            }
+            event => {
+                if queue.critical.len() >= HOST_EVENT_LIMIT {
+                    if is_critical_host_event(&event) {
+                        if let Some(pos) = queue
+                            .critical
+                            .iter()
+                            .position(|queued| !is_critical_host_event(queued))
+                        {
+                            queue.critical.remove(pos);
+                        } else {
+                            queue.critical.pop_front();
+                        }
+                        queue.critical.push_back(event);
+                    } else {
+                        return Ok(());
+                    }
+                } else {
+                    queue.critical.push_back(event);
+                }
+            }
+        }
+        self.0.0.1.notify_one();
+        Ok(())
     }
 }
+#[cfg(not(target_os = "macos"))]
+impl Iterator for HostEventReceiver {
+    type Item = HostEvent;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let mut queue = self.0.0.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(event) = queue.pop_next() {
+                return Some(event);
+            }
+            if queue.closed {
+                return None;
+            }
+            queue = self.0.1.wait(queue).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+}
+#[cfg(not(target_os = "macos"))]
+impl Drop for HostEventReceiver {
+    fn drop(&mut self) {
+        let mut queue = self.0.0.lock().unwrap_or_else(|e| e.into_inner());
+        queue.closed = true;
+        self.0.1.notify_all();
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OutboundKind {
+    Open,
+    Frame,
+    Show,
+    Destroy,
+    Minimize,
+    Maximize,
+    Focus,
+    Resize,
+    MinSize,
+    FocusInput,
+    PickFile,
+    Yaml,
+}
+
+impl OutboundKind {
+    fn from_packet(packet: &HostPacket) -> Self {
+        match packet {
+            HostPacket::Open { .. } => Self::Open,
+            HostPacket::Frame { .. } => Self::Frame,
+            HostPacket::Command(command) => match command {
+                wire::WindowCommand::Show => Self::Show,
+                wire::WindowCommand::Destroy => Self::Destroy,
+                wire::WindowCommand::Minimize(_) => Self::Minimize,
+                wire::WindowCommand::Maximize(_) => Self::Maximize,
+                wire::WindowCommand::Focus => Self::Focus,
+                wire::WindowCommand::Resize(_) => Self::Resize,
+                wire::WindowCommand::MinSize(_) => Self::MinSize,
+                wire::WindowCommand::FocusInput(_) => Self::FocusInput,
+                wire::WindowCommand::PickFile { .. } => Self::PickFile,
+                wire::WindowCommand::Yaml { .. } => Self::Yaml,
+            },
+        }
+    }
+
+    fn coalesceable(self) -> bool {
+        matches!(
+            self,
+            Self::Frame
+                | Self::Show
+                | Self::Minimize
+                | Self::Maximize
+                | Self::Focus
+                | Self::Resize
+                | Self::MinSize
+        )
+    }
+}
+
+#[derive(Default)]
+struct OutboundState {
+    queue: VecDeque<Outbound>,
+    closed: bool,
+}
+
+struct OutboundSenderGuard(Arc<(std::sync::Mutex<OutboundState>, tokio::sync::Notify)>);
+
+impl Drop for OutboundSenderGuard {
+    fn drop(&mut self) {
+        let mut state = self.0.0.lock().unwrap_or_else(|e| e.into_inner());
+        state.closed = true;
+        self.0.1.notify_waiters();
+    }
+}
+
+#[derive(Clone)]
+struct OutboundSender(Arc<OutboundSenderGuard>);
+
+struct OutboundReceiver(Arc<(std::sync::Mutex<OutboundState>, tokio::sync::Notify)>);
+
+fn outbound_channel() -> (OutboundSender, OutboundReceiver) {
+    let shared = Arc::new((
+        std::sync::Mutex::new(OutboundState::default()),
+        tokio::sync::Notify::new(),
+    ));
+    (
+        OutboundSender(Arc::new(OutboundSenderGuard(Arc::clone(&shared)))),
+        OutboundReceiver(shared),
+    )
+}
+
+impl OutboundSender {
+    fn send(&self, outbound: Outbound) -> Result<(), ()> {
+        let mut state = self.0.0.0.lock().unwrap_or_else(|e| e.into_inner());
+        if state.closed {
+            return Err(());
+        }
+        if outbound.kind.coalesceable() {
+            state.queue.retain(|queued| queued.kind != outbound.kind);
+        }
+        if state.queue.len() >= OUTBOUND_COMMAND_LIMIT {
+            if let Some(pos) = state
+                .queue
+                .iter()
+                .position(|queued| queued.kind.coalesceable())
+            {
+                state.queue.remove(pos);
+            } else if outbound.kind == OutboundKind::Destroy {
+                if let Some(pos) = state
+                    .queue
+                    .iter()
+                    .position(|queued| queued.kind != OutboundKind::Open)
+                {
+                    state.queue.remove(pos);
+                } else {
+                    state.queue.pop_front();
+                }
+            } else {
+                return Err(());
+            }
+        }
+        state.queue.push_back(outbound);
+        self.0.0.1.notify_one();
+        Ok(())
+    }
+}
+
+impl OutboundReceiver {
+    async fn recv(&mut self) -> Option<Outbound> {
+        loop {
+            let notified = {
+                let mut state = self.0.0.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(item) = state.queue.pop_front() {
+                    return Some(item);
+                }
+                if state.closed {
+                    return None;
+                }
+                self.0.1.notified()
+            };
+            notified.await;
+        }
+    }
+}
+
+impl Drop for OutboundReceiver {
+    fn drop(&mut self) {
+        let mut state = self.0.0.lock().unwrap_or_else(|e| e.into_inner());
+        state.closed = true;
+        self.0.1.notify_waiters();
+    }
+}
+
 struct Renderer {
     id: window::Id,
     child: tokio::process::Child,
-    commands: tokio::sync::mpsc::UnboundedSender<Outbound>,
+    commands: OutboundSender,
     frames: tokio::sync::watch::Sender<Option<Arc<[u8]>>>,
     metrics: wire::Metrics,
     closing: Option<Instant>,
@@ -60,6 +330,7 @@ struct Renderer {
 struct Outbound {
     bytes: Arc<[u8]>,
     destroy: bool,
+    kind: OutboundKind,
 }
 fn allow_renderer_focus(child: &tokio::process::Child) {
     #[cfg(windows)]
@@ -87,11 +358,13 @@ impl Renderer {
         ) {
             allow_renderer_focus(&self.child);
         }
-        let destroy = matches!(&packet, HostPacket::Command(wire::WindowCommand::Destroy));
+        let kind = OutboundKind::from_packet(&packet);
+        let destroy = kind == OutboundKind::Destroy;
         if let Ok(bytes) = wire::encode(&packet) {
             let _ = self.commands.send(Outbound {
                 bytes: bytes.into(),
                 destroy,
+                kind,
             });
         }
     }
@@ -185,6 +458,7 @@ struct DesktopHost {
     position_save_at: Option<Instant>,
     quit: bool,
     started: bool,
+    tick_pending: Arc<AtomicBool>,
     #[cfg(target_os = "macos")]
     pickers:
         BTreeMap<u64, tokio::sync::oneshot::Sender<Result<Option<std::path::PathBuf>, String>>>,
@@ -201,10 +475,8 @@ pub(super) fn run(
     #[cfg(target_os = "macos")]
     let proxy = events.create_proxy();
     #[cfg(not(target_os = "macos"))]
-    let (proxy, events) = {
-        let (sender, receiver) = std::sync::mpsc::channel();
-        (HostProxy(sender), receiver)
-    };
+    let (proxy, events) = host_channel();
+    let tick_pending = Arc::new(AtomicBool::new(false));
     let worker = Arc::new(
         tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -236,6 +508,7 @@ pub(super) fn run(
         position_save_at: None,
         quit: false,
         started: false,
+        tick_pending: Arc::clone(&tick_pending),
         #[cfg(target_os = "macos")]
         pickers: BTreeMap::new(),
         #[cfg(target_os = "macos")]
@@ -251,7 +524,9 @@ pub(super) fn run(
         let mut interval = tokio::time::interval(Duration::from_secs(1));
         loop {
             interval.tick().await;
-            if proxy.send_event(HostEvent::Message(Message::Tick)).is_err() {
+            if !tick_pending.swap(true, Ordering::AcqRel)
+                && proxy.send_event(HostEvent::Message(Message::Tick)).is_err()
+            {
                 break;
             }
         }
@@ -344,6 +619,9 @@ impl DesktopHost {
             }
         }
         let tick = matches!(message, Message::Tick);
+        if tick {
+            self.tick_pending.store(false, Ordering::Release);
+        }
         let finished_memory_work = matches!(
             &message,
             Message::Finished(reply)
@@ -981,7 +1259,7 @@ impl native::Host for DesktopHost {
             allow_renderer_focus(&child);
             let mut stdin = child.stdin.take().unwrap();
             let mut stdout = child.stdout.take().unwrap();
-            let (commands, mut input) = tokio::sync::mpsc::unbounded_channel::<Outbound>();
+            let (commands, mut input) = outbound_channel();
             let (frames, mut changes) = tokio::sync::watch::channel::<Option<Arc<[u8]>>>(None);
             let open = HostPacket::Open {
                 protocol: wire::PROTOCOL,
@@ -1000,16 +1278,19 @@ impl native::Host for DesktopHost {
                             Page::Proxies | Page::Connections | Page::Rules | Page::Logs
                         )),
             };
-            commands.send(Outbound {
-                bytes: wire::encode(&open)?.into(),
-                destroy: false,
-            })?;
+            commands
+                .send(Outbound {
+                    bytes: wire::encode(&open)?.into(),
+                    destroy: false,
+                    kind: OutboundKind::Open,
+                })
+                .map_err(|()| anyhow::anyhow!("界面命令队列不可用"))?;
             self.worker.spawn(async move {
                 loop {
                     let message=tokio::select!{
                         biased;
                         command=input.recv()=>match command{Some(bytes)=>bytes,None=>break},
-                        changed=changes.changed()=>{if changed.is_err(){break;}let Some(bytes)=changes.borrow_and_update().clone()else{continue;};Outbound{bytes,destroy:false}}
+                        changed=changes.changed()=>{if changed.is_err(){break;}let Some(bytes)=changes.borrow_and_update().clone()else{continue;};Outbound{bytes,destroy:false,kind:OutboundKind::Frame}}
                     };
                     let bytes=&message.bytes;
                     if stdin.write_all(&(bytes.len() as u32).to_le_bytes()).await.is_err()||stdin.write_all(bytes).await.is_err()||stdin.flush().await.is_err(){break;}
@@ -1353,5 +1634,131 @@ mod tests {
         app.show_notice("next notice".into(), false);
         app.present(&data, &mut models);
         assert_eq!(data.snapshot().notice.as_str(), "next notice");
+    }
+
+    #[tokio::test]
+    async fn outbound_queue_coalesces_resize_and_frame_and_preserves_destroy() {
+        let (sender, mut receiver) = outbound_channel();
+        for width in 1..=200 {
+            let resize = HostPacket::Command(wire::WindowCommand::Resize(wire::Size {
+                width: width as f32,
+                height: 600.0,
+            }));
+            sender
+                .send(Outbound {
+                    bytes: wire::encode(&resize).unwrap().into(),
+                    destroy: false,
+                    kind: OutboundKind::Resize,
+                })
+                .unwrap();
+        }
+        for i in 1..=10 {
+            let frame = HostPacket::Frame {
+                data: UiData::default().snapshot(),
+                view_ready: false,
+                accepted: i,
+            };
+            sender
+                .send(Outbound {
+                    bytes: wire::encode(&frame).unwrap().into(),
+                    destroy: false,
+                    kind: OutboundKind::Frame,
+                })
+                .unwrap();
+        }
+        for id in 1..=OUTBOUND_COMMAND_LIMIT as i32 {
+            let yaml = HostPacket::Command(wire::WindowCommand::Yaml {
+                id,
+                result: Ok(String::new()),
+            });
+            let _ = sender.send(Outbound {
+                bytes: wire::encode(&yaml).unwrap().into(),
+                destroy: false,
+                kind: OutboundKind::Yaml,
+            });
+        }
+        let destroy = HostPacket::Command(wire::WindowCommand::Destroy);
+        sender
+            .send(Outbound {
+                bytes: wire::encode(&destroy).unwrap().into(),
+                destroy: true,
+                kind: OutboundKind::Destroy,
+            })
+            .unwrap();
+        drop(sender);
+        let mut drained = Vec::new();
+        while let Some(item) = receiver.recv().await {
+            drained.push(item);
+        }
+        assert!(drained.len() <= OUTBOUND_COMMAND_LIMIT);
+        let last = drained.last().unwrap();
+        assert!(last.destroy);
+        assert!(matches!(
+            wire::decode::<HostPacket>(&last.bytes).unwrap(),
+            HostPacket::Command(wire::WindowCommand::Destroy)
+        ));
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn host_channel_coalesces_tick_and_geometry_and_bounds_critical_backlog() {
+        let (proxy, mut receiver) = host_channel();
+        let id = window::Id::unique();
+        for width in 1..=30 {
+            proxy
+                .send_event(HostEvent::Ui(
+                    id,
+                    UiEvent::Geometry {
+                        metrics: wire::Metrics {
+                            size: wire::Size {
+                                width: width as f32,
+                                height: 700.0,
+                            },
+                            ..Default::default()
+                        },
+                        view: wire::ViewState::default(),
+                    },
+                ))
+                .unwrap();
+            proxy.send_event(HostEvent::Message(Message::Tick)).unwrap();
+        }
+        for rev in 1..=(HOST_EVENT_LIMIT as u64 + 5) {
+            proxy
+                .send_event(HostEvent::Ui(
+                    id,
+                    UiEvent::Intent {
+                        revision: rev,
+                        intent: wire::Intent::FocusSearch,
+                        a: String::new(),
+                        b: String::new(),
+                        view: wire::ViewState::default(),
+                    },
+                ))
+                .unwrap();
+        }
+        proxy
+            .send_event(HostEvent::Ui(
+                id,
+                UiEvent::Close(wire::ViewState {
+                    page: 4,
+                    ..Default::default()
+                }),
+            ))
+            .unwrap();
+        drop(proxy);
+        let drained: Vec<_> = receiver.by_ref().collect();
+        assert_eq!(drained.len(), HOST_EVENT_LIMIT + 2);
+        assert!(matches!(
+            &drained[HOST_EVENT_LIMIT - 1],
+            HostEvent::Ui(_, UiEvent::Close(view)) if view.page == 4
+        ));
+        assert!(matches!(
+            &drained[HOST_EVENT_LIMIT],
+            HostEvent::Ui(_, UiEvent::Geometry { metrics, .. }) if (metrics.size.width - 30.0).abs() < f32::EPSILON
+        ));
+        assert!(matches!(
+            &drained[HOST_EVENT_LIMIT + 1],
+            HostEvent::Message(Message::Tick)
+        ));
     }
 }

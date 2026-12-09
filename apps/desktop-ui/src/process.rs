@@ -13,9 +13,10 @@ use slint::{
 };
 use std::{
     cell::{Cell, RefCell},
+    collections::VecDeque,
     io,
     rc::Rc,
-    sync::mpsc,
+    sync::{Arc, Condvar, Mutex, mpsc},
     time::Duration,
 };
 #[path = "../../../crates/client-ui/shared/theme_pack.rs"]
@@ -23,11 +24,160 @@ mod theme_pack;
 #[path = "../../../crates/client-ui/shared/yaml_document.rs"]
 mod yaml_document;
 thread_local! {static FRONTEND:RefCell<Option<Frontend>>=const{RefCell::new(None)};}
+
+const CRITICAL_EVENT_LIMIT: usize = 256;
+
+#[derive(Default)]
+struct EventQueue {
+    critical: VecDeque<UiEvent>,
+    pending_geometry: Option<UiEvent>,
+    pending_rescaled: bool,
+    pending_focused: bool,
+    closed: bool,
+}
+
+impl EventQueue {
+    fn pop_next(&mut self) -> Option<UiEvent> {
+        if let Some(event) = self.critical.pop_front() {
+            return Some(event);
+        }
+        if self.pending_rescaled {
+            self.pending_rescaled = false;
+            return Some(UiEvent::Rescaled);
+        }
+        if self.pending_focused {
+            self.pending_focused = false;
+            return Some(UiEvent::Focused);
+        }
+        self.pending_geometry.take()
+    }
+}
+
+struct EventSenderGuard(Arc<(Mutex<EventQueue>, Condvar)>);
+
+impl Drop for EventSenderGuard {
+    fn drop(&mut self) {
+        let mut queue = self.0.0.lock().unwrap_or_else(|e| e.into_inner());
+        queue.closed = true;
+        self.0.1.notify_all();
+    }
+}
+
+#[derive(Clone)]
+struct EventSender(Arc<EventSenderGuard>);
+
+struct EventReceiver(Arc<(Mutex<EventQueue>, Condvar)>);
+
+fn event_channel() -> (EventSender, EventReceiver) {
+    let shared = Arc::new((Mutex::new(EventQueue::default()), Condvar::new()));
+    (
+        EventSender(Arc::new(EventSenderGuard(Arc::clone(&shared)))),
+        EventReceiver(shared),
+    )
+}
+
+impl EventSender {
+    fn send(&self, event: UiEvent) -> Result<(), ()> {
+        let mut queue = self.0.0.0.lock().unwrap_or_else(|e| e.into_inner());
+        if queue.closed {
+            return Err(());
+        }
+        match event {
+            UiEvent::Geometry { .. } => {
+                queue.pending_geometry = Some(event);
+            }
+            UiEvent::Rescaled => {
+                queue.pending_rescaled = true;
+            }
+            UiEvent::Focused => {
+                queue.pending_focused = true;
+            }
+            UiEvent::Close(_) => {
+                queue
+                    .critical
+                    .retain(|queued| !matches!(queued, UiEvent::Close(_)));
+                if queue.critical.len() >= CRITICAL_EVENT_LIMIT {
+                    if let Some(pos) = queue
+                        .critical
+                        .iter()
+                        .position(|queued| matches!(queued, UiEvent::Error(_)))
+                    {
+                        queue.critical.remove(pos);
+                    } else if let Some(pos) = queue
+                        .critical
+                        .iter()
+                        .position(|queued| !matches!(queued, UiEvent::Opened { .. }))
+                    {
+                        queue.critical.remove(pos);
+                    } else {
+                        queue.critical.pop_front();
+                    }
+                }
+                queue.critical.push_back(event);
+            }
+            event => {
+                if queue.critical.len() >= CRITICAL_EVENT_LIMIT {
+                    if matches!(event, UiEvent::Error(_)) {
+                        return Ok(());
+                    }
+                    if let Some(pos) = queue
+                        .critical
+                        .iter()
+                        .position(|queued| matches!(queued, UiEvent::Error(_)))
+                    {
+                        queue.critical.remove(pos);
+                    } else {
+                        return Err(());
+                    }
+                }
+                queue.critical.push_back(event);
+            }
+        }
+        self.0.0.1.notify_one();
+        Ok(())
+    }
+}
+
+impl EventReceiver {
+    fn recv(&self) -> Option<UiEvent> {
+        let mut queue = self.0.0.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(event) = queue.pop_next() {
+                return Some(event);
+            }
+            if queue.closed {
+                return None;
+            }
+            queue = self.0.1.wait(queue).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    #[cfg(test)]
+    fn try_recv(&self) -> Result<UiEvent, mpsc::TryRecvError> {
+        let mut queue = self.0.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(event) = queue.pop_next() {
+            Ok(event)
+        } else if queue.closed {
+            Err(mpsc::TryRecvError::Disconnected)
+        } else {
+            Err(mpsc::TryRecvError::Empty)
+        }
+    }
+}
+
+impl Drop for EventReceiver {
+    fn drop(&mut self) {
+        let mut queue = self.0.0.lock().unwrap_or_else(|e| e.into_inner());
+        queue.closed = true;
+        self.0.1.notify_all();
+    }
+}
+
 struct Frontend {
     window: AppWindow,
     models: ViewModels,
     pending_view: Option<wire::ViewState>,
-    output: mpsc::Sender<UiEvent>,
+    output: EventSender,
     revision: Rc<Cell<u64>>,
     pending_copy: Rc<RefCell<Option<PendingCopy>>>,
     reclaim: Timer,
@@ -52,11 +202,11 @@ fn project_copy(frame: &mut wire::Frame, pending: Option<PendingCopy>, displayed
     }
 }
 
-fn send(output: &mpsc::Sender<UiEvent>, event: UiEvent) {
+fn send(output: &EventSender, event: UiEvent) {
     let _ = output.send(event);
 }
 
-fn bind_remote_backup(window: &AppWindow, output: &mpsc::Sender<UiEvent>) {
+fn bind_remote_backup(window: &AppWindow, output: &EventSender) {
     use wire::{BackupRemoteAction, BackupRemoteRequest, BackupRemoteTarget, BackupSnippetService};
     let output = output.clone();
     window.global::<UiActions>().on_submit_remote_backup(
@@ -95,7 +245,7 @@ fn bind_remote_backup(window: &AppWindow, output: &mpsc::Sender<UiEvent>) {
 
 fn send_yaml(
     window: &AppWindow,
-    output: &mpsc::Sender<UiEvent>,
+    output: &EventSender,
     result: anyhow::Result<clash_client_core::config::documents::Action>,
 ) {
     let document = window.global::<YamlDocument>();
@@ -134,7 +284,7 @@ fn yaml_edit_attempt(text: &str, command: bool, alt: bool) -> bool {
         })
 }
 
-fn bind_yaml(window: &AppWindow, output: &mpsc::Sender<UiEvent>) {
+fn bind_yaml(window: &AppWindow, output: &EventSender) {
     let document = window.global::<YamlDocument>();
     document.set_available(true);
     document.set_font_family(clash_client_ui::fonts::editor_font());
@@ -350,7 +500,7 @@ fn available(window: &AppWindow) -> Option<wire::Size> {
         })
         .flatten()
 }
-fn geometry(output: &mpsc::Sender<UiEvent>, window: &AppWindow) {
+fn geometry(output: &EventSender, window: &AppWindow) {
     send(
         output,
         UiEvent::Geometry {
@@ -424,10 +574,10 @@ pub fn run() -> anyhow::Result<()> {
     clash_client_ui::fonts::register_emoji()?;
     #[cfg(target_os = "linux")]
     slint::set_xdg_app_id("clash-of-rust")?;
-    let (output, events) = mpsc::channel::<UiEvent>();
+    let (output, events) = event_channel();
     std::thread::spawn(move || {
         let mut stdout = io::stdout();
-        while let Ok(event) = events.recv() {
+        while let Some(event) = events.recv() {
             let bytes = match wire::encode(&event) {
                 Ok(bytes) => bytes,
                 Err(error) => {
@@ -910,7 +1060,7 @@ fn pick_file(
     id: u64,
     kind: clash_desktop_protocol::FilePicker,
     window: &AppWindow,
-    output: &mpsc::Sender<UiEvent>,
+    output: &EventSender,
 ) {
     use clash_client_core::config::LanguagePreference;
     use clash_desktop_shell::file_dialog;
@@ -945,12 +1095,7 @@ fn pick_file(
     }
 }
 #[cfg(not(target_os = "macos"))]
-fn pick_file(
-    id: u64,
-    _: clash_desktop_protocol::FilePicker,
-    _: &AppWindow,
-    output: &mpsc::Sender<UiEvent>,
-) {
+fn pick_file(id: u64, _: clash_desktop_protocol::FilePicker, _: &AppWindow, output: &EventSender) {
     send(
         output,
         UiEvent::FilePicked {
@@ -1001,7 +1146,7 @@ mod tests {
         }
         slint::platform::set_platform(Box::new(Headless)).unwrap();
         let window = AppWindow::new().unwrap();
-        let (sender, events) = mpsc::channel();
+        let (sender, events) = event_channel();
         bind_remote_backup(&window, &sender);
         let actions = window.global::<UiActions>();
 
@@ -1073,7 +1218,7 @@ mod tests {
         }
         slint::platform::set_platform(Box::new(Headless)).unwrap();
         let window = AppWindow::new().unwrap();
-        let (sender, events) = mpsc::channel();
+        let (sender, events) = event_channel();
         bind_yaml(&window, &sender);
         let document = window.global::<YamlDocument>();
         document.set_mode(1);
@@ -1239,5 +1384,66 @@ mod tests {
         project_copy(&mut frame, None, (0, false));
         assert_eq!(frame.copy_revision, 0);
         assert!(!frame.copy_failed);
+    }
+
+    #[test]
+    fn event_channel_coalesces_continuous_events_and_bounds_critical_backlog() {
+        let (sender, receiver) = event_channel();
+        for width in 1..=50 {
+            sender
+                .send(UiEvent::Geometry {
+                    metrics: wire::Metrics {
+                        size: wire::Size {
+                            width: width as f32,
+                            height: 600.0,
+                        },
+                        ..Default::default()
+                    },
+                    view: wire::ViewState::default(),
+                })
+                .unwrap();
+            sender.send(UiEvent::Rescaled).unwrap();
+            sender.send(UiEvent::Focused).unwrap();
+        }
+        for i in 1..=(CRITICAL_EVENT_LIMIT as u64 + 10) {
+            let result = sender.send(UiEvent::Intent {
+                revision: i,
+                intent: wire::Intent::FocusSearch,
+                a: String::new(),
+                b: String::new(),
+                view: wire::ViewState::default(),
+            });
+            if i <= CRITICAL_EVENT_LIMIT as u64 {
+                result.unwrap();
+            } else {
+                assert!(result.is_err());
+            }
+        }
+        sender
+            .send(UiEvent::Close(wire::ViewState {
+                page: 7,
+                ..Default::default()
+            }))
+            .unwrap();
+        let mut drained = Vec::new();
+        while let Ok(event) = receiver.try_recv() {
+            drained.push(event);
+        }
+        // 256 critical entries (255 earlier intents + Close) + Rescaled + Focused + latest Geometry.
+        assert_eq!(drained.len(), CRITICAL_EVENT_LIMIT + 3);
+        assert!(matches!(drained[0], UiEvent::Intent { revision: 2, .. }));
+        assert!(matches!(
+            drained[CRITICAL_EVENT_LIMIT - 1],
+            UiEvent::Close(ref view) if view.page == 7
+        ));
+        assert!(matches!(drained[CRITICAL_EVENT_LIMIT], UiEvent::Rescaled));
+        assert!(matches!(
+            drained[CRITICAL_EVENT_LIMIT + 1],
+            UiEvent::Focused
+        ));
+        assert!(matches!(
+            drained[CRITICAL_EVENT_LIMIT + 2],
+            UiEvent::Geometry { ref metrics, .. } if (metrics.size.width - 50.0).abs() < f32::EPSILON
+        ));
     }
 }
