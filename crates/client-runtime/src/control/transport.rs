@@ -110,9 +110,22 @@ impl Remote {
     /// A shutdown acknowledgement precedes owner cleanup. Do not let the next
     /// CLI invocation attach to an owner that is already on its way out.
     pub async fn wait_closed(&self, store: &Store) -> Result<()> {
-        tokio::time::timeout(self.timeout, async {
+        let store = store.clone();
+        self.wait_closed_with(move || Endpoint::read(&store)).await
+    }
+
+    async fn wait_closed_with<F>(&self, read: F) -> Result<()>
+    where
+        F: Fn() -> Result<Option<Endpoint>> + Send + Sync + 'static,
+    {
+        let read = Arc::new(read);
+        tokio::time::timeout(self.timeout, async move {
             loop {
-                match Endpoint::read(store) {
+                let probe = Arc::clone(&read);
+                let result = tokio::task::spawn_blocking(move || probe())
+                    .await
+                    .context("等待后台退出时读取控制端点失败")?;
+                match result {
                     Ok(current)
                         if current
                             .as_ref()
@@ -196,6 +209,7 @@ pub struct Server {
     network: JoinHandle<()>,
     endpoint: Endpoint,
     path: PathBuf,
+    logs: crate::engine::LogBuffer,
     shutdown: watch::Receiver<bool>,
 }
 impl Server {
@@ -203,18 +217,46 @@ impl Server {
         self.shutdown.clone()
     }
 }
+fn cleanup_endpoint_file(
+    path: &std::path::Path,
+    expected_token: &str,
+    logs: &crate::engine::LogBuffer,
+) -> Result<()> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => {
+            clash_client_core::runtime::logging::append(
+                logs,
+                format!("[客户端] 读取旧控制端点 {} 失败：{error}", path.display()),
+            );
+            return Err(error.into());
+        }
+    };
+    let Ok(endpoint) = serde_json::from_slice::<Endpoint>(&bytes) else {
+        return Ok(());
+    };
+    if endpoint.token == expected_token {
+        match std::fs::remove_file(path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                clash_client_core::runtime::logging::append(
+                    logs,
+                    format!("[客户端] 清理旧控制端点 {} 失败：{error}", path.display()),
+                );
+                return Err(error.into());
+            }
+        }
+    }
+    Ok(())
+}
 impl Drop for Server {
     fn drop(&mut self) {
         self.task.abort();
         self.subscriptions.abort();
         self.network.abort();
-        if std::fs::read(&self.path)
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Endpoint>(&b).ok())
-            .is_some_and(|endpoint| endpoint.token == self.endpoint.token)
-        {
-            let _ = std::fs::remove_file(&self.path);
-        }
+        let _ = cleanup_endpoint_file(&self.path, &self.endpoint.token, &self.logs);
     }
 }
 
@@ -263,6 +305,7 @@ pub async fn serve(engine: &Arc<Mutex<Engine>>, owner: Owner) -> Result<()> {
         ),
     };
     let path = Endpoint::path(&locked.store);
+    let logs = locked.logs.clone();
     atomic_write(&path, &serde_json::to_vec(&endpoint)?)?;
     let weak = Arc::downgrade(engine);
     let captured = endpoint.clone();
@@ -450,6 +493,7 @@ pub async fn serve(engine: &Arc<Mutex<Engine>>, owner: Owner) -> Result<()> {
         network: super::network::start(Arc::downgrade(engine), shutdown.clone()),
         endpoint,
         path,
+        logs,
         shutdown,
     });
     Ok(())
@@ -685,5 +729,79 @@ mod tests {
         request.token = endpoint.token.clone();
         request.protocol += 1;
         assert!(!authorized(&request, &endpoint));
+    }
+
+    #[tokio::test]
+    async fn wait_closed_times_out_promptly_when_endpoint_read_stalls() {
+        let endpoint = Endpoint {
+            protocol: PROTOCOL,
+            port: 1,
+            pid: std::process::id(),
+            owner: Owner::Daemon,
+            token: "a".repeat(64),
+        };
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let entered_tx = Arc::new(std::sync::Mutex::new(Some(entered_tx)));
+        let (release_tx, release_rx) = std::sync::mpsc::sync_channel::<()>(1);
+        let release_rx = Arc::new(std::sync::Mutex::new(release_rx));
+        let remote = Remote::new(endpoint, Duration::from_millis(80));
+        let started = std::time::Instant::now();
+        let wait_task = tokio::spawn(async move {
+            remote
+                .wait_closed_with(move || {
+                    if let Some(tx) = entered_tx.lock().unwrap().take() {
+                        let _ = tx.send(());
+                    }
+                    let _ = release_rx
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(2));
+                    Ok(None)
+                })
+                .await
+        });
+        entered_rx.await.unwrap();
+        let error = wait_task.await.unwrap().unwrap_err();
+        assert!(
+            format!("{error:#}").contains("等待后台退出超时"),
+            "{error:#}"
+        );
+        assert!(started.elapsed() < Duration::from_millis(500));
+        let _ = release_tx.send(());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn server_drop_records_diagnostic_when_endpoint_cleanup_fails() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::at(directory.path().into()).unwrap();
+        let engine = Arc::new(Mutex::new(crate::engine::test_support::fixture(
+            store.clone(),
+        )));
+        serve(&engine, Owner::Daemon).await.unwrap();
+        let path = Endpoint::path(&store);
+        let locked_file = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&path)
+            .unwrap();
+        let logs = {
+            let mut guard = engine.lock().await;
+            let logs = guard.logs.clone();
+            guard.control_server = None;
+            logs
+        };
+        drop(locked_file);
+        assert!(path.exists());
+        let recorded = logs.lock().unwrap();
+        assert!(
+            recorded
+                .iter()
+                .any(|entry| entry.contains("清理旧控制端点") && entry.contains("control.json")),
+            "expected diagnostic log for endpoint cleanup failure, got {recorded:?}"
+        );
     }
 }
