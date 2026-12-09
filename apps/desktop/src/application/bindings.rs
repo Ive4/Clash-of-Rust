@@ -1177,6 +1177,7 @@ impl native::Host for DesktopHost {
             Kind::Theme => wire::FilePicker::Theme,
             Kind::OpenBackup => wire::FilePicker::OpenBackup,
             Kind::SaveBackup => wire::FilePicker::SaveBackup,
+            Kind::Executable => wire::FilePicker::Executable,
         };
         window.send(HostPacket::Command(wire::WindowCommand::PickFile {
             id,

@@ -9,6 +9,7 @@ pub enum Kind {
     Theme,
     OpenBackup,
     SaveBackup,
+    Executable,
 }
 
 const BACKUP_NAME: &str = "clash-of-rust-backup.zip";
@@ -35,6 +36,7 @@ pub fn begin(language: Language, kind: Kind) -> Result<Session, String> {
     } else {
         let panel = NSOpenPanel::openPanel(mtm);
         panel.setCanChooseDirectories(false);
+        panel.setTreatsFilePackagesAsDirectories(kind == Kind::Executable);
         panel.setCanChooseFiles(true);
         panel.setAllowsMultipleSelection(false);
         panel.into_super()
@@ -242,5 +244,6 @@ fn title(language: Language, kind: Kind) -> &'static str {
         Kind::Theme => language.text("选择主题包", "Select theme package"),
         Kind::OpenBackup => language.text("打开本地备份", "Open local backup"),
         Kind::SaveBackup => language.text("保存本地备份", "Save local backup"),
+        Kind::Executable => messages::file_dialog_executable(language),
     }
 }

@@ -1,7 +1,7 @@
 import { ControlAccess } from "components/control-access.slint";
 import { YamlDocument } from "components/yaml-document.slint";
-import { DetailItem, FakeIpExclusionItem, NodeItem, NodePair, GroupItem, ProfileItem, ConnectionItem, RuleItem, LogItem, ReportItem, OverviewItem, CategoryItem } from "models.slint";
-export { DetailItem, FakeIpExclusionItem, NodeItem, NodePair, GroupItem, ProfileItem, ConnectionItem, RuleItem, LogItem, ReportItem, OverviewItem, CategoryItem } from "models.slint";
+import { DetailItem, FakeIpExclusionItem, NodeItem, NodePair, GroupItem, ProfileItem, ConnectionItem, RuleItem, ApplicationRuleItem, ApplicationCaptureItem, LogItem, ReportItem, OverviewItem, CategoryItem } from "models.slint";
+export { DetailItem, FakeIpExclusionItem, NodeItem, NodePair, GroupItem, ProfileItem, ConnectionItem, RuleItem, ApplicationRuleItem, ApplicationCaptureItem, LogItem, ReportItem, OverviewItem, CategoryItem } from "models.slint";
 
 // Presentation values only. Rust owns validation, effects and saved settings.
 export enum Intent {
@@ -40,6 +40,13 @@ export enum Intent {
     overview-refresh, overview-privacy, group-pagination, profile-pagination,
     dismiss-seasonal-greeting, open-website, import-theme, remove-theme, export-theme-prompt,
     profile-extension,
+    application-rules-open, application-rules-profile, application-rules-search,
+    application-rules-pick, application-rules-match-mode, application-rules-match-dir,
+    application-rules-target, application-rules-missing,
+    application-rules-remove, application-rules-revert, application-rules-refresh,
+    application-capture-open, application-capture-mode, application-capture-search,
+    application-capture-pick, application-capture-remove, application-capture-revert,
+    application-capture-refresh,
 }
 export struct Choice { id: string, label: string }
 export struct ConnectionRecordItem { id: string, host: string, detail: string, outcome: string, rule: string, policy: string, outbound: string }
@@ -164,6 +171,33 @@ export global UiData {
     in-out property <string> connection-sort;
     in-out property <bool> descending: true;
     in-out property <[RuleItem]> rules;
+    in-out property <[ApplicationRuleItem]> application-rules-rows;
+    in-out property <[string]> application-rules-match-modes;
+    in-out property <[string]> application-rules-profile-ids;
+    in-out property <[string]> application-rules-profile-options;
+    in-out property <[string]> application-rules-targets;
+    in-out property <string> application-rules-target-context;
+    in-out property <string> application-rules-profile;
+    in-out property <string> application-rules-profile-label;
+    in-out property <string> application-rules-query;
+    in-out property <string> application-rules-applied;
+    in-out property <bool> application-rules-writable;
+    in-out property <bool> application-rules-can-add;
+    in-out property <bool> application-rules-busy;
+    in-out property <bool> application-rules-dirty;
+    in-out property <string> application-capture-summary;
+    in-out property <[string]> application-capture-mode-options;
+    in-out property <[string]> application-capture-mode-values;
+    in-out property <string> application-capture-mode-label;
+    in-out property <bool> application-capture-mode-needs-apps;
+    in-out property <string> application-capture-status-text;
+    in-out property <string> application-capture-applied;
+    in-out property <string> application-capture-query;
+    in-out property <[ApplicationCaptureItem]> application-capture-rows;
+    in-out property <bool> application-capture-writable;
+    in-out property <bool> application-capture-can-add;
+    in-out property <bool> application-capture-busy;
+    in-out property <bool> application-capture-dirty;
     in-out property <[LogItem]> logs;
     in-out property <string> log-level: "全部等级";
     in-out property <[string]> network-results;

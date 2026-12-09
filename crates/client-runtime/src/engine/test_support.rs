@@ -26,6 +26,8 @@ pub(crate) fn fixture(store: Store) -> Engine {
         pac_state: Default::default(),
         #[cfg(windows)]
         windows_tun: false,
+        #[cfg(windows)]
+        windows_capture_launch: None,
         #[cfg(target_os = "macos")]
         mac_tun: None,
         #[cfg(target_os = "macos")]
@@ -47,6 +49,10 @@ pub(crate) fn fixture(store: Store) -> Engine {
         _instance_lock: None,
         remote: None,
         remote_running: false,
+        remote_desktop_documents: false,
+        runtime_receipt: Default::default(),
+        capture: Default::default(),
+        test_desktop: None,
         control_server: None,
         external_logs_until: None,
         view_revision: 0,
@@ -135,4 +141,60 @@ async fn daemon_restarts_a_crashed_core_without_a_client_poll() {
     .await
     .expect("the owner must start a replacement core after the original exits");
     owner.lock().await.stop().await.unwrap();
+}
+
+pub(super) struct DesktopController {
+    pub qualified: bool,
+    pub running: Option<bool>,
+    #[cfg(target_os = "linux")]
+    pub start: Option<fn(&mut Engine) -> Result<()>>,
+    pub system_proxy: Mutex<DesktopSystemProxy>,
+    pub validate: fn(&str) -> Result<()>,
+}
+
+pub(super) struct DesktopSystemProxy {
+    pub mode: ProxyMode,
+    pub reject_next_enable: bool,
+    #[cfg(windows)]
+    pub block_settings_commit: bool,
+    #[cfg(windows)]
+    settings_guard: Option<std::fs::File>,
+}
+
+impl Default for DesktopSystemProxy {
+    fn default() -> Self {
+        Self {
+            mode: ProxyMode::Off,
+            reject_next_enable: false,
+            #[cfg(windows)]
+            block_settings_commit: false,
+            #[cfg(windows)]
+            settings_guard: None,
+        }
+    }
+}
+
+impl DesktopSystemProxy {
+    pub fn set(&mut self, mode: ProxyMode, _store: &Store) -> Result<()> {
+        self.mode = mode;
+        if mode != ProxyMode::Off && std::mem::take(&mut self.reject_next_enable) {
+            bail!("fixture rejected system proxy acquisition after enabling");
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+            self.settings_guard = if mode != ProxyMode::Off && self.block_settings_commit {
+                Some(
+                    std::fs::OpenOptions::new()
+                        .read(true)
+                        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                        .open(_store.root.join("settings.json"))?,
+                )
+            } else {
+                None
+            };
+        }
+        Ok(())
+    }
 }

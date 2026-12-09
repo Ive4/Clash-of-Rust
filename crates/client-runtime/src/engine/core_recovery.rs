@@ -73,6 +73,8 @@ impl Engine {
         };
         let was_ready = !self.version.is_empty();
         self.child = None;
+        self.reap_application_capture();
+        self.set_runtime_receipt(None);
         self.reset_request_diagnostics();
         self.private_rule_sets = None;
         self.protection_guard = None;
@@ -214,7 +216,11 @@ impl Engine {
     }
 
     async fn restore_crashed_network(&self) -> Result<()> {
-        let proxy = self.clear_system_proxy();
+        let proxy = if self.capture_cleanup_pending() {
+            Ok(())
+        } else {
+            self.clear_system_proxy()
+        };
         #[cfg(target_os = "macos")]
         self.mac_protection_dns(false).await?;
         proxy

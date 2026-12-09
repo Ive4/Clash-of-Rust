@@ -14,6 +14,8 @@ pub use dns::{DEFAULT_DNS_NAMESERVERS, DEFAULT_FAKE_IP_EXCLUSIONS, DNS_UPSTREAM_
 pub mod documents;
 pub mod ingress;
 mod locale;
+mod mobile;
+pub use mobile::mobile_safe_config;
 pub mod overrides;
 mod rule_set_catalog;
 pub mod rule_sets;
@@ -245,6 +247,11 @@ pub struct Settings {
     >,
     pub application_rules:
         std::collections::BTreeMap<String, std::sync::Arc<Vec<crate::application_rules::Rule>>>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub desktop_application_rules: std::collections::BTreeMap<
+        String,
+        std::sync::Arc<Vec<crate::desktop_application_rules::Rule>>,
+    >,
 }
 
 impl Default for Settings {
@@ -298,6 +305,7 @@ impl Default for Settings {
             rule_profiles: Default::default(),
             profile_extensions: Default::default(),
             application_rules: Default::default(),
+            desktop_application_rules: Default::default(),
         }
     }
 }
@@ -550,6 +558,10 @@ impl Settings {
         for (id, rules) in &self.application_rules {
             uuid::Uuid::parse_str(id).context("应用规则所属的订阅 ID 无效")?;
             crate::application_rules::validate(rules)?;
+        }
+        for (id, rules) in &self.desktop_application_rules {
+            uuid::Uuid::parse_str(id).context("应用规则所属的订阅 ID 无效")?;
+            crate::desktop_application_rules::validate(rules)?;
         }
         if let Some(protection) = &self.claude_protection {
             protection.validate()?;
@@ -1203,7 +1215,8 @@ mod tests {
                 json!({"enabled": [true, false, false, false, false]}),
             ),
             ("rule_profiles", json!({profile.clone(): {}})),
-            ("application_rules", json!({profile: []})),
+            ("application_rules", json!({profile.clone(): []})),
+            ("desktop_application_rules", json!({profile: []})),
         ] {
             let mut proposed = serde_json::to_value(&appearance).unwrap();
             proposed[key] = value;

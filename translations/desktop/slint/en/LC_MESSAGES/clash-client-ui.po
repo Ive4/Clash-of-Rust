@@ -1498,6 +1498,9 @@ msgstr "Search DNS cache"
 msgid "筛选请求记录"
 msgstr "Filter requests"
 
+msgid "应用分流"
+msgstr "Application routing"
+
 msgid "刷新"
 msgstr "Refresh"
 
@@ -1692,3 +1695,51 @@ msgstr "Password"
 
 msgid "可选，填写 age 私钥（AGE-SECRET-KEY-…）"
 msgstr "Optional; age secret key (AGE-SECRET-KEY-…)"
+
+msgid "已生效代次 {}"
+msgstr "Applied revision {}"
+
+msgid "支持精确路径、目录内同名（适配版本子目录）或仅按进程名匹配。独立联网的辅助程序请分别添加。"
+msgstr "Match by exact path, same executable name inside a directory (for versioned subdirectories), or process name only. Add helpers that connect independently as separate entries."
+
+msgid "匹配"
+msgstr "Match"
+
+msgid "目录"
+msgstr "Directory"
+
+msgid "上一级"
+msgstr "Parent"
+
+msgid "重置"
+msgstr "Reset"
+
+msgid "搜索应用或路径"
+msgstr "Search applications or paths"
+
+msgid "选择可执行文件"
+msgstr "Choose executable"
+
+msgid "没有匹配的应用"
+msgstr "No matching applications"
+
+msgid "出口"
+msgstr "Outbound"
+
+msgid "出口失效时拦截"
+msgstr "Reject if the outbound is unavailable"
+
+msgid "撤销草稿修改"
+msgstr "Revert draft changes"
+
+msgid "应用接管"
+msgstr "Application capture"
+
+msgid "接管范围"
+msgstr "Capture scope"
+
+msgid "已生效：{}"
+msgstr "Active: {}"
+
+msgid "按所选可执行文件决定是否由 Clash-of-Rust 接管；未接管的连接继续沿用系统网络与 DNS。"
+msgstr "Choose which executables are captured by Clash-of-Rust; non-captured connections keep using system networking and DNS."

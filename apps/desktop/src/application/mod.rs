@@ -2,6 +2,8 @@
 mod backup;
 mod commands;
 mod connection_lookup;
+mod desktop_application_capture;
+mod desktop_application_rules;
 mod runtime;
 use commands::{Action, Reply, execute};
 mod bindings;
@@ -51,6 +53,8 @@ use clash_of_rust::{
     tray, update,
 };
 use claude as claude_view;
+use desktop_application_capture as application_capture_view;
+use desktop_application_rules as application_rules_view;
 use futures_util::future::{AbortHandle, Abortable};
 use interaction as desktop_view;
 use rules as rules_view;
@@ -330,11 +334,20 @@ enum Message {
     PickFile(bool),
     PickTheme,
     PickBackup(bool),
-    FilePicked(bool, Result<Option<std::path::PathBuf>, String>),
+    FilePicked(
+        desktop_view::Picker,
+        Result<Option<std::path::PathBuf>, String>,
+    ),
     BackupDone(backup::Reply),
     ThemeInstalled(Result<String, String>),
     #[cfg(target_os = "macos")]
-    FilePickStarted(bool, FilePickSession),
+    FilePickStarted(desktop_view::Picker, FilePickSession),
+    ApplicationRules(application_rules_view::Event),
+    ApplicationRulesLoaded(u64, application_rules_view::ReadResult),
+    ApplicationRulesSaved(u64, application_rules_view::SaveResult),
+    ApplicationCapture(application_capture_view::Event),
+    ApplicationCaptureLoaded(u64, application_capture_view::ReadResult),
+    ApplicationCaptureSaved(u64, application_capture_view::SaveResult),
     Claude(claude_view::Event),
     RestartCore,
     CoreReady(Result<CoreHandle, String>),
@@ -499,11 +512,11 @@ struct App {
     connection_lookup: connection_lookup::Lookup,
     connection_diagnostics: request_diagnostics::State,
     picking_file: bool,
-    picking_profile: Option<String>,
-    picking_kind: clash_of_rust::file_dialog::Kind,
     backup_scope: RestoreScope,
     backup_busy: bool,
     backup_receipt: Option<backup::RemoteReceipt>,
+    application_rules: application_rules_view::State,
+    application_capture: application_capture_view::State,
     theme_pack_revision: i32,
     system_dark: bool,
     engine: Option<Arc<Mutex<Engine>>>,
@@ -708,29 +721,33 @@ impl App {
         created: anyhow::Result<Engine>,
         mut tray_startup: Option<tray::Startup>,
     ) -> Self {
-        let (engine, settings, profiles, geo_status, notice, error) = match created {
-            Ok(engine) => {
-                let settings = engine.settings.clone();
-                let profiles = engine.profiles.clone();
-                let geo_status = engine.geo_manifest.display_status();
-                (
-                    Some(Arc::new(Mutex::new(engine))),
-                    settings,
-                    profiles,
-                    geo_status,
-                    "内核与 Geo 数据已就绪，正在自动启动当前配置…".into(),
-                    false,
-                )
-            }
-            Err(e) => (
-                None,
-                Settings::default(),
-                vec![],
-                String::new(),
-                format!("初始化失败：{e:#}"),
-                true,
-            ),
-        };
+        let (engine, settings, profiles, geo_status, application_capture, notice, error) =
+            match created {
+                Ok(engine) => {
+                    let settings = engine.settings.clone();
+                    let profiles = engine.profiles.clone();
+                    let geo_status = engine.geo_manifest.display_status();
+                    let application_capture = engine.application_capture_state();
+                    (
+                        Some(Arc::new(Mutex::new(engine))),
+                        settings,
+                        profiles,
+                        geo_status,
+                        application_capture,
+                        "内核与 Geo 数据已就绪，正在自动启动当前配置…".into(),
+                        false,
+                    )
+                }
+                Err(e) => (
+                    None,
+                    Settings::default(),
+                    vec![],
+                    String::new(),
+                    None,
+                    format!("初始化失败：{e:#}"),
+                    true,
+                ),
+            };
         let mut tray_startup_report = serde_json::Value::Null;
         let (tray, tray_failure, notice, error) =
             match tray_startup.as_ref().and_then(tray::Startup::poll) {
@@ -760,11 +777,11 @@ impl App {
             connection_lookup: connection_lookup::Lookup::default(),
             connection_diagnostics: request_diagnostics::State::default(),
             picking_file: false,
-            picking_profile: None,
-            picking_kind: Default::default(),
             backup_scope: RestoreScope::ProfilesOnly,
             backup_busy: false,
             backup_receipt: None,
+            application_rules: application_rules_view::State::default(),
+            application_capture: application_capture_view::State::with_latest(application_capture),
             theme_pack_revision: 0,
             system_dark: settings.dark,
             rule_state: rules_view::State::default(),
@@ -1227,6 +1244,20 @@ impl App {
             | Message::ThemeInstalled(..) => {}
             #[cfg(target_os = "macos")]
             Message::FilePickStarted(..) => {}
+            Message::ApplicationRules(event) => return self.application_rules_event(event),
+            Message::ApplicationRulesLoaded(request, result) => {
+                self.finish_application_rules_read(request, result)
+            }
+            Message::ApplicationRulesSaved(generation, result) => {
+                return self.finish_application_rules_save(generation, result);
+            }
+            Message::ApplicationCapture(event) => return self.application_capture_event(event),
+            Message::ApplicationCaptureLoaded(request, result) => {
+                self.finish_application_capture_read(request, result)
+            }
+            Message::ApplicationCaptureSaved(generation, result) => {
+                return self.finish_application_capture_save(generation, result);
+            }
             Message::Claude(event) => return self.claude_event(event),
             #[cfg(target_os = "macos")]
             Message::MacTrayPumped(result) => match result {
@@ -1624,6 +1655,15 @@ impl App {
                 }
             }
             Message::Navigate(page) => {
+                if page != Page::Settings && self.application_rules.editor.is_some() {
+                    return self
+                        .leave_application_rules(application_rules_view::Leave::Navigate(page));
+                }
+                if page != Page::Settings && self.application_capture.editor.is_some() {
+                    return self.leave_application_capture(
+                        application_capture_view::Leave::Navigate(page),
+                    );
+                }
                 let close_extension = if page == Page::Profiles {
                     Task::none()
                 } else {
@@ -2527,6 +2567,8 @@ impl App {
                 return overview;
             }
             Message::Finished(reply) => {
+                let application_rules_context = self.application_rules_context();
+                let application_capture_context = self.application_capture_context();
                 self.claude.protection_pending = None;
                 let reply = *reply;
                 let library_critical = reply.rule_library.and_then(|library| {
@@ -2539,6 +2581,10 @@ impl App {
                     self.rule_library.accept(library);
                     critical
                 });
+                let poll_unconfirmed = reply.running && reply.snapshot.is_none();
+                self.application_rules.poll_unconfirmed = poll_unconfirmed;
+                self.application_capture
+                    .sync_reply(reply.application_capture.clone(), poll_unconfirmed);
                 if reply.protection_changed {
                     self.network_watch.invalidate();
                 }
@@ -2922,7 +2968,28 @@ impl App {
                 } else {
                     Task::none()
                 };
-                return Task::batch([update_task, next_task, protection_test, connection_records]);
+                let application_rules = if !self.application_rules.poll_unconfirmed
+                    && application_rules_context != self.application_rules_context()
+                {
+                    self.refresh_application_rules()
+                } else {
+                    Task::none()
+                };
+                let application_capture = if !self.application_capture.poll_unconfirmed
+                    && application_capture_context != self.application_capture_context()
+                {
+                    self.refresh_application_capture()
+                } else {
+                    Task::none()
+                };
+                return Task::batch([
+                    update_task,
+                    next_task,
+                    protection_test,
+                    connection_records,
+                    application_rules,
+                    application_capture,
+                ]);
             }
             Message::NetworkTool(index) => {
                 self.pac_settings.open = false;
@@ -3014,6 +3081,13 @@ impl App {
                 return self.dispatch(Action::Refresh);
             }
             Message::Window((id, desktop_runtime::window::Event::CloseRequested)) => {
+                if self.application_rules.editor.is_some() {
+                    return self.leave_application_rules(application_rules_view::Leave::Window(id));
+                }
+                if self.application_capture.editor.is_some() {
+                    return self
+                        .leave_application_capture(application_capture_view::Leave::Window(id));
+                }
                 let can_reopen = self.tray.is_some();
                 #[cfg(target_os = "macos")]
                 let can_reopen = can_reopen || self.mac_reopen_ready;
@@ -4003,6 +4077,7 @@ mod async_state_tests {
             profiles: None,
             rule_document: None,
             rule_library: None,
+            application_capture: None,
             rules_applied: false,
             snapshot: Some(Snapshot {
                 running: true,
@@ -4038,6 +4113,7 @@ mod async_state_tests {
             profiles: None,
             rule_document: None,
             rule_library: None,
+            application_capture: None,
             rules_applied: false,
             snapshot: None,
             notice: Err("无法修改开机启动登录任务：拒绝访问 (0x80070005)".into()),
@@ -4065,6 +4141,7 @@ mod async_state_tests {
             profiles: None,
             rule_document: None,
             rule_library: None,
+            application_capture: None,
             rules_applied: false,
             snapshot: None,
             notice: Err("无法启动内核程序：拒绝访问".into()),

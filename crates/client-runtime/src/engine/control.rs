@@ -34,6 +34,8 @@ impl Engine {
         };
         let api = Api::new(&meta.settings)?;
         api.restore_measurement_diagnostics(meta.measurements);
+        let mut capture = application_capture::Capture::default();
+        capture.remote = meta.application_capture;
         Ok(Some(Self {
             store: store.clone(),
             settings: meta.settings,
@@ -53,6 +55,8 @@ impl Engine {
             pac_state: Default::default(),
             #[cfg(windows)]
             windows_tun: false,
+            #[cfg(windows)]
+            windows_capture_launch: None,
             #[cfg(target_os = "macos")]
             mac_tun: None,
             #[cfg(target_os = "macos")]
@@ -74,6 +78,11 @@ impl Engine {
             _instance_lock: None,
             remote: Some(remote),
             remote_running: meta.running,
+            remote_desktop_documents: meta.desktop_application_rules_document,
+            runtime_receipt: Default::default(),
+            capture,
+            #[cfg(test)]
+            test_desktop: None,
             control_server: None,
             external_logs_until: None,
             view_revision: meta.view_revision,
@@ -96,6 +105,8 @@ impl Engine {
         self.remote_running = meta.running;
         self.request_diagnostics.enabled = meta.request_diagnostics_enabled;
         self.request_diagnostics.uncertain = meta.request_diagnostics_unconfirmed;
+        self.remote_desktop_documents = meta.desktop_application_rules_document;
+        self.capture.remote = meta.application_capture;
         self.view_revision = meta.view_revision;
         Ok(())
     }
@@ -130,6 +141,7 @@ impl Engine {
                 // independent owner exits, rather than retaining "running".
                 if self.store.instance_lock().is_ok() {
                     self.remote_running = false;
+                    self.capture.remote = None;
                 }
                 return Err(error);
             }
@@ -165,13 +177,17 @@ impl Engine {
                 return Err(error);
             }
             self.remote_running = false;
+            self.capture.remote = None;
             return Ok(());
         }
         self.stop().await
     }
 
     pub(crate) fn effective_profile(&self, raw: &str, id: &str) -> Result<String> {
-        self.profile_payload(raw, &self.settings, id)
+        Ok(self
+            .profile_payload(raw, &self.settings, id)?
+            .preview(&self.settings)
+            .to_owned())
     }
     pub(crate) async fn check_payload(&self, payload: &str) -> Result<()> {
         self.validate(payload).await

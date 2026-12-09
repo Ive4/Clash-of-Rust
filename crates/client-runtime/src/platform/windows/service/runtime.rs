@@ -5,9 +5,11 @@ use super::{
     security::{self, Handle, wide},
 };
 use anyhow::{Context, Result, bail, ensure};
+use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     fs::File,
-    io::Read,
+    io::{Read, Seek},
     os::windows::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
 };
@@ -57,8 +59,9 @@ impl Impersonation {
 }
 impl Drop for Impersonation {
     fn drop(&mut self) {
-        unsafe {
-            RevertToSelf();
+        // SAFETY: The guard remains on the impersonating thread.
+        if unsafe { RevertToSelf() } == 0 {
+            std::process::abort();
         }
     }
 }
@@ -67,6 +70,7 @@ pub struct Snapshot {
     pub directory: tempfile::TempDir,
     original: PathBuf,
     token: Handle,
+    baseline: BTreeMap<PathBuf, [u8; 32]>,
 }
 
 fn host_geo_state(relative: &Path) -> bool {
@@ -134,7 +138,11 @@ fn collect(
     Ok(())
 }
 
-pub fn snapshot(pipe: HANDLE, request: &Request) -> Result<Snapshot> {
+pub fn snapshot(
+    pipe: HANDLE,
+    request: &Request,
+    candidate: Option<uuid::Uuid>,
+) -> Result<Snapshot> {
     let root = security::installed_directory()?.join("runtime");
     std::fs::create_dir_all(&root)?;
     security::protect(&root, false)?;
@@ -154,12 +162,51 @@ pub fn snapshot(pipe: HANDLE, request: &Request) -> Result<Snapshot> {
     );
     let token = Handle::new(token)?;
     let original = request.directory.canonicalize()?;
-    ensure!(
-        original.is_dir() && request.config.canonicalize()? == original.join("config.yaml"),
-        "内核配置路径无效"
-    );
+    let config = request.config.canonicalize()?;
+    ensure!(original.is_dir(), "内核配置路径无效");
+    if let Some(generation) = candidate {
+        let prefix = format!("capture-{}-", generation.simple());
+        ensure!(
+            config.parent() == Some(original.join("temp").as_path())
+                && config
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| { name.starts_with(&prefix) && name.ends_with(".yaml") }),
+            "Invalid reserved Windows configuration path"
+        );
+    } else {
+        ensure!(config == original.join("config.yaml"), "内核配置路径无效");
+    }
     let mut files = Vec::new();
-    collect(&original, Path::new(""), &mut files, &mut 0, &mut 0)?;
+    let mut total = 0;
+    collect(&original, Path::new(""), &mut files, &mut total, &mut 0)?;
+    if candidate.is_some() {
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(config)?;
+        let metadata = file.metadata()?;
+        ensure!(
+            metadata.is_file()
+                && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+                && metadata.len() <= 32 * 1024 * 1024,
+            "Invalid reserved Windows configuration file"
+        );
+        files.retain(|(relative, _, size)| {
+            if relative == Path::new("config.yaml") {
+                total -= *size;
+                false
+            } else {
+                true
+            }
+        });
+        ensure!(
+            total + metadata.len() <= TOTAL_LIMIT && files.len() < 4096,
+            "Windows snapshot exceeds its limits"
+        );
+        files.push(("config.yaml".into(), file, metadata.len()));
+    }
     drop(impersonation);
     for (relative, source, size) in files {
         let destination = directory.path().join(relative);
@@ -174,27 +221,119 @@ pub fn snapshot(pipe: HANDLE, request: &Request) -> Result<Snapshot> {
         "内核配置过大"
     );
     let bytes = std::fs::read(config_file)?;
-    ensure!(bytes.len() <= 32 * 1024 * 1024, "内核配置过大");
+    let digest = candidate
+        .map(|_| {
+            request
+                .reserve_config_digest
+                .context("Missing Windows capture configuration digest")
+        })
+        .transpose()?;
     std::fs::write(
         directory.path().join("config.yaml"),
-        clash_client_core::config::rule_sets::private_snapshot_payload(&bytes, &original)?,
+        sanitize_snapshot_config(&bytes, &original, digest)?,
     )?;
     std::fs::create_dir(directory.path().join("temp"))?;
+    let baseline = cache_digests(directory.path())?;
     Ok(Snapshot {
         directory,
         original,
         token,
+        baseline,
     })
 }
 
+fn sanitize_snapshot_config(
+    bytes: &[u8],
+    original: &Path,
+    candidate_digest: Option<[u8; 32]>,
+) -> Result<String> {
+    ensure!(bytes.len() <= 32 * 1024 * 1024, "内核配置过大");
+    if let Some(expected) = candidate_digest {
+        ensure!(
+            Sha256::digest(bytes).as_slice() == expected.as_slice(),
+            "Windows capture's prepared configuration changed"
+        );
+        let parsed = clash_client_core::config::rule_sets::parse_compiled_payload(
+            std::str::from_utf8(bytes)?,
+        )?;
+        ensure!(
+            parsed
+                .get("tun")
+                .and_then(|tun| tun.get("enable"))
+                .and_then(yaml_serde::Value::as_bool)
+                == Some(false),
+            "Windows capture's prepared configuration requires TUN off"
+        );
+    }
+    clash_client_core::config::rule_sets::private_snapshot_payload(bytes, original)
+}
+
 impl Snapshot {
+    pub fn refresh_cache(&mut self) -> Result<()> {
+        let _impersonation = Impersonation::token(&self.token)?;
+        let files = cache_files(&self.original)?;
+        drop(_impersonation);
+        restore_cache(self.directory.path(), files)?;
+        self.baseline = cache_digests(self.directory.path())?;
+        Ok(())
+    }
+
     pub fn save_cache(&self) -> Result<()> {
         // Geo/config sources remain owned by the GUI. Mutable provider caches
         // and node selections must survive the transition back to a user core.
-        let files = cache_files(self.directory.path())?;
+        let files = changed_cache_files(self.directory.path(), &self.baseline)?;
         let _impersonation = Impersonation::token(&self.token)?;
         restore_cache(&self.original, files)
     }
+}
+
+fn cache_digest(source: &mut File, size: u64) -> Result<[u8; 32]> {
+    let mut hasher = Sha256::new();
+    let mut remaining = size;
+    let mut buffer = [0u8; 8192];
+    while remaining > 0 {
+        let limit = usize::try_from(remaining)
+            .unwrap_or(buffer.len())
+            .min(buffer.len());
+        let count = source.read(&mut buffer[..limit])?;
+        ensure!(count > 0, "缓存数据发生变化");
+        hasher.update(&buffer[..count]);
+        remaining -= count as u64;
+    }
+    ensure!(source.read(&mut [0u8; 1])? == 0, "缓存数据发生变化");
+    Ok(hasher.finalize().into())
+}
+
+fn cache_digests(directory: &Path) -> Result<BTreeMap<PathBuf, [u8; 32]>> {
+    let mut digests = BTreeMap::new();
+    for (relative, mut source, size) in cache_files(directory)? {
+        digests.insert(relative, cache_digest(&mut source, size)?);
+    }
+    Ok(digests)
+}
+
+fn changed_cache_files(
+    directory: &Path,
+    baseline: &BTreeMap<PathBuf, [u8; 32]>,
+) -> Result<Vec<(PathBuf, File, u64)>> {
+    let mut changed = Vec::new();
+    for (relative, mut source, size) in cache_files(directory)? {
+        let digest = cache_digest(&mut source, size)?;
+        if baseline.get(&relative) != Some(&digest) {
+            source.rewind()?;
+            changed.push((relative, source, size));
+        }
+    }
+    Ok(changed)
+}
+
+#[cfg(test)]
+fn save_changed_cache(
+    prepared: &Path,
+    original: &Path,
+    baseline: &BTreeMap<PathBuf, [u8; 32]>,
+) -> Result<()> {
+    restore_cache(original, changed_cache_files(prepared, baseline)?)
 }
 
 fn cache_files(directory: &Path) -> Result<Vec<(PathBuf, File, u64)>> {
@@ -288,13 +427,24 @@ pub(super) fn verify_core(root: &Path) -> Result<[File; 2]> {
 pub struct Core {
     process: Handle,
     job: Handle,
+    pid: u32,
     pub stdout: Option<File>,
     pub stderr: Option<File>,
     lease_input: Option<Handle>,
     _resource_locks: [File; 2],
 }
+
+pub(super) fn windows_directory() -> Result<PathBuf> {
+    let mut system = vec![0u16; 32768];
+    // SAFETY: The DWORD capacity matches the available writable UTF-16
+    // units and the API initializes the returned prefix synchronously.
+    let length = unsafe { GetWindowsDirectoryW(system.as_mut_ptr(), system.len() as u32) } as usize;
+    ensure!(length > 0 && length < system.len(), "无法定位系统目录");
+    Ok(PathBuf::from(String::from_utf16(&system[..length])?))
+}
+
 impl Core {
-    pub fn start(snapshot: &Snapshot) -> Result<Self> {
+    pub fn start(snapshot: &Snapshot, capture_instance: Option<&str>) -> Result<Self> {
         let root = security::installed_directory()?;
         let resource_locks = verify_core(&root)?;
         let job = Handle::new(unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) })?;
@@ -354,12 +504,14 @@ impl Core {
             directory.display(),
             directory.join("config.yaml").display()
         ));
-        let mut system = vec![0u16; 32768];
-        let length =
-            unsafe { GetWindowsDirectoryW(system.as_mut_ptr(), system.len() as u32) } as usize;
-        ensure!(length > 0 && length < system.len(), "无法定位系统目录");
-        let system = PathBuf::from(String::from_utf16(&system[..length])?);
+        let system = windows_directory()?;
         let mut environment = Vec::new();
+        if let Some(instance) = capture_instance {
+            environment.extend(wide(format!(
+                "{}={instance}",
+                clash_client_core::capture_wire::ENV_CAPTURE_INSTANCE
+            )));
+        }
         for (key, value) in [
             ("PATH", system.join("System32")),
             ("SystemRoot", system.clone()),
@@ -403,11 +555,15 @@ impl Core {
         Ok(Self {
             process,
             job,
+            pid: information.dwProcessId,
             stdout: Some(File::from(stdout.0)),
             stderr: Some(File::from(stderr.0)),
             lease_input: Some(lease_input),
             _resource_locks: resource_locks,
         })
+    }
+    pub(super) fn pid(&self) -> u32 {
+        self.pid
     }
     pub fn exit(&self) -> Option<i32> {
         if unsafe { WaitForSingleObject(self.process.raw(), 0) } != 0 {
@@ -448,6 +604,56 @@ mod tests {
         let path = directory.join(relative);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, contents).unwrap();
+    }
+
+    #[test]
+    fn application_capture_windows_late_cache_write_survives_successor_stop() {
+        let temporary = tempfile::tempdir().unwrap();
+        let host = temporary.path().join("host");
+        let prepared = temporary.path().join("prepared");
+        for relative in ["cache.db", "providers/work.yaml"] {
+            fixture(&host, relative, b"old");
+        }
+        fixture(&prepared, "config.yaml", b"checked static payload");
+        restore_cache(&prepared, cache_files(&host).unwrap()).unwrap();
+        let baseline = cache_digests(&prepared).unwrap();
+        for relative in ["cache.db", "providers/work.yaml"] {
+            fixture(&host, relative, b"last writer");
+        }
+        save_changed_cache(&prepared, &host, &baseline).unwrap();
+        for relative in ["cache.db", "providers/work.yaml"] {
+            assert_eq!(std::fs::read(host.join(relative)).unwrap(), b"last writer");
+        }
+        fixture(&prepared, "providers/work.yaml", b"core updated");
+        save_changed_cache(&prepared, &host, &baseline).unwrap();
+        assert_eq!(
+            std::fs::read(host.join("cache.db")).unwrap(),
+            b"last writer"
+        );
+        assert_eq!(
+            std::fs::read(host.join("providers/work.yaml")).unwrap(),
+            b"core updated"
+        );
+    }
+
+    #[test]
+    fn application_capture_windows_staged_replacement_fails_content_binding() {
+        let temporary = tempfile::tempdir().unwrap();
+        let host = temporary.path();
+        let name = "candidate.yaml";
+        let yaml = b"external-controller: '127.0.0.1:9090'\nmixed-port: 7890\nsecret: 'local-secret'\ntun: {enable: false}\nmode: rule\n";
+        let digest: [u8; 32] = Sha256::digest(yaml).into();
+        fixture(host, name, yaml);
+        assert!(
+            sanitize_snapshot_config(&std::fs::read(host.join(name)).unwrap(), host, Some(digest))
+                .is_ok()
+        );
+        let changed = String::from_utf8_lossy(yaml).replace("mode: rule", "mode: global");
+        fixture(host, name, changed.as_bytes());
+        assert!(
+            sanitize_snapshot_config(&std::fs::read(host.join(name)).unwrap(), host, Some(digest))
+                .is_err()
+        );
     }
 
     #[test]

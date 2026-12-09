@@ -34,6 +34,8 @@ Clash of Rust 是基于 **Rust + Slint + Meow-rs** 的原生代理客户端。�
 | macOS | 14+，Intel / Apple Silicon | macOS 15.7.9（Intel）、26.7.2（Apple Silicon） |
 | Android | 8.0+，ARM64 / ARMv7 / x86_64 | Android 8.0 至 16（11 个 x86_64 模拟器版本） |
 
+[HarmonyOS H1 本地候选](apps/harmonyos/README.md)支持导入本地 Clash YAML 和配置 VPN 应用范围，分为全部应用、仅选中和排除选中。已验证 SDK 26 的 ARM64 未签名构建。普通开发签名安装、应用可见性和真机流量待验收。
+
 ## 功能一览
 
 | 功能 | 能做什么 |
@@ -134,6 +136,8 @@ cargo build --target-dir target/desktop -p clash-of-rust -p clash-desktop-ui -p 
 ```
 
 桌面程序生成在 `target/desktop/debug/`，内核与 Geo 资源在 `bundle/`。桌面宿主与界面程序需放在同一目录。
+
+HarmonyOS 的工具链、候选内核和核验步骤见 [H1 构建与验收](apps/harmonyos/README.md#构建未签名-arm64-hap)。
 
 ### GitHub Actions
 

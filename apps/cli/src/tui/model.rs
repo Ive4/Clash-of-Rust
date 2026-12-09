@@ -1038,6 +1038,8 @@ pub(super) fn demo_poll() -> Poll {
     .unwrap();
     Poll {
         meta: Meta {
+            desktop_application_rules_document: false,
+            application_capture: None,
             view_revision: 0,
             request_diagnostics_enabled: false,
             request_diagnostics_unconfirmed: false,

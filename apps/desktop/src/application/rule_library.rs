@@ -375,7 +375,9 @@ impl App {
             _ => return Task::none(),
         };
         match command {
-            Ok(command) => self.dispatch_scope(Action::RuleLibrary(command), Scope::Rules),
+            Ok(command) => {
+                self.dispatch_scope(Action::RuleLibrary(Box::new(command)), Scope::Rules)
+            }
             Err(error) => {
                 self.rule_library.error = error.to_string();
                 Task::none()

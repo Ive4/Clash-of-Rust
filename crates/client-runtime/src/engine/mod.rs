@@ -1,3 +1,4 @@
+mod application_capture;
 mod backup;
 pub use backup::RestorePreview;
 pub use backup::remote as backup_remote;
@@ -5,6 +6,8 @@ mod backup_text;
 pub use backup_text::{backup_export_note, describe_restore, localize_backup_message};
 mod control;
 mod core_recovery;
+mod desktop_application;
+use desktop_application::{ProfilePayload, RuleIngress, RuntimeReceipt, live_yaml};
 pub(crate) mod downloads;
 mod pac;
 pub(crate) mod pac_subscription;
@@ -238,6 +241,8 @@ pub struct Engine {
     pac_state: pac_subscription::State,
     #[cfg(windows)]
     windows_tun: bool,
+    #[cfg(windows)]
+    windows_capture_launch: Option<platform::windows_service::capture_launch::CaptureLaunch>,
     #[cfg(target_os = "macos")]
     mac_tun: Option<platform::macos::tun::Session>,
     #[cfg(target_os = "macos")]
@@ -260,6 +265,11 @@ pub struct Engine {
     _instance_lock: Option<File>,
     pub(crate) remote: Option<crate::control::Remote>,
     remote_running: bool,
+    remote_desktop_documents: bool,
+    runtime_receipt: Mutex<Option<RuntimeReceipt>>,
+    capture: application_capture::Capture,
+    #[cfg(test)]
+    test_desktop: Option<test_support::DesktopController>,
     pub(crate) control_server: Option<crate::control::Server>,
     external_logs_until: Option<Instant>,
     pub(crate) view_revision: u64,
@@ -272,6 +282,8 @@ struct RestartState {
     mode: String,
     proxy: ProxySelection,
     selectors: Vec<(String, String)>,
+    #[serde(default)]
+    application_capture: bool,
 }
 
 enum ProfileCommitMode<'a> {
@@ -341,6 +353,8 @@ impl Engine {
                 "[客户端] 继续使用上次运行的系统代理，保留原设置恢复记录",
             );
             Ok(false)
+        } else if application_capture::rundown_pending() {
+            Ok(false)
         } else {
             platform::restore(&store.root.join("system-proxy.json"))
         } {
@@ -349,6 +363,13 @@ impl Engine {
             Err(e) => append(&logs, format!("[客户端] 代理恢复失败：{e}")),
         }
         let mut settings = settings?;
+        let capture = application_capture::Capture::load(&store);
+        #[cfg(windows)]
+        let capture = {
+            let mut capture = capture;
+            capture.adapter = Some(Box::new(application_capture::Windows::new(&resources)));
+            capture
+        };
         #[cfg(target_os = "macos")]
         platform::macos::service::recover_startup_protection_dns()
             .context("恢复上次运行的系统 DNS 失败")?;
@@ -418,6 +439,8 @@ impl Engine {
             pac_server: Mutex::default(),
             #[cfg(windows)]
             windows_tun: false,
+            #[cfg(windows)]
+            windows_capture_launch: None,
             #[cfg(target_os = "macos")]
             mac_tun: None,
             #[cfg(target_os = "macos")]
@@ -439,6 +462,11 @@ impl Engine {
             _instance_lock: Some(instance),
             remote: None,
             remote_running: false,
+            remote_desktop_documents: false,
+            runtime_receipt: Default::default(),
+            capture,
+            #[cfg(test)]
+            test_desktop: None,
             control_server: None,
             external_logs_until: None,
             view_revision: 0,
@@ -448,6 +476,14 @@ impl Engine {
     }
 
     pub fn running(&self) -> bool {
+        #[cfg(test)]
+        if let Some(running) = self
+            .test_desktop
+            .as_ref()
+            .and_then(|fixture| fixture.running)
+        {
+            return running;
+        }
         if self.is_remote() {
             self.remote_running
         } else {
@@ -512,7 +548,7 @@ impl Engine {
                 }
             }
         }
-        command.kill_on_drop(!cfg!(target_os = "macos"));
+        command.kill_on_drop(!cfg!(any(target_os = "linux", target_os = "macos")));
         #[cfg(windows)]
         command.creation_flags(0x08000000);
         Ok(command)
@@ -553,9 +589,20 @@ impl Engine {
         directory: &std::path::Path,
         private: bool,
     ) -> Result<()> {
+        #[cfg(test)]
+        if let Some(fixture) = &self.test_desktop {
+            return (fixture.validate)(payload);
+        }
         let (status, stdout, stderr) =
             Self::run_validation(self.validation_command()?, payload, directory, directory).await?;
         if !status.success() {
+            // Core diagnostics can quote managed rules, including local image paths.
+            ensure!(
+                !payload
+                    .lines()
+                    .any(|line| line.starts_with("local-application-rules:")),
+                "内核拒绝应用规则，请检查目标与内核兼容性"
+            );
             ensure!(!private, "内核拒绝全局覆写，请检查规则和规则集配置");
             let error = format!(
                 "{}\n{}",
@@ -612,10 +659,15 @@ impl Engine {
         Ok(version["version"].as_str().unwrap_or("未知").to_owned())
     }
     pub async fn start(&mut self) -> Result<()> {
+        #[cfg(all(test, target_os = "linux"))]
+        if let Some(start) = self.test_desktop.as_ref().and_then(|fixture| fixture.start) {
+            return start(self);
+        }
         if self.remote.is_some() {
             self.remote_mutate(ControlCommand::Start).await?;
             return Ok(());
         }
+        self.retire_capture(None).await?;
         let mut trace = startup::Trace::new(&self.settings, false);
         self.core_recovery = None;
         let result = self.start_local(&mut trace, startup_interactive()).await;
@@ -741,18 +793,28 @@ impl Engine {
             .context("请先导入并选择一个订阅配置")?;
         let raw = read_profile(&self.store.profile_path(id)?)?;
         let payload = self.profile_payload(&raw, &self.settings, id)?;
+        let rules_receipt = payload.receipt(&self.settings.run_mode, false);
+        let payload = payload.selected(&self.settings.run_mode, false).to_owned();
+        #[cfg(windows)]
+        if let Some(launch) = self.windows_capture_launch.as_ref() {
+            launch.validate_config(&payload)?;
+        }
         drop(raw);
         trace.stage("validate_config");
         self.validate(&payload).await?;
         trace.stage("write_config");
         let path = self.store.runtime().join("config.yaml");
         atomic_write(&path, payload.as_bytes())?;
+        self.set_runtime_receipt(None);
+        let receipt = RuntimeReceipt::new(&payload, rules_receipt);
         self.node_root.lock().expect("header route lock").take();
         drop(payload);
         drop(controller);
         let direct_port = direct.as_ref().map(|_| self.settings.direct_download_port);
         drop(direct);
-        self.launch_core(path, direct_port, trace).await
+        self.launch_core(path, direct_port, trace).await?;
+        self.set_runtime_receipt(Some(receipt));
+        Ok(())
     }
 
     async fn launch_core(
@@ -771,8 +833,16 @@ impl Engine {
         let private_rule_sets = private
             .then(|| rule_sets::PrivateRuleSets::capture(&self.store))
             .transpose()?;
-        let mut child = self
-            .command()?
+        #[cfg(windows)]
+        let launch = self.windows_capture_launch.clone();
+        #[cfg(windows)]
+        let mut command = match &launch {
+            Some(launch) => launch.command()?,
+            None => self.command()?,
+        };
+        #[cfg(not(windows))]
+        let mut command = self.command()?;
+        let mut child = command
             .arg("-d")
             .arg(self.store.runtime())
             .arg("-f")
@@ -781,6 +851,22 @@ impl Engine {
             .stderr(std::process::Stdio::piped())
             .spawn()
             .with_context(|| format!("无法启动内核程序：{}", self.resources.display()))?;
+        #[cfg(windows)]
+        if let Some(launch) = launch {
+            let input = child
+                .stdin
+                .take()
+                .context("Windows capture bridge input is unavailable")?;
+            let output = child
+                .stdout
+                .take()
+                .context("Windows capture bridge output is unavailable")?;
+            let logs = self.logs.clone();
+            self.readers
+                .push(tokio::spawn(launch.monitor(input, output, move |line| {
+                    append(&logs, line);
+                })));
+        }
         if let Some(stdout) = child.stdout.take() {
             let logs = self.logs.clone();
             self.readers
@@ -865,6 +951,7 @@ impl Engine {
         trace: &mut startup::Trace,
         interactive: bool,
     ) -> Result<()> {
+        self.retire_capture(None).await?;
         let had_live_pac = !matches!(
             platform::pac_ownership(&self.journal()),
             Ok(platform::PacOwnership::Off)
@@ -951,18 +1038,56 @@ impl Engine {
         self.unreachable_recovery.cancel();
     }
 
+    // A reaped abnormal exit is safe for file replacement and restart. Errors
+    // leave teardown unconfirmed and must abort those operations.
     async fn stop_process(&mut self) -> Result<()> {
-        self.protection_guard = None;
+        if self.capture.active.is_some() {
+            self.capture.release();
+            self.retire_capture(None).await?;
+        }
         #[cfg(target_os = "macos")]
         self.mac_protection_dns(false).await?;
-        if self.running()
-            && let Ok(config) = self.api.get::<Value>("configs").await
-            && config["tun"]["enable"].as_bool() == Some(true)
-        {
-            self.tun(false).await.context("停止内核前关闭 TUN 失败")?;
+        let disarm_error = if self.running() {
+            match self.api.get::<Value>("configs").await {
+                Ok(config) if config["tun"]["enable"].as_bool() == Some(true) => {
+                    self.tun(false).await.err()
+                }
+                #[cfg(target_os = "linux")]
+                Ok(config) if config["tun"]["enable"].as_bool().is_none() => {
+                    Some(anyhow::anyhow!("停止内核前未取得实际 TUN 状态"))
+                }
+                #[cfg(target_os = "linux")]
+                Err(error) => Some(error),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some(error) = &disarm_error {
+            ensure!(self.child.is_some(), "停止内核前关闭 TUN 失败：{error:#}");
+            #[cfg(not(target_os = "linux"))]
+            self.record_failure("停止内核前控制器未能关闭 TUN，正在停止托管内核");
         }
+        #[cfg(target_os = "linux")]
+        let stopped = if let Some(child) = &mut self.child {
+            // Meow can report TUN off before restoring policy rules and DNS.
+            // Keep the child available for another stop if graceful exit stalls.
+            let status = stop_linux_core_gracefully(child).await.with_context(|| {
+                disarm_error.as_ref().map_or_else(
+                    || "内核正常退出未确认".into(),
+                    |error| format!("停止内核前关闭 TUN 失败：{error:#}；内核正常退出未确认"),
+                )
+            })?;
+            self.child = None;
+            Some(status)
+        } else {
+            None
+        };
+        self.protection_guard = None;
+        self.set_runtime_receipt(None);
         self.external_logs_until = None;
         self.set_logs(false);
+        #[cfg(not(target_os = "linux"))]
         if let Some(mut child) = self.child.take() {
             self.reset_request_diagnostics();
             if child.try_wait()?.is_none() {
@@ -998,7 +1123,15 @@ impl Engine {
         }
         self.last_totals = None;
         self.version.clear();
-        append(&self.logs, "[客户端] 内核已停止");
+        #[cfg(target_os = "linux")]
+        let abnormal_exit = stopped.filter(|status| !status.success());
+        #[cfg(not(target_os = "linux"))]
+        let abnormal_exit: Option<std::process::ExitStatus> = None;
+        if let Some(status) = abnormal_exit {
+            self.record_failure(&format!("内核未正常退出：{status}"));
+        } else {
+            append(&self.logs, "[客户端] 内核已停止");
+        }
         Ok(())
     }
 
@@ -1047,21 +1180,32 @@ impl Engine {
         .await
     }
 
-    fn profile_payload(&self, raw: &str, settings: &Settings, id: &str) -> Result<String> {
-        let builtin = self.profiles.iter().any(|p| p.id == id && p.is_default());
-        Self::stored_profile_payload(&self.store, raw, settings, id, builtin)
+    fn profile_payload(&self, raw: &str, settings: &Settings, id: &str) -> Result<ProfilePayload> {
+        self.profile_payload_for_ingress(raw, settings, id, self.desktop_rule_ingress())
     }
 
-    fn stored_profile_payload(
-        store: &Store,
+    fn profile_payload_for_ingress(
+        &self,
         raw: &str,
         settings: &Settings,
         id: &str,
-        builtin: bool,
-    ) -> Result<String> {
-        let overrides =
-            overrides::GlobalOverride::applied(store, settings.global_override_enabled, builtin)?;
-        Self::profile_payload_with_override(store, raw, settings, id, builtin, overrides.as_ref())
+        ingress: RuleIngress,
+    ) -> Result<ProfilePayload> {
+        let builtin = self.profiles.iter().any(|p| p.id == id && p.is_default());
+        let overrides = overrides::GlobalOverride::applied(
+            &self.store,
+            settings.global_override_enabled,
+            builtin,
+        )?;
+        Self::profile_payload_with_override(
+            &self.store,
+            raw,
+            settings,
+            id,
+            builtin,
+            overrides.as_ref(),
+            ingress,
+        )
     }
 
     fn profile_payload_with_override(
@@ -1071,14 +1215,19 @@ impl Engine {
         id: &str,
         builtin: bool,
         overrides: Option<&overrides::GlobalOverride>,
-    ) -> Result<String> {
+        ingress: RuleIngress,
+    ) -> Result<ProfilePayload> {
         let catalog = crate::config::rule_sets::Catalog::load(&store.root)?;
         for binding in catalog.view(id).bindings {
             catalog
                 .find(binding.set_id)?
                 .snapshot_bytes(&store.runtime())?;
         }
-        Self::profile_payload_with_catalog(store, raw, settings, id, builtin, overrides, &catalog)
+        let source = store.profile_extension_source(id, raw, settings)?;
+        let ordinary = Self::compiled_profile_payload(
+            store, &source, settings, id, builtin, overrides, &catalog,
+        )?;
+        ProfilePayload::compile(&source, ordinary, settings, id, ingress)
     }
 
     fn profile_payload_with_catalog(
@@ -1148,6 +1297,8 @@ impl Engine {
                 .context("运行配置必须是 YAML 对象")?,
             &store.runtime(),
         )?;
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let _ = store;
         let output = rule_sets::emit_payload(&config, managed)?;
         if !catalog.sets.is_empty() {
             // Inspect what Meow will actually parse after platform rewrites. The unbound emitter stays unchanged.
@@ -1167,7 +1318,7 @@ impl Engine {
         mut cancellation: Option<tokio::sync::watch::Receiver<bool>>,
     ) -> Result<source_view::Page> {
         use source_view::View;
-        let (store, settings, builtin, applied, input, overrides) = {
+        let (store, settings, builtin, runtime_input, source_input, overrides, qualified) = {
             let engine = shared.lock().await;
             if let Some(remote) = engine.remote.clone() {
                 drop(engine);
@@ -1189,24 +1340,53 @@ impl Engine {
                 .find(|profile| profile.id == request.profile)
                 .context("订阅不存在")?;
             let runtime = matches!(request.view, View::Runtime);
-            let applied = runtime
+            let ingress = engine.desktop_rule_ingress();
+            let qualified = ingress != RuleIngress::Unavailable;
+            let runtime_input = if runtime
                 && engine.running()
-                && engine.settings.active_profile.as_deref() == Some(&profile.id);
-            let path = if applied {
-                engine.store.runtime().join("config.yaml")
+                && engine.settings.active_profile.as_deref() == Some(&profile.id)
+                && let Some(receipt) = engine.runtime_receipt()
+                && let Ok(input) =
+                    source_view::Input::open(&engine.store.runtime().join("config.yaml"), true)
+            {
+                let live = if qualified {
+                    engine
+                        .api
+                        .get::<Value>("configs")
+                        .await
+                        .ok()
+                        .and_then(|status| {
+                            Some((
+                                status["mode"].as_str()?.to_owned(),
+                                status["tun"]["enable"].as_bool()?,
+                            ))
+                        })
+                } else {
+                    None
+                };
+                (!qualified || live.is_some()).then_some((input, receipt, live))
             } else {
-                engine.store.profile_path(&request.profile)?
+                None
             };
-            let input = source_view::Input::open(&path, applied)?;
+            let source_input =
+                source_view::Input::open(&engine.store.profile_path(&request.profile)?, false);
             let store = engine.store.clone();
             let settings = engine.settings.clone();
             let builtin = profile.is_default();
             let overrides = overrides::GlobalOverride::applied(
                 &store,
-                !applied && runtime && settings.global_override_enabled,
+                runtime && settings.global_override_enabled,
                 builtin,
-            )?;
-            (store, settings, builtin, applied, input, overrides)
+            );
+            (
+                store,
+                settings,
+                builtin,
+                runtime_input,
+                source_input,
+                overrides,
+                ingress,
+            )
         };
         let acquire = SOURCE_SLOT.acquire();
         let slot = if let Some(cancellation) = &mut cancellation {
@@ -1221,11 +1401,32 @@ impl Engine {
         tokio::task::spawn_blocking(move || {
             let _slot = slot;
             let cancelled = || cancellation.as_ref().is_some_and(|flag| *flag.borrow());
-            let large = input.is_large();
+            let large = runtime_input
+                .as_ref()
+                .is_some_and(|(input, _, _)| input.is_large())
+                || source_input
+                    .as_ref()
+                    .is_ok_and(source_view::Input::is_large);
             let result = (|| {
-                let source = input.read(cancelled)?;
+                if let Some((input, receipt, live)) = runtime_input {
+                    let source = input.read(cancelled)?;
+                    let yaml = source.as_str().context("已保存的 YAML 编码无效")?;
+                    if receipt.matches(yaml) {
+                        let live = live
+                            .map(|(mode, tun)| live_yaml(yaml, &mode, tun))
+                            .transpose()?;
+                        return source_view::build_page(
+                            live.as_deref().unwrap_or(yaml),
+                            &settings.secret,
+                            &request,
+                            true,
+                            cancelled,
+                        );
+                    }
+                }
+                let source = source_input?.read(cancelled)?;
                 let source = source.as_str().context("已保存的 YAML 编码无效")?;
-                let generated = if !applied && matches!(request.view, View::Runtime) {
+                let generated = if matches!(request.view, View::Runtime) {
                     ensure!(!cancelled(), "源码请求已取消");
                     Some(
                         Self::profile_payload_with_override(
@@ -1234,9 +1435,12 @@ impl Engine {
                             &settings,
                             &request.profile,
                             builtin,
-                            overrides.as_ref(),
+                            overrides?.as_ref(),
+                            qualified,
                         )
-                        .map_err(|_| anyhow::anyhow!("无法按已保存设置生成运行 YAML"))?,
+                        .map_err(|_| anyhow::anyhow!("无法按已保存设置生成运行 YAML"))?
+                        .preview(&settings)
+                        .to_owned(),
                     )
                 } else {
                     None
@@ -1245,7 +1449,7 @@ impl Engine {
                     generated.as_deref().unwrap_or(source),
                     &settings.secret,
                     &request,
-                    applied,
+                    false,
                     cancelled,
                 )
             })();
@@ -1295,8 +1499,9 @@ impl Engine {
                 active,
                 builtin,
                 Some(&overrides),
+                self.desktop_rule_ingress(),
             )?;
-            self.validate_candidate(&payload, &self.store.runtime(), true)
+            self.validate_candidate(payload.preview(&self.settings), &self.store.runtime(), true)
                 .await?;
         }
         Ok(())
@@ -1324,6 +1529,7 @@ impl Engine {
             active,
             builtin,
             change.enabled.then_some(&overrides),
+            self.desktop_rule_ingress(),
         )?;
         drop(raw);
         let mut transaction = crate::profile_transaction::Transaction::new(&self.store.root)?;
@@ -1487,6 +1693,9 @@ impl Engine {
     }
 
     pub async fn save_settings(&mut self, mut settings: Settings) -> Result<()> {
+        settings
+            .desktop_application_rules
+            .clone_from(&self.settings.desktop_application_rules);
         settings.normalize();
         settings.direct_download_port = self.settings.direct_download_port;
         // Extension references may change only through their owner-issued preview.
@@ -1503,6 +1712,10 @@ impl Engine {
         }
         settings.validate()?;
         self.settings.require_settings_change(&settings)?;
+        ensure!(
+            !self.capture.saved_selection() || settings.proxy_mode == self.settings.proxy_mode,
+            "Application capture is selected; use the proxy mode command to change it"
+        );
         ensure!(
             settings.claude_protection == self.settings.claude_protection,
             "请使用 Claude 保护开关"
@@ -1622,7 +1835,6 @@ impl Engine {
             return Ok(None);
         }
         let config: Value = self.api.get("configs").await?;
-        let proxies: Proxies = self.api.get("proxies").await?;
         let system = self.owned_system_proxy()?;
         let proxy = ProxySelection {
             system_proxy: system == ProxyMode::System,
@@ -1633,11 +1845,15 @@ impl Engine {
         Ok(Some(RestartState {
             mode: config["mode"].as_str().unwrap_or("rule").into(),
             proxy,
-            selectors: proxies
-                .proxies
+            application_capture: self
+                .application_capture_state()
+                .is_some_and(|state| state.snapshot.applied.is_some()),
+            selectors: self
+                .api
+                .selector_choices()
+                .await?
                 .into_iter()
-                .filter(|(_, p)| p.kind == "Selector" && !p.now.is_empty())
-                .map(|(name, p)| (name.to_string(), p.now.to_string()))
+                .map(|(group, node)| (group.to_string(), node.to_string()))
                 .collect(),
         }))
     }
@@ -1903,9 +2119,9 @@ impl Engine {
     }
 
     async fn commit_profile(
-        &self,
+        &mut self,
         transaction: crate::profile_transaction::Transaction,
-        payload: &str,
+        payload: &ProfilePayload,
         active: Option<&str>,
     ) -> Result<()> {
         self.commit_profile_checked(transaction, payload, active, None)
@@ -1913,9 +2129,9 @@ impl Engine {
     }
 
     async fn commit_profile_checked(
-        &self,
+        &mut self,
         transaction: crate::profile_transaction::Transaction,
-        payload: &str,
+        payload: &ProfilePayload,
         active: Option<&str>,
         override_change: Option<&overrides::Change>,
     ) -> Result<()> {
@@ -1932,9 +2148,9 @@ impl Engine {
     }
 
     async fn commit_profile_with_catalog(
-        &self,
+        &mut self,
         mut transaction: crate::profile_transaction::Transaction,
-        payload: &str,
+        payload: &ProfilePayload,
         active: Option<&str>,
         mode: ProfileCommitMode<'_>,
         previous_catalog: &crate::config::rule_sets::Catalog,
@@ -1955,7 +2171,7 @@ impl Engine {
             );
         }
         let previous_catalog = self.effective_catalog(previous_catalog);
-        let (previous, next) = if running {
+        let live = if running {
             let path = self.store.runtime().join("config.yaml");
             let current: ConfigStatus = self.api.get("configs").await?;
             let preserved = |raw: &str, managed: bool| -> Result<String> {
@@ -1972,7 +2188,7 @@ impl Engine {
                     .is_empty(),
             )?;
             let next = preserved(
-                payload,
+                payload.selected(&current.mode, current.tun.enable),
                 !next_catalog
                     .view(active.unwrap_or_default())
                     .bindings
@@ -1987,17 +2203,25 @@ impl Engine {
                     .await?;
             }
             transaction.stage(&path, next.as_bytes())?;
-            (Some(previous), Some(next))
-        } else {
-            if backup {
-                self.validate_private_backup_payload(payload).await?;
-            } else if extension {
-                self.validate_profile_extension_payload(payload).await?;
-            } else {
-                self.validate_candidate(payload, &self.store.runtime(), private)
+            if !current.tun.enable || !current.mode.eq_ignore_ascii_case("rule") {
+                self.validate_staged_application_rules(payload, private)
                     .await?;
             }
-            (None, None)
+            Some((previous, next, current))
+        } else {
+            if backup {
+                self.validate_private_backup_payload(&payload.ordinary)
+                    .await?;
+            } else if extension {
+                self.validate_profile_extension_payload(&payload.ordinary)
+                    .await?;
+            } else {
+                self.validate_candidate(&payload.ordinary, &self.store.runtime(), private)
+                    .await?;
+            }
+            self.validate_staged_application_rules(payload, private)
+                .await?;
+            None
         };
         if let Some(change) = override_change {
             self.require_current_override_settings()?;
@@ -2017,7 +2241,7 @@ impl Engine {
         }
         transaction.prepare()?;
         let changed = async {
-            if let Some(next) = &next {
+            if let Some((_, next, current)) = &live {
                 self.advance_request_diagnostics_generation();
                 self.api
                     .reload(next)
@@ -2029,6 +2253,11 @@ impl Engine {
                 self.replay_backup_selections(&selections, false)
                     .await
                     .map_err(|error| (ApplyStage::Reload, error))?;
+                if self.desktop_rule_ingress() != RuleIngress::Unavailable {
+                    self.check_application_ingress(&current.mode, current.tun.enable)
+                        .await
+                        .map_err(|error| (ApplyStage::HealthCheck, error))?;
+                }
             }
             transaction
                 .commit()
@@ -2037,11 +2266,15 @@ impl Engine {
         .await;
         if let Err((stage, error)) = changed {
             // Always attempt both recoveries, even if the controller is unreachable.
-            let runtime = if let Some(previous) = previous {
+            let runtime = if let Some((previous, _, current)) = &live {
                 async {
-                    self.api.reload(&previous).await?;
+                    self.api.reload(previous).await?;
                     self.replay_backup_selections(&selections, true).await?;
                     self.healthy().await?;
+                    if self.desktop_rule_ingress() != RuleIngress::Unavailable {
+                        self.check_application_ingress(&current.mode, current.tun.enable)
+                            .await?;
+                    }
                     Ok::<_, anyhow::Error>(())
                 }
                 .await
@@ -2049,6 +2282,10 @@ impl Engine {
                 Ok(())
             };
             let disk = transaction.rollback();
+            if running && (runtime.is_err() || disk.is_err()) {
+                self.set_runtime_receipt(None);
+                self.invalidate_views();
+            }
             if extension {
                 return Err(Recovery::after_attempt(disk.is_ok(), runtime.is_ok())
                     .with_failure(stage, &anyhow::anyhow!("未能应用订阅扩展")));
@@ -2071,6 +2308,12 @@ impl Engine {
                     return Err(error.context(recovery).context(detail));
                 }
             }
+        }
+        if let Some((_, next, current)) = live {
+            self.set_runtime_receipt(Some(RuntimeReceipt::new(
+                &next,
+                payload.receipt(&current.mode, current.tun.enable),
+            )));
         }
         if active.is_some() {
             self.node_root.lock().expect("header route lock").take();
@@ -2114,6 +2357,14 @@ impl Engine {
     }
 
     async fn resume(&mut self, state: &RestartState) -> Result<()> {
+        self.resume_core(state).await?;
+        if state.application_capture {
+            self.restore_application_capture().await?;
+        }
+        Ok(())
+    }
+
+    async fn resume_core(&mut self, state: &RestartState) -> Result<()> {
         self.start().await?;
         self.resume_core_settings(state).await?;
         if !state.proxy.is_off() {
@@ -2184,6 +2435,8 @@ impl Engine {
             return Ok(());
         }
         use crate::claude_check::protection::{Previous, Protection};
+        self.reap_application_capture();
+        self.retire_capture(None).await?;
         if enabled == self.settings.claude_protection.is_some() {
             return Ok(());
         }
@@ -2325,9 +2578,6 @@ impl Engine {
             "规则集已保存，请先重启内核"
         );
         let managed = !catalog.view(id).bindings.is_empty();
-        let mut next =
-            rule_sets::parse_payload(&self.profile_payload(&raw, &candidate, id)?, managed)?;
-        drop(raw);
         let desired = if let Some(protection) = &protection {
             let mut selectors = previous
                 .as_ref()
@@ -2340,6 +2590,7 @@ impl Engine {
                 mode: protection.run_mode().into(),
                 proxy: ProxySelection::from_legacy(ProxyMode::Tun),
                 selectors,
+                application_capture: false,
             }
         } else {
             let saved = old
@@ -2350,12 +2601,37 @@ impl Engine {
                 mode: saved.previous.mode.clone(),
                 proxy: saved.previous_proxy_selection(),
                 selectors: saved.previous.selectors.clone(),
+                application_capture: self.capture.selected(old.proxy_mode),
             }
         };
-        next["mode"] = desired.mode.clone().into();
-        next["tun"]["enable"] = yaml_serde::Value::from(self.running() && desired.proxy.tun);
-        let payload = rule_sets::emit_payload(&next, managed)?;
-        self.validate(&payload).await?;
+        let mut capture_unavailable = false;
+        let mut restored_capture = if self.running() && desired.application_capture {
+            ensure!(
+                desired.proxy.is_off(),
+                "Application capture requires an exclusive network entry"
+            );
+            match self.prepare_saved_capture(&candidate).await {
+                Ok(capture) => Some(capture),
+                Err(_) => {
+                    capture_unavailable = true;
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let ingress = self.desktop_rule_ingress();
+        #[cfg(windows)]
+        let ingress = restored_capture
+            .as_ref()
+            .and_then(application_capture::Owned::windows_generation)
+            .map_or(ingress, RuleIngress::Capture);
+        let payload = self.profile_payload_for_ingress(&raw, &candidate, id, ingress)?;
+        drop(raw);
+        let tun = self.running() && desired.proxy.tun;
+        let next_yaml = live_yaml(payload.selected(&desired.mode, tun), &desired.mode, tun)?;
+        let next = rule_sets::parse_payload(&next_yaml, managed)?;
+        self.validate(&next_yaml).await?;
         // Authorization is requested before the durable transaction is opened.
         // Cancellation therefore cannot leave an enabled preference behind.
         if protection.is_some() {
@@ -2387,7 +2663,16 @@ impl Engine {
         }
         // Meow's inbound listeners capture their sniffer at startup. Reload
         // rejects a changed sniffer and cannot apply it to those listeners.
-        let restart = original.get("sniffer") != next.get("sniffer");
+        let restart = original.get("sniffer") != next.get("sniffer") && {
+            #[cfg(test)]
+            {
+                !(self.test_desktop.is_some() && self.child.is_none())
+            }
+            #[cfg(not(test))]
+            {
+                true
+            }
+        };
         drop(next);
         let original = rule_sets::emit_payload(&original, managed)?;
         let mut transaction = crate::profile_transaction::Transaction::new(&self.store.root)?;
@@ -2395,7 +2680,7 @@ impl Engine {
             &self.store.root.join("settings.json"),
             &serde_json::to_vec_pretty(&candidate)?,
         )?;
-        transaction.stage(&path, payload.as_bytes())?;
+        transaction.stage(&path, next_yaml.as_bytes())?;
         // An interrupted enable recovers the old preferences; an interrupted
         // disable recovers the protection and its *original* restoration record.
         transaction.prepare()?;
@@ -2416,9 +2701,20 @@ impl Engine {
         };
         self.protection_guard = None;
         self.advance_request_diagnostics_generation();
+        let previous_receipt = self.runtime_receipt();
+        let mut previous_capture = self.capture.active.take();
+        let capture_retired = previous_capture.is_some();
+        if capture_retired {
+            // Protection retires this lease even if runtime rollback fails
+            // before it can prepare a replacement capture.
+            self.capture.invalidate();
+        }
         let changed = async {
+            if let Some(previous_capture) = &mut previous_capture {
+                previous_capture.deactivate().await?;
+            }
             if self.running() {
-                self.apply_protection_runtime(&payload, &desired, &candidate, restart, managed)
+                self.apply_protection_runtime(&next_yaml, &desired, &candidate, restart, managed)
                     .await?;
                 if protection.is_some() {
                     // /version and tun.enable do not prove network availability.
@@ -2429,6 +2725,12 @@ impl Engine {
                     self.api
                         .restore_automatic_groups(&saved.locked_groups, &saved.fixed_groups)
                         .await?;
+                    if let Some(capture) = &mut restored_capture {
+                        let old_settings = std::mem::replace(&mut self.settings, candidate.clone());
+                        let result = self.activate_application_capture(capture).await;
+                        self.settings = old_settings;
+                        result?;
+                    }
                 }
             } else {
                 #[cfg(target_os = "macos")]
@@ -2440,7 +2742,16 @@ impl Engine {
         }
         .await;
         if let Err(error) = changed {
+            let retired = self.retire_capture(restored_capture).await;
+            let disk = transaction.rollback();
             let runtime = async {
+                retired?;
+                if let Some(capture) = &mut previous_capture
+                    && let Err(error) = capture.deactivate().await
+                {
+                    self.capture.retiring = previous_capture.take();
+                    return Err(error);
+                }
                 if let Some(previous) = &previous {
                     self.apply_protection_runtime(&original, previous, &old, restart, managed)
                         .await?;
@@ -2458,10 +2769,17 @@ impl Engine {
                 {
                     self.set_request_diagnostics(true).await?;
                 }
+                if let Some(capture) = previous_capture {
+                    self.restore_previous_application_capture(capture).await?;
+                }
                 Ok::<_, anyhow::Error>(())
             }
             .await;
-            let disk = transaction.rollback();
+            if runtime.is_err() || disk.is_err() {
+                self.set_runtime_receipt(None);
+            } else if self.managed_capture_generation().is_none() {
+                self.set_runtime_receipt(previous_receipt);
+            }
             self.start_protection_guard();
             return Err(error.context(format!(
                 "Claude 保护切换失败；运行状态恢复：{}；配置恢复：{}",
@@ -2469,8 +2787,21 @@ impl Engine {
                 disk.err().map_or("成功".into(), |e| e.to_string())
             )));
         }
+        self.set_runtime_receipt(
+            self.running()
+                .then(|| RuntimeReceipt::new(&next_yaml, payload.receipt(&desired.mode, tun))),
+        );
         self.settings = candidate;
         self.reset_request_diagnostics();
+        if !capture_retired && self.capture.selected(old.proxy_mode) {
+            self.capture.invalidate();
+        }
+        self.capture.active = restored_capture;
+        if capture_unavailable {
+            self.record_failure(
+                "Application capture stopped because its saved scope could not be prepared",
+            );
+        }
         self.start_protection_guard();
         self.node_root.lock().expect("header route lock").take();
         append(
@@ -2496,6 +2827,8 @@ impl Engine {
         self.mac_protection_dns(false).await?;
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         let protected = settings.claude_protection.is_some();
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        let _ = settings;
         if restart {
             let mut bootstrap = rule_sets::parse_payload(payload, managed)?;
             bootstrap["tun"]["enable"] = false.into();
@@ -2517,16 +2850,37 @@ impl Engine {
             .await;
             self.finish_startup(trace, &started).await;
             started?;
+            for (group, node) in &state.selectors {
+                self.api.select(group, node).await?;
+            }
+            self.mode(&state.mode).await?;
+            self.proxy_selection(state.proxy).await?;
         } else {
-            self.proxy_selection(ProxySelection::off()).await?;
+            // The outer transaction owns rollback to the explicit previous YAML.
+            // The ordinary proxy transition could rearm TUN from self.settings.
+            if crate::proxy::Backend::tun_enabled(self).await? {
+                self.set_tun_state(false).await?;
+            }
+            crate::proxy::Backend::set_system_mode(self, ProxyMode::Off).await?;
             self.api.reload(payload).await?;
             self.healthy().await?;
+            // A successful PUT can keep the previous TUN state. Check this payload's
+            // intended mode before applying selectors or persisting protection.
+            self.check_application_ingress(&state.mode, state.proxy.tun)
+                .await?;
+            for (group, node) in &state.selectors {
+                self.api.select(group, node).await?;
+            }
+            self.mode(&state.mode).await?;
+            if state.proxy.tun {
+                self.apply_tun_state(true, false).await?;
+            }
+            if state.proxy.system_proxy {
+                crate::proxy::Backend::set_system_mode(self, ProxyMode::System).await?;
+            } else if state.proxy.pac {
+                crate::proxy::Backend::set_system_mode(self, ProxyMode::Pac).await?;
+            }
         }
-        for (group, node) in &state.selectors {
-            self.api.select(group, node).await?;
-        }
-        self.mode(&state.mode).await?;
-        self.proxy_selection(state.proxy).await?;
         #[cfg(target_os = "linux")]
         if protected && state.proxy.tun {
             self.check_protection_tun_routes().await?;
@@ -2602,6 +2956,7 @@ impl Engine {
         settings.rule_profiles.remove(id);
         settings.application_rules.remove(id);
         settings.profile_extensions.remove(id);
+        settings.desktop_application_rules.remove(id);
         let payload = if active {
             let default = self
                 .profiles
@@ -2705,7 +3060,9 @@ impl Engine {
                 if let Some(state) = &state
                     && let Err(restart) = self.resume(state).await
                 {
-                    self.clear_system_proxy()?;
+                    if !self.capture_cleanup_pending() {
+                        self.clear_system_proxy()?;
+                    }
                     bail!("Geo 文件已恢复，但内核重新启动失败：{restart}");
                 }
                 return Err(error.context("Geo 更新失败，已恢复旧数据"));
@@ -2723,14 +3080,7 @@ impl Engine {
         &self,
         settings: &Settings,
     ) -> Result<crate::profile_transaction::Transaction> {
-        settings.validate()?;
-        let mut transaction = crate::profile_transaction::Transaction::new(&self.store.root)?;
-        transaction.stage(
-            &self.store.root.join("settings.json"),
-            &serde_json::to_vec_pretty(settings)?,
-        )?;
-        transaction.prepare()?;
-        Ok(transaction)
+        self.stage_network_settings(settings, None)
     }
 
     pub async fn select_node(&self, group: &str, node: &str) -> Result<()> {
@@ -2808,6 +3158,8 @@ impl Engine {
         if self.settings.claude_protection.is_some() {
             bail!("Claude 保护正在接管 TUN，请先在 A÷检测中关闭保护");
         }
+        self.reap_application_capture();
+        self.retire_capture(None).await?;
         #[cfg(target_os = "macos")]
         if selection.system_proxy {
             self.prepare_mac_system(true).await?;
@@ -2826,30 +3178,41 @@ impl Engine {
         }
         let previous = if selection.is_off() && !self.running() {
             ProxySelection::from_legacy(self.owned_system_proxy()?)
-        } else {
+        } else if self.running() {
             crate::proxy::current_selection(self).await?
+        } else {
+            ProxySelection::off()
         };
         let mut settings = self.settings.clone();
         settings.set_proxy_selection(selection);
-        let mut transaction = self.stage_mode_settings(&settings)?;
-        if let Err(error) = self
-            .proxy_selection_with_intent(selection, ProxyModeIntent::User)
-            .await
-        {
-            let disk = transaction.rollback();
-            return Err(error.context(format!(
-                "代理模式保存失败；文件恢复：{}",
-                disk.err().map_or("成功".into(), |e| e.to_string())
-            )));
+        let preference = self.capture.deselect();
+        let mut transaction = self.stage_network_settings(&settings, preference.as_ref())?;
+        let mut previous_capture = self.capture.active.take();
+        let result = async {
+            if let Some(previous) = &mut previous_capture {
+                previous.deactivate().await?;
+            }
+            self.proxy_selection_with_intent(selection, ProxyModeIntent::User)
+                .await?;
+            transaction.commit()?;
+            Ok::<_, anyhow::Error>(())
         }
-        if let Err(error) = transaction.commit() {
-            let runtime = self.proxy_selection(previous).await;
+        .await;
+        if let Err(error) = result {
+            let runtime = self
+                .restore_capture_or_proxy_selection(previous_capture, previous)
+                .await;
             let disk = transaction.rollback();
             return Err(error.context(format!(
                 "代理模式保存失败；运行状态恢复：{}；文件恢复：{}",
                 runtime.err().map_or("成功".into(), |e| e.to_string()),
                 disk.err().map_or("成功".into(), |e| e.to_string())
             )));
+        }
+        if let Some(preference) = preference {
+            self.capture.accept(preference);
+        } else if self.settings.proxy_selection() != selection {
+            self.capture.invalidate();
         }
         self.settings = settings;
         Ok(())
@@ -2886,6 +3249,7 @@ impl Engine {
         if self.is_remote() {
             return Ok(());
         }
+        self.retire_capture(None).await?;
         if let Some(protection) = self.settings.claude_protection.clone() {
             self.prepare_protection_tun(interactive)
                 .await
@@ -2945,6 +3309,9 @@ impl Engine {
         self.proxy_selection_with_intent(selection, ProxyModeIntent::Startup)
             .await
             .context(NetworkStage("apply_proxy_mode", "应用代理模式失败"))?;
+        if let Err(error) = self.restore_application_capture().await {
+            self.record_failure(&format!("Application capture could not resume: {error:#}"));
+        }
         Ok(())
     }
 
@@ -3104,6 +3471,15 @@ impl Engine {
         }
         self.healthy().await?;
         self.advance_request_diagnostics_generation();
+        if self.desktop_rule_ingress() != RuleIngress::Unavailable && mode == "rule" {
+            let current: ConfigStatus = self.api.get("configs").await?;
+            if self
+                .transition_application_ingress(&current, mode, current.tun.enable)
+                .await?
+            {
+                return Ok(());
+            }
+        }
         self.api.patch(json!({"mode": mode})).await
     }
 
@@ -3122,6 +3498,10 @@ impl Engine {
         if enabled {
             self.proxy_mode(ProxyMode::System).await
         } else {
+            ensure!(
+                !self.capture_cleanup_pending(),
+                "Application capture cleanup remains unconfirmed"
+            );
             self.clear_system_proxy()
         }
     }
@@ -3174,6 +3554,11 @@ impl Engine {
             };
             return remote.request(command).await;
         }
+        ensure!(
+            !self.capture_cleanup_pending()
+                && (selection.is_off() || self.capture.active.is_none()),
+            "Application capture is active; use the proxy mode command to change it"
+        );
         if selection.is_off() && !self.running() {
             return self.clear_system_proxy();
         }
@@ -3193,6 +3578,10 @@ impl Engine {
     }
 
     fn owned_system_proxy(&self) -> Result<ProxyMode> {
+        #[cfg(test)]
+        if let Some(fixture) = &self.test_desktop {
+            return Ok(fixture.system_proxy.lock().unwrap().mode);
+        }
         let journal = self.journal();
         let mode = platform::owned_proxy_mode(&journal)?;
         if mode == ProxyMode::Pac {
@@ -3206,6 +3595,14 @@ impl Engine {
     }
 
     fn clear_system_proxy(&self) -> Result<()> {
+        #[cfg(test)]
+        if let Some(fixture) = &self.test_desktop {
+            return fixture
+                .system_proxy
+                .lock()
+                .unwrap()
+                .set(ProxyMode::Off, &self.store);
+        }
         let mut servers = self.pac_server.lock().expect("PAC server lock");
         platform::restore(&self.journal())?;
         *servers = pac::Servers::default();
@@ -3213,6 +3610,10 @@ impl Engine {
     }
 
     async fn apply_system_proxy(&self, mode: ProxyMode) -> Result<()> {
+        #[cfg(test)]
+        if let Some(fixture) = &self.test_desktop {
+            return fixture.system_proxy.lock().unwrap().set(mode, &self.store);
+        }
         match mode {
             ProxyMode::Off => self.clear_system_proxy(),
             ProxyMode::System => {
@@ -3338,6 +3739,10 @@ impl Engine {
     }
 
     async fn set_tun_state(&self, enabled: bool) -> Result<()> {
+        self.apply_tun_state(enabled, true).await
+    }
+
+    async fn apply_tun_state(&self, enabled: bool, prepare_application_rules: bool) -> Result<()> {
         #[cfg(target_os = "macos")]
         if !enabled {
             self.mac_protection_dns(false).await?;
@@ -3358,7 +3763,16 @@ impl Engine {
         let previous = before["tun"]["enable"]
             .as_bool()
             .context("未取得实际 TUN 状态")?;
+        let reloaded =
+            if enabled && !previous && prepare_application_rules && self.desktop_qualified() {
+                let current: ConfigStatus = serde_json::from_value(before)?;
+                self.transition_application_ingress(&current, &current.mode, enabled)
+                    .await?
+            } else {
+                false
+            };
         if previous != enabled
+            && !reloaded
             && let Err(error) = self.api.patch_tun(enabled).await
         {
             // Wait in the same mutation lane even if a read still shows the
@@ -3552,6 +3966,7 @@ impl Engine {
             return self.remote_poll(scope, header).await;
         }
         self.reap_exited_core().await?;
+        self.reap_application_capture();
         let mut snapshot = Snapshot {
             subscription_failure: self.subscription_failure.clone(),
             core_recovery: self
@@ -3789,6 +4204,10 @@ impl crate::proxy::Backend for PreparedPacTransition<'_> {
         self.engine.set_tun_state(enabled).await
     }
 
+    async fn restore_tun(&self) -> Result<()> {
+        self.engine.restore_tun().await
+    }
+
     async fn set_system_mode(&self, mode: ProxyMode) -> Result<()> {
         let prepared = self.prepared.lock().expect("prepared PAC lock").take();
         if mode == ProxyMode::Pac
@@ -3815,6 +4234,15 @@ impl crate::proxy::Backend for Engine {
     async fn set_tun(&self, enabled: bool) -> Result<()> {
         self.set_tun_state(enabled).await
     }
+    async fn restore_tun(&self) -> Result<()> {
+        // Leaving TUN changes only live flags. Its confirmed generation stays
+        // loaded even if the subscription changes during the failed switch.
+        ensure!(
+            !self.desktop_qualified() || self.runtime_receipt().is_some(),
+            "原运行配置未确认，无法恢复 TUN"
+        );
+        self.apply_tun_state(true, false).await
+    }
     async fn set_system_mode(&self, mode: ProxyMode) -> Result<()> {
         self.apply_system_proxy(mode).await
     }
@@ -3822,20 +4250,31 @@ impl crate::proxy::Backend for Engine {
 
 impl Drop for Engine {
     fn drop(&mut self) {
+        #[cfg(windows)]
+        self.capture.release();
+        #[cfg(not(windows))]
+        drop(self.capture.active.take());
         if self.is_remote() || self._instance_lock.is_none() {
             return;
         }
         // Best-effort recovery also covers initialization/runtime errors. A failed
         // restore leaves its journal for the next launch.
-        let _ = self.clear_system_proxy();
+        if !self.capture_cleanup_pending() {
+            let _ = self.clear_system_proxy();
+        }
         #[cfg(target_os = "macos")]
         let _ = platform::macos::service::protection_dns(false);
+        #[cfg(target_os = "linux")]
+        if let Some(child) = &self.child {
+            let _ = signal_linux_core(child);
+        }
         if let Some(handle) = self.log_pump.take() {
             handle.abort();
         }
         for handle in &self.readers {
             handle.abort();
         }
+        #[cfg(not(target_os = "linux"))]
         if let Some(child) = &mut self.child {
             #[cfg(target_os = "macos")]
             if let Some(pid) = child.id() {
@@ -3843,10 +4282,34 @@ impl Drop for Engine {
                     libc::kill(pid as i32, libc::SIGTERM);
                 }
             }
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
             let _ = child.start_kill();
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+fn signal_linux_core(child: &Child) -> Result<()> {
+    if let Some(pid) = child.id() {
+        // SAFETY: the Engine owns this child. Its PID cannot be reused before
+        // the child is reaped, and ownership stays with the caller.
+        if unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) } != 0 {
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() != Some(libc::ESRCH) {
+                return Err(error).context("无法通知内核正常退出");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+async fn stop_linux_core_gracefully(child: &mut Child) -> Result<std::process::ExitStatus> {
+    signal_linux_core(child)?;
+    tokio::time::timeout(Duration::from_secs(3), child.wait())
+        .await
+        .context("等待内核完成清理超时")?
+        .context("无法取得内核退出状态")
 }
 
 fn validation_error_detail(error: &str) -> &str {
@@ -4317,3 +4780,6 @@ mod memory_tests {
         assert_eq!(validation_error_detail(" \n\r\t"), "内核未返回错误详情");
     }
 }
+
+#[cfg(test)]
+mod desktop_application_tests;

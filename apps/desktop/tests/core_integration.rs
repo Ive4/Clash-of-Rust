@@ -6,6 +6,9 @@ use clash_of_rust::{
 };
 
 #[cfg(target_os = "macos")]
+#[path = "../../../crates/client-runtime/src/platform/macos/application_capture.rs"]
+mod macos_capture;
+#[cfg(target_os = "macos")]
 #[path = "support/macos_dns.rs"]
 mod macos_dns;
 #[cfg(target_os = "linux")]
@@ -14,6 +17,25 @@ mod protected_dns;
 
 #[path = "support/native_pac.rs"]
 mod native_pac;
+
+#[cfg(target_os = "linux")]
+#[path = "../../../crates/client-runtime/src/platform/linux/application_capture.rs"]
+mod linux_capture;
+
+#[cfg(target_os = "macos")]
+#[test]
+fn application_capture_macos() {
+    macos_capture::assert_unqualified();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn application_capture_linux() {
+    linux_capture::tests::application_capture_linux();
+}
+
+#[path = "support/application_outbound.rs"]
+mod application_outbound;
 
 #[path = "support/proxy_benchmark.rs"]
 mod proxy_benchmark;
@@ -111,6 +133,53 @@ fn free_port() -> u16 {
         }
     }
     panic!("could not allocate a port available for both TCP and UDP: {last_error:?}")
+}
+
+#[cfg(windows)]
+#[test]
+fn application_capture_windows() {
+    use clash_client_core::geodata::{GEO_FILES, GeoFile, GeoManifest, MANIFEST, hash_file};
+
+    let directory = tempfile::tempdir().unwrap();
+    let resources = directory.path().join("resources");
+    std::fs::create_dir(&resources).unwrap();
+    std::fs::write(resources.join("meow.exe"), b"unstarted fixture").unwrap();
+    std::fs::write(
+        resources.join("default.yaml"),
+        "proxies: []\nrules: ['MATCH,DIRECT']\n",
+    )
+    .unwrap();
+    let files = GEO_FILES.map(|name| {
+        let path = resources.join(name);
+        std::fs::write(&path, b"unused fixture").unwrap();
+        let (sha256, size) = hash_file(&path).unwrap();
+        GeoFile {
+            name: name.into(),
+            sha256,
+            size,
+            source: String::new(),
+        }
+    });
+    let manifest = GeoManifest {
+        version: "fixture".into(),
+        updated: 0,
+        installed_at: None,
+        files: files.to_vec(),
+    };
+    std::fs::write(
+        resources.join(MANIFEST),
+        serde_json::to_vec(&manifest).unwrap(),
+    )
+    .unwrap();
+    let store = Store::at(directory.path().join("data")).unwrap();
+    let engine = Engine::with_resources(store, resources).unwrap();
+    let state = engine.application_capture_state().unwrap();
+    assert!(state.capability.modes.is_empty());
+    assert_eq!(
+        state.capability.reason.as_deref(),
+        Some("windows_native_capture_unqualified")
+    );
+    assert!(!state.selected);
 }
 
 #[tokio::test]
@@ -1268,4 +1337,16 @@ async fn basic_system_proxy_and_tun() {
         "cor stop returned before its independent owner finished cleanup"
     );
     println!("PASS: native system proxy, HTTP forwarding, TUN capture and cleanup");
+}
+
+#[tokio::test]
+#[ignore = "Requires the disposable native proxy/TUN wrapper and a candidate Meow bundle"]
+async fn application_outbound_uses_exact_image_path() {
+    application_outbound::check().await;
+}
+
+#[tokio::test]
+#[ignore = "Client fixture spawned by application_outbound_uses_exact_image_path"]
+async fn application_outbound_client() {
+    application_outbound::client().await;
 }

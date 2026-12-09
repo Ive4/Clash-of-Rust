@@ -37,9 +37,35 @@ pub(crate) enum Pending {
     CloseProfile,
     CloseImport,
     Rules(rules_view::Event),
+    ApplicationRules(application_rules_view::Leave),
+    ApplicationCapture(application_capture_view::Leave),
     Exit,
     NotificationSettings,
     InstallUpdate(String),
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum Picker {
+    Import,
+    Profile(String),
+    Theme,
+    OpenBackup,
+    SaveBackup,
+    Application(u64),
+    ApplicationCapture(u64),
+}
+
+impl Picker {
+    fn kind(&self) -> clash_of_rust::file_dialog::Kind {
+        use clash_of_rust::file_dialog::Kind;
+        match self {
+            Self::Import | Self::Profile(_) => Kind::Profile,
+            Self::Theme => Kind::Theme,
+            Self::OpenBackup => Kind::OpenBackup,
+            Self::SaveBackup => Kind::SaveBackup,
+            Self::Application(_) | Self::ApplicationCapture(_) => Kind::Executable,
+        }
+    }
 }
 
 pub(crate) struct Confirmation {
@@ -118,6 +144,8 @@ impl App {
             && !self.accent_open
             && self.connection_detail.is_none()
             && self.log_detail.is_none()
+            && self.application_rules.editor.is_none()
+            && self.application_capture.editor.is_none()
             && self.claude.guide.is_none()
             && !(self.page == Page::Rules && self.rule_state.modal_open())
             && self.site_detail.is_none()
@@ -191,12 +219,17 @@ impl App {
         )
     }
     pub(crate) fn request_exit(&mut self) -> Task<Message> {
+        if self.application_rules.saving() || self.application_capture.saving() {
+            return Task::none();
+        }
         if (self.import_open
             && (!self.profile_name.is_empty()
                 || !self.profile_source.is_empty()
                 || !self.profile_age_key.is_empty()))
             || self.rule_state.dirty()
             || self.rule_state.editor_modified()
+            || self.application_rules.dirty()
+            || self.application_capture.dirty()
             || self
                 .profile_editor
                 .as_ref()
@@ -225,6 +258,31 @@ impl App {
             editor.age_key.clear();
         }
         self.edit_age_key_reset = self.edit_age_key_reset.wrapping_add(1);
+    }
+
+    pub(super) fn pick_file(&mut self, picker: Picker) -> Task<Message> {
+        if self.picking_file || self.exiting || self.working {
+            return Task::none();
+        }
+        self.picking_file = true;
+        #[cfg(not(target_os = "macos"))]
+        let language = self.presentation_language;
+        let kind = picker.kind();
+        #[cfg(target_os = "macos")]
+        {
+            runtime::native::call(move |host| match host.pick_file(kind) {
+                Ok(receiver) => Message::FilePickStarted(
+                    picker,
+                    Arc::new(std::sync::Mutex::new(Some(receiver))),
+                ),
+                Err(error) => Message::FilePicked(picker, Err(error)),
+            })
+        }
+        #[cfg(not(target_os = "macos"))]
+        Task::perform(
+            clash_of_rust::file_dialog::choose(language, kind),
+            move |result| Message::FilePicked(picker, result),
+        )
     }
     pub(crate) fn desktop_message(&mut self, message: &Message) -> Option<Task<Message>> {
         let none = Task::none;
@@ -344,9 +402,9 @@ impl App {
                         self.update(Message::InstallUpdateConfirmed(version))
                     }
                     Some(Pending::RemoveRuleSet(id, expected)) => {
-                        self.dispatch(Action::RuleLibrary(
+                        self.dispatch(Action::RuleLibrary(Box::new(
                             clash_client_runtime::control::Command::RuleSetRemove { id, expected },
-                        ))
+                        )))
                     }
                     Some(Pending::RestoreBackup(ticket, expected)) => {
                         self.dispatch(Action::RestoreBackup { ticket, expected })
@@ -365,6 +423,10 @@ impl App {
                         none()
                     }
                     Some(Pending::Rules(event)) => self.update_rules(event),
+                    Some(Pending::ApplicationRules(leave)) => self.finish_application_rules(leave),
+                    Some(Pending::ApplicationCapture(leave)) => {
+                        self.finish_application_capture(leave)
+                    }
                     Some(Pending::Exit) => self.exit(),
                     Some(Pending::NotificationSettings) => Task::perform(
                         async {
@@ -504,53 +566,29 @@ impl App {
                     ))
                 }
             }
-            Message::PickFile(_) | Message::PickTheme | Message::PickBackup(_) => {
-                use clash_of_rust::file_dialog::Kind;
-                if self.picking_file || self.exiting || self.working {
-                    return Some(none());
-                }
-                if matches!(message, Message::PickTheme) && !self.theme_packages_available() {
-                    return Some(none());
-                }
-                if matches!(message, Message::PickBackup(_))
-                    && (self.page != Page::Settings
-                        || self.confirmation.is_some()
-                        || !self.backup_available())
-                {
-                    return Some(none());
-                }
-                let kind = match message {
-                    Message::PickTheme => Kind::Theme,
-                    Message::PickBackup(true) => Kind::SaveBackup,
-                    Message::PickBackup(false) => Kind::OpenBackup,
-                    _ => Kind::Profile,
-                };
-                self.picking_file = true;
-                self.picking_kind = kind;
-                let edit = matches!(message, Message::PickFile(true));
-                self.picking_profile = if edit {
-                    self.profile_editor.as_ref().map(|p| p.id.clone())
+            Message::PickFile(false) => self.pick_file(Picker::Import),
+            Message::PickFile(true) => self
+                .profile_editor
+                .as_ref()
+                .map(|p| p.id.clone())
+                .map_or_else(none, |id| self.pick_file(Picker::Profile(id))),
+            Message::PickTheme if self.theme_packages_available() => self.pick_file(Picker::Theme),
+            Message::PickTheme => none(),
+            Message::PickBackup(save)
+                if self.page == Page::Settings
+                    && self.confirmation.is_none()
+                    && self.backup_available() =>
+            {
+                self.pick_file(if *save {
+                    Picker::SaveBackup
                 } else {
-                    None
-                };
-                #[cfg(target_os = "macos")]
-                let task = runtime::native::call(move |host| match host.pick_file(kind) {
-                    Ok(receiver) => Message::FilePickStarted(
-                        edit,
-                        Arc::new(std::sync::Mutex::new(Some(receiver))),
-                    ),
-                    Err(error) => Message::FilePicked(edit, Err(error)),
-                });
-                #[cfg(not(target_os = "macos"))]
-                let task = Task::perform(
-                    clash_of_rust::file_dialog::choose(self.presentation_language, kind),
-                    move |r| Message::FilePicked(edit, r),
-                );
-                task
+                    Picker::OpenBackup
+                })
             }
+            Message::PickBackup(_) => none(),
             #[cfg(target_os = "macos")]
-            Message::FilePickStarted(edit, session) => {
-                let edit = *edit;
+            Message::FilePickStarted(picker, session) => {
+                let picker = picker.clone();
                 if let Some(receiver) = session.lock().unwrap().take() {
                     let language = self.presentation_language;
                     Task::perform(
@@ -559,63 +597,54 @@ impl App {
                                 Err(clash_of_rust::file_dialog::closed_message(language).into())
                             })
                         },
-                        move |result| Message::FilePicked(edit, result),
+                        move |result| Message::FilePicked(picker, result),
                     )
                 } else {
                     none()
                 }
             }
-            Message::FilePicked(edit, result) => {
-                use clash_of_rust::file_dialog::Kind;
+            Message::FilePicked(picker, result) => {
                 self.picking_file = false;
-                let target = self.picking_profile.take();
-                let kind = std::mem::take(&mut self.picking_kind);
-                if kind == Kind::Theme {
-                    if let Ok(Some(path)) = result {
-                        return Some(self.install_theme(path.clone()));
-                    } else if let Err(error) = result {
-                        self.show_notice(error.clone(), true);
-                    }
+                if let Picker::Application(generation) = picker {
+                    self.application_file_picked(*generation, result);
                     return Some(none());
                 }
-                if matches!(kind, Kind::OpenBackup | Kind::SaveBackup) {
-                    return Some(match result {
-                        Ok(Some(path)) => {
-                            self.request_backup_file(path.clone(), kind == Kind::SaveBackup)
-                        }
-                        Ok(None) => none(),
-                        Err(error) => {
-                            self.show_notice(error.clone(), true);
-                            none()
-                        }
-                    });
+                if let Picker::ApplicationCapture(generation) = picker {
+                    self.application_capture_file_picked(*generation, result);
+                    return Some(none());
                 }
-                match result {
-                    Ok(Some(path)) => {
-                        if *edit {
-                            if let Some(p) = &mut self.profile_editor
-                                && target.as_deref() == Some(&p.id)
-                            {
-                                p.source = path.to_string_lossy().into();
-                                p.clear_age_key = false;
-                                self.reset_edit_age_key();
-                            }
-                        } else {
-                            if self.profile_name.trim().is_empty() {
-                                self.profile_name = path
-                                    .file_stem()
-                                    .unwrap_or_default()
-                                    .to_string_lossy()
-                                    .into();
-                            }
-                            self.profile_source = path.to_string_lossy().into();
-                            self.reset_import_age_key();
+                match (picker, result) {
+                    (Picker::Theme, Ok(Some(path))) => {
+                        return Some(self.install_theme(path.clone()));
+                    }
+                    (Picker::OpenBackup | Picker::SaveBackup, Ok(Some(path))) => {
+                        return Some(self.request_backup_file(
+                            path.clone(),
+                            matches!(picker, Picker::SaveBackup),
+                        ));
+                    }
+                    (Picker::Profile(id), Ok(Some(path))) => {
+                        if let Some(profile) = &mut self.profile_editor
+                            && &profile.id == id
+                        {
+                            profile.source = path.to_string_lossy().into();
+                            profile.clear_age_key = false;
+                            self.reset_edit_age_key();
                         }
                     }
-                    Err(error) => {
-                        self.show_notice(error.clone(), true);
+                    (Picker::Import, Ok(Some(path))) => {
+                        if self.profile_name.trim().is_empty() {
+                            self.profile_name = path
+                                .file_stem()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .into();
+                        }
+                        self.profile_source = path.to_string_lossy().into();
+                        self.reset_import_age_key();
                     }
-                    Ok(None) => {}
+                    (_, Err(error)) => self.show_notice(error.clone(), true),
+                    _ => {}
                 }
                 none()
             }
@@ -637,6 +666,8 @@ impl App {
                             && !self.import_open
                             && !self.accent_open
                             && self.connection_detail.is_none()
+                            && self.application_rules.editor.is_none()
+                            && self.application_capture.editor.is_none()
                             && self.claude.guide.is_none()
                             && !(self.page == Page::Rules && self.rule_state.modal_open())
                         {
@@ -665,6 +696,10 @@ impl App {
                             self.close_profile_extension()
                         } else if self.profile_editor.is_some() {
                             self.desktop_message(&Message::CloseProfileEdit).unwrap()
+                        } else if self.application_rules.editor.is_some() {
+                            self.leave_application_rules(application_rules_view::Leave::Close)
+                        } else if self.application_capture.editor.is_some() {
+                            self.leave_application_capture(application_capture_view::Leave::Close)
                         } else if self.log_detail.is_some() {
                             self.log_detail = None;
                             none()

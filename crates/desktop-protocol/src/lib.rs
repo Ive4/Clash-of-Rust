@@ -90,7 +90,7 @@ impl<T: Clone> List<T> {
 }
 include!(concat!(env!("OUT_DIR"), "/contract.rs"));
 
-pub const PROTOCOL: u32 = 34;
+pub const PROTOCOL: u32 = 36;
 pub const LIMIT: usize = 8 * 1024 * 1024;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct Size {
@@ -122,12 +122,13 @@ pub struct Metrics {
     pub minimized: bool,
     pub system_dark: bool,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FilePicker {
     Profile,
     Theme,
     OpenBackup,
     SaveBackup,
+    Executable,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BackupRemoteAction {
@@ -367,6 +368,25 @@ mod tests {
         models.attach(&data);
         data.set_edit_name("未保存订阅".into());
         data.set_rule_payload("google.com".into());
+        let application = ApplicationRuleItem {
+            path: r"C:\应用 A, Suite\browser.exe".into(),
+            name: "browser.exe".into(),
+            match_scope: r"C:\应用 A, Suite\**\browser.exe".into(),
+            match_mode: 1,
+            match_mode_label: "目录内同名".into(),
+            match_directory: r"C:\应用 A, Suite".into(),
+            can_parent_dir: false,
+            can_reset_dir: false,
+            target_label: "组 · 线路".into(),
+            reject_missing: true,
+        };
+        data.set_application_rules_rows(vec![application.clone()].into());
+        data.set_application_rules_match_modes(
+            vec!["精确路径".into(), "目录内同名".into(), "仅按进程名".into()].into(),
+        );
+        data.set_application_rules_dirty(true);
+        data.set_application_rules_target_context("37".into());
+        data.set_application_rules_applied("confirmed-revision".into());
         data.set_focus_target("profile-name".into());
         data.set_focus_revision(7);
         data.set_fake_ip_exclusions(
@@ -430,6 +450,35 @@ mod tests {
         assert_eq!(accepted, 8);
         assert_eq!(decoded.edit_name, "未保存订阅");
         assert_eq!(decoded.rule_payload, "google.com");
+        assert_eq!(
+            decoded.application_rules_rows.row_data(0),
+            Some(application)
+        );
+        assert_eq!(decoded.application_rules_match_modes.row_count(), 3);
+        for intent in [
+            Intent::ApplicationRulesMatchMode,
+            Intent::ApplicationRulesMatchDir,
+        ] {
+            let encoded = encode(&UiEvent::Intent {
+                revision: 8,
+                intent,
+                a: r"C:\应用 A, Suite\browser.exe".into(),
+                b: "1".into(),
+                view: ViewState::default(),
+            })
+            .unwrap();
+            let UiEvent::Intent {
+                intent: decoded_intent,
+                ..
+            } = decode(&encoded).unwrap()
+            else {
+                panic!("wrong packet")
+            };
+            assert_eq!(decoded_intent, intent);
+        }
+        assert!(decoded.application_rules_dirty);
+        assert_eq!(decoded.application_rules_target_context, "37");
+        assert_eq!(decoded.application_rules_applied, "confirmed-revision");
         assert_eq!(decoded.focus_target, "profile-name");
         assert_eq!(decoded.focus_revision, 7);
         assert_eq!(decoded.site_exit_flag, "🇩🇪");
@@ -454,6 +503,108 @@ mod tests {
         assert_eq!(record.id, "recorded-request");
         assert_eq!(record.policy, "Proxy group");
         assert_eq!(record.outbound, "节点 A");
+    }
+    #[test]
+    fn executable_picker_round_trip_preserves_native_prompt_and_selected_path() {
+        let command = HostPacket::Command(WindowCommand::PickFile {
+            id: 37,
+            kind: FilePicker::Executable,
+        });
+        let HostPacket::Command(WindowCommand::PickFile { id, kind }) =
+            decode(&encode(&command).unwrap()).unwrap()
+        else {
+            panic!("wrong packet")
+        };
+        assert_eq!(id, 37);
+        assert_eq!(kind, FilePicker::Executable);
+
+        let path = std::path::PathBuf::from("/Applications/会话.app/Contents/MacOS/会话");
+        let event = UiEvent::FilePicked {
+            id,
+            result: Ok(Some(path.clone())),
+        };
+        let UiEvent::FilePicked { id, result } = decode(&encode(&event).unwrap()).unwrap() else {
+            panic!("wrong packet")
+        };
+        assert_eq!(id, 37);
+        assert_eq!(result.unwrap(), Some(path));
+    }
+    #[test]
+    fn application_capture_frame_and_intents_round_trip() {
+        let data = UiData::default();
+        let models = models::ViewModels::default();
+        models.attach(&data);
+        data.set_application_capture_summary("Stopped · 2 saved apps".into());
+        data.set_application_capture_mode_options(
+            vec!["All apps".into(), "Selected only".into()].into(),
+        );
+        data.set_application_capture_mode_values(vec!["all".into(), "only".into()].into());
+        data.set_application_capture_mode_label("Selected only".into());
+        data.set_application_capture_mode_needs_apps(true);
+        data.set_application_capture_status_text("Unqualified platform candidate".into());
+        data.set_application_capture_applied("Selected only (1)".into());
+        data.set_application_capture_query("browser".into());
+        let item = ApplicationCaptureItem {
+            name: "browser.exe".into(),
+            id: r"C:\Apps\browser.exe".into(),
+        };
+        data.set_application_capture_rows(vec![item.clone()].into());
+        data.set_application_capture_writable(true);
+        data.set_application_capture_can_add(true);
+        data.set_application_capture_busy(false);
+        data.set_application_capture_dirty(true);
+
+        let packet = HostPacket::Frame {
+            data: data.snapshot(),
+            view_ready: true,
+            accepted: 9,
+        };
+        let HostPacket::Frame { data: decoded, .. } = decode(&encode(&packet).unwrap()).unwrap()
+        else {
+            panic!("wrong packet")
+        };
+        assert_eq!(
+            decoded.application_capture_summary,
+            "Stopped · 2 saved apps"
+        );
+        assert_eq!(decoded.application_capture_mode_label, "Selected only");
+        assert!(decoded.application_capture_mode_needs_apps);
+        assert_eq!(decoded.application_capture_applied, "Selected only (1)");
+        assert_eq!(decoded.application_capture_rows.row_data(0), Some(item));
+        assert!(decoded.application_capture_writable);
+        assert!(decoded.application_capture_can_add);
+        assert!(decoded.application_capture_dirty);
+
+        for intent in [
+            Intent::ApplicationCaptureOpen,
+            Intent::ApplicationCaptureMode,
+            Intent::ApplicationCaptureSearch,
+            Intent::ApplicationCapturePick,
+            Intent::ApplicationCaptureRemove,
+            Intent::ApplicationCaptureRevert,
+            Intent::ApplicationCaptureRefresh,
+        ] {
+            let encoded = encode(&UiEvent::Intent {
+                revision: 9,
+                intent,
+                a: "only".into(),
+                b: String::new(),
+                view: ViewState::default(),
+            })
+            .unwrap();
+            let UiEvent::Intent {
+                revision,
+                intent: decoded_intent,
+                a,
+                ..
+            } = decode(&encoded).unwrap()
+            else {
+                panic!("wrong packet")
+            };
+            assert_eq!(revision, 9);
+            assert_eq!(decoded_intent, intent);
+            assert_eq!(a, "only");
+        }
     }
     #[test]
     fn binary_codec_rejects_truncation_trailing_data_and_forged_allocations() {

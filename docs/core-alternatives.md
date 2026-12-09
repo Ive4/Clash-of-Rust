@@ -47,3 +47,14 @@
 4. 任一步失败时恢复上一份已验证的配置、内核和网络状态。启动中断时从未完成事务恢复，上次成功选择才作为冷启动默认。回退成功给可恢复提示，旧内核仍无法恢复时报告严重错误及诊断。
 
 可按 Linux 普通代理、桌面特权路径、Android VPN 的顺序推进。第一阶段先验证真实 GUI、活动连接中断、配置与状态回退、端口冲突和断电恢复。现有连接跨内核迁移需要会话、NAT 和 Fake-IP 状态转移，超出该方案的验收范围。
+
+## Meow-rs 更新固定清单
+
+当前源码与分发仍固定为 `Ive4/meow-rs` `v0.30.0-f3`（提交 `b570e3d5cd0ed991e29fddd355797a0b9ff8587b`，树对象 `45701a6cd94338aec1a2b02bbebca6bb48618f48`）。为保持所有 `--locked` 构建与 CI 可重现，未推送的本地或子仓库提交不得写入锁定文件。
+
+一旦包含受管应用入站（D2 Task 2）的 `meow-rs` 提交正式推送至上游仓库，在同一固定提交中同步更新：
+
+1. [`.github/build-versions.json`](../.github/build-versions.json)：更新 `upstream.meow.revision`、`upstream.meow.tree` 与 `upstream.meow.version`（由 `git rev-parse <rev>^{tree}` 取得）。
+2. [`crates/client-core/Cargo.toml`](../crates/client-core/Cargo.toml) 与 `apps/android/native/Cargo.toml`：将所有 `meow-*` / `flclash-profile-codec` 依赖的 `rev` 更新为同一个已推送提交哈希。
+3. 根 `Cargo.lock` 与 `apps/android/native/Cargo.lock`：重新生成并提交，使 `--locked` 构建继续无需网络改写锁定版本。
+4. 本文档顶部版本链接与独立 Meow 内核包的 `core.json` SHA-256 核验基线。

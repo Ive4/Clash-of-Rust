@@ -126,21 +126,31 @@ impl Engine {
         Ok(catalog)
     }
 
-    fn catalog_payload(&self, profile: &str, catalog: &Catalog) -> Result<String> {
+    fn catalog_payload(&self, profile: &str, catalog: &Catalog) -> Result<super::ProfilePayload> {
         let (builtin, raw) = self.rule_source(profile)?;
         let overrides = overrides::GlobalOverride::applied(
             &self.store,
             self.settings.global_override_enabled,
             builtin,
         )?;
-        Self::profile_payload_with_catalog(
+        let source = self
+            .store
+            .profile_extension_source(profile, &raw, &self.settings)?;
+        let ordinary = Self::compiled_profile_payload(
             &self.store,
-            &raw,
+            &source,
             &self.settings,
             profile,
             builtin,
             overrides.as_ref(),
             catalog,
+        )?;
+        super::ProfilePayload::compile(
+            &source,
+            ordinary,
+            &self.settings,
+            profile,
+            self.desktop_rule_ingress(),
         )
     }
 
@@ -167,15 +177,18 @@ impl Engine {
             if selected && !defer {
                 active = Some(payload);
             } else {
-                self.validate_candidate(&payload, &self.store.runtime(), true)
+                self.validate_candidate(&payload.ordinary, &self.store.runtime(), true)
+                    .await?;
+                self.validate_staged_application_rules(&payload, true)
                     .await?;
             }
         }
         if let Some(payload) = active {
+            let active = self.settings.active_profile.clone();
             self.commit_profile_with_catalog(
                 transaction,
                 &payload,
-                self.settings.active_profile.as_deref(),
+                active.as_deref(),
                 super::ProfileCommitMode::Ordinary(None),
                 previous,
                 next,

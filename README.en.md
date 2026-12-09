@@ -34,6 +34,8 @@ The table lists supported installs and tested environments for **stable release 
 | macOS | 14+, Intel / Apple Silicon | macOS 15.7.9 (Intel), 26.7.2 (Apple Silicon) |
 | Android | 8.0+, ARM64 / ARMv7 / x86_64 | Android 8.0 through 16 (11 x86_64 emulator versions) |
 
+The [local HarmonyOS H1 candidate](apps/harmonyos/README.md) imports local Clash YAML and can route all apps, only selected apps, or all except selected apps through the system VPN. The unsigned ARM64 build with SDK 26 has been verified. Standard developer-signed installation, application visibility, and traffic on a phone are pending.
+
 ## Features
 
 | Feature | What you can do |
@@ -134,6 +136,8 @@ cargo build --target-dir target/desktop -p clash-of-rust -p clash-desktop-ui -p 
 ```
 
 Desktop binaries go into `target/desktop/debug/`. Core and Geo resources go into `bundle/`. Keep the desktop host and UI executable in the same directory.
+
+See the [HarmonyOS H1 build and verification guide](apps/harmonyos/README.md#构建未签名-arm64-hap) for the toolchain and candidate core.
 
 ### GitHub Actions
 

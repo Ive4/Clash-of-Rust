@@ -54,6 +54,9 @@ impl Handle {
     pub fn raw(&self) -> HANDLE {
         self.0.as_raw_handle()
     }
+    pub fn try_clone(&self) -> Result<Self> {
+        Ok(Self(self.0.try_clone()?))
+    }
 }
 
 pub struct Descriptor(*mut std::ffi::c_void);

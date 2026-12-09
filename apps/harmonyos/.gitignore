@@ -1,0 +1,8 @@
+/.hvigor/
+/.idea/
+/node_modules/
+/oh_modules/
+/entry/.cxx/
+/entry/build/
+/entry/oh_modules/
+/native/target/
