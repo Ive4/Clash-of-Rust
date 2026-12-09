@@ -70,8 +70,8 @@
     },
     "meow": {
       "repository": "https://github.com/Ive4/meow-rs.git",
-      "revision": "b570e3d5cd0ed991e29fddd355797a0b9ff8587b",
-      "tree": "45701a6cd94338aec1a2b02bbebca6bb48618f48",
+      "revision": "26629c31cd5269ea76c74d63cd49aa1c89a2cee6",
+      "tree": "fa6d1d3fcc2e31dcb886be661ca99a71c5d3d728",
       "version": "0.30.0-f3",
       "linux": {
         "zig_version": "0.13.0",

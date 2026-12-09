@@ -270,10 +270,22 @@ impl Engine {
             return Ok(());
         }
 
-        if !self.in_private_sandbox() {
-            let mut refreshed = Vec::new();
-            for group in &matching_groups {
-                let provider_key = source_provider_key(group.id, &updated_profile.id);
+        let in_sandbox = self.in_private_sandbox();
+        let leaf_yaml = snapshots[&updated_profile.id].leaf_yaml.clone();
+        let mut refreshed = Vec::new();
+        for group in &matching_groups {
+            let provider_key = source_provider_key(group.id, &updated_profile.id);
+            if in_sandbox {
+                self.api
+                    .refresh_proxy_provider_payload(&provider_key, &leaf_yaml)
+                    .await
+                    .with_context(|| {
+                        format!(
+                            "热更新跨订阅负载均衡组「{}」的来源「{}」失败",
+                            group.name, updated_profile.name
+                        )
+                    })?;
+            } else {
                 self.api
                     .refresh_proxy_provider(&provider_key)
                     .await
@@ -283,34 +295,16 @@ impl Engine {
                             group.name, updated_profile.name
                         )
                     })?;
-                refreshed.push(group.name.as_str());
             }
-            self.invalidate_views();
-            append(
-                &self.logs,
-                format!(
-                    "[客户端] 来源订阅「{}」更新后已热刷新负载均衡组（{}），保留已有连接",
-                    updated_profile.name,
-                    refreshed.join("、")
-                ),
-            );
-            return Ok(());
+            refreshed.push(group.name.as_str());
         }
-
-        // Sandboxed TUN core runs inside a private directory where inline scoped
-        // providers in config.yaml carry the refreshed snapshots on reload.
-        let active_raw = read_profile(&self.store.profile_path(&active_id)?)?;
-        let payload = self.profile_payload(&active_raw, &self.settings, &active_id)?;
-        let current: ConfigStatus = self.api.get("configs").await?;
-        let next = payload.selected(&current.mode, current.tun.enable);
-        self.api.reload(next).await?;
-        self.healthy().await?;
         self.invalidate_views();
         append(
             &self.logs,
             format!(
-                "[客户端] 来源订阅「{}」更新后已重载托管运行配置，负载均衡组已同步最新候选",
-                updated_profile.name
+                "[客户端] 来源订阅「{}」更新后已热刷新负载均衡组（{}），保留已有连接",
+                updated_profile.name,
+                refreshed.join("、")
             ),
         );
         Ok(())
@@ -505,6 +499,78 @@ mod tests {
             reqs[0].starts_with(&format!("PUT /providers/proxies/{expected_key}")),
             "{reqs:?}"
         );
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn sandboxed_windows_tun_hot_updates_inline_provider_without_full_reload() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen_requests = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen_clone = Arc::clone(&seen_requests);
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                if n == 0 {
+                    continue;
+                }
+                let raw = String::from_utf8_lossy(&buf[..n]).into_owned();
+                seen_clone.lock().unwrap().push(raw);
+                let _ = sock
+                    .write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .await;
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(dir.path().to_path_buf()).unwrap();
+        let mut engine = fixture(store.clone());
+        engine.windows_tun = true;
+        engine.settings.controller_port = port;
+        engine.api = Api::new(&engine.settings).unwrap();
+        engine.test_desktop = Some(crate::engine::test_support::DesktopController {
+            qualified: true,
+            running: Some(true),
+            system_proxy: Default::default(),
+            validate: |_| Ok(()),
+            validate_hook: None,
+        });
+        let src_id = Uuid::from_u128(1).to_string();
+        let active_id = Uuid::from_u128(2).to_string();
+        let src_profile = test_profile(&src_id, "Airport A");
+        let active_profile = test_profile(&active_id, "Main");
+        engine.profiles = vec![src_profile.clone(), active_profile];
+        engine.settings.active_profile = Some(active_id.clone());
+        let group_id = Uuid::from_u128(42);
+        engine.settings.load_balance_groups.insert(
+            active_id,
+            vec![CrossSubLoadBalanceGroup {
+                id: group_id,
+                name: "香港均衡".into(),
+                sources: vec![src_id.clone()],
+                ..Default::default()
+            }],
+        );
+        let new_raw = "proxies:\n  - {name: 香港 01, type: http, server: 1.1.1.1, port: 80}\n";
+        engine
+            .hot_refresh_active_lb_source(&src_profile, new_raw)
+            .await
+            .unwrap();
+
+        drop(server);
+        let expected_key = source_provider_key(group_id, &src_id);
+        let reqs = seen_requests.lock().unwrap().clone();
+        assert_eq!(reqs.len(), 1);
+        assert!(
+            reqs[0].starts_with(&format!("PUT /providers/proxies/{expected_key}")),
+            "{reqs:?}"
+        );
+        assert!(reqs[0].contains("\"payload\""), "{reqs:?}");
+        assert!(reqs[0].contains("香港 01") || reqs[0].contains("\\u9999\\u6e2f 01"), "{reqs:?}");
     }
 
     #[tokio::test]

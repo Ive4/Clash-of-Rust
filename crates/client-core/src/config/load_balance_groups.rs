@@ -658,7 +658,14 @@ pub fn inject_load_balance_groups(
             let mut provider = Mapping::new();
             if inline_providers {
                 provider.insert("type".into(), Value::from("inline"));
-                provider.insert("payload".into(), Value::from(snapshot.leaf_yaml.as_str()));
+                let parsed: Mapping = yaml_serde::from_str(&snapshot.leaf_yaml)
+                    .context("无法解析来源快照 YAML")?;
+                let nodes = parsed
+                    .get("proxies")
+                    .and_then(Value::as_sequence)
+                    .cloned()
+                    .unwrap_or_default();
+                provider.insert("payload".into(), Value::Sequence(nodes));
             } else {
                 provider.insert("type".into(), Value::from("file"));
                 provider.insert(
@@ -953,5 +960,33 @@ mod tests {
         assert_eq!(groups[1]["name"], "HK-LB");
         assert_eq!(groups[1]["type"], "load-balance");
         assert!(groups[1]["health-policy"].is_mapping());
+    }
+
+    #[test]
+    fn inline_providers_emit_sequence_payload_for_sandboxed_tun() {
+        let p_a = sample_profile(&Uuid::from_u128(1).to_string(), "Airport A");
+        let snap_a = extract_source_snapshot(
+            &p_a,
+            Some("proxies:\n  - {name: 香港 01, type: direct}\n"),
+        );
+        let snapshots = BTreeMap::from([(p_a.id.clone(), snap_a)]);
+        let group = CrossSubLoadBalanceGroup {
+            id: Uuid::from_u128(11),
+            name: "HK-LB".into(),
+            sources: vec![p_a.id.clone()],
+            ..Default::default()
+        };
+        let mut target: Mapping = yaml_serde::from_str(
+            "proxies:\n  - {name: Main, type: direct}\nrules: ['MATCH,HK-LB']\n",
+        )
+        .unwrap();
+        inject_load_balance_groups(&mut target, &[group], &snapshots, true, true).unwrap();
+        let providers = target["proxy-providers"].as_mapping().unwrap();
+        let (_, provider) = providers.iter().next().unwrap();
+        assert_eq!(provider["type"], "inline");
+        assert_eq!(provider["scoped"], true);
+        let payload = provider["payload"].as_sequence().unwrap();
+        assert_eq!(payload.len(), 1);
+        assert_eq!(payload[0]["name"], "香港 01");
     }
 }

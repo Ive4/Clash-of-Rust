@@ -766,6 +766,17 @@ impl Api {
         Ok(())
     }
 
+    pub async fn refresh_proxy_provider_payload(&self, name: &str, payload: &str) -> Result<()> {
+        Self::checked(
+            self.request(Method::PUT, self.url(&["providers", "proxies", name])?)
+                .json(&serde_json::json!({ "payload": payload }))
+                .send()
+                .await?,
+        )
+        .await?;
+        Ok(())
+    }
+
     pub async fn group_health(&self, group: &str) -> Result<Option<GroupHealthSnapshot>> {
         let response = self
             .read_response(self.url(&["group", group, "health"])?)
