@@ -9,6 +9,8 @@ pub use clash_client_core::update::metadata::{Asset, RELEASES as RELEASES_URL};
 pub use clash_client_core::update::schedule;
 pub use clash_client_core::update::{Check, CheckErrorText, Progress, incomplete_preview};
 use futures_util::future::{AbortHandle, AbortRegistration};
+#[cfg(target_os = "macos")]
+pub use install::handoff_deferred_at;
 #[cfg(target_os = "linux")]
 pub use install::run_terminal_install;
 pub use install::{

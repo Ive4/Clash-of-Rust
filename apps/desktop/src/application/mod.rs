@@ -3166,17 +3166,40 @@ impl App {
                 );
             }
             Message::ExitFinished(result) => match result {
-                Ok(()) => return desktop_runtime::exit(),
+                Ok(()) => {
+                    #[cfg(target_os = "macos")]
+                    if let Some(session) = &self.updates.installing
+                        && let Err(error) = session.commit()
+                    {
+                        self.exiting = false;
+                        self.show_critical(format!("更新交接失败：{error:#}"));
+                        self.updates.progress = None;
+                        self.updates.failure = Some(match session.cancel() {
+                            Ok(()) => format!("更新失败：{error:#}"),
+                            Err(cancel_error) => format!(
+                                "更新失败：{error:#}；取消标记未送达安装助手（{cancel_error:#}）"
+                            ),
+                        });
+                        return Task::none();
+                    }
+                    return desktop_runtime::exit();
+                }
                 Err(error) => {
                     self.exiting = false;
                     self.show_critical(format!("退出失败：{error}"));
                     if self.updates.busy() {
-                        if let Some(session) = &self.updates.installing {
-                            session.cancel();
-                        }
+                        let cancel_error = self
+                            .updates
+                            .installing
+                            .as_ref()
+                            .and_then(|session| session.cancel().err());
                         self.updates.progress = None;
-                        self.updates.failure =
-                            Some("更新失败：客户端无法正常退出，请检查代理恢复或内核状态".into());
+                        self.updates.failure = Some(match cancel_error {
+                            None => "更新失败：客户端无法正常退出，请检查代理恢复或内核状态".into(),
+                            Some(cancel_error) => format!(
+                                "更新失败：客户端无法正常退出；取消标记未送达安装助手（{cancel_error:#}），已阻止无确认替换，请等待助手超时后重试"
+                            ),
+                        });
                     }
                 }
             },
@@ -3193,8 +3216,17 @@ impl App {
         let data_dir = startup_store().ok().map(|store| store.root);
         Task::perform(
             async move {
-                match tokio::task::spawn_blocking(move || update::handoff_at(downloaded, data_dir))
-                    .await
+                match tokio::task::spawn_blocking(move || {
+                    #[cfg(target_os = "macos")]
+                    {
+                        update::handoff_deferred_at(downloaded, data_dir)
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        update::handoff_at(downloaded, data_dir)
+                    }
+                })
+                .await
                 {
                     Ok(result) => result.map_err(|error| format!("{error:#}")),
                     Err(_) => Err("安装助手无法启动，请重试".into()),

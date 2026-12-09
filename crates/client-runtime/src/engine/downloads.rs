@@ -449,6 +449,7 @@ mod tests {
             },
         )
         .await
+        .map(|_| ())
         .unwrap_err();
         assert!(subscription.to_string().contains("Claude 保护"));
         let app =
@@ -462,6 +463,7 @@ mod tests {
             anyhow::bail!("protected Geo download reached the network")
         })
         .await
+        .map(|_| ())
         .unwrap_err();
         assert!(geo.to_string().contains("Claude 保护"));
     }
@@ -616,7 +618,10 @@ mod tests {
                         resume.await.unwrap();
                         Ok(())
                     },
-                    move |_: &()| observed.store(true, Ordering::SeqCst),
+                    move |_: &()| {
+                        observed.store(true, Ordering::SeqCst);
+                        Ok(())
+                    },
                 )
                 .await
                 .map(|_| ())
@@ -671,6 +676,35 @@ mod tests {
             assert_eq!(cancelled.load(Ordering::SeqCst), scenario != 0);
             drop(gui_lock);
         }
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[tokio::test]
+    async fn deferred_update_handoff_surfaces_cancel_write_failures() {
+        let root = tempfile::tempdir().unwrap();
+        let shared = Arc::new(tokio::sync::Mutex::new(fixture(
+            Store::at(root.path().to_owned()).unwrap(),
+        )));
+        let job = shared.lock().await.app_updates.begin("busy").unwrap();
+        let prereleases = shared.lock().await.settings.update_prereleases;
+        let (disconnected_tx, disconnected) = watch::channel(false);
+        let error = crate::control::prepare_update_handoff(
+            &shared,
+            &job,
+            &Some(disconnected),
+            prereleases,
+            move |_, _, _| async move {
+                disconnected_tx.send_replace(true);
+                Ok(())
+            },
+            |_| Err(anyhow::anyhow!("cancel marker disk full")),
+        )
+        .await
+        .map(|_| ())
+        .unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains("取消更新交接失败"), "{message}");
+        assert!(message.contains("cancel marker disk full"), "{message}");
     }
 
     #[tokio::test]
@@ -876,6 +910,7 @@ mod tests {
             |_, _, _| async move { bail!("scheduled gate did not stop manual download") },
         )
         .await
+        .map(|_| ())
         .unwrap_err();
         assert!(format!("{error:#}").contains("订阅正在更新"));
         shared.lock().await.subscription_updates.cancel();

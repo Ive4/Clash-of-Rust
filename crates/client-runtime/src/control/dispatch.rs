@@ -23,7 +23,7 @@ pub(crate) async fn prepare_update_handoff<'a, S, F, Fut, C>(
 where
     F: FnOnce(u32, bool, std::path::PathBuf) -> Fut,
     Fut: std::future::Future<Output = Result<S>>,
-    C: FnOnce(&S),
+    C: FnOnce(&S) -> Result<()>,
 {
     let (gui, parent, data_dir) = {
         let engine = shared.lock().await;
@@ -55,7 +55,9 @@ where
         );
         Ok(())
     })() {
-        cancel(&session);
+        if let Err(cancel_error) = cancel(&session) {
+            return Err(error.context(format!("取消更新交接失败（{cancel_error:#}）")));
+        }
         return Err(error);
     }
     Ok((engine, session))
@@ -846,26 +848,41 @@ async fn install_update(
     #[cfg(any(windows, target_os = "macos"))]
     let was_running = engine.running();
     if let Err(error) = engine.stop().await {
-        session.cancel();
+        if let Err(cancel_error) = session.cancel() {
+            return Err(error.context(format!("取消更新交接失败（{cancel_error:#}）")));
+        }
         return Err(error);
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     if let Err(error) = super::request_gui_exit(&engine.store) {
-        session.cancel();
+        if let Err(cancel_error) = session.cancel() {
+            return Err(error.context(format!("取消更新交接失败（{cancel_error:#}）")));
+        }
         return Err(error);
     }
     #[cfg(any(windows, target_os = "macos"))]
     if let Err(error) = (if deferred { session.commit() } else { Ok(()) })
         .and_then(|()| super::request_gui_exit(&engine.store))
     {
-        session.cancel();
+        let cancel_error = session.cancel().err();
         if was_running {
-            return match engine.start_with_proxy_mode().await {
-                Ok(()) => Err(error.context("更新交接失败，已重新启动内核")),
-                Err(restart) => {
+            return match (engine.start_with_proxy_mode().await, cancel_error) {
+                (Ok(()), None) => Err(error.context("更新交接失败，已重新启动内核")),
+                (Ok(()), Some(cancel_error)) => Err(error.context(format!(
+                    "更新交接失败，已重新启动内核；取消更新交接失败（{cancel_error:#}）"
+                ))),
+                (Err(restart), None) => {
                     Err(error.context(format!("更新交接失败，重新启动内核也失败：{restart:#}")))
                 }
+                (Err(restart), Some(cancel_error)) => Err(error.context(format!(
+                    "更新交接失败，重新启动内核也失败：{restart:#}；取消更新交接失败（{cancel_error:#}）"
+                ))),
             };
+        }
+        if let Some(cancel_error) = cancel_error {
+            return Err(error.context(format!(
+                "更新交接失败，取消更新交接也失败（{cancel_error:#}）"
+            )));
         }
         return Err(error.context("更新交接失败，已保留旧版本"));
     }

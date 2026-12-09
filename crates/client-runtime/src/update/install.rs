@@ -506,11 +506,14 @@ impl InstallSession {
     pub fn requires_shutdown(&self) -> bool {
         cfg!(target_os = "macos")
     }
-    pub fn cancel(&self) {
-        let _ = fs::write(self.directory.join("cancel"), b"");
+    pub fn cancel(&self) -> Result<()> {
+        if !self.directory.exists() {
+            return Ok(());
+        }
+        fs::write(self.directory.join("cancel"), b"").context("无法告知安装助手取消更新")
     }
     #[cfg(any(windows, target_os = "macos"))]
-    pub(crate) fn commit(&self) -> Result<()> {
+    pub fn commit(&self) -> Result<()> {
         anyhow::ensure!(
             self.directory.is_dir() && !self.directory.join("cancel").exists(),
             "安装交接已取消，已保留旧版本"
@@ -585,6 +588,13 @@ pub fn handoff(download: Arc<Downloaded>) -> Result<InstallSession> {
 }
 pub fn handoff_at(download: Arc<Downloaded>, data_dir: Option<PathBuf>) -> Result<InstallSession> {
     handoff_owner_at(download, std::process::id(), true, data_dir)
+}
+#[cfg(target_os = "macos")]
+pub fn handoff_deferred_at(
+    download: Arc<Downloaded>,
+    data_dir: Option<PathBuf>,
+) -> Result<InstallSession> {
+    handoff_with_commit(download, std::process::id(), true, true, data_dir)
 }
 pub fn handoff_owner(
     download: Arc<Downloaded>,
@@ -1167,6 +1177,29 @@ mod tests {
         fs::remove_file(directory.path().join("outcome.json")).unwrap();
         session.commit().unwrap();
         assert!(directory.path().join("commit").is_file());
+    }
+
+    #[test]
+    fn install_session_cancel_reports_write_failures_and_accepts_missing_directory() {
+        let directory = tempfile::tempdir().unwrap();
+        let occupied = directory.path().join("cancel");
+        fs::create_dir(&occupied).unwrap();
+        let session = InstallSession {
+            directory: directory.path().into(),
+            helper_pid: std::process::id(),
+        };
+        assert!(session.cancel().is_err());
+
+        fs::remove_dir(&occupied).unwrap();
+        session.cancel().unwrap();
+        assert!(occupied.is_file());
+
+        let missing = directory.path().join("removed");
+        let missing_session = InstallSession {
+            directory: missing,
+            helper_pid: std::process::id(),
+        };
+        missing_session.cancel().unwrap();
     }
 
     #[test]
