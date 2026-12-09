@@ -466,6 +466,7 @@ mod tests {
             start: None,
             system_proxy: Default::default(),
             validate: |_| Ok(()),
+            validate_hook: None,
         });
         let src_id = Uuid::from_u128(1).to_string();
         let active_id = Uuid::from_u128(2).to_string();

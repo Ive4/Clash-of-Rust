@@ -143,6 +143,14 @@ async fn daemon_restarts_a_crashed_core_without_a_client_poll() {
     owner.lock().await.stop().await.unwrap();
 }
 
+pub(super) type ValidateHook = Arc<dyn Fn(&str) -> Result<()> + Send + Sync>;
+
+#[derive(Clone)]
+pub(super) enum TestValidator {
+    Fn(fn(&str) -> Result<()>),
+    Hook(ValidateHook),
+}
+
 pub(super) struct DesktopController {
     pub qualified: bool,
     pub running: Option<bool>,
@@ -150,6 +158,7 @@ pub(super) struct DesktopController {
     pub start: Option<fn(&mut Engine) -> Result<()>>,
     pub system_proxy: Mutex<DesktopSystemProxy>,
     pub validate: fn(&str) -> Result<()>,
+    pub validate_hook: Option<ValidateHook>,
 }
 
 pub(super) struct DesktopSystemProxy {

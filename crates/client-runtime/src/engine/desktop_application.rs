@@ -39,6 +39,7 @@ impl RuntimeReceipt {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct ProfilePayload {
     pub(super) ordinary: String,
     rule_tun: Option<String>,
@@ -128,6 +129,24 @@ impl ProfilePayload {
     pub(super) fn preview(&self, settings: &Settings) -> &str {
         self.selected(&settings.run_mode, settings.proxy_mode == ProxyMode::Tun)
     }
+}
+
+pub(super) async fn validate_staged_application_rules_with(
+    payload: &ProfilePayload,
+    validation: &super::ValidationContext,
+    runtime: &Path,
+    private: bool,
+) -> Result<()> {
+    if let Some(yaml) = &payload.rule_tun {
+        let tun = payload
+            .receipt
+            .as_ref()
+            .is_none_or(|receipt| receipt.capture_generation.is_none());
+        validation
+            .validate_candidate(&live_yaml(yaml, "rule", tun)?, runtime, private)
+            .await?;
+    }
+    Ok(())
 }
 
 pub(super) fn live_yaml(raw: &str, mode: &str, tun: bool) -> Result<String> {
@@ -341,19 +360,13 @@ impl Engine {
         payload: &ProfilePayload,
         private: bool,
     ) -> Result<()> {
-        if let Some(yaml) = &payload.rule_tun {
-            let tun = payload
-                .receipt
-                .as_ref()
-                .is_none_or(|receipt| receipt.capture_generation.is_none());
-            self.validate_candidate(
-                &live_yaml(yaml, "rule", tun)?,
-                &self.store.runtime(),
-                private,
-            )
-            .await?;
-        }
-        Ok(())
+        validate_staged_application_rules_with(
+            payload,
+            &self.validation_context(),
+            &self.store.runtime(),
+            private,
+        )
+        .await
     }
 
     async fn reload_application_ingress(

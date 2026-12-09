@@ -549,3 +549,144 @@ async fn rule_set_preview_reports_revision_of_the_installed_snapshot() {
     assert_eq!(preview["catalog_generation"], catalog.generation);
     assert_eq!(preview["excerpt"], "example.test\n");
 }
+
+#[tokio::test]
+async fn acquire_rule_set_releases_shared_lock_during_preparation_and_validation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::at(tmp.path().into()).unwrap();
+    let mut engine = super::super::test_support::fixture(store.clone());
+    store.save_settings(&engine.settings).unwrap();
+    let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel::<()>(1);
+    let (release_tx, release_rx) = std::sync::mpsc::sync_channel::<()>(1);
+    let gate = Arc::new(std::sync::Mutex::new((entered_tx, release_rx)));
+    engine.test_desktop = Some(super::super::test_support::DesktopController {
+        qualified: true,
+        running: Some(false),
+        #[cfg(target_os = "linux")]
+        start: None,
+        system_proxy: Default::default(),
+        validate: |_| Ok(()),
+        validate_hook: Some(Arc::new(move |_| {
+            let (entered_tx, release_rx) = &*gate.lock().unwrap();
+            let _ = entered_tx.send(());
+            let _ = release_rx.recv();
+            Ok(())
+        })),
+    });
+    let shared = Arc::new(tokio::sync::Mutex::new(engine));
+    let local = tmp.path().join("source.txt");
+    std::fs::write(&local, b"example.test\n").unwrap();
+    let draft = RuleSetImport {
+        id: None,
+        label: "Example".into(),
+        source: RuleSetSource::LocalSnapshot,
+        format: Format::Text,
+        behavior: Behavior::Domain,
+    };
+    let shared_for_task = Arc::clone(&shared);
+    let mut task = tokio::spawn(async move {
+        Engine::acquire_rule_set(
+            &shared_for_task,
+            ControlCommand::RuleSetImport {
+                draft,
+                file: Some(local),
+                expected: 0,
+            },
+            None,
+        )
+        .await
+    });
+    let wait_entered = tokio::task::spawn_blocking(move || entered_rx.recv());
+    tokio::pin!(wait_entered);
+    tokio::select! {
+        res = &mut wait_entered => {
+            res.unwrap().unwrap();
+        }
+        outcome = &mut task => {
+            panic!("acquire_rule_set exited before validation: {:?}", outcome);
+        }
+    }
+    {
+        let guard = shared
+            .try_lock()
+            .expect("shared engine lock must be released during rule-set validation");
+        assert!(guard.rule_set_list().await.unwrap().sets.is_empty());
+    }
+    release_tx.send(()).unwrap();
+    let status = task.await.unwrap().unwrap();
+    assert_eq!(Catalog::load(&store.root).unwrap().generation, 1);
+    assert!(Catalog::load(&store.root).unwrap().find(status.id).is_ok());
+}
+
+#[tokio::test]
+async fn acquire_rule_set_rejects_stale_generation_after_unlocked_validation_and_cleans_snapshot() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::at(tmp.path().into()).unwrap();
+    let mut engine = super::super::test_support::fixture(store.clone());
+    store.save_settings(&engine.settings).unwrap();
+    let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel::<()>(1);
+    let (release_tx, release_rx) = std::sync::mpsc::sync_channel::<()>(1);
+    let gate = Arc::new(std::sync::Mutex::new((entered_tx, release_rx)));
+    engine.test_desktop = Some(super::super::test_support::DesktopController {
+        qualified: true,
+        running: Some(false),
+        #[cfg(target_os = "linux")]
+        start: None,
+        system_proxy: Default::default(),
+        validate: |_| Ok(()),
+        validate_hook: Some(Arc::new(move |_| {
+            let (entered_tx, release_rx) = &*gate.lock().unwrap();
+            let _ = entered_tx.send(());
+            let _ = release_rx.recv();
+            Ok(())
+        })),
+    });
+    let shared = Arc::new(tokio::sync::Mutex::new(engine));
+    let local = tmp.path().join("source.txt");
+    std::fs::write(&local, b"stale-check.test\n").unwrap();
+    let draft = RuleSetImport {
+        id: None,
+        label: "Stale".into(),
+        source: RuleSetSource::LocalSnapshot,
+        format: Format::Text,
+        behavior: Behavior::Domain,
+    };
+    let shared_for_task = Arc::clone(&shared);
+    let mut task = tokio::spawn(async move {
+        Engine::acquire_rule_set(
+            &shared_for_task,
+            ControlCommand::RuleSetImport {
+                draft,
+                file: Some(local),
+                expected: 0,
+            },
+            None,
+        )
+        .await
+    });
+    let wait_entered = tokio::task::spawn_blocking(move || entered_rx.recv());
+    tokio::pin!(wait_entered);
+    tokio::select! {
+        res = &mut wait_entered => {
+            res.unwrap().unwrap();
+        }
+        outcome = &mut task => {
+            panic!("acquire_rule_set exited before validation: {:?}", outcome);
+        }
+    }
+    {
+        let _guard = shared.try_lock().unwrap();
+        let mut advanced = Catalog::load(&store.root).unwrap();
+        advanced.advance().unwrap();
+        atomic_write(
+            &store.root.join("rule-sets.json"),
+            &serde_json::to_vec_pretty(&advanced).unwrap(),
+        )
+        .unwrap();
+    }
+    release_tx.send(()).unwrap();
+    assert!(task.await.unwrap().is_err());
+    let cache_dir = cache_directory(&store.runtime()).unwrap();
+    let entries: Vec<_> = std::fs::read_dir(cache_dir).unwrap().collect();
+    assert!(entries.is_empty(), "orphaned snapshot was not cleaned up");
+}

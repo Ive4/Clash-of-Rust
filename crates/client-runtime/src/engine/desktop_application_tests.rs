@@ -135,6 +135,7 @@ async fn attach_with(
             );
             Ok(())
         },
+        validate_hook: None,
     });
     let raw = read_profile(&engine.store.profile_path(id).unwrap()).unwrap();
     let payload = engine.profile_payload(&raw, &engine.settings, id).unwrap();

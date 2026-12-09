@@ -40,7 +40,7 @@ pub struct RuleSetImport {
     pub behavior: Behavior,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuleSetStatus {
     pub id: RuleSetId,
     pub last_success_unix: Option<u64>,
@@ -49,7 +49,7 @@ pub struct RuleSetStatus {
     pub pending_activation: bool,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Catalog {
     pub generation: u64,

@@ -1,6 +1,6 @@
 use super::*;
 use crate::config::rule_sets::*;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn parse_payload(raw: &str, managed: bool) -> Result<yaml_serde::Value> {
     if managed {
@@ -16,6 +16,271 @@ pub(super) fn emit_payload(value: &yaml_serde::Value, managed: bool) -> Result<S
     } else {
         Ok(yaml_serde::to_string(value)?)
     }
+}
+
+fn missing_in_available(available: &Catalog, desired: &Catalog, profile: &str) -> bool {
+    desired.view(profile).bindings.iter().any(|binding| {
+        !desired.find(binding.set_id).is_ok_and(|set| {
+            available
+                .find(set.id)
+                .is_ok_and(|cached| cached.snapshot_path() == set.snapshot_path())
+        })
+    })
+}
+
+fn compile_catalog_payload(
+    store: &Store,
+    profiles: &[Profile],
+    settings: &Settings,
+    ingress: RuleIngress,
+    profile_id: &str,
+    catalog: &Catalog,
+) -> Result<super::ProfilePayload> {
+    let profile = profiles
+        .iter()
+        .find(|p| p.id == profile_id)
+        .context("订阅不存在")?;
+    let builtin = profile.is_default();
+    let raw = read_profile(&store.profile_path(profile_id)?)?;
+    let source = store.profile_extension_source(profile_id, &raw, settings)?;
+    let overrides =
+        overrides::GlobalOverride::applied(store, settings.global_override_enabled, builtin)?;
+    let ordinary = Engine::compiled_profile_payload(
+        store,
+        &source,
+        settings,
+        profile_id,
+        builtin,
+        overrides.as_ref(),
+        catalog,
+    )?;
+    super::ProfilePayload::compile(&source, ordinary, settings, profile_id, ingress)
+}
+
+fn retire_snapshot_with(
+    store: &Store,
+    available_private: Option<&Catalog>,
+    logs: &LogBuffer,
+    set: &RuleSet,
+) {
+    if available_private.is_some_and(|available| {
+        available
+            .find(set.id)
+            .is_ok_and(|old| old.snapshot_path() == set.snapshot_path())
+    }) {
+        return;
+    }
+    let runtime = store.runtime();
+    // Never unlink an unexpected file or a redirected path.
+    if set.snapshot_bytes(&runtime).is_ok()
+        && std::fs::remove_file(runtime.join(set.snapshot_path())).is_err()
+    {
+        append(logs, "[客户端] 未能清理旧规则集快照");
+    }
+}
+
+fn cleanup_orphaned_snapshot(
+    store: &Store,
+    previous: &Catalog,
+    available_private: Option<&Catalog>,
+    logs: &LogBuffer,
+    set: &RuleSet,
+    error: Option<&anyhow::Error>,
+) {
+    // An unsuccessful runtime restore can still be serving the new path even when disk rolled back.
+    let critical = error.is_some_and(|err| {
+        err.downcast_ref::<Recovery>()
+            .is_some_and(|recovery| recovery.critical())
+    });
+    if !previous
+        .find(set.id)
+        .is_ok_and(|old| old.snapshot_path() == set.snapshot_path())
+        && !critical
+        && matches!(crate::profile_transaction::pending(&store.root), Ok(false))
+        && Catalog::load(&store.root).is_ok_and(|saved| {
+            !saved
+                .sets
+                .iter()
+                .any(|old| old.snapshot_path() == set.snapshot_path())
+        })
+    {
+        retire_snapshot_with(store, available_private, logs, set);
+    }
+}
+
+struct RuleSetPrepInput {
+    store: Store,
+    profiles: Vec<Profile>,
+    settings: Settings,
+    available_private: Option<Catalog>,
+    effective_catalog: Catalog,
+    running: bool,
+    ingress: RuleIngress,
+    validation: super::ValidationContext,
+    previous: Catalog,
+}
+
+struct PreparedRuleSetCommit {
+    previous: Catalog,
+    next: Catalog,
+    set: RuleSet,
+    refs: Vec<String>,
+    ref_payloads: BTreeMap<String, super::ProfilePayload>,
+    prevalidated: BTreeSet<String>,
+    next_catalog_json: Vec<u8>,
+    created: bool,
+    prep_input: RuleSetPrepInput,
+}
+
+async fn prepare_rule_set_commit(
+    prep: RuleSetPrepInput,
+    draft: RuleSetImport,
+    bytes: Vec<u8>,
+    expected: u64,
+) -> Result<PreparedRuleSetCommit> {
+    let store = prep.store.clone();
+    let profiles = prep.profiles.clone();
+    let settings = prep.settings.clone();
+    let effective_catalog = prep.effective_catalog.clone();
+    let previous = prep.previous.clone();
+    let running = prep.running;
+    let ingress = prep.ingress;
+    let available_private = prep.available_private.clone();
+    let logs = prep.validation.logs.clone();
+
+    let (next, set, refs, ref_payloads, probe, next_catalog_json, created) =
+        tokio::task::spawn_blocking(move || -> Result<_> {
+            let set = previous.candidate(&draft, &bytes, expected)?;
+            let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+            let mut next = previous.clone();
+            next.select(set.clone(), now)?;
+            let refs: Vec<String> = next
+                .references(set.id)
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+            let ref_set: BTreeSet<&str> = refs.iter().map(String::as_str).collect();
+            std::fs::create_dir_all(cache_directory(&store.runtime())?)?;
+            let mut ref_payloads = BTreeMap::new();
+            for profile in &profiles {
+                let payload = compile_catalog_payload(
+                    &store,
+                    &profiles,
+                    &settings,
+                    ingress,
+                    &profile.id,
+                    &next,
+                )?;
+                if ref_set.contains(profile.id.as_str()) {
+                    ref_payloads.insert(profile.id.clone(), payload);
+                }
+            }
+            if running {
+                let raw = read_runtime_config(&store.runtime().join("config.yaml"))?;
+                let config = parse_managed_yaml(&raw)?;
+                let owners = if effective_catalog.sets.is_empty() {
+                    &next
+                } else {
+                    &effective_catalog
+                };
+                owners.protect_paths(
+                    config.as_mapping().context("Invalid live mapping")?,
+                    &store.runtime(),
+                    settings.active_profile.as_deref().unwrap_or_default(),
+                )?;
+            }
+            // Strict isolated profile makes the core load a provider even before its first user binding.
+            let mut probe = yaml_serde::Mapping::new();
+            probe.insert("strict".into(), true.into());
+            inject_rule_sets(
+                &mut probe,
+                RuleSetView {
+                    sets: std::slice::from_ref(&set),
+                    bindings: &[Binding {
+                        set_id: set.id,
+                        target: "DIRECT".into(),
+                    }],
+                },
+            )?;
+            let probe = serialize_managed_yaml(&probe)?;
+            let next_catalog_json = serde_json::to_vec_pretty(&next)?;
+            let created = set.install_snapshot(&store.runtime(), &bytes)?;
+            Ok((
+                next,
+                set,
+                refs,
+                ref_payloads,
+                probe,
+                next_catalog_json,
+                created,
+            ))
+        })
+        .await??;
+
+    let validation_result = async {
+        prep.validation
+            .validate_candidate(&probe, &prep.store.runtime(), true)
+            .await?;
+        let mut prevalidated = BTreeSet::new();
+        for (profile, payload) in &ref_payloads {
+            let selected = prep.settings.active_profile.as_deref() == Some(profile.as_str());
+            let defer = selected
+                && prep
+                    .available_private
+                    .as_ref()
+                    .is_some_and(|avail| missing_in_available(avail, &next, profile));
+            if !selected || defer || !prep.running {
+                prep.validation
+                    .validate_candidate(&payload.ordinary, &prep.store.runtime(), true)
+                    .await?;
+                super::desktop_application::validate_staged_application_rules_with(
+                    payload,
+                    &prep.validation,
+                    &prep.store.runtime(),
+                    true,
+                )
+                .await?;
+                prevalidated.insert(profile.clone());
+            }
+        }
+        Ok::<_, anyhow::Error>(prevalidated)
+    }
+    .await;
+
+    let prevalidated = match validation_result {
+        Ok(prevalidated) => prevalidated,
+        Err(error) => {
+            if created {
+                let store = prep.store.clone();
+                let previous = prep.previous.clone();
+                let set = set.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    cleanup_orphaned_snapshot(
+                        &store,
+                        &previous,
+                        available_private.as_ref(),
+                        &logs,
+                        &set,
+                        None,
+                    );
+                })
+                .await;
+            }
+            return Err(error);
+        }
+    };
+
+    Ok(PreparedRuleSetCommit {
+        previous: prep.previous.clone(),
+        next,
+        set,
+        refs,
+        ref_payloads,
+        prevalidated,
+        next_catalog_json,
+        created,
+        prep_input: prep,
+    })
 }
 
 pub(super) struct PrivateRuleSets {
@@ -36,13 +301,7 @@ impl PrivateRuleSets {
     }
 
     fn missing(&self, desired: &Catalog, profile: &str) -> bool {
-        desired.view(profile).bindings.iter().any(|binding| {
-            !desired.find(binding.set_id).is_ok_and(|set| {
-                self.available
-                    .find(set.id)
-                    .is_ok_and(|cached| cached.snapshot_path() == set.snapshot_path())
-            })
-        })
+        missing_in_available(&self.available, desired, profile)
     }
 }
 
@@ -127,30 +386,13 @@ impl Engine {
     }
 
     fn catalog_payload(&self, profile: &str, catalog: &Catalog) -> Result<super::ProfilePayload> {
-        let (builtin, raw) = self.rule_source(profile)?;
-        let overrides = overrides::GlobalOverride::applied(
+        compile_catalog_payload(
             &self.store,
-            self.settings.global_override_enabled,
-            builtin,
-        )?;
-        let source = self
-            .store
-            .profile_extension_source(profile, &raw, &self.settings)?;
-        let ordinary = Self::compiled_profile_payload(
-            &self.store,
-            &source,
+            &self.profiles,
             &self.settings,
-            profile,
-            builtin,
-            overrides.as_ref(),
-            catalog,
-        )?;
-        super::ProfilePayload::compile(
-            &source,
-            ordinary,
-            &self.settings,
-            profile,
             self.desktop_rule_ingress(),
+            profile,
+            catalog,
         )
     }
 
@@ -160,23 +402,44 @@ impl Engine {
         next: &Catalog,
         changed: &[String],
     ) -> Result<()> {
+        self.save_catalog_with_prepared(previous, next, changed, None, &BTreeSet::new(), None)
+            .await
+    }
+
+    async fn save_catalog_with_prepared(
+        &mut self,
+        previous: &Catalog,
+        next: &Catalog,
+        changed: &[String],
+        prepared_payloads: Option<&BTreeMap<String, super::ProfilePayload>>,
+        prevalidated: &BTreeSet<String>,
+        next_catalog_json: Option<&[u8]>,
+    ) -> Result<()> {
         self.current_catalog(previous.generation)?;
         let mut transaction = crate::profile_transaction::Transaction::new(&self.store.root)?;
-        transaction.stage(
-            &self.store.root.join("rule-sets.json"),
-            &serde_json::to_vec_pretty(next)?,
-        )?;
+        let encoded;
+        let json_bytes = match next_catalog_json {
+            Some(bytes) => bytes,
+            None => {
+                encoded = serde_json::to_vec_pretty(next)?;
+                &encoded
+            }
+        };
+        transaction.stage(&self.store.root.join("rule-sets.json"), json_bytes)?;
         let mut active = None;
         let mut defer = false;
         for profile in changed {
-            let payload = self.catalog_payload(profile, next)?;
+            let payload = match prepared_payloads.and_then(|map| map.get(profile)) {
+                Some(payload) => payload.clone(),
+                None => self.catalog_payload(profile, next)?,
+            };
             let selected = self.settings.active_profile.as_ref() == Some(profile);
             if selected && self.private_missing(next, profile) {
                 defer = true;
             }
             if selected && !defer {
                 active = Some(payload);
-            } else {
+            } else if !prevalidated.contains(profile) {
                 self.validate_candidate(&payload.ordinary, &self.store.runtime(), true)
                     .await?;
                 self.validate_staged_application_rules(&payload, true)
@@ -218,20 +481,92 @@ impl Engine {
     }
 
     fn retire_snapshot(&self, set: &RuleSet) {
-        if self.private_rule_sets.as_ref().is_some_and(|s| {
-            s.available
-                .find(set.id)
-                .is_ok_and(|old| old.snapshot_path() == set.snapshot_path())
-        }) {
-            return;
+        retire_snapshot_with(
+            &self.store,
+            self.private_rule_sets
+                .as_ref()
+                .map(|state| &state.available),
+            &self.logs,
+            set,
+        );
+    }
+
+    fn rule_set_prep_input(&self, previous: Catalog) -> RuleSetPrepInput {
+        RuleSetPrepInput {
+            store: self.store.clone(),
+            profiles: self.profiles.clone(),
+            settings: self.settings.clone(),
+            available_private: self
+                .private_rule_sets
+                .as_ref()
+                .map(|state| state.available.clone()),
+            effective_catalog: self.effective_catalog(&previous).clone(),
+            running: self.running(),
+            ingress: self.desktop_rule_ingress(),
+            validation: self.validation_context(),
+            previous,
         }
-        let runtime = self.store.runtime();
-        // Never unlink an unexpected file or a redirected path.
-        if set.snapshot_bytes(&runtime).is_ok()
-            && std::fs::remove_file(runtime.join(set.snapshot_path())).is_err()
+    }
+
+    fn matches_rule_set_prep(&self, prep: &RuleSetPrepInput, current: &Catalog) -> bool {
+        self.profiles == prep.profiles
+            && self.settings == prep.settings
+            && self.running() == prep.running
+            && self.desktop_rule_ingress() == prep.ingress
+            && self
+                .private_rule_sets
+                .as_ref()
+                .map(|state| &state.available)
+                == prep.available_private.as_ref()
+            && self.effective_catalog(current) == &prep.effective_catalog
+    }
+
+    fn cleanup_prepared_snapshot(
+        &self,
+        prepared: &PreparedRuleSetCommit,
+        error: Option<&anyhow::Error>,
+    ) {
+        if prepared.created {
+            cleanup_orphaned_snapshot(
+                &self.store,
+                &prepared.previous,
+                self.private_rule_sets
+                    .as_ref()
+                    .map(|state| &state.available),
+                &self.logs,
+                &prepared.set,
+                error,
+            );
+        }
+    }
+
+    async fn commit_prepared_rule_set(
+        &mut self,
+        prepared: PreparedRuleSetCommit,
+    ) -> Result<RuleSetStatus> {
+        let id = prepared.set.id;
+        let result = self
+            .save_catalog_with_prepared(
+                &prepared.previous,
+                &prepared.next,
+                &prepared.refs,
+                Some(&prepared.ref_payloads),
+                &prepared.prevalidated,
+                Some(&prepared.next_catalog_json),
+            )
+            .await;
+        if let Err(error) = result {
+            self.cleanup_prepared_snapshot(&prepared, Some(&error));
+            return Err(error);
+        }
+        if let Ok(old) = prepared.previous.find(id)
+            && old.snapshot_path() != prepared.set.snapshot_path()
         {
-            append(&self.logs, "[客户端] 未能清理旧规则集快照");
+            self.retire_snapshot(old);
         }
+        let mut status = prepared.next.status[&id].clone();
+        status.pending_activation = self.pending_sets(&prepared.next).contains(&id);
+        Ok(status)
     }
 
     pub async fn commit_rule_set(
@@ -242,85 +577,9 @@ impl Engine {
     ) -> Result<RuleSetStatus> {
         let _transition = self.store.protection_transition_lock()?;
         let previous = self.current_catalog(expected)?;
-        let set = previous.candidate(&draft, bytes, expected)?;
-        let id = set.id;
-        let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-        let mut next = previous.clone();
-        next.select(set.clone(), now)?;
-        let refs: Vec<String> = next.references(id).into_iter().map(str::to_owned).collect();
-        std::fs::create_dir_all(cache_directory(&self.store.runtime())?)?;
-        for profile in &self.profiles {
-            self.catalog_payload(&profile.id, &next)?;
-        }
-        if self.running() {
-            let raw = read_runtime_config(&self.store.runtime().join("config.yaml"))?;
-            let config = parse_managed_yaml(&raw)?;
-            let effective = self.effective_catalog(&previous);
-            let owners = if effective.sets.is_empty() {
-                &next
-            } else {
-                effective
-            };
-            owners.protect_paths(
-                config.as_mapping().context("Invalid live mapping")?,
-                &self.store.runtime(),
-                self.settings.active_profile.as_deref().unwrap_or_default(),
-            )?;
-        }
-        // Strict isolated profile makes the core load a provider even before its first user binding.
-        let mut probe = yaml_serde::Mapping::new();
-        probe.insert("strict".into(), true.into());
-        inject_rule_sets(
-            &mut probe,
-            RuleSetView {
-                sets: std::slice::from_ref(&set),
-                bindings: &[Binding {
-                    set_id: id,
-                    target: "DIRECT".into(),
-                }],
-            },
-        )?;
-        let probe = serialize_managed_yaml(&probe)?;
-        let created = set.install_snapshot(&self.store.runtime(), bytes)?;
-        let result = async {
-            self.validate_candidate(&probe, &self.store.runtime(), true)
-                .await?;
-            self.save_catalog(&previous, &next, &refs).await
-        }
-        .await;
-        if let Err(error) = result {
-            // An unsuccessful runtime restore can still be serving the new path even when disk rolled back.
-            if created
-                && !previous
-                    .find(id)
-                    .is_ok_and(|old| old.snapshot_path() == set.snapshot_path())
-                && !error
-                    .downcast_ref::<Recovery>()
-                    .is_some_and(|recovery| recovery.critical())
-                && matches!(
-                    crate::profile_transaction::pending(&self.store.root),
-                    Ok(false)
-                )
-                && Catalog::load(&self.store.root).is_ok_and(|saved| {
-                    !saved
-                        .sets
-                        .iter()
-                        .any(|old| old.snapshot_path() == set.snapshot_path())
-                })
-            {
-                self.retire_snapshot(&set);
-            }
-            return Err(error);
-        }
-        if let Ok(old) = previous.find(id)
-            && old.snapshot_path() != set.snapshot_path()
-        {
-            self.retire_snapshot(old);
-        }
-
-        let mut status = next.status[&id].clone();
-        status.pending_activation = self.pending_sets(&next).contains(&id);
-        Ok(status)
+        let prep = self.rule_set_prep_input(previous);
+        let prepared = prepare_rule_set_commit(prep, draft, bytes.to_vec(), expected).await?;
+        self.commit_prepared_rule_set(prepared).await
     }
 
     pub async fn bind_rule_sets(
@@ -508,26 +767,80 @@ impl Engine {
             }
         };
         let result = job.download(download, &mut disconnected).await;
-        let mut engine = shared.lock().await;
-        job.ensure_current(&disconnected)?;
-        let catalog = engine.current_catalog(expected)?;
-        if let Some(captured) = captured {
-            ensure!(catalog.find(captured.id)? == &captured, "规则集来源已更改");
-        }
         let id = draft.id;
-        let result = match result {
-            Ok(bytes) => engine.commit_rule_set(draft, &bytes, expected).await,
+        let commit_result = match result {
+            Ok(bytes) => {
+                let mut attempts = 0;
+                loop {
+                    let prep = {
+                        let engine = shared.lock().await;
+                        job.ensure_current(&disconnected)?;
+                        let previous = engine.current_catalog(expected)?;
+                        if let Some(captured) = &captured {
+                            ensure!(previous.find(captured.id)? == captured, "规则集来源已更改");
+                        }
+                        engine.rule_set_prep_input(previous)
+                    };
+                    let prepared =
+                        match prepare_rule_set_commit(prep, draft.clone(), bytes.clone(), expected)
+                            .await
+                        {
+                            Ok(prepared) => prepared,
+                            Err(error) => break Err(error),
+                        };
+                    let mut engine = shared.lock().await;
+                    if let Err(error) = job.ensure_current(&disconnected) {
+                        engine.cleanup_prepared_snapshot(&prepared, Some(&error));
+                        break Err(error);
+                    }
+                    let _transition = match engine.store.protection_transition_lock() {
+                        Ok(guard) => guard,
+                        Err(error) => {
+                            engine.cleanup_prepared_snapshot(&prepared, Some(&error));
+                            break Err(error);
+                        }
+                    };
+                    let current = match engine.current_catalog(expected) {
+                        Ok(catalog) => catalog,
+                        Err(error) => {
+                            engine.cleanup_prepared_snapshot(&prepared, Some(&error));
+                            break Err(error);
+                        }
+                    };
+                    if let Some(captured) = &captured
+                        && let Err(error) = current.find(captured.id).and_then(|found| {
+                            ensure!(found == captured, "规则集来源已更改");
+                            Ok(())
+                        })
+                    {
+                        engine.cleanup_prepared_snapshot(&prepared, Some(&error));
+                        break Err(error);
+                    }
+                    if engine.matches_rule_set_prep(&prepared.prep_input, &current) {
+                        break engine.commit_prepared_rule_set(prepared).await;
+                    }
+                    engine.cleanup_prepared_snapshot(&prepared, None);
+                    if attempts == 0 {
+                        attempts += 1;
+                        continue;
+                    }
+                    break Err(anyhow::anyhow!("规则集提交期间运行状态已变化，请重试"));
+                }
+            }
             Err(err) => Err(err),
         };
-        if let Err(error) = &result
+        if let Err(error) = &commit_result
             && let Some(id) = id
         {
             let notice = match error.downcast_ref::<Recovery>() {
                 // Never write status into a catalog whose disk recovery still needs attention.
-                Some(Recovery::FilesFailed | Recovery::FilesAndRuntimeFailed) => return result,
+                Some(Recovery::FilesFailed | Recovery::FilesAndRuntimeFailed) => {
+                    return commit_result;
+                }
                 Some(Recovery::RuntimeFailed) => REFRESH_FAILED_RECOVERY_UNCONFIRMED,
                 _ => REFRESH_FAILED_SNAPSHOT_KEPT,
             };
+            let mut engine = shared.lock().await;
             let _transition = engine.store.protection_transition_lock()?;
             let mut catalog = engine.current_catalog(expected)?;
             if let Some(status) = catalog.status.get_mut(&id) {
@@ -539,7 +852,7 @@ impl Engine {
                 engine.invalidate_views();
             }
         }
-        result
+        commit_result
     }
 }
 

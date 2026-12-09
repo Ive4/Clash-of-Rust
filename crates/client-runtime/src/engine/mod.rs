@@ -250,7 +250,7 @@ pub struct Engine {
     retained_startup_proxy: bool,
     #[cfg(target_os = "macos")]
     mac_dns_error: Option<String>,
-    logs: LogBuffer,
+    pub(crate) logs: LogBuffer,
     readers: Vec<JoinHandle<()>>,
     log_pump: Option<JoinHandle<()>>,
     last_totals: Option<(Instant, u64, u64)>,
@@ -554,6 +554,7 @@ impl Engine {
         command.creation_flags(0x08000000);
         Ok(command)
     }
+    #[cfg(test)]
     fn validation_command(&self) -> Result<Command> {
         // Configuration checks do not create TUN interfaces. Keep them away
         // from privilege launchers on every platform, including root CLI use.
@@ -584,43 +585,31 @@ impl Engine {
             .await
     }
 
+    pub(super) fn validation_context(&self) -> ValidationContext {
+        ValidationContext {
+            resources: self.resources.clone(),
+            secret: self.settings.secret.clone(),
+            logs: self.logs.clone(),
+            #[cfg(test)]
+            test_validate: self.test_desktop.as_ref().map(|fixture| {
+                if let Some(hook) = &fixture.validate_hook {
+                    test_support::TestValidator::Hook(hook.clone())
+                } else {
+                    test_support::TestValidator::Fn(fixture.validate)
+                }
+            }),
+        }
+    }
+
     async fn validate_candidate(
         &self,
         payload: &str,
         directory: &std::path::Path,
         private: bool,
     ) -> Result<()> {
-        #[cfg(test)]
-        if let Some(fixture) = &self.test_desktop {
-            return (fixture.validate)(payload);
-        }
-        let (status, stdout, stderr) =
-            Self::run_validation(self.validation_command()?, payload, directory, directory).await?;
-        if !status.success() {
-            // Core diagnostics can quote managed rules, including local image paths.
-            ensure!(
-                !payload
-                    .lines()
-                    .any(|line| line.starts_with("local-application-rules:")),
-                "内核拒绝应用规则，请检查目标与内核兼容性"
-            );
-            ensure!(!private, "内核拒绝全局覆写，请检查规则和规则集配置");
-            let error = format!(
-                "{}\n{}",
-                String::from_utf8_lossy(&stdout),
-                String::from_utf8_lossy(&stderr)
-            )
-            .replace(&self.settings.secret, "[密钥]");
-            // Keep separate records so a fatal line after startup information
-            // is not lost to the per-record log limit. Return a bounded tail
-            // directly to callers, including a CLI with no log page.
-            for line in error.lines().filter(|line| !line.trim().is_empty()) {
-                append(&self.logs, format!("[配置校验] {line}"));
-            }
-            let detail = validation_error_detail(&error);
-            bail!("Meow 配置校验失败（{status}）：\n{detail}");
-        }
-        Ok(())
+        self.validation_context()
+            .validate_candidate(payload, directory, private)
+            .await
     }
 
     async fn run_validation(
@@ -655,6 +644,67 @@ impl Engine {
         .context("内核配置校验超时")?
         .map_err(Into::into)
     }
+}
+
+#[derive(Clone)]
+pub(super) struct ValidationContext {
+    resources: PathBuf,
+    secret: String,
+    logs: LogBuffer,
+    #[cfg(test)]
+    test_validate: Option<test_support::TestValidator>,
+}
+
+impl ValidationContext {
+    pub(super) async fn validate_candidate(
+        &self,
+        payload: &str,
+        directory: &std::path::Path,
+        private: bool,
+    ) -> Result<()> {
+        #[cfg(test)]
+        if let Some(validator) = &self.test_validate {
+            return match validator {
+                test_support::TestValidator::Fn(f) => f(payload),
+                test_support::TestValidator::Hook(hook) => {
+                    let hook = hook.clone();
+                    let payload = payload.to_owned();
+                    tokio::task::spawn_blocking(move || hook(&payload)).await?
+                }
+            };
+        }
+        let command = Engine::validation_for_core(&assets::core_path(&self.resources)?);
+        let (status, stdout, stderr) =
+            Engine::run_validation(command, payload, directory, directory).await?;
+        if !status.success() {
+            // Core diagnostics can quote managed rules, including local image paths.
+            ensure!(
+                !payload
+                    .lines()
+                    .any(|line| line.starts_with("local-application-rules:")),
+                "内核拒绝应用规则，请检查目标与内核兼容性"
+            );
+            ensure!(!private, "内核拒绝全局覆写，请检查规则和规则集配置");
+            let error = format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&stdout),
+                String::from_utf8_lossy(&stderr)
+            )
+            .replace(&self.secret, "[密钥]");
+            // Keep separate records so a fatal line after startup information
+            // is not lost to the per-record log limit. Return a bounded tail
+            // directly to callers, including a CLI with no log page.
+            for line in error.lines().filter(|line| !line.trim().is_empty()) {
+                append(&self.logs, format!("[配置校验] {line}"));
+            }
+            let detail = validation_error_detail(&error);
+            bail!("Meow 配置校验失败（{status}）：\n{detail}");
+        }
+        Ok(())
+    }
+}
+
+impl Engine {
     async fn healthy(&self) -> Result<String> {
         let version: Value = self.api.get("version").await?;
         Ok(version["version"].as_str().unwrap_or("未知").to_owned())
