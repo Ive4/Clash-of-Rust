@@ -4719,6 +4719,7 @@ fn project(state: &mut State, appearance: config::appearance::Appearance) -> Pro
         s.rule_group(),
         &s.proxies,
     );
+    let active_chain = core::active_route::active_chain_groups(s.active_group(), &s.proxies);
     let matching_groups = list_presentation::page(
         matching_groups,
         state.group_page,
@@ -4770,7 +4771,7 @@ fn project(state: &mut State, appearance: config::appearance::Appearance) -> Pro
             group: group.clone(),
             expanded: list_presentation::group_expanded(
                 name.as_str(),
-                s.active_group(),
+                &active_chain,
                 &query,
                 index,
                 &state.group_expansion,
