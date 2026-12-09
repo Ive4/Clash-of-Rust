@@ -11,6 +11,7 @@
   "file_dialog_requires_local_file": "请选择本地文件",
   "file_dialog_timeout": "文件选择超时或桌面会话已结束",
   "file_dialog_title": "选择订阅 YAML 文件",
+  "file_dialog_executable": "选择可执行文件",
   "file_dialog_unsuccessful": "桌面文件选择失败",
   "tray_already_started": "macOS 托盘已经创建",
   "tray_close": "退出",

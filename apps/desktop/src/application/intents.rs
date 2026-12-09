@@ -31,6 +31,11 @@ fn allowed_during_protection(intent: Intent, value: &str) -> bool {
             | Intent::RuleFilter
             | Intent::RuleProfile
             | Intent::RuleConfirmProfile
+            | Intent::ApplicationRulesOpen
+            | Intent::ApplicationRulesProfile
+            | Intent::ApplicationRulesSearch
+            | Intent::ApplicationRulesRevert
+            | Intent::ApplicationRulesRefresh
             | Intent::Query
             | Intent::DismissNotice
             | Intent::SystemNotification
@@ -117,6 +122,7 @@ impl App {
             .map_or(RegionFilter::All, RegionFilter::Country)
     }
     pub(super) fn intent(&mut self, intent: Intent, a: &str, b: &str) -> Task<Message> {
+        use application_rules_view::Event as A;
         use claude_view::Event as C;
         use rules_view::Event as R;
         if (self.settings.claude_protection.is_some() || self.claude.protection_pending.is_some())
@@ -160,6 +166,29 @@ impl App {
                 }
                 return Task::none();
             }
+            Intent::ApplicationRulesOpen => Message::ApplicationRules(A::Open),
+            Intent::ApplicationRulesProfile => Message::ApplicationRules(A::Profile(a.into())),
+            Intent::ApplicationRulesSearch => Message::ApplicationRules(A::Search(a.into())),
+            Intent::ApplicationRulesPick => Message::ApplicationRules(A::Pick),
+            Intent::ApplicationRulesTarget => {
+                let Some((context, index)) = b.split_once(':') else {
+                    return Task::none();
+                };
+                let (Ok(context), Ok(index)) = (context.parse(), index.parse()) else {
+                    return Task::none();
+                };
+                Message::ApplicationRules(A::Target {
+                    path: a.into(),
+                    context,
+                    index,
+                })
+            }
+            Intent::ApplicationRulesMissing => {
+                Message::ApplicationRules(A::Missing(a.into(), boolean(b)))
+            }
+            Intent::ApplicationRulesRemove => Message::ApplicationRules(A::Remove(a.into())),
+            Intent::ApplicationRulesRevert => Message::ApplicationRules(A::Revert),
+            Intent::ApplicationRulesRefresh => Message::ApplicationRules(A::Refresh),
             Intent::PickFile => {
                 if !boolean(a) {
                     self.import_open = true;
@@ -510,6 +539,7 @@ impl App {
                         | desktop_view::Pending::CloseProfile
                         | desktop_view::Pending::NotificationSettings
                         | desktop_view::Pending::Rules(_)
+                        | desktop_view::Pending::ApplicationRules(_)
                 )
             });
             return if safe_confirmation {
@@ -534,6 +564,11 @@ impl App {
         }
         if self.import_open {
             return self.update(Message::ImportProfile);
+        }
+        if self.application_rules.editor.is_some() {
+            return self.update(Message::ApplicationRules(
+                application_rules_view::Event::Save,
+            ));
         }
         if self.rule_state.pending_profile.is_some() {
             return self.update(Message::Rules(rules_view::Event::ConfirmProfile));
@@ -562,6 +597,9 @@ impl App {
         }
         if self.import_open {
             return self.update(Message::ImportDialog(false));
+        }
+        if self.application_rules.editor.is_some() {
+            return self.leave_application_rules(application_rules_view::Leave::Close);
         }
         if self.rule_state.pending_profile.is_some() {
             return self.update(Message::Rules(rules_view::Event::CancelProfile));

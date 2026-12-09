@@ -79,6 +79,7 @@ impl Journal {
 fn allowed(path: &Path) -> bool {
     if [
         "settings.json",
+        "application-capture.json",
         "profiles.json",
         "merge.yaml",
         "rule-sets.json",

@@ -1,0 +1,89 @@
+import { Theme } from "../theme/palette.slint";
+import { UiData, UiActions, Intent } from "../state.slint";
+import { ActionButton, Caption, ContentPanel, Field, Label, Paragraph, Select, Toggle } from "../components/controls.slint";
+
+export component ApplicationRulesEditor inherits VerticalLayout {
+    spacing: Theme.page-gap;
+    HorizontalLayout {
+        cross-axis-alignment: center; spacing: Theme.content-gap;
+        Caption { text: @tr("订阅"); }
+        Select {
+            geometry-key: "desktop-application-rules-profile";
+            modal-control: true; horizontal-stretch: 1;
+            enabled: !UiData.application-rules-busy;
+            options: UiData.application-rules-profile-options;
+            value: UiData.application-rules-profile-label;
+            selected(index, value) => { UiActions.dispatch(Intent.application-rules-profile, UiData.application-rules-profile-ids[index], ""); }
+        }
+        ActionButton {
+            geometry-key: "desktop-application-rules-refresh";
+            modal-control: true; compact: true; quiet: true; text: @tr("刷新");
+            enabled: !UiData.application-rules-busy && UiData.application-rules-profile != "";
+            clicked => { UiActions.dispatch(Intent.application-rules-refresh, "", ""); }
+        }
+    }
+    if UiData.application-rules-applied != "": Paragraph {
+        text: @tr("已生效代次 {}", UiData.application-rules-applied);
+        color: Theme.success; font-size: Theme.detail-size; wrap: char-wrap;
+    }
+    Paragraph {
+        text: @tr("规则匹配所选可执行文件的完整路径。独立联网的辅助程序请分别添加。");
+        color: Theme.secondary; font-size: Theme.detail-size;
+    }
+    HorizontalLayout {
+        cross-axis-alignment: center; spacing: Theme.content-gap;
+        Field {
+            focus-id: "desktop-application-rules-search";
+            modal-control: true; placeholder: @tr("搜索应用或路径");
+            text <=> UiData.application-rules-query;
+            edited(value) => { UiActions.dispatch(Intent.application-rules-search, value, ""); }
+        }
+        ActionButton {
+            geometry-key: "desktop-application-rules-pick";
+            modal-control: true; text: @tr("选择可执行文件");
+            enabled: UiData.application-rules-can-add;
+            clicked => { UiActions.dispatch(Intent.application-rules-pick, "", ""); }
+        }
+    }
+    if UiData.application-rules-query != "" && UiData.application-rules-rows.length == 0: Caption { text: @tr("没有匹配的应用"); }
+    for rule[index] in UiData.application-rules-rows: ContentPanel {
+        VerticalLayout {
+            spacing: Theme.content-gap;
+            Label { text: rule.name; font-weight: 600; }
+            Paragraph { text: rule.path; color: Theme.secondary; font-size: Theme.detail-size; wrap: char-wrap; }
+            HorizontalLayout {
+                spacing: Theme.content-gap; cross-axis-alignment: center;
+                Caption { text: @tr("出口"); }
+                Select {
+                    geometry-key: "desktop-application-rules-target:" + index;
+                    popup-context: UiData.application-rules-target-context;
+                    modal-control: true; horizontal-stretch: 1;
+                    enabled: UiData.application-rules-writable;
+                    options: UiData.application-rules-targets; value: rule.target-label;
+                    selected(target, value) => { UiActions.dispatch(Intent.application-rules-target, rule.path, UiData.application-rules-target-context + ":" + target); }
+                }
+                ActionButton {
+                    geometry-key: "desktop-application-rules-remove:" + index;
+                    modal-control: true; compact: true; quiet: true; text: @tr("移除");
+                    enabled: UiData.application-rules-writable;
+                    clicked => { UiActions.dispatch(Intent.application-rules-remove, rule.path, ""); }
+                }
+            }
+            HorizontalLayout {
+                spacing: Theme.content-gap; cross-axis-alignment: center;
+                Caption { text: @tr("出口失效时拦截"); }
+                Toggle {
+                    modal-control: true; checked: rule.reject-missing;
+                    enabled: UiData.application-rules-writable;
+                    toggled(value) => { UiActions.dispatch(Intent.application-rules-missing, rule.path, value ? "true" : "false"); }
+                }
+            }
+        }
+    }
+    if UiData.application-rules-dirty: ActionButton {
+        geometry-key: "desktop-application-rules-revert";
+        modal-control: true; compact: true; quiet: true; text: @tr("撤销草稿修改");
+        enabled: !UiData.application-rules-busy;
+        clicked => { UiActions.dispatch(Intent.application-rules-revert, "", ""); }
+    }
+}

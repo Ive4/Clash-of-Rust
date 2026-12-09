@@ -8,10 +8,13 @@ pub trait Backend {
     async fn tun_enabled(&self) -> Result<bool>;
     fn system_mode(&self) -> Result<ProxyMode>;
     async fn set_tun(&self, enabled: bool) -> Result<()>;
+    async fn restore_tun(&self) -> Result<()> {
+        self.set_tun(true).await
+    }
     async fn set_system_mode(&self, mode: ProxyMode) -> Result<()>;
 }
 
-async fn apply(backend: &impl Backend, mode: ProxyMode) -> Result<()> {
+async fn apply(backend: &impl Backend, mode: ProxyMode, restoring: bool) -> Result<()> {
     let tun = backend.tun_enabled().await?;
     if mode != ProxyMode::Tun && tun {
         backend.set_tun(false).await?;
@@ -23,7 +26,11 @@ async fn apply(backend: &impl Backend, mode: ProxyMode) -> Result<()> {
     } else {
         backend.set_system_mode(ProxyMode::Off).await?;
         if mode == ProxyMode::Tun && !tun {
-            backend.set_tun(true).await?;
+            if restoring {
+                backend.restore_tun().await?;
+            } else {
+                backend.set_tun(true).await?;
+            }
         }
     }
     Ok(())
@@ -37,10 +44,15 @@ pub async fn current(backend: &impl Backend) -> Result<ProxyMode> {
     })
 }
 
+/// Restore the previous network mode after a failed mutation or settings commit.
+pub async fn restore(backend: &impl Backend, previous: ProxyMode) -> Result<()> {
+    apply(backend, previous, true).await
+}
+
 pub async fn select(backend: &impl Backend, mode: ProxyMode) -> Result<()> {
     let previous = current(backend).await?;
-    if let Err(error) = apply(backend, mode).await {
-        return match apply(backend, previous).await {
+    if let Err(error) = apply(backend, mode, false).await {
+        return match restore(backend, previous).await {
             Ok(()) => Err(error.context("代理模式切换失败，已恢复原模式")),
             Err(rollback) => {
                 Err(error.context(format!("代理模式切换失败，恢复原模式也失败：{rollback:#}")))
@@ -170,5 +182,34 @@ mod tests {
             assert_eq!((state.0, state.1), (true, ProxyMode::Off));
             assert_eq!(state.3, ["tun off", event, "system off", "tun on"]);
         }
+    }
+
+    struct RestoringTun(Fake);
+    impl Backend for RestoringTun {
+        async fn tun_enabled(&self) -> Result<bool> {
+            self.0.tun_enabled().await
+        }
+        fn system_mode(&self) -> Result<ProxyMode> {
+            self.0.system_mode()
+        }
+        async fn set_tun(&self, enabled: bool) -> Result<()> {
+            self.0.set_tun(enabled).await
+        }
+        async fn restore_tun(&self) -> Result<()> {
+            self.0.0.lock().unwrap().3.push("restore tun");
+            self.0.set_tun(true).await
+        }
+        async fn set_system_mode(&self, mode: ProxyMode) -> Result<()> {
+            self.0.set_system_mode(mode).await
+        }
+    }
+
+    #[tokio::test]
+    async fn restore_uses_restore_tun_without_overlapping_system_proxy() {
+        let backend = RestoringTun(Fake(Mutex::new((false, ProxyMode::Pac, false, Vec::new()))));
+        restore(&backend, ProxyMode::Tun).await.unwrap();
+        let state = backend.0.0.lock().unwrap();
+        assert_eq!((state.0, state.1), (true, ProxyMode::Off));
+        assert_eq!(state.3, ["system off", "restore tun", "tun on"]);
     }
 }

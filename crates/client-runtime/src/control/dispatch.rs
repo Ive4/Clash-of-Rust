@@ -63,6 +63,8 @@ where
 
 pub(crate) fn meta(engine: &Engine, owner: Owner) -> Result<Meta> {
     Ok(Meta {
+        desktop_application_rules_document: true,
+        application_capture: engine.application_capture_state(),
         view_revision: engine.view_revision(),
         request_diagnostics_enabled: engine.request_diagnostics_enabled(),
         request_diagnostics_unconfirmed: engine.request_diagnostics_unconfirmed(),
@@ -296,10 +298,12 @@ pub(super) async fn execute(
             | Command::Select { .. }
             | Command::Mode { .. }
             | Command::Proxy { .. }
+            | Command::ApplicationCapture { .. }
             | Command::Protect { .. }
             | Command::Delay { .. }
     );
     let mut engine = shared.lock().await;
+    engine.reap_application_capture();
     operation.check_protection(&engine.settings)?;
     if changes_view {
         engine.invalidate_views();
@@ -378,20 +382,31 @@ pub(super) async fn execute(
             return Ok(json!({"shutdown":owner==Owner::Daemon}).into());
         }
         Command::Settings { settings, expected } => {
-            anyhow::ensure!(
-                expected.is_none_or(|expected| serde_json::to_value(&engine.settings).is_ok_and(
-                    |mut current| {
-                        if expected.get("profile_extensions").is_none()
-                            && let Some(current) = current.as_object_mut()
-                        {
-                            current.remove("profile_extensions");
-                        }
-                        current == expected
+            if let Some(mut expected) = expected {
+                let mut current = serde_json::to_value(&engine.settings)?;
+                if expected.get("profile_extensions").is_none()
+                    && let Some(current) = current.as_object_mut()
+                {
+                    current.remove("profile_extensions");
+                }
+                // Dedicated edits do not invalidate an older window's general settings.
+                for snapshot in [&mut current, &mut expected] {
+                    if let Some(fields) = snapshot.as_object_mut() {
+                        fields.remove("desktop_application_rules");
                     }
-                )),
-                "设置已被另一客户端修改，请刷新后重试"
-            );
+                }
+                anyhow::ensure!(current == expected, "设置已被另一客户端修改，请刷新后重试");
+            }
             engine.save_settings(settings).await?;
+        }
+        Command::DesktopApplicationRulesDocument { profile } => {
+            return json_payload(engine.desktop_application_rules_document(&profile).await?);
+        }
+        Command::DesktopApplicationRules { change } => {
+            return json_payload(engine.save_desktop_application_rules(change).await?);
+        }
+        Command::ApplicationCapture { change } => {
+            return json_payload(engine.apply_application_capture(change).await?);
         }
         Command::RuleOverrides { overrides } => engine.save_rule_overrides(overrides).await?,
         Command::ConfigSet { key, value } => {
@@ -513,21 +528,18 @@ pub(super) async fn execute(
             }
         }
         Command::Proxy { mode } => {
-            if mode == crate::engine::ProxyMode::Off && !engine.running() {
-                anyhow::ensure!(
-                    engine.settings.claude_protection.is_none(),
-                    "请先关闭 Claude 保护"
-                );
-                engine.proxy_mode(mode).await?;
-                let settings = Settings {
-                    proxy_mode: mode,
-                    ..engine.settings.clone()
-                };
-                engine.save_settings(settings).await?;
-            } else {
-                start(&mut engine).await?;
-                engine.select_proxy_mode(mode).await?;
+            if mode != crate::engine::ProxyMode::Off {
+                if !engine.running()
+                    && engine
+                        .application_capture_state()
+                        .is_some_and(|state| state.selected)
+                {
+                    engine.start().await?;
+                } else {
+                    start(&mut engine).await?;
+                }
             }
+            engine.select_proxy_mode(mode).await?;
         }
         Command::Protect { enabled } => {
             if enabled {

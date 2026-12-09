@@ -4,12 +4,14 @@ pub mod active_route;
 #[path = "controller/mod.rs"]
 pub mod api;
 pub mod application_rules;
+pub mod application_scope;
 #[path = "detection/claude/mod.rs"]
 pub mod claude_check;
 pub mod config;
 pub mod connection;
 #[path = "model/countries.rs"]
 pub mod countries;
+pub mod desktop_application_rules;
 mod dns;
 pub mod download;
 pub mod error_message;

@@ -346,77 +346,6 @@ async fn protected_display_patch_persists_without_starting_or_changing_protectio
     assert_eq!(engine.store.load_settings().unwrap(), settings);
 }
 
-#[test]
-fn rule_set_refresh_preserves_snapshot_and_bindings() {
-    use crate::config::rule_sets::*;
-    let dir = tempfile::tempdir().unwrap();
-    let record = RuleSetImport {
-        id: None,
-        label: "docs".into(),
-        source: RuleSetSource::LocalSnapshot,
-        format: Format::Yaml,
-        behavior: Behavior::Domain,
-    };
-    let mut catalog = Catalog::default();
-    let first = catalog
-        .candidate(&record, b"payload: [example.test]", 0)
-        .unwrap();
-    first
-        .install_snapshot(dir.path(), b"payload: [example.test]")
-        .unwrap();
-    catalog.select(first.clone(), 1).unwrap();
-    catalog.bindings.insert(
-        "active".into(),
-        vec![Binding {
-            set_id: first.id,
-            target: "DIRECT".into(),
-        }],
-    );
-    let stored = serde_json::to_vec(&catalog).unwrap();
-    let refresh = RuleSetImport {
-        id: Some(first.id),
-        ..record
-    };
-    assert!(catalog.candidate(&refresh, b"rules: []", 1).is_err());
-    assert!(
-        catalog
-            .candidate(&refresh, &vec![0; 8 * 1024 * 1024 + 1], 1)
-            .is_err()
-    );
-    assert!(
-        catalog
-            .candidate(&refresh, b"payload: [changed.test]", 0)
-            .is_err()
-    );
-    let next = catalog
-        .candidate(&refresh, b"payload: [changed.test]", 1)
-        .unwrap();
-    assert_eq!(first.id, next.id);
-    assert_ne!(first.snapshot_path(), next.snapshot_path());
-    next.install_snapshot(dir.path(), b"payload: [changed.test]")
-        .unwrap();
-    assert_eq!(
-        std::fs::read(dir.path().join(first.snapshot_path())).unwrap(),
-        b"payload: [example.test]"
-    );
-    assert_eq!(stored, serde_json::to_vec(&catalog).unwrap());
-}
-#[test]
-fn rule_set_references_include_inactive_profiles() {
-    use crate::config::rule_sets::*;
-    let id = RuleSetId(uuid::Uuid::new_v4());
-    let mut catalog = Catalog::default();
-    catalog.bindings.insert(
-        "inactive".into(),
-        vec![Binding {
-            set_id: id,
-            target: "REJECT".into(),
-        }],
-    );
-    assert_eq!(catalog.references(id), vec!["inactive"]);
-    assert!(catalog.remove(id).is_err());
-}
-
 #[tokio::test]
 async fn pac_preview_uses_only_the_effective_revision() {
     let root = tempfile::tempdir().unwrap();
@@ -851,4 +780,183 @@ async fn request_diagnostics_session_default_off_and_ignores_stale_epoch() {
         .unwrap();
     assert_eq!(actual.enabled, Some(false));
     server.abort();
+}
+
+#[tokio::test]
+async fn desktop_application_rules_wire_defaults_and_general_settings_conflicts() {
+    use clash_client_core::desktop_application_rules::Rule;
+    let root = tempfile::tempdir().unwrap();
+    let mut engine = crate::engine::test_support::fixture(Store::at(root.path().into()).unwrap());
+    let id = uuid::Uuid::new_v4().to_string();
+    let rule = Rule {
+        image_path: "/opt/Desktop/App".into(),
+        target: Default::default(),
+        reject_missing: true,
+    };
+    let legacy_settings = serde_json::to_value(&engine.settings).unwrap();
+    engine
+        .settings
+        .desktop_application_rules
+        .insert(id.clone(), Arc::new(vec![rule.clone()]));
+    engine.store.save_settings(&engine.settings).unwrap();
+    let mut legacy_meta = serde_json::to_value(meta(&engine, Owner::Daemon).unwrap()).unwrap();
+    assert_eq!(legacy_meta["desktop_application_rules_document"], true);
+    legacy_meta
+        .as_object_mut()
+        .unwrap()
+        .remove("desktop_application_rules_document");
+    legacy_meta["settings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("desktop_application_rules");
+    let old: Meta = serde_json::from_value(legacy_meta).unwrap();
+    assert!(!old.desktop_application_rules_document);
+    assert!(old.settings.desktop_application_rules.is_empty());
+
+    let shared = Arc::new(Mutex::new(engine));
+    let mut changed: Settings = serde_json::from_value(legacy_settings.clone()).unwrap();
+    changed.text_scale = 125;
+    let patch = Command::Settings {
+        settings: changed,
+        expected: Some(legacy_settings),
+    };
+    execute(&shared, patch.clone(), Owner::Gui, None)
+        .await
+        .unwrap();
+    assert!(execute(&shared, patch, Owner::Gui, None).await.is_err());
+    let engine = shared.lock().await;
+    assert_eq!(engine.settings.text_scale, 125);
+    assert_eq!(
+        engine
+            .store
+            .read_settings()
+            .unwrap()
+            .desktop_application_rules[&id]
+            .as_ref(),
+        &[rule]
+    );
+}
+
+#[tokio::test]
+async fn application_capture_daemon_exposes_a_backward_compatible_snapshot() {
+    #[derive(serde::Deserialize)]
+    struct LegacyMeta {
+        desktop_application_rules_document: bool,
+        view_revision: u64,
+        settings: StoreSettings,
+        profiles: Vec<crate::config::Profile>,
+        geo: crate::assets::GeoManifest,
+        running: bool,
+        version: String,
+        owner: Owner,
+        executable: std::path::PathBuf,
+    }
+    #[derive(serde::Deserialize)]
+    struct StoreSettings {
+        proxy_mode: ProxyMode,
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let store = crate::config::Store::at(root.path().into()).unwrap();
+    let engine = Arc::new(Mutex::new(crate::engine::test_support::fixture(store)));
+    let request = serde_json::from_str(r#"{"command":"meta"}"#).unwrap();
+    let reply = execute(&engine, request, Owner::Daemon, None)
+        .await
+        .unwrap();
+    let Payload::Json(reply) = reply else {
+        panic!("expected a JSON control reply");
+    };
+    assert_eq!(reply["settings"]["proxy_mode"], "off");
+    assert_eq!(
+        reply["application_capture"]["snapshot"]["saved"]["mode"],
+        "all"
+    );
+    assert!(reply["application_capture"]["snapshot"]["applied"].is_null());
+    assert_eq!(reply["application_capture"]["status"], "unavailable");
+    let previous: LegacyMeta = serde_json::from_value(reply.clone()).unwrap();
+    assert!(previous.desktop_application_rules_document);
+    assert_eq!(previous.view_revision, 0);
+    assert_eq!(previous.settings.proxy_mode, ProxyMode::Off);
+    assert!(previous.profiles.is_empty());
+    assert_eq!(previous.geo.version, "fixture");
+    assert!(!previous.running);
+    assert!(!previous.version.is_empty());
+    assert_eq!(previous.owner, Owner::Daemon);
+    assert!(previous.executable.is_absolute());
+
+    let mut reply = reply;
+    reply.as_object_mut().unwrap().remove("application_capture");
+    let restored: Meta = serde_json::from_value(reply).unwrap();
+    assert!(restored.application_capture.is_none());
+}
+
+#[test]
+fn rule_set_refresh_preserves_snapshot_and_bindings() {
+    use crate::config::rule_sets::*;
+    let dir = tempfile::tempdir().unwrap();
+    let record = RuleSetImport {
+        id: None,
+        label: "docs".into(),
+        source: RuleSetSource::LocalSnapshot,
+        format: Format::Yaml,
+        behavior: Behavior::Domain,
+    };
+    let mut catalog = Catalog::default();
+    let first = catalog
+        .candidate(&record, b"payload: [example.test]", 0)
+        .unwrap();
+    first
+        .install_snapshot(dir.path(), b"payload: [example.test]")
+        .unwrap();
+    catalog.select(first.clone(), 1).unwrap();
+    catalog.bindings.insert(
+        "active".into(),
+        vec![Binding {
+            set_id: first.id,
+            target: "DIRECT".into(),
+        }],
+    );
+    let stored = serde_json::to_vec(&catalog).unwrap();
+    let refresh = RuleSetImport {
+        id: Some(first.id),
+        ..record
+    };
+    assert!(catalog.candidate(&refresh, b"rules: []", 1).is_err());
+    assert!(
+        catalog
+            .candidate(&refresh, &vec![0; 8 * 1024 * 1024 + 1], 1)
+            .is_err()
+    );
+    assert!(
+        catalog
+            .candidate(&refresh, b"payload: [changed.test]", 0)
+            .is_err()
+    );
+    let next = catalog
+        .candidate(&refresh, b"payload: [changed.test]", 1)
+        .unwrap();
+    assert_eq!(first.id, next.id);
+    assert_ne!(first.snapshot_path(), next.snapshot_path());
+    next.install_snapshot(dir.path(), b"payload: [changed.test]")
+        .unwrap();
+    assert_eq!(
+        std::fs::read(dir.path().join(first.snapshot_path())).unwrap(),
+        b"payload: [example.test]"
+    );
+    assert_eq!(stored, serde_json::to_vec(&catalog).unwrap());
+}
+#[test]
+fn rule_set_references_include_inactive_profiles() {
+    use crate::config::rule_sets::*;
+    let id = RuleSetId(uuid::Uuid::new_v4());
+    let mut catalog = Catalog::default();
+    catalog.bindings.insert(
+        "inactive".into(),
+        vec![Binding {
+            set_id: id,
+            target: "REJECT".into(),
+        }],
+    );
+    assert_eq!(catalog.references(id), vec!["inactive"]);
+    assert!(catalog.remove(id).is_err());
 }

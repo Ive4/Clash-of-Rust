@@ -384,9 +384,12 @@ export component Field inherits Rectangle {
 export component Select inherits Rectangle {
     in property <string> geometry-key: "select:" + root.value;
     in property <bool> enabled: true;
+    in property <string> popup-context;
+    property <string> opened-context;
     property <bool> error-active: ControlAccess.notice-blocked();
     changed enabled => { if !root.enabled { popup.close(); } }
     changed error-active => { if root.error-active { popup.close(); } }
+    changed popup-context => { if root.opened-context != root.popup-context { popup.close(); } }
     in property <bool> modal-control: false;
     in property <[string]> options;
     in property <string> value;
@@ -406,7 +409,7 @@ export component Select inherits Rectangle {
         dropdown: true;
         modal-control: root.modal-control;
         enabled: root.enabled && root.options.length > 0;
-        clicked => { popup.show(); }
+        clicked => { root.opened-context = root.popup-context; popup.show(); }
     }
     popup := PopupWindow {
         close-policy: close-on-click-outside;
@@ -433,7 +436,11 @@ export component Select inherits Rectangle {
                         modal-control: root.modal-control;
                         text: root.display-value(option);
                         selected: option == root.value;
-                        clicked => { root.selected(i, option); popup.close(); }
+                        clicked => {
+                            // An input event can arrive before the context change callback closes the popup.
+                            if root.opened-context == root.popup-context { root.selected(i, option); }
+                            popup.close();
+                        }
                     }
                 }
             }

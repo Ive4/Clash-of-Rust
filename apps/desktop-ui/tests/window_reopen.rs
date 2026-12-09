@@ -191,6 +191,47 @@ fn assert_visible_and_responsive(hwnd: HWND, maximized: bool) {
 }
 
 #[test]
+fn renderer_rejects_the_old_protocol_before_initializing_a_window() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_clash-desktop-ui"))
+        .arg("--desktop-renderer")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let packet = HostPacket::Open {
+        protocol: 28,
+        version: clash_client_core::VERSION.into(),
+        language: "en".into(),
+        id: 1,
+        size: wire::Size {
+            width: 950.,
+            height: 700.,
+        },
+        visible: false,
+        view: None,
+        frame: wire::Frame::default(),
+        view_ready: false,
+    };
+    let mut input = child.stdin.take().unwrap();
+    wire::write_frame(&mut input, &wire::encode(&packet).unwrap()).unwrap();
+    drop(input);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            child.wait().unwrap();
+            panic!("renderer did not reject the old protocol before initialization");
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("界面与后台版本不一致"));
+}
+
+#[test]
 fn recreated_renderer_is_reachable_and_show_restores_native_visibility_without_losing_maximize() {
     for (cycle, (position, maximized)) in
         [((40, 40), false), ((30000, 30000), false), ((40, 40), true)]

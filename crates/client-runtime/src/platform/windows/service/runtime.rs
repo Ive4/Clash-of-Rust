@@ -57,8 +57,9 @@ impl Impersonation {
 }
 impl Drop for Impersonation {
     fn drop(&mut self) {
-        unsafe {
-            RevertToSelf();
+        // SAFETY: The guard remains on the impersonating thread.
+        if unsafe { RevertToSelf() } == 0 {
+            std::process::abort();
         }
     }
 }
@@ -134,7 +135,11 @@ fn collect(
     Ok(())
 }
 
-pub fn snapshot(pipe: HANDLE, request: &Request) -> Result<Snapshot> {
+pub fn snapshot(
+    pipe: HANDLE,
+    request: &Request,
+    candidate: Option<uuid::Uuid>,
+) -> Result<Snapshot> {
     let root = security::installed_directory()?.join("runtime");
     std::fs::create_dir_all(&root)?;
     security::protect(&root, false)?;
@@ -154,12 +159,51 @@ pub fn snapshot(pipe: HANDLE, request: &Request) -> Result<Snapshot> {
     );
     let token = Handle::new(token)?;
     let original = request.directory.canonicalize()?;
-    ensure!(
-        original.is_dir() && request.config.canonicalize()? == original.join("config.yaml"),
-        "内核配置路径无效"
-    );
+    let config = request.config.canonicalize()?;
+    ensure!(original.is_dir(), "内核配置路径无效");
+    if let Some(generation) = candidate {
+        let prefix = format!("capture-{}-", generation.simple());
+        ensure!(
+            config.parent() == Some(original.join("temp").as_path())
+                && config
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| { name.starts_with(&prefix) && name.ends_with(".yaml") }),
+            "Invalid reserved Windows configuration path"
+        );
+    } else {
+        ensure!(config == original.join("config.yaml"), "内核配置路径无效");
+    }
     let mut files = Vec::new();
-    collect(&original, Path::new(""), &mut files, &mut 0, &mut 0)?;
+    let mut total = 0;
+    collect(&original, Path::new(""), &mut files, &mut total, &mut 0)?;
+    if candidate.is_some() {
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(config)?;
+        let metadata = file.metadata()?;
+        ensure!(
+            metadata.is_file()
+                && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+                && metadata.len() <= 32 * 1024 * 1024,
+            "Invalid reserved Windows configuration file"
+        );
+        files.retain(|(relative, _, size)| {
+            if relative == Path::new("config.yaml") {
+                total -= *size;
+                false
+            } else {
+                true
+            }
+        });
+        ensure!(
+            total + metadata.len() <= TOTAL_LIMIT && files.len() < 4096,
+            "Windows snapshot exceeds its limits"
+        );
+        files.push(("config.yaml".into(), file, metadata.len()));
+    }
     drop(impersonation);
     for (relative, source, size) in files {
         let destination = directory.path().join(relative);
@@ -175,6 +219,19 @@ pub fn snapshot(pipe: HANDLE, request: &Request) -> Result<Snapshot> {
     );
     let bytes = std::fs::read(config_file)?;
     ensure!(bytes.len() <= 32 * 1024 * 1024, "内核配置过大");
+    if candidate.is_some() {
+        let parsed = clash_client_core::config::rule_sets::parse_compiled_payload(
+            std::str::from_utf8(&bytes)?,
+        )?;
+        ensure!(
+            parsed
+                .get("tun")
+                .and_then(|tun| tun.get("enable"))
+                .and_then(yaml_serde::Value::as_bool)
+                == Some(false),
+            "Windows capture's prepared configuration requires TUN off"
+        );
+    }
     std::fs::write(
         directory.path().join("config.yaml"),
         clash_client_core::config::rule_sets::private_snapshot_payload(&bytes, &original)?,
@@ -288,13 +345,24 @@ pub(super) fn verify_core(root: &Path) -> Result<[File; 2]> {
 pub struct Core {
     process: Handle,
     job: Handle,
+    pid: u32,
     pub stdout: Option<File>,
     pub stderr: Option<File>,
     lease_input: Option<Handle>,
     _resource_locks: [File; 2],
 }
+
+pub(super) fn windows_directory() -> Result<PathBuf> {
+    let mut system = vec![0u16; 32768];
+    // SAFETY: The DWORD capacity matches the available writable UTF-16
+    // units and the API initializes the returned prefix synchronously.
+    let length = unsafe { GetWindowsDirectoryW(system.as_mut_ptr(), system.len() as u32) } as usize;
+    ensure!(length > 0 && length < system.len(), "无法定位系统目录");
+    Ok(PathBuf::from(String::from_utf16(&system[..length])?))
+}
+
 impl Core {
-    pub fn start(snapshot: &Snapshot) -> Result<Self> {
+    pub fn start(snapshot: &Snapshot, capture_instance: Option<&str>) -> Result<Self> {
         let root = security::installed_directory()?;
         let resource_locks = verify_core(&root)?;
         let job = Handle::new(unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) })?;
@@ -354,12 +422,11 @@ impl Core {
             directory.display(),
             directory.join("config.yaml").display()
         ));
-        let mut system = vec![0u16; 32768];
-        let length =
-            unsafe { GetWindowsDirectoryW(system.as_mut_ptr(), system.len() as u32) } as usize;
-        ensure!(length > 0 && length < system.len(), "无法定位系统目录");
-        let system = PathBuf::from(String::from_utf16(&system[..length])?);
+        let system = windows_directory()?;
         let mut environment = Vec::new();
+        if let Some(instance) = capture_instance {
+            environment.extend(wide(format!("MEOW_CLASH_CAPTURE_INSTANCE={instance}")));
+        }
         for (key, value) in [
             ("PATH", system.join("System32")),
             ("SystemRoot", system.clone()),
@@ -403,11 +470,15 @@ impl Core {
         Ok(Self {
             process,
             job,
+            pid: information.dwProcessId,
             stdout: Some(File::from(stdout.0)),
             stderr: Some(File::from(stderr.0)),
             lease_input: Some(lease_input),
             _resource_locks: resource_locks,
         })
+    }
+    pub(super) fn pid(&self) -> u32 {
+        self.pid
     }
     pub fn exit(&self) -> Option<i32> {
         if unsafe { WaitForSingleObject(self.process.raw(), 0) } != 0 {

@@ -28,6 +28,14 @@ Linux 的 HTTPS 测速与加密 DNS 使用随包公共根证书和系统信任�
 
 无窗口后台只继承显式复制的输入、输出和错误句柄；属性列表按查询大小分配对齐存储，[继承白名单的数组](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-updateprocthreadattribute)及其中的句柄一直存活到列表销毁，失败返回也按逆序析构。普通身份重启客户端时，令牌、UTF-16 命令行、桌面名称、启动结构及双 NUL 环境在进程创建的同步调用期间保持存活；[用户环境块](https://learn.microsoft.com/en-us/windows/win32/api/userenv/nf-userenv-createenvironmentblock)先复制后释放，不继承安装程序的用户环境。这里记录服务通信、账户查询及进程创建的局部不变量；SCM 和其他 FFI 仍按各自调用约束逐步复核，不代表全仓审计完成。
 
+### Windows 应用接管候选
+
+固定安装的网络助手为每次启用分配新的代次。客户端取得授权后才暂停原入口，助手通过已校验的内核制品和私有快照启动候选。收到准备回执后，客户端先恢复内核的模式和节点选择，再请求启用。只有当前代次的启用回执及持续心跳可报告接管已生效。显式停止等待本代次的资源回收回执，服务退出时由动态 BFE 会话回收自己创建的对象。
+
+TCP 候选在 WFP ALE 重定向层按完整应用 ID 比较。助手查询已接收套接字的 WFP 重定向上下文和记录，并复核本代次、原始元组及进程映像。正常范围外的连接继续由系统处理，受限范围内的未知归属被拒绝。转发管道仅允许 SYSTEM，助手核对子进程 PID，内核核对 SCM 登记的服务进程。普通 HTTP/SOCKS 入口和控制令牌不具备该流量授权。 [Microsoft WFP 重定向](https://learn.microsoft.com/en-us/windows-hardware/drivers/network/using-bind-or-connect-redirection) · [BFE 动态会话](https://learn.microsoft.com/en-us/windows/win32/fwp/object-management)
+
+当前 Windows 接管能力保持关闭。WDK 对象编译和宿主夹具覆盖源代码边界。启用前仍需同候选签名安装与卸载、隔离系统上双栈 TCP/UDP 归属、直接与共享 DNS、外部防火墙和异常退出的实测。Windows 连接式 UDP 需独立于非连接式发送核验。 [Microsoft 连接式 UDP 限制](https://learn.microsoft.com/en-us/troubleshoot/windows-hardware/drivers/redirection-connected-udp-traffic-local-proxy-fail)
+
 ### macOS 系统属性与偏好会话
 
 CoreFoundation 桥接按 [Create/Copy 与 Get 所有权规则](https://developer.apple.com/library/archive/documentation/CoreFoundation/Conceptual/CFMemoryMgmt/Concepts/Ownership.html)区分释放责任：`Owned` 只接管非空的创建/复制结果，Get 返回的字典、数组及字符串在父对象仍存活且未修改时复制成 Rust 数据。转换入口拒绝空值和类型不符，数组/字典的计数与递归深度有界；字符串长度先确认可由 `CFIndex` 表达，UTF-8 缓冲区容量另行检查。转换结果还按 UTF-16 单元数核对原始长度，遇到嵌入式空字符时停止修改，避免 C 字符串截断后静默写回；缺失对象不进入类型查询。

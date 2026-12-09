@@ -32,27 +32,31 @@
 | `apps/desktop/tests/core_integration.rs`、`scripts/test-proxy-modes.py` | 隔离流量和权限验收。 |
 | `crates/desktop-protocol/src/models.rs`、`crates/client-ui/ui/pages/settings.slint` | 范围编辑与运行状态。 |
 
-## 任务 1　接管范围事务
+## Task 1 接管范围事务
 
 **接口**　后台增加 `CaptureChange { scope: Scope, expected_revision: u64 }`、`CaptureSnapshot { saved: Scope, applied: Option<Scope>, revision: u64 }`，接入 `Engine::apply_application_capture(&mut self, change: CaptureChange) -> Result<CaptureSnapshot>`。`Scope` 来自共享范围模型。新增捕获状态使用向后兼容的附加字段，原系统代理和 TUN 模式字段继续描述各自的运行状态。
 
-- [ ] 写 `application_capture_switch_rolls_back_on_rejection`，用可注入的适配器验证旧代次、空「仅选中」、排除条目暂时不可见、授权拒绝、启动失败和提交失败。不生效的候选保持原捕获。恢复失败时报告停止且释放候选。
-- [ ] 写 `application_capture_legacy_off_releases_owned_resources`。断言旧版关闭命令停止本实例应用接管，从应用接管切回 TUN 或系统代理仅保留一个活动入口，保护启停后恢复原应用范围。
-- [ ] 先运行 `cargo test --release --locked -p clash-client-runtime application_capture` 取得失败。实现准备、切换、就绪回执、持久化和回滚，只有后台可以持有活跃捕获。适配器回报实际能力、应用清单和生效代次。
-- [ ] 复跑测试。显式注入崩溃和跨窗口并发状态，确认新的会话拒绝旧范围修改。
-- [ ] 提交事务与兼容协议，平台能力在原生用例通过后开放。
+- [x] 写 `application_capture_switch_rolls_back_on_rejection`，用可注入的适配器验证旧代次、空「仅选中」、排除条目暂时不可见、授权拒绝、启动失败和提交失败。不生效的候选保持原捕获。恢复失败时报告停止且释放候选。
+- [x] 写 `application_capture_legacy_off_releases_owned_resources`。断言旧版关闭命令停止本实例应用接管，从应用接管切回 TUN 或系统代理仅保留一个活动入口，保护启停后恢复原应用范围。
+- [x] 先运行 `cargo test --release --locked -p clash-client-runtime application_capture` 取得失败。实现准备、切换、就绪回执、持久化和回滚，只有后台可以持有活跃捕获。适配器回报实际能力、应用清单和生效代次。
+- [x] 复跑测试。显式注入崩溃和跨窗口并发状态，确认新的会话拒绝旧范围修改。
+- [x] 提交事务与兼容协议，平台能力在原生用例通过后开放。
 
-## 任务 2　受管流接入 Meow
+候选 `4c6f4c68` 已通过独立复查、10 项定向回归和 687 项 Windows 编译范围测试。后台区分保存版本和原生会话租约。平台能力开放及原生资源异常退出回收由对应适配器和隔离环境验收。
+
+## Task 2 受管流接入 Meow
 
 **接口**　待移交的流携带协议、原始本地与目的地址、受核实应用身份和捕获代次。平台适配器使用仅限本机授权进程的入口交给 Meow，内核按可信入站来源填充 `Metadata`。桌面应用规则编译同步增加该入站条件。
 
-- [ ] 写 `managed_application_ingress_isolated_from_mixed_proxy`。断言受管流继承应用出站，同一目标的普通 HTTP/SOCKS 流仍按订阅。普通连接携带形似身份的字段时按普通入站处理。
-- [ ] 写 `managed_application_ingress_rejects_stale_session`。断言捕获重启后旧代次或未通过授权的流无法进入受管入站，原始目的地址在 Fake-IP 回查前参与归属。
-- [ ] 在 Meow 的 `meow-listener` 与 `meow-tunnel` 现有测试中取得失败，再通过平台适配器与后台约定的本机受限传输复用已有转发和元数据结构。检查地址、长度、所有权和关闭语义。
-- [ ] 在 Meow 源树运行 `cargo test --release --locked -p meow-tunnel managed_application_ingress`，再运行 `cargo test --release --locked -p clash-client-core desktop_application_rules`。原 TUN 与控制器路径保持通过。
+- [x] 写 `managed_application_ingress_isolated_from_mixed_proxy`。断言受管流继承应用出站，同一目标的普通 HTTP/SOCKS 流仍按订阅。普通连接携带形似身份的字段时按普通入站处理。
+- [x] 写 `managed_application_ingress_rejects_stale_session`。断言捕获重启后旧代次或未通过授权的流无法进入受管入站，原始目的地址在 Fake-IP 回查前参与归属。
+- [x] 在 Meow 的 `meow-listener` 与 `meow-tunnel` 现有测试中取得失败，再通过平台适配器与后台约定的本机受限传输复用已有转发和元数据结构。检查地址、长度、所有权和关闭语义。
+- [x] 在 Meow 源树运行 `cargo test --release --locked -p meow-tunnel managed_application_ingress`，再运行 `cargo test --release --locked -p clash-client-core desktop_application_rules`。原 TUN 与控制器路径保持通过。
 - [ ] 提交 Meow 通用入口与客户端编译接入，分别记录固定来源与安装制品证据。
 
-## 任务 3　Windows 原生接管
+Clash `431d432b` 和 Meow `c5719be7` 的可信入口源码已通过独立复查。定向回环覆盖普通 HTTP/SOCKS、原始端点、旧租约、受管诊断和出站排空。普通 TrustTunnel H3 UDP 通过回环，受管 H3 UDP 仍受能力限制。原生私有传输及候选安装制品由任务 3–5 验收。
+
+## Task 3 Windows 原生接管
 
 **接口**　`windows::application_capture` 用平台应用身份匹配范围，经既有服务授权入口管理捕获。测试函数为 `application_capture_windows`。
 
@@ -62,7 +66,7 @@
 - [ ] 复跑原生用例并在同候选安装包验证 TCP、UDP、DNS 与卸载。要求代理目标、系统目标和外部防火墙状态都符合预期，再记录已验证架构。
 - [ ] 提交适配器和回归证据，按能力开放 Windows 范围入口。
 
-## 任务 4　macOS 原生接管
+## Task 4 macOS 原生接管
 
 **接口**　`macos::application_capture` 管理签名的透明代理扩展，按系统提供的源应用归属选择接管。测试函数为 `application_capture_macos`。
 
@@ -72,7 +76,7 @@
 - [ ] 复跑用例并验证普通分发方式安装后的系统授权、Intel/Apple silicon 的适用范围，以及扩展停用后恢复系统 DNS。
 - [ ] 提交系统适配与回归证据。仅在已验证的系统与签名组合开放。
 
-## 任务 5　Linux 原生接管
+## Task 5 Linux 原生接管
 
 **接口**　`linux::application_capture` 将已核实的应用映射为受管 cgroup，使用现有受管网络助手设置捕获路由。测试函数为 `application_capture_linux`。
 
@@ -82,7 +86,7 @@
 - [ ] 复跑原生用例。检查进程重开、不同会话、IPv4/IPv6、规则卸载和系统解析路径，记录适用发行版及桌面环境。
 - [ ] 提交适配器和回归证据。通过实际验证的平台组合可启用。
 
-## 任务 6　范围编辑与端到端验证
+## Task 6 范围编辑与端到端验证
 
 **接口**　GUI 从 `CaptureSnapshot` 取得已保存和生效范围，从后台取得可用模式与原因。槽位只提交 `CaptureChange`，已有的 TUN 与系统代理入口继续通过原命令。
 

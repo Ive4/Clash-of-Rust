@@ -34,37 +34,41 @@
 
 上表的 `entry` 路径均在 `apps/harmonyos` 下。H1 的 native manifest 声明独立 workspace 与锁文件。后续纳入共享 workspace 时，按[平台编译边界](../../development.md#平台编译边界)核对每个显式构建范围。
 
-## 任务 1 共享范围与鸿蒙宿主
+## Task 1 共享范围与鸿蒙宿主
 
 **接口**　在 `application_scope.rs` 定义 `ScopeMode { All, Only, Exclude }` 和 `Scope { mode: ScopeMode, app_ids: BTreeSet<String> }`。`Scope::for_apply(&self, verified: &BTreeSet<String>, confirmed_absent: &BTreeSet<String>) -> Result<Scope>` 滤除已确认卸载项，遇到无法核实的身份或空 `Only` 返回错误。`Scope` 默认全部，序列化以 `all`、`only`、`exclude` 为模式值。
 
-- [ ] 写 `application_scope::tests::only_requires_verified_ids`。断言只有已卸载项目的 `Only` 返回错误。`Exclude` 滤除已确认卸载项，遇到暂时不可见项目时返回错误并保持已应用范围。`All` 忽略旧名单，默认反序列化保留旧行为。运行 `cargo test --release --locked -p clash-client-core application_scope`，确认实现前缺失。
-- [ ] 实现范围校验。鸿蒙在向系统提交前以包名与实际 API 限制校验名单大小，API 23 前的字段上限按官方接口当前值验证。已保存条目可继续显示、按用户操作移除。按同一命令复验 D2 可用的共享模型。
-- [ ] 新建 `apps/harmonyos` 的 ArkTS 入口与 VPN Extension，加入独立 Rust manifest。对 `prepare_profile_yaml(source: &str, prefs: &Settings) -> Result<String>` 写无效 YAML、旧设置和可用本地订阅用例。复用 `client-core` 解析和持久化，配置经移动端允许的入站与文件路径校验，用户文件复制到应用私有目录。
-- [ ] 用 `cargo test --release --locked --manifest-path apps/harmonyos/native/Cargo.toml prepare_profile_yaml` 验证候选导入。再运行 `hvigorw assembleHap --mode module -p product=default -p buildMode=debug --type-check --no-daemon`，确认能生成 ARM64 HAP。工具链命令见[华为命令行构建](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-Guides/ide-hmos-command-line-building-app/)。
-- [ ] 提交共享范围校验、宿主和导入契约，附最低实际验证系统的构建记录。
+- [x] 写 `application_scope::tests::only_requires_verified_ids`。断言只有已卸载项目的 `Only` 返回错误。`Exclude` 滤除已确认卸载项，遇到暂时不可见项目时返回错误并保持已应用范围。`All` 忽略旧名单，默认反序列化保留旧行为。运行 `cargo test --release --locked -p clash-client-core application_scope`，确认实现前缺失。
+- [x] 实现范围校验。鸿蒙在向系统提交前以包名与实际 API 限制校验名单大小，API 23 前的字段上限按官方接口当前值验证。已保存条目可继续显示、按用户操作移除。按同一命令复验 D2 可用的共享模型。
+- [x] 新建 `apps/harmonyos` 的 ArkTS 入口与 VPN Extension，加入独立 Rust manifest。对 `prepare_profile_yaml(source: &str, prefs: &Settings) -> Result<String>` 写无效 YAML、旧设置和可用本地订阅用例。复用 `client-core` 解析和持久化，配置经移动端允许的入站与文件路径校验，用户文件复制到应用私有目录。
+- [x] 用 `cargo test --release --locked --manifest-path apps/harmonyos/native/Cargo.toml prepare_profile_yaml` 验证候选导入。再运行 `hvigorw assembleHap --mode module -p product=default -p buildMode=debug --type-check --no-daemon`，确认能生成 ARM64 HAP。工具链命令见[华为命令行构建](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-Guides/ide-hmos-command-line-building-app/)。
+- [x] 提交共享范围校验、宿主和导入契约。`40deef2a` 已核对 SDK 26 生成的无签名 ARM64 HAP，最低部署 API 为 22。最低实机系统版本由任务 4 核实。
 
-## 任务 2　接通 Meow、VPN 与连接回执
+## Task 2 接通 Meow、VPN 与连接回执
 
 **接口**　ArkTS 向 VPN Extension 提交配置及请求代次。`NativeCore` 在 `apps/harmonyos/native/src/core.rs` 封装 `validate_config`、`apply_config`、`start_tun`、`stop_tun` 和 `stop_core`。Meow 私有 IPC 使用已有 `validateConfig`、`updateConfig` 及认证握手，VPN Extension 维护真实运行代次。
 
-- [ ] 写 `harmony_core_lifecycle_does_not_leak_tun`。使用可替换的 ABI 执行槽验证控制连接失败、配置非法、保护出站失败、TUN 创建失败及重复停止。断言初始 fd 和复制 fd 各由其拥有者释放一次，旧连接状态如实报告。
-- [ ] 写 `harmony_core_h1_skips_connection_owner_wait`。验证没有已启用应用规则时，使用原生数据路径发起 TCP/UDP，归属队列无请求，连接无归属超时等待。`FlClashStartTun` 目前传入共享 `OwnerBroker`。若基线误入队，在 Meow 添加会话级开关并兼容现有调用方。当前 H1 显式关闭，H2 仅在需要归属时启用。
-- [ ] 先运行 `cargo test --release --locked --manifest-path apps/harmonyos/native/Cargo.toml harmony_core_` 取得失败，再按 C ABI 实现有界 N-API 桥。控制端只绑定回环，使用现有私有认证协议。先让 `protectProcessNet` 成功，再在线程内启动 `FlClashRun`。停止先释放内核发包与读包，再关闭系统 VPN 并等待工作线程。
+- [x] 写 `harmony_core_lifecycle_does_not_leak_tun`。使用可替换的 ABI 执行槽验证控制连接失败、配置非法、保护出站失败、TUN 创建失败及重复停止。断言初始 fd 和复制 fd 各由其拥有者释放一次，旧连接状态如实报告。
+- [x] 写 `harmony_core_h1_skips_connection_owner_wait`。验证没有已启用应用规则时，使用原生数据路径发起 TCP/UDP，归属队列无请求，连接无归属超时等待。`FlClashStartTun` 目前传入共享 `OwnerBroker`。若基线误入队，在 Meow 添加会话级开关并兼容现有调用方。当前 H1 显式关闭，H2 仅在需要归属时启用。
+- [x] 先运行 `cargo test --release --locked --manifest-path apps/harmonyos/native/Cargo.toml harmony_core_` 取得失败，再按 C ABI 实现有界 N-API 桥。控制端只绑定回环，使用现有私有认证协议。先让 `protectProcessNet` 成功，再在线程内启动 `FlClashRun`。停止先释放内核发包与读包，再关闭系统 VPN 并等待工作线程。
 - [ ] 在固定 Meow 源树使用独立目标目录，执行 `bash integrations/flclash/build-mobile.sh aarch64-unknown-linux-ohos "$COR_HARMONY_NATIVE_OUT"`。核对 ELF ABI、导出符号及来源提交。复跑宿主用例并打包 HAP，确认 VPN 就绪且使用受控对端实际代理。ABI 行为见[Meow 鸿蒙宿主手册](https://github.com/Ive4/meow-rs/blob/898daaf6126e31b19cfba7e63245291870e5c2b3/docs/flclash-core.md#harmonyos-c-abi)。
 - [ ] 提交桥接、失败回收与运行状态。Meow 若有修复，先单独验证并更新固定来源，再使用对应构建制品。
 
-## 任务 3　应用目录、名单和重连
+候选源码已通过独立审查。Clash `c08fdcce` 与 Meow `90ae91df` 完成宿主生命周期回归、回环 IPC 与数据夹具验证、SDK 26 无签名 ARM64 HAP 构建和内核 ABI 校验。生产内核更新与真实 VPN、系统权限和受控流量仍待隔离设备验收。
+
+## Task 3 应用目录、名单和重连
 
 **接口**　`entry/src/main/ets/vpn/ApplicationScope.ets` 将共享 `Scope` 转成 `VpnConfig`。`toVpnApplicationLists(scope: Scope): VpnApplicationLists` 在 `Only` 仅产出 `trustedApplications`，`Exclude` 非空时仅产出 `blockedApplications`，`All` 和空 `Exclude` 省略两者。应用范围和当前生效代次由 VPN Extension 持有。
 
-- [ ] 写 `scopeConfigEmitsOnlyOneList`，分别检查三种模式、排除空名单和达到平台上限。写 `scopeReconnectKeepsLastAppliedOnFailure`，注入目录权限不足、条目卸载、授权取消、VPN 拒绝重建和重启。覆盖全部应用及识别缺失状态。
-- [ ] 先运行失败用例。使用系统可见的应用目录加包名做核验，清单不完整时禁用补集操作。新增范围编辑、搜索、撤销、保存和已应用回执。在仅选中清单为空时禁止连接，界面提示需要选择可用应用。
-- [ ] 重建时先验证新名单，留住旧读包和系统接口到必要的切换点。仅在平台可保证替换后确认就绪时自动重连。失败后恢复旧连接，无法恢复时显示停止，回收候选并保留待应用草稿。
+- [x] 写 `scopeConfigEmitsOnlyOneList`，分别检查三种模式、排除空名单和达到平台上限。写 `scopeReconnectKeepsLastAppliedOnFailure`，注入目录权限不足、条目卸载、授权取消、VPN 拒绝重建和重启。覆盖全部应用及识别缺失状态。
+- [x] 先运行失败用例。使用系统可见的应用目录加包名做核验，清单不完整时禁用补集操作。新增范围编辑、搜索、撤销、保存和已应用回执。在仅选中清单为空时禁止连接，界面提示需要选择可用应用。
+- [x] 重建时先验证新名单，留住旧读包和系统接口到必要的切换点。仅在平台可保证替换后确认就绪时自动重连。失败后恢复旧连接，无法恢复时显示停止，回收候选并保留待应用草稿。
 - [ ] 用 `hvigorw test -p module=entry -p coverage=false` 运行本地宿主测试。在已授权隔离设备从 UI 操作全部、仅选中和排除选中，核对有效代次改变、空名单拒绝和重开恢复。真机自动化用 `hvigorw onDeviceTest -p module=entry -p coverage=false -p "device=$COR_HARMONY_DEVICE"` 绑定指定设备。 [华为真机测试命令](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-Guides/ide-instrument-test/)
 - [ ] 提交 H1 范围和界面。保留正常签名权限下目录可见程度的实际记录。
 
-## 任务 4　验收并封存 H1 候选
+候选源码 `913e685a` 已通过独立复查、26 项 Rust 宿主测试、3 项 Hypium 本地测试和 SDK 26 无签名 ARM64 打包。连接期间保存的范围留待下一次连接，只有当前 VPN 代次就绪后才标为生效。普通签名设备的目录可见性、名单实际接管和活跃连接替换仍待设备验收。
+
+## Task 4 验收并封存 H1 候选
 
 **接口**　同提交 ARM64、普通开发签名 HAP 和两个测试应用访问同一受控地址。测试记录活动 VPN 接管、系统出口、DNS 路径、配置存档与卸载后的网络状态。
 
@@ -73,7 +77,9 @@
 - [ ] 验证普通签名下系统 VPN 授权、应用清单能力，记录最低已验系统和 API 版本。回归导入损坏配置、系统拒绝新 VPN 及停止后的状态恢复。
 - [ ] 更新 `apps/harmonyos/README.md` 与仓库平台说明，列出 H1 功能、构建方式和覆盖证据。对共享代码运行 Android 同提交的适用回归。提交 H1 说明与验收索引，按原项目发布约束处理公开分发。
 
-## 任务 5　接入 H2 连接归属与应用出口
+文档提交 `332c8547` 和本地候选封存已通过独立复查。沿用 Clash `913e685a` 与 Meow `90ae91df` 的无签名 HAP，核对了文档提交的构建输入、实际包摘要和内核导出。16 项共享 Rust 宿主回归通过。普通签名真机和 Android 同提交 APK 与设备 CI 待验收。
+
+## Task 5 接入 H2 连接归属与应用出口
 
 **接口**　VPN Extension 处理 `FlClashTakeOwners` 返回的 `{ id, protocol, local, remote }`，通过 `resolveOwner(request: OwnerRequest): Promise<ResolvedOwner | undefined>` 取得当前 VPN 原始地址对应的 UID 和包名。把识别和代次结果送回 `FlClashResolveOwner`。编辑命令 `saveApplicationRules` 提交 `{ profileId, expectedSourceDigest, expectedRulesRevision, rules }`，用共享 `application_rules::Rule` 和 `Target` 校验包名与出口。运行规则遵循 Android 的模式、目标与失效语义。
 

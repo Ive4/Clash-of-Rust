@@ -486,10 +486,11 @@ impl Engine {
         if let Some(payload) = &active_payload {
             let catalog =
                 Catalog::load(&self.store.root).map_err(|_| validation_failed(language))?;
+            let active = self.settings.active_profile.clone();
             self.commit_profile_with_catalog(
                 transaction,
-                payload,
-                self.settings.active_profile.as_deref(),
+                &super::ProfilePayload::plain(payload.clone()),
+                active.as_deref(),
                 ProfileCommitMode::BackupRestore,
                 &catalog,
                 &catalog,

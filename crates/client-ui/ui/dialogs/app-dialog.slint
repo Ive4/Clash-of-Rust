@@ -3,6 +3,7 @@ import { DiagnosticActions } from "../components/notice.slint";
 import { Theme, AccentPalette } from "../theme/palette.slint";
 import { GeometryTarget } from "../components/geometry.slint";
 import { UiData, UiActions, Intent } from "../state.slint";
+import { ApplicationRulesEditor } from "application-rules.slint";
 import { PageScroll, Label, Caption, Paragraph, Heading, Panel, ContentPanel, ActionButton, Field, Select, SettingRow, Divider } from "../components/controls.slint";
 import { CopyButton } from "../components/desktop-copy.slint";
 import { YamlDocument } from "../components/yaml-document.slint";
@@ -67,13 +68,13 @@ export component AppDialog inherits Rectangle {
             drop-shadow-blur: 32px; drop-shadow-offset-y: 8px;
             x: root.drawer ? parent.width - self.width + (1 - presence.progress) * 32px : (parent.width - self.width) / 2;
             y: root.drawer ? 44px : (parent.height - self.height) / 2 + (1 - presence.progress) * 8px;
-            width: min(parent.width - 48px, root.drawer ? max(360px * Theme.text-scale, root.action-width * (root.kind == 10 ? 3 : 2) + Theme.dialog-padding * 2 + Theme.content-gap * 2) : root.kind == 11 || root.kind == 13 ? 700px : 600px);
+            width: min(parent.width - 48px, root.drawer ? max(360px * Theme.text-scale, root.action-width * (root.kind == 10 ? 3 : 2) + Theme.dialog-padding * 2 + Theme.content-gap * 2) : root.kind == 11 || root.kind == 13 || root.kind == 17 || root.kind == 18 ? 700px : 600px);
             height: root.drawer ? parent.height - 44px : min(parent.height - 48px, content.preferred-height);
             content := VerticalLayout {
                 padding: Theme.dialog-padding; spacing: Theme.dialog-gap;
                 Heading { text: root.opened ? root.source-title : root.last-title; font-size: 20px * Theme.text-scale; }
                 PageScroll {
-                    content-key: root.kind + "/" + root.last-title + "/" + root.last-description + (root.kind == 15 ? "/" + root.last-rule-raw : "");
+                    content-key: root.kind + "/" + root.last-title + "/" + (root.kind == 18 ? UiData.application-rules-profile : root.last-description) + (root.kind == 15 ? "/" + root.last-rule-raw : "");
                     content-y <=> UiData.scroll-dialog;
                     min-height: 0px;
                     preferred-height: body.preferred-height;
@@ -87,6 +88,7 @@ export component AppDialog inherits Rectangle {
                         }
                         if (root.opened ? root.source-description : root.last-description) != "": Paragraph { text: root.opened ? root.source-description : root.last-description; }
                         if root.kind == 17: ProfileExtensionEditor { }
+                        if root.kind == 18: ApplicationRulesEditor { }
                         if root.kind == 2: VerticalLayout {
                             width: body.width - Theme.content-gap;
                             horizontal-stretch: 1;
@@ -240,7 +242,7 @@ export component AppDialog inherits Rectangle {
                         }
                     }
                     if (root.opened ? root.source-accept : root.last-accept) != "": ActionButton { modal-control: true;
-                        geometry-key: root.kind == 14 ? "yaml-discard-confirm" : root.kind == 16 ? "yaml-stop-external-confirm" : "button:" + self.text;
+                        geometry-key: root.kind == 14 ? "yaml-discard-confirm" : root.kind == 16 ? "yaml-stop-external-confirm" : root.kind == 18 ? "desktop-application-rules-save" : "button:" + self.text;
                         text: root.opened ? root.source-accept : root.last-accept; primary: !self.danger; danger: root.kind == 14 || UiData.modal-danger;
                         enabled: root.kind == 14 ? YamlDocument.confirm-close : root.kind == 16 ? YamlDocument.confirm-stop-external : UiData.modal-can-accept && (root.kind == 12 || !UiData.working) && !UiData.exiting;
                         clicked => {

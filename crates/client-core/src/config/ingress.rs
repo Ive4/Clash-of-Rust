@@ -21,6 +21,7 @@ const FORBIDDEN: &[&str] = &[
 pub(super) fn subscription(map: &mut Mapping) {
     sanitize(map);
     map.remove(Value::from("listeners"));
+    crate::desktop_application_rules::strip_untrusted_table(map);
 }
 
 fn sanitize(map: &mut Mapping) {

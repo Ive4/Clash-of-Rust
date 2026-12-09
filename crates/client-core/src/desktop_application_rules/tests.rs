@@ -1,0 +1,497 @@
+use crate::application_rules::{Target, TargetKind, targets};
+use crate::config::{Settings, Store, parse_profile, runtime_config};
+use crate::desktop_application_rules::{Rule, runtime, validate};
+use std::sync::Arc;
+use yaml_serde::Mapping;
+
+const PROFILE: &str = "91cd9582-5bc7-493e-b426-5261e1d57ffc";
+const IMAGE: &str = r"C:\Apps\应用, Suite (test)\browser.exe";
+const RULES: &str = "local-application-rules";
+const SOURCE: &str = r#"
+proxies:
+  - {name: Original, type: socks5, server: first.example, port: 1080, udp: true}
+proxy-groups:
+  - {name: ' Group, As Saved ', type: select, proxies: [Original]}
+rules: ['DOMAIN,example.test,Original', 'MATCH,DIRECT']
+find-process-mode: always
+"#;
+
+fn binding(kind: TargetKind) -> Rule {
+    Rule {
+        image_path: IMAGE.into(),
+        target: Target {
+            kind,
+            ..Default::default()
+        },
+        reject_missing: true,
+    }
+}
+
+fn settings(rule: Rule) -> Settings {
+    let mut settings = Settings::default();
+    settings
+        .desktop_application_rules
+        .insert(PROFILE.into(), Arc::new(vec![rule]));
+    settings
+}
+
+fn compile(source: &str, settings: &Settings, tun: bool) -> Mapping {
+    let payload = runtime_config(source, settings).unwrap();
+    parse_profile(&runtime(source, &payload, settings, PROFILE, tun).unwrap()).unwrap()
+}
+
+fn route(config: &Mapping) -> &str {
+    config[RULES][0].as_str().unwrap()
+}
+
+#[test]
+fn exact_path_rule_is_tun_only() {
+    let settings = settings(binding(TargetKind::Direct));
+    let original = parse_profile(SOURCE).unwrap();
+    let compiled = compile(SOURCE, &settings, true);
+    assert_eq!(compiled["rules"], original["rules"]);
+    assert_eq!(compiled["find-process-mode"].as_str(), Some("off"));
+    let pattern = route(&compiled)
+        .strip_prefix("AND,((IN-TYPE,TUN),(PROCESS-PATH-REGEX,")
+        .unwrap()
+        .strip_suffix(")),DIRECT")
+        .unwrap();
+    assert!(!pattern.contains(','));
+    let regex = regex::RegexBuilder::new(pattern)
+        .case_insensitive(true)
+        .build()
+        .unwrap();
+    assert!(regex.is_match(IMAGE));
+    for other in [
+        r"C:\Other\browser.exe",
+        r"C:\Apps\应用, Suite (test)\browser.exe\child",
+        r"C:\Apps\应用, Suite (test)\Browser.exe",
+    ] {
+        assert!(!regex.is_match(other), "{other}");
+    }
+    assert!(!compile(SOURCE, &settings, false).contains_key(RULES));
+    let old: Settings = serde_json::from_str(r#"{"application_rules":{}}"#).unwrap();
+    assert!(old.desktop_application_rules.is_empty());
+    assert!(!compile(SOURCE, &old, true).contains_key(RULES));
+    let mut empty = settings.clone();
+    empty
+        .desktop_application_rules
+        .insert(PROFILE.into(), Arc::new(vec![]));
+    assert!(!compile(SOURCE, &empty, true).contains_key(RULES));
+    for mode in ["global", "direct"] {
+        let settings = Settings {
+            run_mode: mode.into(),
+            ..settings.clone()
+        };
+        assert!(!compile(SOURCE, &settings, true).contains_key(RULES));
+    }
+    let payload = runtime_config(SOURCE, &settings).unwrap();
+    let mut protected = settings;
+    protected.claude_protection = Some(Arc::new(crate::protection::Protection::new(
+        PROFILE.into(),
+        "Original".into(),
+        crate::protection::Previous {
+            mode: "rule".into(),
+            proxy_mode: crate::model::ProxyMode::Tun,
+            selectors: Default::default(),
+        },
+    )));
+    assert_eq!(
+        runtime(SOURCE, &payload, &protected, PROFILE, true).unwrap(),
+        payload
+    );
+}
+
+#[test]
+fn trusted_capture_uses_managed_ingress_and_preserves_subscription_policy() {
+    let mut settings = settings(binding(TargetKind::Direct));
+    settings.udp = false;
+    let ordinary = runtime_config(SOURCE, &settings).unwrap();
+    let ordinary = ordinary.replace("find-process-mode: off", "find-process-mode: always");
+    let compiled = super::runtime_for_ingress(
+        SOURCE,
+        &ordinary,
+        &settings,
+        PROFILE,
+        super::Ingress::ManagedApplication,
+    )
+    .unwrap();
+    let compiled = parse_profile(&compiled).unwrap();
+    let base = parse_profile(&ordinary).unwrap();
+    let tun = compile(SOURCE, &settings, true);
+    for (managed, tun) in compiled[RULES]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .zip(tun[RULES].as_sequence().unwrap())
+    {
+        let tun = tun.as_str().unwrap();
+        assert!(tun.contains("(IN-TYPE,TUN)"));
+        assert_eq!(
+            managed.as_str().unwrap(),
+            tun.replace("(IN-TYPE,TUN)", "(IN-TYPE,MANAGED-APPLICATION)")
+        );
+    }
+    assert_eq!(compiled[RULES].as_sequence().unwrap().len(), 2);
+    assert_eq!(compiled["rules"], base["rules"]);
+    assert_eq!(compiled["find-process-mode"].as_str(), Some("always"));
+    assert_eq!(compiled["find-process-mode"], base["find-process-mode"]);
+    assert!(!base.contains_key(RULES));
+}
+
+#[test]
+fn outbound_follows_target_identity() {
+    let targets = targets(SOURCE).unwrap();
+    let node = targets
+        .iter()
+        .find(|target| target.kind == TargetKind::Node)
+        .unwrap();
+    let group = targets
+        .iter()
+        .find(|target| target.kind == TargetKind::Group)
+        .unwrap();
+    let mut rule = binding(TargetKind::Node);
+    rule.target.name = node.name.clone();
+    assert!(validate(&[rule.clone()]).is_err());
+    rule.target = node.clone();
+    assert!(validate(&[rule.clone(), binding(TargetKind::Direct)]).is_err());
+
+    let mut saved = settings(rule.clone());
+    let matched = compile(SOURCE, &saved, true);
+    assert!(route(&matched).ends_with(",Original"));
+    assert_eq!(matched["proxies"][0]["name"].as_str(), Some("Original"));
+    assert_eq!(
+        matched["proxy-groups"][0]["name"].as_str(),
+        Some(group.name.as_str())
+    );
+
+    let changed = SOURCE.replace("first.example", "second.example");
+    let mut persisted = serde_json::to_value(&rule).unwrap();
+    persisted.as_object_mut().unwrap().remove("reject_missing");
+    let defaulted: Rule = serde_json::from_value(persisted).unwrap();
+    assert!(route(&compile(&changed, &settings(defaulted), true)).ends_with(",REJECT"));
+    let ambiguous = SOURCE.replace(
+        "proxy-groups:",
+        "  - {name: Original, type: socks5, server: second.example, port: 1080}\nproxy-groups:",
+    );
+    for source in [&changed, &ambiguous] {
+        assert!(route(&compile(source, &saved, true)).ends_with(",REJECT"));
+    }
+    rule.reject_missing = false;
+    assert!(!compile(&changed, &settings(rule.clone()), true).contains_key(RULES));
+    let replaced_payload = runtime_config(&changed, &saved).unwrap();
+    let compiled = runtime(SOURCE, &replaced_payload, &saved, PROFILE, true).unwrap();
+    assert!(route(&parse_profile(&compiled).unwrap()).ends_with(",REJECT"));
+
+    saved.udp = false;
+    let capped = compile(SOURCE, &saved, true);
+    assert!(route(&capped).ends_with(",(NETWORK,UDP)),REJECT"));
+    assert!(capped[RULES][1].as_str().unwrap().ends_with(",Original"));
+    assert_eq!(capped[RULES].as_sequence().unwrap().len(), 3);
+    assert_eq!(capped["proxy-groups"].as_sequence().unwrap().len(), 1);
+
+    rule.target = group.clone();
+    let selected = compile(SOURCE, &settings(rule), true);
+    let selector = &selected["proxy-groups"][1];
+    assert_eq!(
+        selected["proxy-groups"][0]["name"].as_str(),
+        Some(group.name.as_str())
+    );
+    assert_eq!(selector["proxies"][0].as_str(), Some(group.name.as_str()));
+    assert!(route(&selected).ends_with(selector["name"].as_str().unwrap()));
+}
+
+#[test]
+fn desktop_application_rules_catalog_offers_only_valid_target_names() {
+    let oversized = "界".repeat(171);
+    let source = format!(
+        "proxies:\n  - {{name: 'Usable node', type: socks5, server: first.example, port: 1080}}\n\
+         proxy-groups:\n  - {{name: \"Control\\tnamed\", type: select, proxies: [DIRECT]}}\n  - {{name: '{oversized}', type: select, proxies: [DIRECT]}}\n"
+    );
+    let desktop = super::targets(&source).unwrap();
+    let names: Vec<_> = desktop
+        .iter()
+        .filter(|target| !target.name.is_empty())
+        .map(|target| target.name.as_str())
+        .collect();
+    assert_eq!(names, ["Usable node"]);
+    assert!(
+        targets(&source)
+            .unwrap()
+            .iter()
+            .any(|target| target.name == oversized)
+    );
+}
+
+#[test]
+fn merged_outbound_names_cannot_rebind_or_shadow_desktop_targets() {
+    let node = targets(SOURCE)
+        .unwrap()
+        .into_iter()
+        .find(|target| target.kind == TargetKind::Node)
+        .unwrap();
+    let saved = settings(Rule {
+        target: node,
+        ..binding(TargetKind::Node)
+    });
+    for name in [
+        "<<: {name: Original}",
+        "<<: [{type: socks5}, {<<: {name: Original}}]",
+        "!str name: Original",
+    ] {
+        let duplicate = SOURCE.replace(
+            "proxy-groups:",
+            &format!(
+                "  - {{{name}, type: socks5, server: second.example, port: 1080}}\nproxy-groups:"
+            ),
+        );
+        let compiled = compile(&duplicate, &saved, true);
+        assert!(route(&compiled).ends_with(",REJECT"), "{name}");
+        let payload = runtime_config(&duplicate, &saved).unwrap();
+        let compiled = runtime(SOURCE, &payload, &saved, PROFILE, true).unwrap();
+        assert!(
+            route(&parse_profile(&compiled).unwrap()).ends_with(",REJECT"),
+            "{name}"
+        );
+    }
+    let literal = SOURCE.replace(
+        "proxy-groups:",
+        "  - {!str <<: {name: Original}, type: socks5, server: second.example, port: 1080}\nproxy-groups:",
+    );
+    assert!(route(&compile(&literal, &saved, true)).ends_with(",Original"));
+}
+
+#[test]
+fn declared_global_routes_without_an_extra_hop() {
+    for group_type in ["select", "unsupported-fixture"] {
+        let source = SOURCE
+            .replace(" Group, As Saved ", "GLOBAL")
+            .replace("type: select", &format!("type: {group_type}"));
+        let target = targets(&source)
+            .unwrap()
+            .into_iter()
+            .find(|target| target.kind == TargetKind::Group)
+            .unwrap();
+        for reject_missing in [true, false] {
+            let saved = settings(Rule {
+                target: target.clone(),
+                reject_missing,
+                ..binding(TargetKind::Group)
+            });
+            let compiled = compile(&source, &saved, true);
+            let (condition, outbound) = route(&compiled).rsplit_once(',').unwrap();
+            assert_eq!(outbound, "GLOBAL");
+            let ordinary = parse_profile(&runtime_config(&source, &saved).unwrap()).unwrap();
+            assert_eq!(compiled["proxy-groups"], ordinary["proxy-groups"]);
+            let routes = compiled[RULES].as_sequence().unwrap();
+            if reject_missing {
+                assert_eq!(routes[1].as_str().unwrap(), format!("{condition},REJECT"));
+            } else {
+                assert_eq!(routes.len(), 1);
+            }
+        }
+    }
+}
+
+#[test]
+fn leniently_dropped_group_respects_missing_policy_for_direct_names_and_selectors() {
+    for name in ["Ordinary", " Group, As Saved "] {
+        let source = SOURCE
+            .replace(" Group, As Saved ", name)
+            .replace("type: select", "type: unsupported-fixture");
+        let target = targets(&source)
+            .unwrap()
+            .into_iter()
+            .find(|target| target.kind == TargetKind::Group)
+            .unwrap();
+        let mut rule = Rule {
+            target,
+            ..binding(TargetKind::Group)
+        };
+        let rejected = compile(&source, &settings(rule.clone()), true);
+        let first = route(&rejected);
+        let (condition, outbound) = first.rsplit_once(',').unwrap();
+        assert_eq!(
+            rejected[RULES][1].as_str().unwrap(),
+            format!("{condition},REJECT")
+        );
+        rule.reject_missing = false;
+        let mut follow = settings(rule);
+        let followed = compile(&source, &follow, true);
+        assert_eq!(followed[RULES].as_sequence().unwrap().len(), 1);
+        assert_eq!(route(&followed), first);
+        assert_eq!(followed["rules"], rejected["rules"]);
+        if outbound != name {
+            // When the only named member is dropped, Meow drops the selector
+            // too. A second member would turn the missing alias into a live target.
+            let selector = &followed["proxy-groups"][1];
+            assert_eq!(selector["name"].as_str(), Some(outbound));
+            assert_eq!(selector["proxies"], yaml_serde::to_value([name]).unwrap());
+        }
+        follow.udp = false;
+        let capped = compile(&source, &follow, true);
+        assert_eq!(
+            route(&capped),
+            format!(
+                "{},(NETWORK,UDP)),REJECT",
+                condition.strip_suffix(')').unwrap()
+            )
+        );
+        assert_eq!(capped[RULES][1].as_str(), Some(first));
+        assert_eq!(capped[RULES].as_sequence().unwrap().len(), 2);
+        assert!(
+            !compile("proxies: []\nrules: ['MATCH,DIRECT']", &follow, true).contains_key(RULES)
+        );
+    }
+}
+
+#[test]
+fn internal_selectors_preserve_exact_names_and_avoid_subscription_outbounds() {
+    for name in ["Group,With,Commas", " GroupWithPadding "] {
+        let source = SOURCE.replace(" Group, As Saved ", name);
+        let target = targets(&source)
+            .unwrap()
+            .into_iter()
+            .find(|target| target.kind == TargetKind::Group)
+            .unwrap();
+        let saved = settings(Rule {
+            target,
+            ..binding(TargetKind::Group)
+        });
+        let first = compile(&source, &saved, true);
+        let alias = first["proxy-groups"][1]["name"].as_str().unwrap();
+        let inherited_group =
+            source.replace("proxy-groups:\n  -", "<<: !map\n  proxy-groups:\n    -");
+        for input in [
+            source.replace("proxy-groups:", &format!("  - {{name: {alias}, type: socks5, server: example.test, port: 1080}}\nproxy-groups:")),
+            source.replace("proxy-groups:", &format!("  - {{<<: {{name: {alias}}}, type: socks5, server: example.test, port: 1080}}\nproxy-groups:")),
+            inherited_group.replace("<<: !map", &format!("  - {{<<: {{name: {alias}}}, type: socks5, server: example.test, port: 1080}}\n<<: !map")),
+        ] {
+            let compiled = compile(&input, &saved, true);
+            let selector = &compiled["proxy-groups"][1];
+            let safe_alias = selector["name"].as_str().unwrap();
+            assert_ne!(safe_alias, alias);
+            assert_eq!(compiled["proxy-groups"][0]["name"].as_str(), Some(name));
+            assert_eq!(selector["proxies"][0].as_str(), Some(name));
+            assert!(route(&compiled).ends_with(safe_alias));
+        }
+    }
+}
+
+#[test]
+fn tagged_root_and_merge_keys_cannot_supply_the_local_route_table() {
+    let settings = Settings::default();
+    for injected in [
+        format!("!str {RULES}: ['MATCH,REJECT']"),
+        format!("!!merge <<: {{!str {RULES}: ['MATCH,REJECT'], x-merge: keep-value}}"),
+        format!("<<: !map {{{RULES}: ['MATCH,REJECT'], x-merge: keep-value}}"),
+        format!(
+            "<<: !seq [!map {{<<: !map {{!str {RULES}: ['MATCH,REJECT'], x-merge: keep-value}}}}]"
+        ),
+    ] {
+        let source = format!("{SOURCE}\n!str x-fixture: !str left-alone\n{injected}\n");
+        for config in [
+            runtime_config(&source, &settings).unwrap(),
+            runtime(&source, &source, &settings, PROFILE, false).unwrap(),
+        ] {
+            assert!(!config.contains(RULES), "{injected}");
+            assert!(config.contains("left-alone"), "{injected}");
+            if injected.contains("keep-value") {
+                assert!(config.contains("keep-value"), "{injected}");
+            }
+        }
+    }
+    let literal = format!("{SOURCE}\n!str <<: {{{RULES}: ['MATCH,REJECT']}}\n");
+    for config in [
+        runtime_config(&literal, &settings).unwrap(),
+        runtime(&literal, &literal, &settings, PROFILE, false).unwrap(),
+    ] {
+        let literal_key = parse_profile(&config).unwrap();
+        let (key, value) = literal_key
+            .iter()
+            .find(|(key, _)| key.as_str() == Some("<<"))
+            .unwrap();
+        assert!(matches!(key, yaml_serde::Value::Tagged(tag) if tag.tag == "str"));
+        assert_eq!(value[RULES][0].as_str(), Some("MATCH,REJECT"));
+    }
+}
+
+#[test]
+fn subscription_cannot_supply_the_local_route_table() {
+    let settings = Settings::default();
+    for untrusted in [
+        format!("{SOURCE}\n{RULES}: ['MATCH,REJECT']\n"),
+        format!("{SOURCE}\n<<: {{{RULES}: ['MATCH,REJECT']}}\n"),
+        format!("{SOURCE}\n<<: [{{{RULES}: ['MATCH,REJECT']}}, {{{RULES}: ['MATCH,DIRECT']}}]\n"),
+        format!("{SOURCE}\n<<: [{{<<: {{{RULES}: ['MATCH,REJECT']}}}}, {{ipv4: true}}]\n"),
+    ] {
+        for config in [
+            runtime_config(&untrusted, &settings).unwrap(),
+            runtime(&untrusted, &untrusted, &settings, PROFILE, false).unwrap(),
+        ] {
+            let mut expanded = yaml_serde::Value::Mapping(parse_profile(&config).unwrap());
+            expanded.apply_merge().unwrap();
+            assert!(expanded.get(RULES).is_none());
+        }
+    }
+    assert!(
+        crate::config::overrides::GlobalOverride::parse("local-application-rules: []").is_err()
+    );
+}
+
+#[test]
+fn desktop_paths_round_trip_by_profile_through_settings_store() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = Store::at(folder.path().to_path_buf()).unwrap();
+    let rule = binding(TargetKind::Reject);
+    let saved = settings(rule.clone());
+    store.save_settings(&saved).unwrap();
+    let reloaded = store.read_settings().unwrap();
+    assert_eq!(
+        reloaded.desktop_application_rules[PROFILE].as_slice(),
+        &[rule]
+    );
+    let payload = runtime_config(SOURCE, &reloaded).unwrap();
+    let another_profile = "3beea799-7d3f-45a9-889b-9f64bcd738d0";
+    assert_eq!(
+        runtime(SOURCE, &payload, &reloaded, another_profile, true).unwrap(),
+        payload
+    );
+    let mut invalid = saved;
+    invalid
+        .desktop_application_rules
+        .insert("bad-id".into(), Arc::new(vec![]));
+    assert!(store.save_settings(&invalid).is_err());
+    assert_eq!(store.read_settings().unwrap(), reloaded);
+}
+
+#[test]
+fn desktop_document_catalog_matches_the_compilers_named_outbounds() {
+    let raw = r#"
+proxies:
+  - {name: Ambiguous, type: direct}
+  - {name: DIRECT, type: direct}
+  - {name: Leaf, type: direct}
+inherited: &groups
+  proxy-groups:
+    - {name: ' Group, One ', type: select, proxies: [Leaf]}
+    - {name: Ambiguous, type: select, proxies: [Leaf]}
+<<: *groups
+"#;
+    let catalog = super::targets(raw).unwrap();
+    let names: Vec<_> = catalog
+        .iter()
+        .filter(|t| !t.name.is_empty())
+        .map(|t| t.name.as_str())
+        .collect();
+    assert_eq!(names, [" Group, One ", "Leaf"]);
+    assert_eq!(
+        catalog
+            .iter()
+            .find(|t| t.name == "Leaf")
+            .unwrap()
+            .fingerprint
+            .len(),
+        64
+    );
+}

@@ -252,9 +252,16 @@ impl Engine {
         let active = self
             .settings
             .active_profile
-            .as_deref()
-            .filter(|id| *id == profile_id);
-        self.commit_profile_extension(transaction, &pending.payload, active, Some(&pending))
+            .clone()
+            .filter(|id| id == profile_id);
+        let payload = super::ProfilePayload::compile(
+            &pending.materials.source,
+            pending.payload.clone(),
+            &settings,
+            profile_id,
+            self.desktop_rule_ingress(),
+        )?;
+        self.commit_profile_extension(transaction, &payload, active.as_deref(), Some(&pending))
             .await?;
         self.settings = settings;
         self.subscription_updates.cancel();
@@ -431,9 +438,9 @@ impl Engine {
     }
 
     pub(super) async fn commit_profile_extension(
-        &self,
+        &mut self,
         transaction: crate::profile_transaction::Transaction,
-        payload: &str,
+        payload: &super::ProfilePayload,
         active: Option<&str>,
         pending: Option<&PreparedProfileExtension>,
     ) -> Result<()> {

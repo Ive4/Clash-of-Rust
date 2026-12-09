@@ -129,6 +129,15 @@ export component SettingsPage inherits PageSurface {
                 network-section := SettingsSection {
                     title: @tr("网络");
                     ListPanel {
+                        FormRow { title: @tr("应用分流");
+                            ActionButton {
+                                geometry-key: "desktop-application-rules-open";
+                                text: @tr("管理"); compact: true;
+                                enabled: UiData.ready && !UiData.exiting;
+                                clicked => { UiActions.dispatch(Intent.application-rules-open, "", ""); }
+                            }
+                        }
+                        Divider { }
                         FormRow { title: @tr("混合端口");
                             Field { text <=> UiData.mixed-port; width: 96px; horizontal-stretch: 0; enabled: root.dns-locked; edited(value) => { UiActions.dispatch(Intent.mixed-port, value, ""); } }
                         }

@@ -114,7 +114,8 @@ async fn rule_set_refresh_pinned_engine_commits_and_recovers() {
         .unwrap();
     let before = engine
         .profile_payload(raw, &engine.settings, &profile)
-        .unwrap();
+        .unwrap()
+        .ordinary;
     assert!(before.contains(&format!("RULE-SET,cor-set-{},DIRECT", id.0)));
     assert!(engine.remove_rule_set(id, 2).await.is_err());
     let refresh = RuleSetImport {
@@ -152,6 +153,7 @@ async fn rule_set_refresh_pinned_engine_commits_and_recovers() {
         engine
             .profile_payload(raw, &engine.settings, &profile)
             .unwrap()
+            .ordinary
     );
     assert_eq!(first.snapshot_bytes(&store.runtime()).unwrap(), bytes);
     let shared = Arc::new(tokio::sync::Mutex::new(engine));
@@ -252,7 +254,8 @@ async fn rule_set_refresh_pinned_engine_commits_and_recovers() {
     assert!(!engine.rule_set_list().await.unwrap().status[&id].pending_activation);
     let generated = engine
         .profile_payload(raw, &engine.settings, &profile)
-        .unwrap();
+        .unwrap()
+        .ordinary;
     let private = private_snapshot_payload(generated.as_bytes(), &store.runtime()).unwrap();
     assert_ne!(
         parse_managed_yaml(&private).unwrap()["rule-providers"][&key],
@@ -267,6 +270,7 @@ async fn rule_set_refresh_pinned_engine_commits_and_recovers() {
         engine
             .profile_payload(raw, &engine.settings, &profile)
             .unwrap()
+            .ordinary
     );
     engine.bind_rule_sets(&profile, vec![], 3).await.unwrap();
     engine.remove_rule_set(id, 4).await.unwrap();
@@ -275,6 +279,7 @@ async fn rule_set_refresh_pinned_engine_commits_and_recovers() {
         !engine
             .profile_payload(raw, &engine.settings, &profile)
             .unwrap()
+            .ordinary
             .contains("cor-set-")
     );
 }

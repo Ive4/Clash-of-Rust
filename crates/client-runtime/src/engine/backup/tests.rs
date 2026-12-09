@@ -425,7 +425,8 @@ rules: ['MATCH,Keep']
         store.save_settings(&engine.settings).unwrap();
         let runtime = engine
             .profile_payload(ORIGINAL, &engine.settings, &id)
-            .unwrap();
+            .unwrap()
+            .ordinary;
         std::fs::write(store.runtime().join("config.yaml"), runtime).unwrap();
         let mut child = engine
             .validation_command()
@@ -680,7 +681,8 @@ async fn restore_preview_and_commit_preserve_old_state_on_failure() {
     store.save_settings(&engine.settings).unwrap();
     let runtime = engine
         .profile_payload(restored, &engine.settings, &old_id)
-        .unwrap();
+        .unwrap()
+        .ordinary;
     let runtime_path = store.runtime().join("config.yaml");
     std::fs::write(&runtime_path, &runtime).unwrap();
     let mut child = engine
