@@ -1698,7 +1698,8 @@ impl App {
                 .iter()
                 .filter(|p| !p.is_default())
                 .map(|p| {
-                    let is_selected = selected.is_some_and(|g| g.sources.iter().any(|s| s == &p.id));
+                    let is_selected =
+                        selected.is_some_and(|g| g.sources.iter().any(|s| s == &p.id));
                     let sp = editor
                         .preview
                         .as_ref()
@@ -1714,15 +1715,21 @@ impl App {
                             String::new()
                         } else {
                             match language {
-                                Language::English => format!("Excluded {}", sp.excluded_names.len()),
+                                Language::English => {
+                                    format!("Excluded {}", sp.excluded_names.len())
+                                }
                                 _ => format!("排除 {}", sp.excluded_names.len()),
                             }
                         };
                         let preview_names = if sp.matched_names.is_empty() {
                             String::new()
                         } else {
-                            let sample: Vec<&str> =
-                                sp.matched_names.iter().take(6).map(String::as_str).collect();
+                            let sample: Vec<&str> = sp
+                                .matched_names
+                                .iter()
+                                .take(6)
+                                .map(String::as_str)
+                                .collect();
                             let tail = if sp.matched_names.len() > 6 {
                                 format!(" …(+{})", sp.matched_names.len() - 6)
                             } else {
@@ -1772,9 +1779,15 @@ impl App {
                 } else {
                     let msg = match language {
                         Language::English => {
-                            format!("Total {} candidate leaf nodes matched across selected sources.", preview.total_matched)
+                            format!(
+                                "Total {} candidate leaf nodes matched across selected sources.",
+                                preview.total_matched
+                            )
                         }
-                        _ => format!("当前所选来源共匹配 {} 个候选叶节点。", preview.total_matched),
+                        _ => format!(
+                            "当前所选来源共匹配 {} 个候选叶节点。",
+                            preview.total_matched
+                        ),
                     };
                     (msg, true)
                 }

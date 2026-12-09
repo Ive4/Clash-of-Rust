@@ -254,10 +254,8 @@ pub struct Settings {
         std::sync::Arc<Vec<crate::desktop_application_rules::Rule>>,
     >,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub load_balance_groups: std::collections::BTreeMap<
-        String,
-        Vec<load_balance_groups::CrossSubLoadBalanceGroup>,
-    >,
+    pub load_balance_groups:
+        std::collections::BTreeMap<String, Vec<load_balance_groups::CrossSubLoadBalanceGroup>>,
 }
 
 impl Default for Settings {

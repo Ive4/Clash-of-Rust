@@ -1,16 +1,18 @@
 //! Runtime lifecycle for cross-subscription load-balance groups, capability probing, and source hot-refresh.
 use super::*;
-use clash_client_core::config::load_balance_groups::{
-    CrossSubLoadBalanceGroup, GroupPreview, LB_SOURCE_DIR, SourceSnapshot,
-    extract_source_snapshot, preview_group, referencing_groups, source_provider_key,
-    source_snapshot_relpath, validate_profile_groups,
-};
 use clash_client_core::api::{
     GroupHealthSnapshot, REQUIRED_CROSS_SUB_LB_CAPABILITIES, VersionCapabilities,
 };
+use clash_client_core::config::load_balance_groups::{
+    CrossSubLoadBalanceGroup, GroupPreview, LB_SOURCE_DIR, SourceSnapshot, extract_source_snapshot,
+    preview_group, referencing_groups, source_provider_key, source_snapshot_relpath,
+    validate_profile_groups,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(super) async fn probe_binary_capabilities(core: &std::path::Path) -> Result<VersionCapabilities> {
+pub(super) async fn probe_binary_capabilities(
+    core: &std::path::Path,
+) -> Result<VersionCapabilities> {
     let mut command = Engine::validation_for_core(core);
     command
         .arg("--capabilities")
@@ -34,9 +36,8 @@ pub(super) async fn probe_binary_capabilities(core: &std::path::Path) -> Result<
         );
     }
 
-    let parsed: VersionCapabilities = serde_json::from_slice(&out_bytes).with_context(|| {
-        "当前 Meow 内核能力声明格式无效，缺少跨订阅负载均衡支持，请升级内核"
-    })?;
+    let parsed: VersionCapabilities = serde_json::from_slice(&out_bytes)
+        .with_context(|| "当前 Meow 内核能力声明格式无效，缺少跨订阅负载均衡支持，请升级内核")?;
     let missing = parsed.missing_cross_sub_lb();
     ensure!(
         missing.is_empty(),
@@ -100,9 +101,8 @@ pub(super) fn sync_source_files(
         if snapshot.error.is_some() {
             continue;
         }
-        let target = runtime_dir.join(
-            source_snapshot_relpath(&snapshot.profile_id).trim_start_matches("./"),
-        );
+        let target = runtime_dir
+            .join(source_snapshot_relpath(&snapshot.profile_id).trim_start_matches("./"));
         atomic_write(&target, snapshot.leaf_yaml.as_bytes())?;
     }
     Ok(())
@@ -571,4 +571,3 @@ mod tests {
         );
     }
 }
-

@@ -508,11 +508,7 @@ pub(super) async fn execute(
             source,
             member,
         } => {
-            return json_payload(
-                engine
-                    .retest_group_health(&group, source, member)
-                    .await?,
-            );
+            return json_payload(engine.retest_group_health(&group, source, member).await?);
         }
         Command::RuleSetImport { .. } | Command::RuleSetRefresh { .. } => {
             unreachable!("handled before locking")

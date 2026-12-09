@@ -8756,9 +8756,7 @@ fn pac_settings_shows_effective_revision() {
 
 #[test]
 fn cross_sub_lb_editor_delete_protection_and_group_health_render_cleanly() {
-    use clash_client_core::api::{
-        GroupFailoverInfo, GroupHealthSnapshot, GroupMemberHealthInfo,
-    };
+    use clash_client_core::api::{GroupFailoverInfo, GroupHealthSnapshot, GroupMemberHealthInfo};
     use clash_client_core::config::load_balance_groups::CrossSubLoadBalanceGroup;
 
     ui_testing::initialize(950, 700);
@@ -8819,63 +8817,65 @@ fn cross_sub_lb_editor_delete_protection_and_group_health_render_cleanly() {
     let _ = app.ui_intent(Intent::LbAction, "close", "");
     let _ = app.ui_intent(Intent::GroupHealthOpen, "香港均衡", "");
     let session = app.group_health.as_ref().unwrap().session;
-    let _ = app.update(Message::LoadBalanceReply(Box::new(load_balance::LbReply::HealthLoaded(
-        session,
-        Ok(Some(GroupHealthSnapshot {
-            group: "香港均衡".into(),
-            strategy: "round-robin".into(),
-            health_policy_enabled: true,
-            probe_url: "https://www.gstatic.com/generate_204".into(),
-            expected_status: "204".into(),
-            interval_secs: 30,
-            timeout_ms: 5000,
-            lazy: true,
-            matched_count: 2,
-            healthy_count: 1,
-            probing_count: 0,
-            evicted_count: 1,
-            group_status: "available".into(),
-            members: vec![
-                GroupMemberHealthInfo {
-                    source: "sub-a".into(),
-                    source_label: Some("机场 A".into()),
-                    name: "香港 01".into(),
-                    proxy_type: "Shadowsocks".into(),
-                    udp: true,
-                    status: "healthy".into(),
-                    consecutive_successes: 3,
-                    consecutive_failures: 0,
-                    last_delay_ms: Some(42),
-                    last_error: None,
-                    last_checked_at: Some("2026-12-09T10:00:00Z".into()),
-                    reason: None,
-                },
-                GroupMemberHealthInfo {
-                    source: "sub-b".into(),
-                    source_label: Some("主配置 B".into()),
-                    name: "香港 01".into(),
-                    proxy_type: "Trojan".into(),
-                    udp: false,
-                    status: "evicted".into(),
-                    consecutive_successes: 0,
-                    consecutive_failures: 2,
-                    last_delay_ms: None,
-                    last_error: Some("connection refused".into()),
-                    last_checked_at: Some("2026-12-09T10:00:01Z".into()),
-                    reason: Some("consecutive-failures".into()),
-                },
-            ],
-            last_failover: Some(GroupFailoverInfo {
-                at: Some("2026-12-09T10:00:00Z".into()),
-                from_source: "sub-b".into(),
-                from_name: "香港 01".into(),
-                to_source: "sub-a".into(),
-                to_name: "香港 01".into(),
-                reason: "connection refused".into(),
-                succeeded: true,
-            }),
-        })),
-    ))));
+    let _ = app.update(Message::LoadBalanceReply(Box::new(
+        load_balance::LbReply::HealthLoaded(
+            session,
+            Ok(Some(GroupHealthSnapshot {
+                group: "香港均衡".into(),
+                strategy: "round-robin".into(),
+                health_policy_enabled: true,
+                probe_url: "https://www.gstatic.com/generate_204".into(),
+                expected_status: "204".into(),
+                interval_secs: 30,
+                timeout_ms: 5000,
+                lazy: true,
+                matched_count: 2,
+                healthy_count: 1,
+                probing_count: 0,
+                evicted_count: 1,
+                group_status: "available".into(),
+                members: vec![
+                    GroupMemberHealthInfo {
+                        source: "sub-a".into(),
+                        source_label: Some("机场 A".into()),
+                        name: "香港 01".into(),
+                        proxy_type: "Shadowsocks".into(),
+                        udp: true,
+                        status: "healthy".into(),
+                        consecutive_successes: 3,
+                        consecutive_failures: 0,
+                        last_delay_ms: Some(42),
+                        last_error: None,
+                        last_checked_at: Some("2026-12-09T10:00:00Z".into()),
+                        reason: None,
+                    },
+                    GroupMemberHealthInfo {
+                        source: "sub-b".into(),
+                        source_label: Some("主配置 B".into()),
+                        name: "香港 01".into(),
+                        proxy_type: "Trojan".into(),
+                        udp: false,
+                        status: "evicted".into(),
+                        consecutive_successes: 0,
+                        consecutive_failures: 2,
+                        last_delay_ms: None,
+                        last_error: Some("connection refused".into()),
+                        last_checked_at: Some("2026-12-09T10:00:01Z".into()),
+                        reason: Some("consecutive-failures".into()),
+                    },
+                ],
+                last_failover: Some(GroupFailoverInfo {
+                    at: Some("2026-12-09T10:00:00Z".into()),
+                    from_source: "sub-b".into(),
+                    from_name: "香港 01".into(),
+                    to_source: "sub-a".into(),
+                    to_name: "香港 01".into(),
+                    reason: "connection refused".into(),
+                    succeeded: true,
+                }),
+            })),
+        ),
+    )));
     app.present_slint(&data, &mut models);
     assert_eq!(data.get_modal(), 21);
     assert_eq!(data.get_health_group_status(), "可用");

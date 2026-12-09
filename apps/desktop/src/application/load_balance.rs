@@ -99,7 +99,10 @@ fn select_group_names(raw_yaml: &str) -> Vec<String> {
     let Ok(map) = parse_profile(raw_yaml) else {
         return Vec::new();
     };
-    let Some(groups) = map.get("proxy-groups").and_then(yaml_serde::Value::as_sequence) else {
+    let Some(groups) = map
+        .get("proxy-groups")
+        .and_then(yaml_serde::Value::as_sequence)
+    else {
         return Vec::new();
     };
     groups

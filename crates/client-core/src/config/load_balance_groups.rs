@@ -106,8 +106,14 @@ impl LbHealthPolicyConfig {
             (100..=60_000).contains(&self.timeout_ms),
             "健康检查超时应为 100–60000 毫秒"
         );
-        ensure!(self.failure_threshold >= 1, "连续失败摘除阈值必须大于等于 1");
-        ensure!(self.recovery_threshold >= 1, "连续成功恢复阈值必须大于等于 1");
+        ensure!(
+            self.failure_threshold >= 1,
+            "连续失败摘除阈值必须大于等于 1"
+        );
+        ensure!(
+            self.recovery_threshold >= 1,
+            "连续成功恢复阈值必须大于等于 1"
+        );
         ensure!(
             self.confirm_delay_ms <= 30_000,
             "首次失败后的确认探测退避不能超过 30000 毫秒"
@@ -131,7 +137,10 @@ fn validate_expected_status(raw: &str) -> Result<()> {
             );
         } else {
             let code: u16 = token.parse().context("期望 HTTP 状态码必须是数字或范围")?;
-            ensure!((100..=599).contains(&code), "期望 HTTP 状态码超出 100–599：{token}");
+            ensure!(
+                (100..=599).contains(&code),
+                "期望 HTTP 状态码超出 100–599：{token}"
+            );
         }
     }
     Ok(())
@@ -175,8 +184,9 @@ impl CrossSubLoadBalanceGroup {
             *source = source.trim().to_owned();
         }
         let mut seen_groups = BTreeSet::new();
-        self.attach_to_groups
-            .retain(|group| !group.trim().is_empty() && seen_groups.insert(group.trim().to_owned()));
+        self.attach_to_groups.retain(|group| {
+            !group.trim().is_empty() && seen_groups.insert(group.trim().to_owned())
+        });
         for group in &mut self.attach_to_groups {
             *group = group.trim().to_owned();
         }
@@ -199,7 +209,10 @@ impl CrossSubLoadBalanceGroup {
                 .any(|reserved| name.eq_ignore_ascii_case(reserved)),
             "策略组名称「{name}」为系统保留关键字"
         );
-        ensure!(!self.sources.is_empty(), "策略组「{name}」至少需要选择一个来源订阅");
+        ensure!(
+            !self.sources.is_empty(),
+            "策略组「{name}」至少需要选择一个来源订阅"
+        );
         ensure!(
             self.sources.len() <= MAX_SOURCES_PER_GROUP,
             "策略组「{name}」最多选择 {MAX_SOURCES_PER_GROUP} 个来源订阅"
@@ -207,7 +220,10 @@ impl CrossSubLoadBalanceGroup {
         let mut seen = BTreeSet::new();
         for source in &self.sources {
             Uuid::parse_str(source).with_context(|| format!("来源订阅 ID 无效：{source}"))?;
-            ensure!(seen.insert(source.as_str()), "策略组「{name}」存在重复来源：{source}");
+            ensure!(
+                seen.insert(source.as_str()),
+                "策略组「{name}」存在重复来源：{source}"
+            );
         }
         compile_filter(&self.include_filter)
             .with_context(|| format!("策略组「{name}」的包含正则表达式无效"))?;
@@ -216,7 +232,10 @@ impl CrossSubLoadBalanceGroup {
         let mut seen_groups = BTreeSet::new();
         for group in &self.attach_to_groups {
             let trimmed = group.trim();
-            ensure!(!trimmed.is_empty() && trimmed != name, "附加选择组名无效：{group}");
+            ensure!(
+                !trimmed.is_empty() && trimmed != name,
+                "附加选择组名无效：{group}"
+            );
             ensure!(
                 seen_groups.insert(trimmed),
                 "策略组「{name}」存在重复附加选择组：{trimmed}"
@@ -318,10 +337,7 @@ pub struct GroupPreview {
 
 /// Extract leaf proxy definitions from a saved subscription YAML snapshot.
 /// Nested groups are never imported into cross-subscription load-balance groups.
-pub fn extract_source_snapshot(
-    profile: &Profile,
-    raw_yaml: Option<&str>,
-) -> SourceSnapshot {
+pub fn extract_source_snapshot(profile: &Profile, raw_yaml: Option<&str>) -> SourceSnapshot {
     let Some(raw) = raw_yaml else {
         return SourceSnapshot {
             profile_id: profile.id.clone(),
@@ -651,7 +667,10 @@ pub fn inject_load_balance_groups(
                 );
             }
             provider.insert("scoped".into(), Value::from(true));
-            provider.insert("source-id".into(), Value::from(snapshot.profile_id.as_str()));
+            provider.insert(
+                "source-id".into(),
+                Value::from(snapshot.profile_id.as_str()),
+            );
             provider.insert("source-label".into(), Value::from(snapshot.label.as_str()));
             providers.insert(Value::from(provider_key.as_str()), Value::Mapping(provider));
             use_providers.push(Value::from(provider_key));
@@ -698,8 +717,14 @@ pub fn inject_load_balance_groups(
             );
         }
         group_map.insert("url".into(), Value::from(group.health_policy.url.as_str()));
-        group_map.insert("interval".into(), Value::from(group.health_policy.interval_seconds));
-        group_map.insert("timeout".into(), Value::from(group.health_policy.timeout_ms));
+        group_map.insert(
+            "interval".into(),
+            Value::from(group.health_policy.interval_seconds),
+        );
+        group_map.insert(
+            "timeout".into(),
+            Value::from(group.health_policy.timeout_ms),
+        );
         group_map.insert(
             "expected-status".into(),
             Value::from(group.health_policy.expected_status.as_str()),
@@ -730,7 +755,11 @@ pub fn inject_load_balance_groups(
         let Some(mapping) = item.as_mapping_mut() else {
             continue;
         };
-        let Some(name) = mapping.get("name").and_then(Value::as_str).map(str::to_owned) else {
+        let Some(name) = mapping
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+        else {
             continue;
         };
         if let Some(extra) = attachments.get(&name) {
@@ -894,12 +923,24 @@ mod tests {
         .unwrap();
         // Manual apply requires non-empty candidates.
         assert!(
-            inject_load_balance_groups(&mut target, std::slice::from_ref(&group), &snapshots, false, true)
-                .is_err()
+            inject_load_balance_groups(
+                &mut target,
+                std::slice::from_ref(&group),
+                &snapshots,
+                false,
+                true
+            )
+            .is_err()
         );
         // Background refresh allows degrading to empty candidates while preserving the group.
-        inject_load_balance_groups(&mut target, std::slice::from_ref(&group), &snapshots, false, false)
-            .unwrap();
+        inject_load_balance_groups(
+            &mut target,
+            std::slice::from_ref(&group),
+            &snapshots,
+            false,
+            false,
+        )
+        .unwrap();
         let providers = target["proxy-providers"].as_mapping().unwrap();
         assert_eq!(providers.len(), 1);
         let (_, provider) = providers.iter().next().unwrap();
