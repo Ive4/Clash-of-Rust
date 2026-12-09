@@ -459,7 +459,7 @@ impl Engine {
             .await?;
         } else {
             transaction.prepare()?;
-            if let Err(e) = transaction.commit() {
+            if let Err(e) = transaction.commit_with_logs(&self.logs) {
                 transaction.rollback().context(Recovery::FilesFailed)?;
                 return Err(e);
             }

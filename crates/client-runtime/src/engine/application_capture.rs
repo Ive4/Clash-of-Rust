@@ -423,7 +423,7 @@ impl Engine {
             if let Some(candidate) = &mut candidate {
                 self.activate_application_capture(candidate).await?;
             }
-            transaction.commit()
+            transaction.commit_with_logs(&self.logs)
         }
         .await;
         if let Err(error) = result {

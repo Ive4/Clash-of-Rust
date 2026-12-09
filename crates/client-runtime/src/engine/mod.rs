@@ -327,13 +327,21 @@ impl Engine {
                 }
             }
         };
-        crate::profile_transaction::recover(&store.root)?;
+        let (_, profile_cleanup_warnings) =
+            crate::profile_transaction::recover_with_warnings(&store.root)?;
         let settings = store.load_settings();
         let allow_geo_upgrade = settings
             .as_ref()
             .is_ok_and(|settings| settings.claude_protection.is_none());
-        let geo_manifest = assets::seed(&resources, &store.runtime(), allow_geo_upgrade)?;
+        let (geo_manifest, geo_cleanup_warnings) =
+            assets::seed_with_warnings(&resources, &store.runtime(), allow_geo_upgrade)?;
         let logs = Arc::new(Mutex::new(VecDeque::new()));
+        for warning in profile_cleanup_warnings
+            .into_iter()
+            .chain(geo_cleanup_warnings)
+        {
+            append(&logs, format!("[客户端] {warning}"));
+        }
         if clash_client_core::legacy_selections::migrate(&store.runtime()).is_err() {
             append(&logs, "[客户端] 无法导入旧内核的策略组选择");
         }
@@ -1665,7 +1673,7 @@ impl Engine {
         if builtin || (!settings.global_override_enabled && !self.settings.global_override_enabled)
         {
             transaction.prepare()?;
-            if let Err(error) = transaction.commit() {
+            if let Err(error) = transaction.commit_with_logs(&self.logs) {
                 return Err(
                     Recovery::after_attempt(transaction.rollback().is_ok(), true)
                         .with_failure(ApplyStage::Commit, &error),
@@ -2409,7 +2417,7 @@ impl Engine {
                 }
             }
             transaction
-                .commit()
+                .commit_with_logs(&self.logs)
                 .map_err(|error| (ApplyStage::Commit, error))
         }
         .await;
@@ -2886,7 +2894,7 @@ impl Engine {
                 self.mac_protection_dns(false).await?;
                 self.clear_system_proxy()?;
             }
-            transaction.commit()?;
+            transaction.commit_with_logs(&self.logs)?;
             Ok::<_, anyhow::Error>(())
         }
         .await;
@@ -3143,7 +3151,7 @@ impl Engine {
                 .await?;
         } else {
             transaction.prepare()?;
-            if let Err(error) = transaction.commit() {
+            if let Err(error) = transaction.commit_with_logs(&self.logs) {
                 transaction
                     .rollback()
                     .context("订阅删除失败，恢复旧文件失败")?;
@@ -3197,7 +3205,9 @@ impl Engine {
                 self.resume(state).await?;
             }
             let manifest = assets::record_install(&runtime)?;
-            assets::commit(&runtime)?;
+            for warning in assets::commit_with_warnings(&runtime)? {
+                append(&self.logs, format!("[客户端] {warning}"));
+            }
             Ok::<_, anyhow::Error>(manifest)
         }
         .await;
@@ -3207,7 +3217,9 @@ impl Engine {
                 if self.running() {
                     self.stop_process().await?;
                 }
-                assets::recover(&runtime)?;
+                for warning in assets::recover_with_warnings(&runtime)? {
+                    append(&self.logs, format!("[客户端] {warning}"));
+                }
                 if let Some(state) = &state
                     && let Err(restart) = self.resume(state).await
                 {
@@ -3268,7 +3280,7 @@ impl Engine {
         let mut transaction = self.stage_mode_settings(&settings)?;
         let result = async {
             self.mode(mode).await?;
-            transaction.commit()?;
+            transaction.commit_with_logs(&self.logs)?;
             Ok::<_, anyhow::Error>(())
         }
         .await;
@@ -3345,7 +3357,7 @@ impl Engine {
             }
             self.proxy_selection_with_intent(selection, ProxyModeIntent::User)
                 .await?;
-            transaction.commit()?;
+            transaction.commit_with_logs(&self.logs)?;
             Ok::<_, anyhow::Error>(())
         }
         .await;

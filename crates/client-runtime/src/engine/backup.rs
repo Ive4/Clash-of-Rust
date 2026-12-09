@@ -498,7 +498,7 @@ impl Engine {
             .await?;
         } else {
             transaction.prepare()?;
-            if let Err(error) = transaction.commit() {
+            if let Err(error) = transaction.commit_with_logs(&self.logs) {
                 return Err(
                     Recovery::after_attempt(transaction.rollback().is_ok(), true)
                         .with_failure(ApplyStage::Commit, &error),

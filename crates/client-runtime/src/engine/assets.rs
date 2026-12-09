@@ -1,8 +1,8 @@
 //! Desktop bundle discovery and core executable validation.
 use anyhow::{Context, Result, bail};
 pub use clash_client_core::geodata::{
-    GEO_FILES, GeoFile, GeoManifest, MANIFEST, atomic_copy, begin_install, commit, hash_file,
-    record_install, recover, verify_geo,
+    GEO_FILES, GeoFile, GeoManifest, MANIFEST, atomic_copy, begin_install, commit,
+    commit_with_warnings, hash_file, record_install, recover, recover_with_warnings, verify_geo,
 };
 use std::path::{Path, PathBuf};
 
@@ -86,4 +86,13 @@ pub fn core_path(resources: &Path) -> Result<PathBuf> {
 pub fn seed(resources: &Path, runtime: &Path, allow_upgrade: bool) -> Result<GeoManifest> {
     core_path(resources)?;
     clash_client_core::geodata::seed(resources, runtime, allow_upgrade)
+}
+
+pub fn seed_with_warnings(
+    resources: &Path,
+    runtime: &Path,
+    allow_upgrade: bool,
+) -> Result<(GeoManifest, Vec<String>)> {
+    core_path(resources)?;
+    clash_client_core::geodata::seed_with_warnings(resources, runtime, allow_upgrade)
 }

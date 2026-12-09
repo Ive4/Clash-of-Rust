@@ -163,27 +163,42 @@ pub fn needs_seed(resources: &Path, runtime: &Path, allow_upgrade: bool) -> Resu
 }
 
 pub fn seed(resources: &Path, runtime: &Path, allow_upgrade: bool) -> Result<GeoManifest> {
-    if let Err(error) = recover(runtime) {
-        if error.is::<MissingBackup>() {
-            return retain_verified_runtime(runtime).with_context(|| {
-                format!(
-                    "{error:#}；当前 Geo 数据也未能安全保留。请保留 {} 及 .geo-backup-*，不要直接删除恢复记录",
-                    runtime.join(JOURNAL).display()
-                )
-            });
+    let (manifest, _) = seed_with_warnings(resources, runtime, allow_upgrade)?;
+    Ok(manifest)
+}
+
+pub fn seed_with_warnings(
+    resources: &Path,
+    runtime: &Path,
+    allow_upgrade: bool,
+) -> Result<(GeoManifest, Vec<String>)> {
+    let mut warnings = match recover_with_warnings(runtime) {
+        Ok(warnings) => warnings,
+        Err(error) => {
+            if error.is::<MissingBackup>() {
+                return retain_verified_runtime(runtime)
+                    .map(|manifest| (manifest, Vec::new()))
+                    .with_context(|| {
+                        format!(
+                            "{error:#}；当前 Geo 数据也未能安全保留。请保留 {} 及 .geo-backup-*，不要直接删除恢复记录",
+                            runtime.join(JOURNAL).display()
+                        )
+                    });
+            }
+            return Err(error);
         }
-        return Err(error);
-    }
+    };
     let previous = verify_geo(runtime).ok();
     if let Some(current) = &previous
         && !should_upgrade(resources, current, allow_upgrade)
     {
-        return Ok(current.clone());
+        return Ok((current.clone(), warnings));
     }
     let bundle = match verify_geo(resources) {
         Ok(bundle) => bundle,
         Err(error) => {
             return previous
+                .map(|current| (current, warnings))
                 .ok_or(error)
                 .context("安装包离线 Geo 数据不完整，请重新安装");
         }
@@ -191,24 +206,29 @@ pub fn seed(resources: &Path, runtime: &Path, allow_upgrade: bool) -> Result<Geo
     if let Some(current) = &previous
         && !newer_bundle(&bundle, current)
     {
-        return Ok(current.clone());
+        return Ok((current.clone(), warnings));
     }
     std::fs::create_dir_all(runtime)?;
     let result = (|| {
         begin_install(resources, runtime)?;
         let installed = verify_geo(runtime)?;
-        commit(runtime)?;
+        warnings.extend(commit_with_warnings(runtime)?);
         Ok::<_, anyhow::Error>(installed)
     })();
     match result {
-        Ok(installed) => Ok(installed),
+        Ok(installed) => Ok((installed, warnings)),
         Err(error) => {
-            recover(runtime).context("安装包 Geo 数据切换失败，恢复旧文件也失败")?;
+            warnings.extend(
+                recover_with_warnings(runtime)
+                    .context("安装包 Geo 数据切换失败，恢复旧文件也失败")?,
+            );
             if previous.is_some() {
                 let restored =
                     verify_geo(runtime).context("安装包 Geo 数据切换后旧数据校验失败")?;
-                eprintln!("安装包 Geo 数据切换失败，已保留本机数据：{error:#}");
-                Ok(restored)
+                warnings.push(format!(
+                    "安装包 Geo 数据切换失败，已保留本机数据：{error:#}"
+                ));
+                Ok((restored, warnings))
             } else {
                 Err(error.context("安装包 Geo 数据初始化失败"))
             }
@@ -558,30 +578,73 @@ pub fn begin_install(staged: &Path, runtime: &Path) -> Result<()> {
     Ok(())
 }
 
+const MAX_COMMITTED_BACKUP_SCANS: usize = 64;
+const MAX_COMMITTED_BACKUP_CLEANUPS: usize = 8;
+
 fn cleanup_committed_backup(
     marker: &Path,
     backup: &Path,
     remove_backup: impl FnOnce(&Path) -> std::io::Result<()>,
-) {
+) -> Option<String> {
     match remove_backup(backup) {
         Ok(()) => {}
         Err(error)
             if error.kind() == std::io::ErrorKind::NotFound
                 && matches!(backup.try_exists(), Ok(false)) => {}
-        Err(_) => return,
+        Err(error) => {
+            return Some(format!(
+                "Geo 更新提交后清理旧备份失败（{}）：{error}",
+                backup.display()
+            ));
+        }
     }
-    let _ = std::fs::remove_file(marker);
+    if let Err(error) = std::fs::remove_file(marker)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        return Some(format!(
+            "Geo 更新提交后删除清理标记失败（{}）：{error}",
+            marker.display()
+        ));
+    }
+    None
 }
 
 fn remove_backup(path: &Path) -> std::io::Result<()> {
     std::fs::remove_dir_all(path)
 }
 
-fn cleanup_committed_backups(runtime: &Path) {
-    let Ok(entries) = std::fs::read_dir(runtime) else {
-        return;
+fn cleanup_committed_backups(runtime: &Path) -> Vec<String> {
+    cleanup_committed_backups_with(runtime, remove_backup)
+}
+
+fn cleanup_committed_backups_with(
+    runtime: &Path,
+    remove_backup: impl Fn(&Path) -> std::io::Result<()>,
+) -> Vec<String> {
+    let mut warnings = Vec::new();
+    let entries = match std::fs::read_dir(runtime) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return warnings,
+        Err(error) => {
+            warnings.push(format!(
+                "扫描 Geo 提交后备份标记失败（{}）：{error}",
+                runtime.display()
+            ));
+            return warnings;
+        }
     };
-    for entry in entries.flatten() {
+    let mut cleaned = 0usize;
+    for entry in entries.take(MAX_COMMITTED_BACKUP_SCANS) {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                warnings.push(format!(
+                    "读取 Geo 备份目录项失败（{}）：{error}",
+                    runtime.display()
+                ));
+                continue;
+            }
+        };
         let name = entry.file_name();
         let Some(name) = name.to_str() else {
             continue;
@@ -608,14 +671,21 @@ fn cleanup_committed_backups(runtime: &Path) {
         let Ok(backup) = backup_path(runtime, &journal) else {
             continue;
         };
-        cleanup_committed_backup(&entry.path(), &backup, remove_backup);
+        if cleaned >= MAX_COMMITTED_BACKUP_CLEANUPS {
+            break;
+        }
+        cleaned += 1;
+        if let Some(warning) = cleanup_committed_backup(&entry.path(), &backup, &remove_backup) {
+            warnings.push(warning);
+        }
     }
+    warnings
 }
 
 fn commit_with_cleanup(
     runtime: &Path,
     remove_backup: impl FnOnce(&Path) -> std::io::Result<()>,
-) -> Result<()> {
+) -> Result<Vec<String>> {
     let journal: Transaction = serde_json::from_slice(&std::fs::read(runtime.join(JOURNAL))?)?;
     let backup = backup_path(runtime, &journal)?;
     let marker = runtime.join(format!("{}{COMMITTED_SUFFIX}", journal.backup));
@@ -624,11 +694,17 @@ fn commit_with_cleanup(
     }
     // Moving the journal is the commit point. Cleanup may be retried on startup.
     std::fs::rename(runtime.join(JOURNAL), &marker)?;
-    cleanup_committed_backup(&marker, &backup, remove_backup);
-    Ok(())
+    Ok(cleanup_committed_backup(&marker, &backup, remove_backup)
+        .into_iter()
+        .collect())
 }
 
 pub fn commit(runtime: &Path) -> Result<()> {
+    commit_with_warnings(runtime)?;
+    Ok(())
+}
+
+pub fn commit_with_warnings(runtime: &Path) -> Result<Vec<String>> {
     commit_with_cleanup(runtime, remove_backup)
 }
 
@@ -651,10 +727,15 @@ pub fn record_install(runtime: &Path) -> Result<GeoManifest> {
 }
 
 pub fn recover(runtime: &Path) -> Result<()> {
-    cleanup_committed_backups(runtime);
+    recover_with_warnings(runtime)?;
+    Ok(())
+}
+
+pub fn recover_with_warnings(runtime: &Path) -> Result<Vec<String>> {
+    let mut warnings = cleanup_committed_backups(runtime);
     let path = runtime.join(JOURNAL);
     if !path.exists() {
-        return Ok(());
+        return Ok(warnings);
     }
     let journal: Transaction = serde_json::from_slice(&std::fs::read(&path)?)?;
     let backup = backup_path(runtime, &journal)?;
@@ -707,7 +788,8 @@ pub fn recover(runtime: &Path) -> Result<()> {
             atomic_copy(&backup.join(name), &runtime.join(name))?;
         }
     }
-    commit(runtime)
+    warnings.extend(commit_with_warnings(runtime)?);
+    Ok(warnings)
 }
 
 #[cfg(test)]
@@ -1273,16 +1355,17 @@ mod tests {
             installed.installed_at
         );
 
-        cleanup_committed_backup(&marker, &backup, |_| {
+        let warning = cleanup_committed_backup(&marker, &backup, |_| {
             Err(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
                 "a backup entry disappeared during cleanup",
             ))
         });
+        assert!(warning.is_some());
         assert!(marker.exists());
         assert!(backup.exists());
 
-        recover(&runtime).unwrap();
+        assert!(recover_with_warnings(&runtime).unwrap().is_empty());
         assert!(!marker.exists());
         assert!(!backup.exists());
         assert_eq!(
@@ -1293,6 +1376,53 @@ mod tests {
             verify_geo(&runtime).unwrap().installed_at,
             installed.installed_at
         );
+    }
+
+    #[test]
+    fn committed_backup_cleanup_is_bounded_and_surfaces_warnings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let runtime = tmp.path().join("runtime");
+        std::fs::create_dir_all(&runtime).unwrap();
+        for index in 0..(MAX_COMMITTED_BACKUP_CLEANUPS + 2) {
+            let backup_name = format!(".geo-backup-{index:02}");
+            let backup_dir = runtime.join(&backup_name);
+            std::fs::create_dir_all(&backup_dir).unwrap();
+            let journal = Transaction {
+                backup: backup_name.clone(),
+                files: None,
+            };
+            std::fs::write(
+                runtime.join(format!("{backup_name}{COMMITTED_SUFFIX}")),
+                serde_json::to_vec(&journal).unwrap(),
+            )
+            .unwrap();
+        }
+
+        let failed = std::cell::RefCell::new(None::<PathBuf>);
+        let first_warnings = cleanup_committed_backups_with(&runtime, |path| {
+            let mut slot = failed.borrow_mut();
+            if slot.is_none() {
+                *slot = Some(path.to_path_buf());
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "locked",
+                ))
+            } else {
+                remove_backup(path)
+            }
+        });
+        let locked_backup = failed.into_inner().unwrap();
+        assert_eq!(first_warnings.len(), 1);
+        assert!(first_warnings[0].contains(&locked_backup.display().to_string()));
+        assert!(locked_backup.exists());
+
+        let second_warnings = cleanup_committed_backups(&runtime);
+        assert!(second_warnings.is_empty());
+        for index in 0..(MAX_COMMITTED_BACKUP_CLEANUPS + 2) {
+            let name = format!(".geo-backup-{index:02}");
+            assert!(!runtime.join(&name).exists());
+            assert!(!runtime.join(format!("{name}{COMMITTED_SUFFIX}")).exists());
+        }
     }
 
     #[test]
@@ -1311,7 +1441,7 @@ mod tests {
         assert!(commit(&runtime).is_err());
         assert!(runtime.join(JOURNAL).exists());
         assert!(backup_path(&runtime, &journal).unwrap().exists());
-        cleanup_committed_backups(&runtime);
+        assert!(cleanup_committed_backups(&runtime).is_empty());
         assert_eq!(std::fs::read(&marker).unwrap(), b"unrelated");
         std::fs::remove_file(marker).unwrap();
 

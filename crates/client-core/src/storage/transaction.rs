@@ -11,6 +11,9 @@ use std::{
 };
 
 const JOURNAL: &str = "profile-transaction.json";
+const TRANSACTION_DIR_PREFIX: &str = ".profile-transaction-";
+const MAX_STALE_DIRECTORY_SCANS: usize = 64;
+const MAX_STALE_DIRECTORY_CLEANUPS: usize = 8;
 #[derive(Serialize, Deserialize)]
 struct Entry {
     target: PathBuf,
@@ -32,6 +35,7 @@ pub struct Transaction {
     temporary: Option<tempfile::TempDir>,
     journal: Journal,
     prepared: bool,
+    cleanup_warning: Option<String>,
 }
 const MAX_ENTRIES: usize = 5; // Removing a bound active profile stages its catalog, profile, index, settings and runtime.
 const MAX_JOURNAL_BYTES: u64 = 64 * 1024;
@@ -117,7 +121,7 @@ impl Transaction {
     fn create(root: &Path, restore: bool) -> Result<Self> {
         ensure!(!pending(root)?, "上次配置提交未恢复，请重新启动客户端");
         let temporary = tempfile::Builder::new()
-            .prefix(".profile-transaction-")
+            .prefix(TRANSACTION_DIR_PREFIX)
             .tempdir_in(root)?;
         let directory = temporary.path().to_owned();
         let journal = Journal {
@@ -135,6 +139,7 @@ impl Transaction {
             temporary: Some(temporary),
             journal,
             prepared: false,
+            cleanup_warning: None,
         })
     }
     pub fn stage(&mut self, target: &Path, bytes: &[u8]) -> Result<()> {
@@ -218,6 +223,22 @@ impl Transaction {
         self.prepared = true;
         Ok(())
     }
+    pub fn cleanup_warning(&self) -> Option<&str> {
+        self.cleanup_warning.as_deref()
+    }
+
+    pub fn take_cleanup_warning(&mut self) -> Option<String> {
+        self.cleanup_warning.take()
+    }
+
+    pub fn commit_with_logs(&mut self, logs: &crate::runtime::logging::LogBuffer) -> Result<()> {
+        let result = self.commit();
+        if let Some(warning) = self.take_cleanup_warning() {
+            crate::runtime::logging::append(logs, format!("[客户端] {warning}"));
+        }
+        result
+    }
+
     pub fn commit(&mut self) -> Result<()> {
         ensure!(self.prepared, "配置事务未准备");
         if self.journal.restore {
@@ -247,8 +268,70 @@ impl Transaction {
         remove_file(&journal)
             .with_context(|| format!("无法完成配置事务，保留恢复记录：{}", journal.display()))?;
         self.prepared = false;
-        let _ = fs::remove_dir_all(&self.directory);
+        self.cleanup_warning =
+            remove_transaction_directory(&self.directory, "配置事务完成后清理临时目录失败");
         Ok(())
+    }
+}
+
+fn remove_transaction_directory(directory: &Path, context: &str) -> Option<String> {
+    match fs::remove_dir_all(directory) {
+        Ok(()) => None,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => Some(format!("{context}（{}）：{error}", directory.display())),
+    }
+}
+
+fn prune_stale_directories_with(
+    root: &Path,
+    warnings: &mut Vec<String>,
+    remove_dir: impl Fn(&Path) -> std::io::Result<()>,
+) {
+    let entries = match fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+        Err(error) => {
+            warnings.push(format!(
+                "扫描残留配置事务目录失败（{}）：{error}",
+                root.display()
+            ));
+            return;
+        }
+    };
+    let mut cleaned = 0usize;
+    for entry in entries.take(MAX_STALE_DIRECTORY_SCANS) {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                warnings.push(format!(
+                    "读取残留配置事务目录项失败（{}）：{error}",
+                    root.display()
+                ));
+                continue;
+            }
+        };
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !name.starts_with(TRANSACTION_DIR_PREFIX)
+            || !entry.file_type().is_ok_and(|kind| kind.is_dir())
+        {
+            continue;
+        }
+        if cleaned >= MAX_STALE_DIRECTORY_CLEANUPS {
+            break;
+        }
+        cleaned += 1;
+        let path = entry.path();
+        if let Err(error) = remove_dir(&path)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            warnings.push(format!(
+                "清理残留配置事务目录失败（{}）：{error}",
+                path.display()
+            ));
+        }
     }
 }
 pub fn pending(root: &Path) -> Result<bool> {
@@ -307,10 +390,19 @@ fn check_restore_parent(root: &Path, target: &Path) -> Result<()> {
     Ok(())
 }
 pub fn recover(root: &Path) -> Result<bool> {
+    let (recovered, _) = recover_with_warnings(root)?;
+    Ok(recovered)
+}
+
+pub fn recover_with_warnings(root: &Path) -> Result<(bool, Vec<String>)> {
+    let mut warnings = Vec::new();
     let path = root.join(JOURNAL);
     let file = match fs::File::open(&path) {
         Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            prune_stale_directories_with(root, &mut warnings, |dir| fs::remove_dir_all(dir));
+            return Ok((false, warnings));
+        }
         Err(error) => {
             return Err(error).with_context(|| format!("无法读取配置恢复记录：{}", path.display()));
         }
@@ -324,7 +416,7 @@ pub fn recover(root: &Path) -> Result<bool> {
     );
     let journal: Journal = serde_json::from_slice(&bytes)?;
     ensure!(
-        journal.directory.starts_with(".profile-transaction-")
+        journal.directory.starts_with(TRANSACTION_DIR_PREFIX)
             && Path::new(&journal.directory).components().count() == 1,
         "配置恢复目录无效"
     );
@@ -350,8 +442,13 @@ pub fn recover(root: &Path) -> Result<bool> {
     }
     restore(root, &directory, &journal).context("恢复上次中断的订阅提交失败")?;
     remove_file(&path).with_context(|| format!("无法删除配置恢复记录：{}", path.display()))?;
-    let _ = fs::remove_dir_all(directory);
-    Ok(true)
+    if let Some(warning) =
+        remove_transaction_directory(&directory, "配置事务恢复后清理临时目录失败")
+    {
+        warnings.push(warning);
+    }
+    prune_stale_directories_with(root, &mut warnings, |dir| fs::remove_dir_all(dir));
+    Ok((true, warnings))
 }
 #[cfg(test)]
 mod tests {
@@ -531,5 +628,48 @@ mod tests {
         assert!(allowed(&Path::new("runtime").join("config.yaml")));
         assert!(!allowed(&Path::new("runtime").join("other.yaml")));
         assert!(!allowed(Path::new("runtime/../settings.json")));
+    }
+
+    #[test]
+    fn stale_transaction_directories_are_bounded_cleaned_and_failures_recorded() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let mut stale = Vec::new();
+        for index in 0..(MAX_STALE_DIRECTORY_CLEANUPS + 2) {
+            let dir = root.join(format!("{TRANSACTION_DIR_PREFIX}stale-{index}"));
+            fs::create_dir(&dir).unwrap();
+            stale.push(dir);
+        }
+        let unrelated = root.join("keep-me");
+        fs::create_dir(&unrelated).unwrap();
+
+        let mut warnings = Vec::new();
+        let failed = std::cell::RefCell::new(None::<PathBuf>);
+        prune_stale_directories_with(root, &mut warnings, |dir| {
+            let mut slot = failed.borrow_mut();
+            if slot.is_none() {
+                *slot = Some(dir.to_path_buf());
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "locked",
+                ))
+            } else {
+                fs::remove_dir_all(dir)
+            }
+        });
+        let locked_dir = failed.into_inner().unwrap();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains(&locked_dir.display().to_string()));
+        assert!(locked_dir.is_dir());
+        assert!(unrelated.is_dir());
+
+        let remaining = stale.iter().filter(|dir| dir.exists()).count();
+        assert_eq!(remaining, 3);
+
+        let (recovered, final_warnings) = recover_with_warnings(root).unwrap();
+        assert!(!recovered);
+        assert!(final_warnings.is_empty());
+        assert!(stale.iter().all(|dir| !dir.exists()));
+        assert!(unrelated.is_dir());
     }
 }
