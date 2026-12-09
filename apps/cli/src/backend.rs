@@ -9,7 +9,7 @@ use clash_client_runtime::{
 use serde::de::DeserializeOwned;
 #[cfg(not(windows))]
 use std::process::Stdio;
-use std::{path::PathBuf, process::Command as Process, sync::Arc, time::Duration};
+use std::{fs, path::PathBuf, process::Command as Process, sync::Arc, time::Duration};
 use tokio::sync::Mutex;
 
 #[derive(Debug)]
@@ -118,18 +118,7 @@ pub async fn connect(args: &Args, spawn: bool) -> Result<Option<Remote>> {
         return Ok(None);
     }
     let log = store.root.join("daemon.log");
-    if std::fs::metadata(&log).is_ok_and(|m| m.len() > 2 * 1024 * 1024) {
-        std::fs::remove_file(&log)?;
-    }
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&log)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    }
+    let file = open_daemon_log(log.clone()).await?;
     let mut process = Process::new(std::env::current_exe()?);
     process
         .args(["run", "--no-core", "--quiet", "--data-dir"])
@@ -187,6 +176,26 @@ pub async fn connect(args: &Args, spawn: bool) -> Result<Option<Remote>> {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
+
+async fn open_daemon_log(log: PathBuf) -> Result<fs::File> {
+    tokio::task::spawn_blocking(move || {
+        if fs::metadata(&log).is_ok_and(|metadata| metadata.len() > 2 * 1024 * 1024) {
+            fs::remove_file(&log)?;
+        }
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+        Ok(file)
+    })
+    .await?
+}
+
 fn owner_locked(store: &Store) -> Result<bool> {
     let file = match std::fs::OpenOptions::new()
         .read(true)
@@ -413,6 +422,34 @@ mod tests {
                 .is_none()
         );
         assert!(!root.exists());
+    }
+
+    #[tokio::test]
+    async fn daemon_log_appends_at_the_limit_and_replaces_an_oversized_file() {
+        use std::io::Write;
+        #[cfg(unix)]
+        use std::os::unix::fs::PermissionsExt;
+
+        let temporary = tempfile::tempdir().unwrap();
+        let path = temporary.path().join("daemon.log");
+        let limit = 2 * 1024 * 1024;
+        let existing = fs::File::create(&path).unwrap();
+        existing.set_len(limit).unwrap();
+        #[cfg(unix)]
+        existing
+            .set_permissions(fs::Permissions::from_mode(0o644))
+            .unwrap();
+        drop(existing);
+
+        let mut log = open_daemon_log(path.clone()).await.unwrap();
+        #[cfg(unix)]
+        assert_eq!(log.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        log.write_all(b"\n").unwrap();
+        assert_eq!(log.metadata().unwrap().len(), limit + 1);
+        drop(log);
+
+        let log = open_daemon_log(path).await.unwrap();
+        assert_eq!(log.metadata().unwrap().len(), 0);
     }
 
     #[test]
