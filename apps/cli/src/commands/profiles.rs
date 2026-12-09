@@ -182,7 +182,7 @@ pub(super) async fn execute(args: &Args) -> Result<()> {
     }
 }
 
-fn read_age_key(args: &Args) -> Result<Option<AgeSecretKey>> {
+pub(crate) fn read_age_key(args: &Args) -> Result<Option<AgeSecretKey>> {
     let Some(path) = args.get("age-key-file") else {
         return Ok(None);
     };
@@ -197,7 +197,7 @@ fn read_age_key(args: &Args) -> Result<Option<AgeSecretKey>> {
     AgeSecretKey::parse(&key).map(Some)
 }
 
-fn source_path(args: &Args, source: &str) -> Result<String> {
+pub(crate) fn source_path(args: &Args, source: &str) -> Result<String> {
     if source == "-" {
         let mut raw = String::new();
         std::io::stdin()

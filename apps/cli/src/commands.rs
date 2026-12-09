@@ -11,6 +11,7 @@ use clash_client_runtime::{
     engine::{PacSource, PacStatus, ProxyMode, Scope},
 };
 pub(crate) use maintenance::install_selected_update;
+pub(crate) use profiles::{read_age_key, source_path};
 use serde_json::{Value, json};
 
 #[derive(Debug)]

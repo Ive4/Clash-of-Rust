@@ -30,6 +30,9 @@ pub struct Snapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_route: Option<Vec<String>>,
     pub active_group: Option<String>,
+    /// The group rule mode starts from, so other modes can rank it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route_group: Option<String>,
     pub tun: bool,
     pub system_proxy: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

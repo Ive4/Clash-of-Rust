@@ -229,7 +229,7 @@ pub static COMMANDS: &[Spec] = &[
     command!(
         "node list",
         help_describe_node_list,
-        "node list [GROUP] [--sort name|latency] [--reverse]",
+        "node list [GROUP] [--sort name|latency|original] [--reverse]",
         0,
         1,
         "filter sort reverse limit offset"
@@ -1636,7 +1636,12 @@ fn setting_values(key: &str) -> &'static [&'static str] {
         "theme_mode" => &["system", "light", "dark"],
         "language" => LanguagePreference::TAGS,
         "accent_color" => &["teal", "blue", "purple", "rose", "amber", "slate"],
-        "node_sort" | "tui_node_sort" => &["latency_ascending", "latency_descending", "name"],
+        "node_sort" | "tui_node_sort" => &[
+            "original",
+            "latency_ascending",
+            "latency_descending",
+            "name",
+        ],
         _ => &[],
     }
 }
@@ -1661,7 +1666,7 @@ pub(crate) fn option_values(path: &str, option: &str) -> &'static [&'static str]
             "ADDR", "A", "AAAA", "CNAME", "MX", "TXT", "NS", "SOA", "PTR", "CAA",
         ],
         "method" if path == "network http" => &["HEAD", "GET", "OPTIONS"],
-        "sort" if path == "node list" => &["name", "latency"],
+        "sort" if path == "node list" => &["name", "latency", "original"],
         "sort" => &[
             "name",
             "rule",
@@ -1916,7 +1921,10 @@ mod tests {
         );
         assert_eq!(complete(&["config", "set", "dns_override", "t"]), "true\n");
         assert!(complete(&["config", "set", "ipv6", "--"]).contains("--help\n"));
-        assert_eq!(complete(&["node", "list", "--sort", ""]), "latency\nname\n");
+        assert_eq!(
+            complete(&["node", "list", "--sort", ""]),
+            "latency\nname\noriginal\n"
+        );
         assert_eq!(complete(&["env", "--shell", "p"]), "powershell\n");
         assert!(complete(&["config", "get", ""]).contains("update_prereleases\n"));
         assert!(
