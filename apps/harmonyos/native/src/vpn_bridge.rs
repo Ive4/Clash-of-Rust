@@ -6,17 +6,18 @@ use crate::{
     receipt::{self, Control, Lease, Phase},
     scope,
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 use clash_client_core::{application_scope::Scope, config::atomic_write};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::{CStr, CString, c_char, c_int, c_void},
     fs::File,
+    io::ErrorKind,
     os::fd::FromRawFd,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     time::Instant,
@@ -145,17 +146,38 @@ struct Prepared {
 
 impl Session {
     fn cancel(&self) {
-        let _ready = self.publish_ready.lock().unwrap();
+        let _ready = lock_publish_ready(self);
         self.cancelled.store(true, Ordering::Release);
     }
 }
 
 static ACTIVE: Mutex<Option<Arc<Session>>> = Mutex::new(None);
 
-fn session(generation: &str) -> Result<Arc<Session>> {
-    ACTIVE
+fn active_guard() -> MutexGuard<'static, Option<Arc<Session>>> {
+    // ACTIVE holds only Option<Arc<Session>>, swapped in a single step after setup/teardown.
+    ACTIVE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn lock_publish_ready(session: &Session) -> MutexGuard<'_, ()> {
+    session
+        .publish_ready
         .lock()
-        .unwrap()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+fn lock_state(session: &Session) -> Result<MutexGuard<'_, State>> {
+    session
+        .state
+        .lock()
+        .map_err(|_| anyhow!("VPN session state is poisoned"))
+}
+
+fn recover_state(session: &Session) -> MutexGuard<'_, State> {
+    session.state.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn session(generation: &str) -> Result<Arc<Session>> {
+    active_guard()
         .as_ref()
         .filter(|session| session.generation == generation)
         .cloned()
@@ -335,7 +357,7 @@ extern "C" fn cor_harmony_vpn_begin(
     ffi(|| {
         let root = PathBuf::from(input(root)?);
         let generation = input(generation)?;
-        let mut active = ACTIVE.lock().unwrap();
+        let mut active = active_guard();
         ensure!(active.is_none(), "VPN session already active");
         let lease = Lease::begin(&root, generation)?;
         output_json(lease.candidate(), output, capacity)?;
@@ -363,7 +385,7 @@ fn prepare(
     capability: Option<OwnerCapability>,
 ) -> Result<(bool, BTreeMap<String, String>)> {
     let session = session(generation)?;
-    let mut state = session.state.lock().unwrap();
+    let mut state = lock_state(&session)?;
     ensure!(
         state.lease.phase() == Phase::Starting && !session.cancelled.load(Ordering::Acquire),
         "VPN start cancelled"
@@ -471,7 +493,7 @@ extern "C" fn cor_harmony_owner_take(
 ) -> c_int {
     ffi(|| {
         let session = session(input(generation)?)?;
-        let mut state = session.state.lock().unwrap();
+        let mut state = lock_state(&session)?;
         if state.lease.phase() != Phase::Ready
             || !state.core.is_running()
             || state.owners.version.is_none()
@@ -497,7 +519,7 @@ extern "C" fn cor_harmony_owner_take(
 extern "C" fn cor_harmony_owner_resolve(generation: *const c_char, reply: *const c_char) -> c_int {
     ffi(|| {
         let session = session(input(generation)?)?;
-        let state = &mut *session.state.lock().unwrap();
+        let state = &mut *lock_state(&session)?;
         if state.lease.phase() != Phase::Ready
             || !state.core.is_running()
             || state.owners.version.is_none()
@@ -531,7 +553,7 @@ extern "C" fn cor_harmony_vpn_attach(generation: *const c_char, fd: c_int) -> c_
     let original = unsafe { File::from_raw_fd(fd) };
     ffi(|| {
         let session = session(input(generation)?)?;
-        let mut state = session.state.lock().unwrap();
+        let mut state = lock_state(&session)?;
         ensure!(
             state.lease.phase() == Phase::Starting,
             "VPN is not starting"
@@ -558,7 +580,7 @@ extern "C" fn cor_harmony_vpn_attach(generation: *const c_char, fd: c_int) -> c_
             .as_ref()
             .map(|_| session.generation.as_str());
         state.core.start_tun(original, fd, options, generation)?;
-        let _ready = session.publish_ready.lock().unwrap();
+        let _ready = lock_publish_ready(&session);
         ensure!(
             state.core.is_running() && Meow::active(),
             "VPN stopped before activation"
@@ -583,7 +605,7 @@ extern "C" fn cor_harmony_vpn_stop(generation: *const c_char) -> c_int {
     ffi(|| {
         let session = session(input(generation)?)?;
         session.cancel();
-        let mut state = session.state.lock().unwrap();
+        let mut state = recover_state(&session);
         let receipt = if state.lease.phase() == Phase::Stopping {
             Ok(())
         } else {
@@ -593,8 +615,19 @@ extern "C" fn cor_harmony_vpn_stop(generation: *const c_char) -> c_int {
         state.prepared.take();
         state.owners = PreparedRules::default();
         state.owner_requests = OwnerRequests::default();
-        let _ = std::fs::remove_file(state.root.join("runtime/profile-prepared.yaml"));
+        let prepared_path = state.root.join("runtime/profile-prepared.yaml");
+        let cleanup = match std::fs::remove_file(&prepared_path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error).with_context(|| {
+                format!(
+                    "Failed to remove prepared VPN profile after stop: {}",
+                    prepared_path.display()
+                )
+            }),
+        };
         receipt?;
+        cleanup?;
         Ok(0)
     })
 }
@@ -604,23 +637,23 @@ extern "C" fn cor_harmony_vpn_finish(generation: *const c_char, failed: c_int) -
     ffi(|| {
         let generation = input(generation)?;
         let session = session(generation)?;
+        let poisoned = session.state.is_poisoned();
         let result = {
-            let mut state = session.state.lock().unwrap();
+            let mut state = recover_state(&session);
             let result = if state.lease.phase() != Phase::Stopping {
                 state.lease.publish(Phase::Stopping)
             } else {
                 Ok(())
             };
             state.core.stop_core();
-            result.and_then(|()| {
-                state.lease.publish(if failed == 0 {
-                    Phase::Stopped
-                } else {
-                    Phase::Failed
-                })
-            })
+            let final_phase = if failed == 0 && !poisoned {
+                Phase::Stopped
+            } else {
+                Phase::Failed
+            };
+            result.and_then(|()| state.lease.publish(final_phase))
         };
-        let mut active = ACTIVE.lock().unwrap();
+        let mut active = active_guard();
         if active
             .as_ref()
             .is_some_and(|current| Arc::ptr_eq(current, &session))
@@ -636,7 +669,7 @@ extern "C" fn cor_harmony_vpn_finish(generation: *const c_char, failed: c_int) -
 extern "C" fn cor_harmony_vpn_running(generation: *const c_char) -> c_int {
     ffi(|| {
         let session = session(input(generation)?)?;
-        let state = session.state.lock().unwrap();
+        let state = lock_state(&session)?;
         Ok(c_int::from(
             state.lease.phase() == Phase::Ready && state.core.is_running() && Meow::active(),
         ))
