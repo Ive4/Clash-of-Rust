@@ -1,5 +1,5 @@
 //! Process-scoped enforcement, independent of the Slint Activity's lifetime.
-use crate::protection_service_state::acknowledge_stopped_pause;
+use crate::protection_service_state::{RequestGate, RequestTracker, acknowledge_stopped_pause};
 use anyhow::{Context, Result};
 use clash_mobile_runtime::{core, native_response};
 use jni::{
@@ -27,8 +27,12 @@ struct Configuration {
 }
 struct Command {
     configuration: Configuration,
-    ready: std::sync::mpsc::Sender<()>,
+    generation: u64,
+    deadline: std::time::Instant,
+    gate: Arc<RequestGate>,
+    ready: std::sync::mpsc::Sender<Result<()>>,
 }
+static TRACKER: RequestTracker = RequestTracker::new();
 static COMMANDS: Mutex<Option<mpsc::UnboundedSender<Command>>> = Mutex::new(None);
 static STATE: Mutex<(bool, core::claude_check::guard::Snapshot)> = Mutex::new((
     false,
@@ -129,6 +133,7 @@ fn configure(env: &mut Env<'_>, class: JClass<'_>, value: JString<'_>) -> Result
         .lock()
         .map_err(|_| anyhow::anyhow!("保护服务锁不可用"))?;
     if acknowledge_stopped_pause(configuration.enabled, commands.as_ref(), &STATE)? {
+        TRACKER.bump();
         return Ok(());
     }
     if commands
@@ -151,17 +156,44 @@ fn configure(env: &mut Env<'_>, class: JClass<'_>, value: JString<'_>) -> Result
                         tokio::select! {
                             value = receive.recv() => {
                                 let Some(command) = value else { break; };
+                                if !TRACKER.is_current(command.generation, command.deadline)
+                                    || command.gate.is_expired()
+                                {
+                                    let _ = command.ready.send(Err(anyhow::anyhow!("保护切换请求已过期")));
+                                    continue;
+                                }
                                 let next = command.configuration;
                                 if current.as_ref() == Some(&next) {
-                                    let _ = command.ready.send(());
+                                    if command.gate.try_claim(&TRACKER, command.generation, command.deadline) {
+                                        let _ = command.ready.send(Ok(()));
+                                    } else {
+                                        let _ = command.ready.send(Err(anyhow::anyhow!("保护切换请求已过期")));
+                                    }
+                                    continue;
+                                }
+                                let prepared_api = if next.enabled {
+                                    match core::api::Api::new(&core::config::Settings {
+                                        controller_port: next.controller_port,
+                                        mixed_port: next.mixed_port,
+                                        secret: next.secret.clone(),
+                                        ..Default::default()
+                                    }) {
+                                        Ok(api) => Some(api),
+                                        Err(error) => {
+                                            let _ = command.gate.expire_or_applied();
+                                            let _ = command.ready.send(Err(error));
+                                            continue;
+                                        }
+                                    }
+                                } else {
+                                    None
+                                };
+                                if !command.gate.try_claim(&TRACKER, command.generation, command.deadline) {
+                                    let _ = command.ready.send(Err(anyhow::anyhow!("保护切换请求已过期")));
                                     continue;
                                 }
                                 guard = None;
-                                if next.enabled {
-                                    let api = core::api::Api::new(&core::config::Settings {
-                                        controller_port: next.controller_port, mixed_port: next.mixed_port,
-                                        secret: next.secret.clone(), ..Default::default()
-                                    })?;
+                                if let Some(api) = prepared_api {
                                     let host = notifications.clone();
                                     let language_host = notifications.clone();
                                     guard = Some(core::claude_check::guard::Guard::start_localized(api, next.node.clone(),
@@ -177,7 +209,7 @@ fn configure(env: &mut Env<'_>, class: JClass<'_>, value: JString<'_>) -> Result
                                 if let Ok(mut state) = STATE.lock() {
                                     *state = (guard.is_some(), guard.as_ref().map(|g|g.snapshot()).unwrap_or_default());
                                 }
-                                let _ = command.ready.send(());
+                                let _ = command.ready.send(Ok(()));
                             }
                             _ = tick.tick() => {}
                         }
@@ -198,19 +230,33 @@ fn configure(env: &mut Env<'_>, class: JClass<'_>, value: JString<'_>) -> Result
         }).context("无法启动后台保护服务")?;
         *commands = Some(send);
     }
+    let (generation, deadline, gate) = TRACKER.issue(std::time::Duration::from_secs(3));
     let (ready, response) = std::sync::mpsc::channel();
     commands
         .as_ref()
         .context("保护服务不可用")?
         .send(Command {
             configuration,
+            generation,
+            deadline,
+            gate: Arc::clone(&gate),
             ready,
         })
         .map_err(|_| anyhow::anyhow!("保护服务已停止"))?;
-    response
-        .recv_timeout(std::time::Duration::from_secs(3))
-        .context("保护服务未确认状态切换")?;
-    Ok(())
+    match response.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
+        Ok(result) => result,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            if gate.expire_or_applied() {
+                Ok(())
+            } else {
+                Err(anyhow::anyhow!("保护服务未确认状态切换"))
+            }
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            let _ = gate.expire_or_applied();
+            Err(anyhow::anyhow!("保护服务已停止"))
+        }
+    }
 }
 
 #[unsafe(no_mangle)]
