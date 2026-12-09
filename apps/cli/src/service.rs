@@ -43,7 +43,13 @@ pub async fn execute(args: &Args) -> Result<()> {
     {
         let (path, text) = definition(args)?;
         if args.path == "service status" {
-            let mut value = status::configuration(&path, &text);
+            let status_path = path.clone();
+            let status_text = text.clone();
+            let mut value = tokio::task::spawn_blocking(move || {
+                status::configuration(&status_path, &status_text)
+            })
+            .await
+            .context("读取服务配置任务意外中止")?;
             match status::query().await {
                 Ok(state) => value
                     .as_object_mut()
@@ -58,38 +64,48 @@ pub async fn execute(args: &Args) -> Result<()> {
             }
             return output::emit(args, status::enrich(args, value).await);
         }
-        let existing = match std::fs::read_to_string(&path) {
-            Ok(text) => Some(text),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error).context("无法读取 CLI 登录自启配置"),
-        };
-        ensure!(
-            existing.as_ref().is_none_or(|current| current == &text),
-            "已有不同配置的 CLI 登录服务，请先从原数据目录移除它"
-        );
-        if args.path == "service install" {
-            clash_client_core::config::atomic_write(&path, text.as_bytes())?;
-            #[cfg(target_os = "linux")]
-            {
-                system(&["--user", "daemon-reload"])?;
-                system(&["--user", "enable", "clash-of-rust-cli.service"])?;
-            }
-        } else {
-            #[cfg(target_os = "linux")]
-            if existing.is_some() {
-                system(&["--user", "disable", "clash-of-rust-cli.service"])?;
-            }
-            if path.exists() {
-                std::fs::remove_file(&path)?;
-            }
-            #[cfg(target_os = "linux")]
-            system(&["--user", "daemon-reload"])?;
-        }
+        let install = args.path == "service install";
+        let write_path = path.clone();
+        tokio::task::spawn_blocking(move || apply_unix_service(&write_path, &text, install))
+            .await
+            .context("更新 CLI 登录服务任务意外中止")??;
         output::emit(
             args,
-            json!({"installed":args.path=="service install","path":path,"effective":"next-login","scope":"current-user-logon"}),
+            json!({"installed":install,"path":path,"effective":"next-login","scope":"current-user-logon"}),
         )
     }
+}
+
+#[cfg(unix)]
+fn apply_unix_service(path: &std::path::Path, text: &str, install: bool) -> Result<()> {
+    let existing = match std::fs::read_to_string(path) {
+        Ok(text) => Some(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error).context("无法读取 CLI 登录自启配置"),
+    };
+    ensure!(
+        existing.as_ref().is_none_or(|current| current == text),
+        "已有不同配置的 CLI 登录服务，请先从原数据目录移除它"
+    );
+    if install {
+        clash_client_core::config::atomic_write(path, text.as_bytes())?;
+        #[cfg(target_os = "linux")]
+        {
+            system(&["--user", "daemon-reload"])?;
+            system(&["--user", "enable", "clash-of-rust-cli.service"])?;
+        }
+    } else {
+        #[cfg(target_os = "linux")]
+        if existing.is_some() {
+            system(&["--user", "disable", "clash-of-rust-cli.service"])?;
+        }
+        if path.exists() {
+            std::fs::remove_file(path)?;
+        }
+        #[cfg(target_os = "linux")]
+        system(&["--user", "daemon-reload"])?;
+    }
+    Ok(())
 }
 #[cfg(target_os = "linux")]
 fn system(args: &[&str]) -> Result<()> {

@@ -288,11 +288,19 @@ async fn update(args: &Args) -> Result<()> {
         }
     })
     .await?;
-    let parent = output_path
-        .parent()
-        .context(args.language().text("导出路径无效", "Invalid output path"))?;
-    std::fs::create_dir_all(parent)?;
-    clash_client_runtime::assets::atomic_copy(downloaded.package_path(), &output_path)?;
+    let source_path = downloaded.package_path().to_path_buf();
+    let destination_path = output_path.clone();
+    let invalid_path = args
+        .language()
+        .text("导出路径无效", "Invalid output path")
+        .to_owned();
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        let parent = destination_path.parent().context(invalid_path)?;
+        std::fs::create_dir_all(parent)?;
+        clash_client_runtime::assets::atomic_copy(&source_path, &destination_path)
+    })
+    .await
+    .context("导出安装包任务意外中止")??;
     // Do not make output::emit interpret --output a second time.
     let value = json!({"path":output_path,"sha256":downloaded.sha256()});
     if args.flag("json") || args.flag("jsonl") {

@@ -66,15 +66,23 @@ impl CaptureLaunch {
     }
 
     pub(crate) async fn reserve(&self, directory: &Path, yaml: &str) -> Result<()> {
-        let temp = directory.join("temp");
-        std::fs::create_dir_all(&temp)?;
-        let mut config = tempfile::Builder::new()
-            .prefix(&format!("capture-{}-", self.generation().simple()))
-            .suffix(".yaml")
-            .tempfile_in(temp)?;
-        config.write_all(yaml.as_bytes())?;
-        let config = config.into_temp_path();
-        let config_digest: [u8; 32] = Sha256::digest(yaml.as_bytes()).into();
+        let directory_owned = directory.to_path_buf();
+        let yaml_owned = yaml.to_owned();
+        let generation_simple = self.generation().simple().to_string();
+        let (config, config_digest) = tokio::task::spawn_blocking(move || -> Result<_> {
+            let temp = directory_owned.join("temp");
+            std::fs::create_dir_all(&temp)?;
+            let mut config = tempfile::Builder::new()
+                .prefix(&format!("capture-{generation_simple}-"))
+                .suffix(".yaml")
+                .tempfile_in(temp)?;
+            config.write_all(yaml_owned.as_bytes())?;
+            let config = config.into_temp_path();
+            let config_digest: [u8; 32] = Sha256::digest(yaml_owned.as_bytes()).into();
+            Ok((config, config_digest))
+        })
+        .await
+        .context("Windows capture configuration staging aborted")??;
         let mut wire = serde_json::to_vec(&capture::Reserve {
             capture: self.request.clone(),
             directory: directory.into(),

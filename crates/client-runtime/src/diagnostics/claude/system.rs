@@ -60,6 +60,20 @@ async fn command(program: &str, args: &[&str]) -> Option<String> {
     result
 }
 
+#[cfg(unix)]
+fn unix_timezone() -> Option<String> {
+    let zone = std::fs::read_link("/etc/localtime")
+        .ok()
+        .and_then(|p| p.to_str()?.split("zoneinfo/").nth(1).map(str::to_owned));
+    #[cfg(target_os = "linux")]
+    if zone.is_none() {
+        return std::fs::read_to_string("/etc/timezone")
+            .ok()
+            .map(|s| s.trim().to_owned());
+    }
+    zone
+}
+
 pub async fn local(environment: Environment) -> Report {
     let group = if environment == Environment::Code {
         Group::Code
@@ -77,15 +91,10 @@ pub async fn local(environment: Environment) -> Report {
         .flatten();
     #[cfg(unix)]
     if zone.is_none() {
-        zone = std::fs::read_link("/etc/localtime")
+        zone = tokio::task::spawn_blocking(unix_timezone)
+            .await
             .ok()
-            .and_then(|p| p.to_str()?.split("zoneinfo/").nth(1).map(str::to_owned));
-        #[cfg(target_os = "linux")]
-        if zone.is_none() {
-            zone = std::fs::read_to_string("/etc/timezone")
-                .ok()
-                .map(|s| s.trim().to_owned());
-        }
+            .flatten();
     }
     #[cfg(windows)]
     let native = command("powershell.exe", &["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "[Console]::OutputEncoding=[Text.UTF8Encoding]::new(); @{zone=(Get-TimeZone).Id;language=(Get-Culture).Name}|ConvertTo-Json -Compress"]).await

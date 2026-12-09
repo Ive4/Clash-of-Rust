@@ -108,52 +108,63 @@ fn record_recovery(store: &crate::config::Store, identity: &[u8], offer: bool) -
     Ok(!seen && offer)
 }
 
+#[cfg(target_os = "macos")]
+fn prepare_macos_startup(
+    store: &crate::config::Store,
+    permission: macos::Permission,
+) -> Result<Preparation> {
+    use std::os::unix::fs::MetadataExt;
+    let marker = store.root.join("notification-permission.json");
+    if permission == macos::Permission::Allowed {
+        if marker.exists() {
+            std::fs::remove_file(&marker)?;
+        }
+        return Ok(Preparation {
+            allowed: true,
+            offer_settings: false,
+        });
+    }
+    // A new bundle (even a reinstall of the same version) gets a fresh
+    // recovery offer. User dismissal persists for this installation only.
+    let executable = std::env::current_exe()?;
+    let bundle = executable
+        .ancestors()
+        .find(|path| path.extension().is_some_and(|s| s == "app"))
+        .context("macOS 通知授权需要应用程序包")?;
+    let time = |value: std::io::Result<std::time::SystemTime>| {
+        value
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos().to_string())
+    };
+    let bundle_meta = std::fs::metadata(bundle)?;
+    let executable_meta = std::fs::metadata(&executable)?;
+    let identity = serde_json::to_vec(&serde_json::json!({
+        "version": crate::VERSION, "bundle": bundle,
+        "created": time(bundle_meta.created()), "modified": time(executable_meta.modified()),
+        "bundle_inode": bundle_meta.ino(), "executable_inode": executable_meta.ino(),
+    }))?;
+    let offer_settings =
+        record_recovery(store, &identity, permission == macos::Permission::Settings)?;
+    Ok(Preparation {
+        allowed: false,
+        offer_settings,
+    })
+}
+
 /// Inspect the current OS state on every launch, including post-update launches.
 /// Reports authorization and whether this installation needs a settings guide.
 pub async fn prepare_startup(store: &crate::config::Store) -> Result<Preparation> {
     #[cfg(target_os = "macos")]
     {
-        use std::os::unix::fs::MetadataExt;
         let permission =
             tokio::time::timeout(std::time::Duration::from_secs(120), macos::permission())
                 .await
                 .context(AUTHORIZATION_TIMEOUT)??;
-        let marker = store.root.join("notification-permission.json");
-        if permission == macos::Permission::Allowed {
-            if marker.exists() {
-                std::fs::remove_file(&marker)?;
-            }
-            return Ok(Preparation {
-                allowed: true,
-                offer_settings: false,
-            });
-        }
-        // A new bundle (even a reinstall of the same version) gets a fresh
-        // recovery offer. User dismissal persists for this installation only.
-        let executable = std::env::current_exe()?;
-        let bundle = executable
-            .ancestors()
-            .find(|path| path.extension().is_some_and(|s| s == "app"))
-            .context("macOS 通知授权需要应用程序包")?;
-        let time = |value: std::io::Result<std::time::SystemTime>| {
-            value
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_nanos().to_string())
-        };
-        let bundle_meta = std::fs::metadata(bundle)?;
-        let executable_meta = std::fs::metadata(&executable)?;
-        let identity = serde_json::to_vec(&serde_json::json!({
-            "version": crate::VERSION, "bundle": bundle,
-            "created": time(bundle_meta.created()), "modified": time(executable_meta.modified()),
-            "bundle_inode": bundle_meta.ino(), "executable_inode": executable_meta.ino(),
-        }))?;
-        let offer_settings =
-            record_recovery(store, &identity, permission == macos::Permission::Settings)?;
-        Ok(Preparation {
-            allowed: false,
-            offer_settings,
-        })
+        let store = store.clone();
+        tokio::task::spawn_blocking(move || prepare_macos_startup(&store, permission))
+            .await
+            .context("检查通知授权状态失败")?
     }
     #[cfg(not(target_os = "macos"))]
     {
