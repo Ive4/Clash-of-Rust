@@ -491,6 +491,29 @@ pub(super) async fn execute(
             );
         }
         Command::RuleSetRemove { id, expected } => engine.remove_rule_set(id, expected).await?,
+        Command::LoadBalancePreview { profile_id, group } => {
+            return json_payload(engine.preview_load_balance_group(&profile_id, &group)?);
+        }
+        Command::LoadBalanceSave { profile_id, groups } => {
+            engine
+                .save_profile_load_balance_groups(&profile_id, groups)
+                .await?;
+            return json_payload(json!({ "saved": true }));
+        }
+        Command::GroupHealth { group } => {
+            return json_payload(engine.query_group_health(&group).await?);
+        }
+        Command::GroupHealthRetest {
+            group,
+            source,
+            member,
+        } => {
+            return json_payload(
+                engine
+                    .retest_group_health(&group, source, member)
+                    .await?,
+            );
+        }
         Command::RuleSetImport { .. } | Command::RuleSetRefresh { .. } => {
             unreachable!("handled before locking")
         }

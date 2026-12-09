@@ -32,6 +32,7 @@ impl CopyFeedback {
 #[derive(Clone)]
 pub(crate) enum Pending {
     Delete(String),
+    OpenReferencingLb(String, String),
     RemoveRuleSet(clash_client_core::config::rule_sets::RuleSetId, u64),
     RestoreBackup(uuid::Uuid, u64),
     CloseProfile,
@@ -204,8 +205,48 @@ impl App {
         let Some(profile) = self.profiles.iter().find(|p| p.id == id && !p.is_default()) else {
             return Task::none();
         };
-        let active = self.settings.active_profile.as_deref() == Some(&id);
+        let refs: Vec<_> = clash_client_core::config::load_balance_groups::referencing_groups(
+            &self.settings,
+            &self.profiles,
+            &id,
+        )
+        .into_iter()
+        .filter(|reference| reference.profile_id != id)
+        .collect();
         let language = self.presentation_language;
+        if let Some(first) = refs.first().cloned() {
+            let listing: Vec<String> = refs
+                .iter()
+                .map(|r| format!("· [{}] {}", r.profile_name, r.group_name))
+                .collect();
+            let title = language.text(
+                "无法直接删除仍被引用的订阅",
+                "Subscription still referenced by load-balance groups",
+            );
+            let description = match language {
+                Language::English => format!(
+                    "The following cross-subscription load-balance groups still reference \"{}\":\n{}\n\nReplace the source or remove the group before deleting this subscription.",
+                    profile.name,
+                    listing.join("\n")
+                ),
+                _ => format!(
+                    "以下跨订阅负载均衡组仍在引用「{}」：\n{}\n\n请先为受影响组替换来源，或移除对应组并调整使用它的规则，再删除该订阅。",
+                    profile.name,
+                    listing.join("\n")
+                ),
+            };
+            let accept = match language {
+                Language::English => "Open affected group",
+                _ => "前往调整受影响组",
+            };
+            return self.ask(
+                title,
+                description,
+                accept,
+                Pending::OpenReferencingLb(first.profile_id, first.group_name),
+            );
+        }
+        let active = self.settings.active_profile.as_deref() == Some(&id);
         let description = if active {
             messages::subscription_delete_active(language, &profile.name)
         } else {
@@ -410,6 +451,9 @@ impl App {
                         self.dispatch(Action::RestoreBackup { ticket, expected })
                     }
                     Some(Pending::Delete(id)) => self.dispatch(Action::DeleteProfile(id)),
+                    Some(Pending::OpenReferencingLb(profile_id, group_name)) => {
+                        self.open_lb_editor(&profile_id, Some(&group_name))
+                    }
                     Some(Pending::CloseImport) => {
                         self.import_open = false;
                         self.profile_name.clear();

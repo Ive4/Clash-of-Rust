@@ -1,0 +1,97 @@
+import { Theme } from "../theme/palette.slint";
+import { UiData, UiActions, Intent } from "../state.slint";
+import { ActionButton, Badge, Caption, ContentPanel, Divider, Label, Paragraph } from "../components/controls.slint";
+
+export component GroupHealthDialog inherits VerticalLayout {
+    spacing: Theme.page-gap;
+
+    HorizontalLayout {
+        spacing: Theme.content-gap;
+        cross-axis-alignment: center;
+        Label { text: UiData.health-group-name; font-weight: 600; horizontal-stretch: 1; }
+        if UiData.health-group-status != "": Badge {
+            text: UiData.health-group-status;
+            tone: UiData.health-group-tone;
+        }
+        ActionButton {
+            geometry-key: "group-health-refresh";
+            modal-control: true; compact: true; quiet: true;
+            text: @tr("刷新");
+            enabled: !UiData.health-busy;
+            clicked => { UiActions.dispatch(Intent.group-health-refresh, "", ""); }
+        }
+        ActionButton {
+            geometry-key: "group-health-retest-all";
+            modal-control: true; compact: true; primary: true;
+            text: UiData.health-busy ? @tr("复测中…") : @tr("整组复测");
+            busy: UiData.health-busy;
+            enabled: UiData.running && !UiData.health-busy;
+            clicked => { UiActions.dispatch(Intent.group-health-retest, "", ""); }
+        }
+    }
+
+    if UiData.health-group-strategy != "": ContentPanel {
+        vertical-padding: 8px; horizontal-padding: 12px; gap: 4px;
+        Label { text: UiData.health-counts; font-weight: 600; }
+        Caption { text: UiData.health-group-strategy + " · " + UiData.health-probe-meta; wrap: word-wrap; }
+        if UiData.health-failover-summary != "": Paragraph {
+            text: UiData.health-failover-summary;
+            color: Theme.accent;
+            font-size: Theme.detail-size;
+        }
+    }
+
+    if UiData.health-members.length == 0 && UiData.health-error == "": ContentPanel {
+        Caption {
+            text: UiData.running ? @tr("该组当前没有匹配的候选成员。") : @tr("内核启动后可查看组成员健康状态。");
+            wrap: word-wrap;
+        }
+    }
+
+    for member in UiData.health-members: ContentPanel {
+        vertical-padding: 8px; horizontal-padding: 12px; gap: 4px;
+        HorizontalLayout {
+            spacing: Theme.content-gap; cross-axis-alignment: center;
+            VerticalLayout {
+                horizontal-stretch: 1; spacing: 2px;
+                HorizontalLayout {
+                    spacing: Theme.content-gap; cross-axis-alignment: center;
+                    Label { text: member.name; font-weight: 600; horizontal-stretch: 1; }
+                    Badge {
+                        text: member.source-label != "" ? member.source-label : member.source;
+                        tone: 4;
+                    }
+                    Badge {
+                        text: member.status;
+                        tone: member.tone;
+                    }
+                }
+                Caption {
+                    text: member.kind + (member.udp ? " · UDP" : " · 仅 TCP")
+                        + " · " + member.delay
+                        + (member.counters != "" ? " · " + member.counters : "")
+                        + (member.checked-at != "" ? " · " + member.checked-at : "");
+                    wrap: word-wrap;
+                }
+                if member.error != "": Paragraph {
+                    text: member.error;
+                    color: Theme.danger;
+                    font-size: Theme.detail-size;
+                }
+            }
+            ActionButton {
+                geometry-key: "group-health-retest:" + member.source + ":" + member.name;
+                modal-control: true; compact: true; quiet: true;
+                text: @tr("复测");
+                enabled: UiData.running && !UiData.health-busy;
+                clicked => { UiActions.dispatch(Intent.group-health-retest, member.source, member.name); }
+            }
+        }
+    }
+
+    if UiData.health-error != "": Paragraph {
+        text: UiData.health-error;
+        color: Theme.danger;
+        font-size: Theme.detail-size;
+    }
+}

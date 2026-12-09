@@ -297,6 +297,22 @@ pub enum Command {
         id: RuleSetId,
         expected: u64,
     },
+    LoadBalancePreview {
+        profile_id: String,
+        group: clash_client_core::config::load_balance_groups::CrossSubLoadBalanceGroup,
+    },
+    LoadBalanceSave {
+        profile_id: String,
+        groups: Vec<clash_client_core::config::load_balance_groups::CrossSubLoadBalanceGroup>,
+    },
+    GroupHealth {
+        group: String,
+    },
+    GroupHealthRetest {
+        group: String,
+        source: Option<String>,
+        member: Option<String>,
+    },
     RuleDocument {
         id: String,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -475,7 +491,23 @@ async fn desktop_json_request<T: serde::de::DeserializeOwned + Send + 'static>(
     }
 }
 
-/// Backup commands run through the authenticated configuration owner.
+pub async fn desktop_load_balance_request<T: serde::de::DeserializeOwned + Send + 'static>(
+    shared: &std::sync::Arc<tokio::sync::Mutex<crate::engine::Engine>>,
+    operation: Command,
+) -> anyhow::Result<T> {
+    anyhow::ensure!(
+        matches!(
+            operation,
+            Command::LoadBalancePreview { .. }
+                | Command::LoadBalanceSave { .. }
+                | Command::GroupHealth { .. }
+                | Command::GroupHealthRetest { .. }
+        ),
+        "not a load balance control operation"
+    );
+    desktop_json_request(shared, operation).await
+}
+
 pub async fn desktop_backup_request(
     shared: &std::sync::Arc<tokio::sync::Mutex<crate::engine::Engine>>,
     operation: Command,
@@ -521,6 +553,9 @@ impl Command {
             | Self::PacPreview { .. }
             | Self::RuleSetList
             | Self::RuleSetPreview { .. }
+            | Self::LoadBalancePreview { .. }
+            | Self::GroupHealth { .. }
+            | Self::GroupHealthRetest { .. }
             | Self::RuleDocument { .. }
             | Self::DesktopApplicationRulesDocument { .. }
             | Self::GlobalOverrideDocument
@@ -569,6 +604,7 @@ impl Command {
             | Self::RuleSetRefresh { .. }
             | Self::RuleSetBindings { .. }
             | Self::RuleSetRemove { .. }
+            | Self::LoadBalanceSave { .. }
             | Self::DesktopApplicationRules { .. }
             | Self::ApplicationCapture { .. }
             | Self::SaveRules { .. }

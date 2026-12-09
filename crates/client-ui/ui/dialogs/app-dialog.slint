@@ -9,6 +9,8 @@ import { PageScroll, Label, Caption, Paragraph, Heading, Panel, ContentPanel, Ac
 import { CopyButton } from "../components/desktop-copy.slint";
 import { YamlDocument } from "../components/yaml-document.slint";
 import { ProfileExtensionEditor } from "profile-extension-editor.slint";
+import { LoadBalanceEditor } from "load-balance-editor.slint";
+import { GroupHealthDialog } from "group-health-dialog.slint";
 export component AppDialog inherits Rectangle {
     property <length> action-width: max(88px, max(copy-measure.preferred-width, max(disconnect-measure.preferred-width, dismiss-measure.preferred-width)) + 28px);
     copy-measure := Label { visible: false; text: root.kind == 15 ? @tr("复制规则原文") : root.kind == 13 ? @tr("复制全文") : @tr("复制详情"); }
@@ -69,7 +71,7 @@ export component AppDialog inherits Rectangle {
             drop-shadow-blur: 32px; drop-shadow-offset-y: 8px;
             x: root.drawer ? parent.width - self.width + (1 - presence.progress) * 32px : (parent.width - self.width) / 2;
             y: root.drawer ? 44px : (parent.height - self.height) / 2 + (1 - presence.progress) * 8px;
-            width: min(parent.width - 48px, root.drawer ? max(360px * Theme.text-scale, root.action-width * (root.kind == 10 ? 3 : 2) + Theme.dialog-padding * 2 + Theme.content-gap * 2) : root.kind == 11 || root.kind == 13 || root.kind == 17 || root.kind == 18 || root.kind == 19 ? 700px : 600px);
+            width: min(parent.width - 48px, root.drawer ? max(360px * Theme.text-scale, root.action-width * (root.kind == 10 ? 3 : 2) + Theme.dialog-padding * 2 + Theme.content-gap * 2) : root.kind == 11 || root.kind == 13 || root.kind == 17 || root.kind == 18 || root.kind == 19 || root.kind == 20 || root.kind == 21 ? 740px : 600px);
             height: root.drawer ? parent.height - 44px : min(parent.height - 48px, content.preferred-height);
             content := VerticalLayout {
                 padding: Theme.dialog-padding; spacing: Theme.dialog-gap;
@@ -91,6 +93,8 @@ export component AppDialog inherits Rectangle {
                         if root.kind == 17: ProfileExtensionEditor { }
                         if root.kind == 18: ApplicationRulesEditor { }
                         if root.kind == 19: ApplicationCaptureEditor { }
+                        if root.kind == 20: LoadBalanceEditor { }
+                        if root.kind == 21: GroupHealthDialog { }
                         if root.kind == 2: VerticalLayout {
                             width: body.width - Theme.content-gap;
                             horizontal-stretch: 1;

@@ -13,6 +13,12 @@ component ProfileSecondaryActions inherits HorizontalLayout {
     in property <ProfileItem> profile;
     spacing: 4px; alignment: start;
     if !root.profile.builtin: ActionButton {
+        text: @tr("跨订阅均衡"); compact: true; quiet: true;
+        geometry-key: "profile-lb:" + root.profile.id;
+        enabled: !UiData.working && !UiData.protected && !UiData.protection-pending;
+        clicked => { UiActions.dispatch(Intent.lb-open, root.profile.id, ""); }
+    }
+    if !root.profile.builtin: ActionButton {
         text: @tr("订阅扩展"); compact: true; quiet: true;
         geometry-key: "profile-extension:" + root.profile.id;
         enabled: !UiData.working && !UiData.protected && !UiData.protection-pending;
@@ -295,6 +301,12 @@ export component SubscriptionsPage inherits PageSurface {
             DensityToggle { geometry-prefix: "profiles-density"; density <=> PageViews.profiles-density; }
             Field { placeholder: @tr("搜索名称或来源"); focus-id: "page-search"; text <=> UiData.query; edited(value) => { UiActions.dispatch(Intent.query, value, ""); } }
             if YamlDocument.available: ActionButton { text: @tr("全局覆写"); geometry-key: "global-override"; clicked => { YamlDocument.open(1, ""); } }
+            ActionButton {
+                text: @tr("跨订阅均衡");
+                geometry-key: "profile-lb-active";
+                enabled: UiData.ready && !UiData.working && !UiData.protected && !UiData.protection-pending;
+                clicked => { UiActions.dispatch(Intent.lb-open, "", ""); }
+            }
             ActionButton {
                 text: @tr("新增");
                 geometry-key: "profile-add";

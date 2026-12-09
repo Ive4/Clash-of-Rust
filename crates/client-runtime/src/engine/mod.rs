@@ -7,6 +7,7 @@ pub use backup_text::{backup_export_note, describe_restore, localize_backup_mess
 mod control;
 mod core_recovery;
 mod desktop_application;
+mod load_balance_groups;
 use desktop_application::{ProfilePayload, RuleIngress, RuntimeReceipt, live_yaml};
 pub(crate) mod downloads;
 mod pac;
@@ -1197,7 +1198,7 @@ impl Engine {
             settings.global_override_enabled,
             builtin,
         )?;
-        Self::profile_payload_with_override(
+        Self::profile_payload_with_override_and_sandbox(
             &self.store,
             raw,
             settings,
@@ -1205,6 +1206,8 @@ impl Engine {
             builtin,
             overrides.as_ref(),
             ingress,
+            self.in_private_sandbox(),
+            Some(self.profiles.as_slice()),
         )
     }
 
@@ -1217,6 +1220,23 @@ impl Engine {
         overrides: Option<&overrides::GlobalOverride>,
         ingress: RuleIngress,
     ) -> Result<ProfilePayload> {
+        Self::profile_payload_with_override_and_sandbox(
+            store, raw, settings, id, builtin, overrides, ingress, false, None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn profile_payload_with_override_and_sandbox(
+        store: &Store,
+        raw: &str,
+        settings: &Settings,
+        id: &str,
+        builtin: bool,
+        overrides: Option<&overrides::GlobalOverride>,
+        ingress: RuleIngress,
+        inline_lb_providers: bool,
+        profiles: Option<&[Profile]>,
+    ) -> Result<ProfilePayload> {
         let catalog = crate::config::rule_sets::Catalog::load(&store.root)?;
         for binding in catalog.view(id).bindings {
             catalog
@@ -1224,8 +1244,16 @@ impl Engine {
                 .snapshot_bytes(&store.runtime())?;
         }
         let source = store.profile_extension_source(id, raw, settings)?;
-        let ordinary = Self::compiled_profile_payload(
-            store, &source, settings, id, builtin, overrides, &catalog,
+        let ordinary = Self::compiled_profile_payload_with_lb_mode(
+            store,
+            &source,
+            settings,
+            id,
+            builtin,
+            overrides,
+            &catalog,
+            inline_lb_providers,
+            profiles,
         )?;
         ProfilePayload::compile(&source, ordinary, settings, id, ingress)
     }
@@ -1252,15 +1280,61 @@ impl Engine {
         overrides: Option<&overrides::GlobalOverride>,
         catalog: &crate::config::rule_sets::Catalog,
     ) -> Result<String> {
+        Self::compiled_profile_payload_with_lb_mode(
+            store, raw, settings, id, builtin, overrides, catalog, false, None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn compiled_profile_payload_with_lb_mode(
+        store: &Store,
+        raw: &str,
+        settings: &Settings,
+        id: &str,
+        builtin: bool,
+        overrides: Option<&overrides::GlobalOverride>,
+        catalog: &crate::config::rule_sets::Catalog,
+        inline_lb_providers: bool,
+        profiles: Option<&[Profile]>,
+    ) -> Result<String> {
         let view = catalog.view(id);
         let managed = !view.bindings.is_empty();
-        let payload = crate::config::runtime_config_with_rule_sets(
+        let lb_groups = settings
+            .load_balance_groups
+            .get(id)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let lb_snapshots = if lb_groups.is_empty() {
+            std::collections::BTreeMap::new()
+        } else {
+            let loaded;
+            let list = match profiles {
+                Some(slice) => slice,
+                None => {
+                    loaded = store.profiles()?;
+                    loaded.as_slice()
+                }
+            };
+            let snapshots = load_balance_groups::load_snapshots_from_store(store, list, lb_groups);
+            if !inline_lb_providers {
+                load_balance_groups::sync_source_files(&store.runtime(), &snapshots)?;
+            }
+            snapshots
+        };
+        let lb_view = (!lb_groups.is_empty()).then_some(crate::config::LoadBalanceView {
+            groups: lb_groups,
+            snapshots: &lb_snapshots,
+            inline_providers: inline_lb_providers,
+            require_non_empty: false,
+        });
+        let payload = crate::config::runtime_config_with_extensions(
             raw,
             settings,
             settings.rule_profiles.get(id).map(AsRef::as_ref),
             builtin,
             overrides,
             Some(view),
+            lb_view,
         )?;
         let mut config = rule_sets::parse_payload(&payload, managed)?;
         crate::network::apply_system_dns(&mut config);
@@ -1564,7 +1638,15 @@ impl Engine {
             });
         }
         let (builtin, raw) = self.rule_source(id)?;
-        crate::rule_manager::Document::from_raw(id, builtin, &raw)
+        let extra: Vec<String> = self
+            .settings
+            .load_balance_groups
+            .get(id)
+            .into_iter()
+            .flatten()
+            .map(|group| group.name.clone())
+            .collect();
+        crate::rule_manager::Document::from_raw_with_extra_policies(id, builtin, &raw, &extra)
     }
 
     pub(crate) fn rule_shortcuts(
@@ -1702,6 +1784,9 @@ impl Engine {
         settings
             .profile_extensions
             .clone_from(&self.settings.profile_extensions);
+        settings
+            .load_balance_groups
+            .clone_from(&self.settings.load_balance_groups);
         if self.remote.is_some() {
             self.remote_mutate(ControlCommand::Settings {
                 settings: settings.clone(),
@@ -2057,6 +2142,7 @@ impl Engine {
             usage,
             name: suggested,
         } = download;
+        let is_existing = existing.is_some();
         let automatic = name.trim().is_empty();
         let new = existing.is_none();
         let name = if automatic {
@@ -2083,6 +2169,7 @@ impl Engine {
             usage,
             updated: SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs(),
         };
+        let updated_profile = profile.clone();
         let mut profiles = self.profiles.clone();
         if let Some(old) = profiles.iter_mut().find(|p| p.id == id) {
             *old = profile;
@@ -2102,8 +2189,8 @@ impl Engine {
             &self.store.root.join("settings.json"),
             &serde_json::to_vec_pretty(&settings)?,
         )?;
-        drop(raw);
         let active = settings.active_profile.as_deref().filter(|_| active);
+        let is_active = active.is_some();
         if settings.profile_extensions.contains_key(&id) {
             self.commit_profile_extension(transaction, &payload, active, None)
                 .await?;
@@ -2112,6 +2199,18 @@ impl Engine {
         }
         self.profiles = profiles;
         self.settings = settings;
+        if is_existing
+            && !is_active
+            && let Err(error) = self
+                .hot_refresh_active_lb_source(&updated_profile, &raw)
+                .await
+        {
+            append(
+                &self.logs,
+                format!("[客户端] 来源订阅已保存，但热刷新跨订阅负载均衡组失败：{error:#}"),
+            );
+        }
+        drop(raw);
         self.subscription_failure = None;
         self.invalidate_views();
         append(&self.logs, "[客户端] 配置已导入/更新");
@@ -2945,6 +3044,7 @@ impl Engine {
         if profile.is_default() {
             bail!("默认直连配置不能删除");
         }
+        self.ensure_profile_unreferenced_by_lb(id)?;
         let active = self.settings.active_profile.as_deref() == Some(id);
         let profiles: Vec<_> = self
             .profiles
@@ -2957,6 +3057,7 @@ impl Engine {
         settings.application_rules.remove(id);
         settings.profile_extensions.remove(id);
         settings.desktop_application_rules.remove(id);
+        settings.load_balance_groups.remove(id);
         let payload = if active {
             let default = self
                 .profiles

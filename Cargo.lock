@@ -1156,6 +1156,7 @@ dependencies = [
  "bytes",
  "chrono",
  "directories",
+ "fancy-regex",
  "flclash-profile-codec",
  "futures-util",
  "hyper-util",

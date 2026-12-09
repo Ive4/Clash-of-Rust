@@ -111,6 +111,12 @@ export component ProxiesPage inherits PageSurface {
                         }
                         TouchArea { mouse-cursor: pointer; clicked => { group-card.toggle(); } }
                     }
+                    if group.health-available: ActionButton {
+                        geometry-key: "group-health:" + group.id;
+                        text: @tr("健康诊断"); compact: true; quiet: true;
+                        enabled: UiData.running && !UiData.working;
+                        clicked => { UiActions.dispatch(Intent.group-health-open, group.id, ""); }
+                    }
                     ActionButton { text: group.testing ? @tr("测速中…") : @tr("组测速"); compact: true; quiet: true; busy: group.testing; enabled: UiData.running && !UiData.working && !group.testing; clicked => { UiActions.dispatch(Intent.group-delay, group.id, ""); } }
                 }
                 group-body := Disclosure { expanded: group-card.expanded;

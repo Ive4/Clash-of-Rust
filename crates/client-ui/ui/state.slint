@@ -1,7 +1,7 @@
 import { ControlAccess } from "components/control-access.slint";
 import { YamlDocument } from "components/yaml-document.slint";
-import { DetailItem, FakeIpExclusionItem, NodeItem, NodePair, GroupItem, ProfileItem, ConnectionItem, RuleItem, ApplicationRuleItem, ApplicationCaptureItem, LogItem, ReportItem, OverviewItem, CategoryItem } from "models.slint";
-export { DetailItem, FakeIpExclusionItem, NodeItem, NodePair, GroupItem, ProfileItem, ConnectionItem, RuleItem, ApplicationRuleItem, ApplicationCaptureItem, LogItem, ReportItem, OverviewItem, CategoryItem } from "models.slint";
+import { DetailItem, FakeIpExclusionItem, NodeItem, NodePair, GroupItem, LbGroupListItem, LbSourceCheckItem, LbMemberHealthItem, ProfileItem, ConnectionItem, RuleItem, ApplicationRuleItem, ApplicationCaptureItem, LogItem, ReportItem, OverviewItem, CategoryItem } from "models.slint";
+export { DetailItem, FakeIpExclusionItem, NodeItem, NodePair, GroupItem, LbGroupListItem, LbSourceCheckItem, LbMemberHealthItem, ProfileItem, ConnectionItem, RuleItem, ApplicationRuleItem, ApplicationCaptureItem, LogItem, ReportItem, OverviewItem, CategoryItem } from "models.slint";
 
 // Presentation values only. Rust owns validation, effects and saved settings.
 export enum Intent {
@@ -47,6 +47,8 @@ export enum Intent {
     application-capture-open, application-capture-mode, application-capture-search,
     application-capture-pick, application-capture-remove, application-capture-revert,
     application-capture-refresh,
+    lb-open, lb-action,
+    group-health-open, group-health-retest, group-health-refresh, group-health-close,
 }
 export struct Choice { id: string, label: string }
 export struct ConnectionRecordItem { id: string, host: string, detail: string, outcome: string, rule: string, policy: string, outbound: string }
@@ -370,4 +372,36 @@ export global UiData {
     in-out property <string> rule-move-position;
     in-out property <string> focus-target;
     in-out property <int> focus-revision;
+    in-out property <string> lb-profile-name;
+    in-out property <bool> lb-busy;
+    in-out property <bool> lb-editable;
+    in-out property <[LbGroupListItem]> lb-groups;
+    in-out property <string> lb-group-name;
+    in-out property <string> lb-strategy: "round-robin";
+    in-out property <string> lb-include;
+    in-out property <string> lb-exclude;
+    in-out property <string> lb-probe-url: "https://www.gstatic.com/generate_204";
+    in-out property <string> lb-interval: "30";
+    in-out property <string> lb-timeout: "5000";
+    in-out property <string> lb-expected-status: "204";
+    in-out property <bool> lb-lazy: true;
+    in-out property <string> lb-confirm-delay: "1000";
+    in-out property <bool> lb-failover: true;
+    in-out property <[LbSourceCheckItem]> lb-sources;
+    in-out property <[Choice]> lb-attach-groups;
+    in-out property <[bool]> lb-attach-selected;
+    in-out property <string> lb-preview-summary;
+    in-out property <bool> lb-preview-ok;
+    in-out property <bool> lb-can-delete-group;
+    in-out property <string> lb-error;
+    in-out property <string> health-group-name;
+    in-out property <string> health-group-status;
+    in-out property <int> health-group-tone;
+    in-out property <string> health-group-strategy;
+    in-out property <string> health-probe-meta;
+    in-out property <string> health-counts;
+    in-out property <string> health-failover-summary;
+    in-out property <string> health-error;
+    in-out property <bool> health-busy;
+    in-out property <[LbMemberHealthItem]> health-members;
 }

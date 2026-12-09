@@ -1743,3 +1743,108 @@ msgstr "Active: {}"
 
 msgid "按所选可执行文件决定是否由 Clash-of-Rust 接管；未接管的连接继续沿用系统网络与 DNS。"
 msgstr "Choose which executables are captured by Clash-of-Rust; non-captured connections keep using system networking and DNS."
+
+msgid "跨订阅均衡"
+msgstr "Cross-subscription LB"
+
+msgid "健康诊断"
+msgstr "Health"
+
+msgid "目标配置：{}"
+msgstr "Target profile: {}"
+
+msgid "新建均衡组"
+msgstr "New LB group"
+
+msgid "删除当前组"
+msgstr "Delete group"
+
+msgid "未命名组"
+msgstr "Untitled group"
+
+msgid "当前配置尚未添加跨订阅负载均衡组。点击上方「新建均衡组」创建后，可在规则页将该组作为策略目标，或附加到已有选择组。"
+msgstr "No cross-subscription load-balance groups configured yet. Click \"New LB group\" to create one, then reference it in rules or attach it to a selector group."
+
+msgid "策略组名称"
+msgstr "Group name"
+
+msgid "例如：香港均衡"
+msgstr "e.g. HK Balance"
+
+msgid "调度算法"
+msgstr "Strategy"
+
+msgid "随机"
+msgstr "Random"
+
+msgid "一致性哈希"
+msgstr "Consistent hashing"
+
+msgid "轮询（默认）"
+msgstr "Round-robin (default)"
+
+msgid "包含正则"
+msgstr "Include regex"
+
+msgid "留空匹配所选来源全部叶节点，例如：香港|HK"
+msgstr "Leave blank to match all leaf nodes from selected sources, e.g. HK"
+
+msgid "排除正则"
+msgstr "Exclude regex"
+
+msgid "排除优先级高于包含，例如：到期|剩余流量"
+msgstr "Exclusions override inclusions, e.g. Expire|Traffic"
+
+msgid "来源订阅与筛选预览"
+msgstr "Source subscriptions & filter preview"
+
+msgid "刷新预览"
+msgstr "Refresh preview"
+
+msgid "附加到已有手动选择组（可选）"
+msgstr "Attach to existing selector groups (optional)"
+
+msgid "健康检查与故障转移策略"
+msgstr "Health policy & dial failover"
+
+msgid "收起参数"
+msgstr "Hide advanced"
+
+msgid "展开参数"
+msgstr "Advanced options"
+
+msgid "探测地址"
+msgstr "Probe URL"
+
+msgid "期望状态"
+msgstr "Expected status"
+
+msgid "间隔(秒)"
+msgstr "Interval (s)"
+
+msgid "超时(ms)"
+msgstr "Timeout (ms)"
+
+msgid "确认退避(ms)"
+msgstr "Confirm delay (ms)"
+
+msgid "空闲时暂停周期探测（有新流量后按间隔恢复，新成员始终先完成首轮验证）"
+msgstr "Pause periodic probes when idle (resume on traffic; new members always finish initial check)"
+
+msgid "TCP 拨号失败单次补位（在总拨号时限内改选同组其他来源健康成员重拨一次）"
+msgstr "Single TCP dial failover (retry once with another healthy member within dial budget)"
+
+msgid "整组复测"
+msgstr "Retest group"
+
+msgid "复测中…"
+msgstr "Retesting…"
+
+msgid "复测"
+msgstr "Retest"
+
+msgid "该组当前没有匹配的候选成员。"
+msgstr "No matching member candidates in this group."
+
+msgid "内核启动后可查看组成员健康状态。"
+msgstr "Start the core to view group member health."

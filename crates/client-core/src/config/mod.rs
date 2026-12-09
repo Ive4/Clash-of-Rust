@@ -13,6 +13,7 @@ mod dns;
 pub use dns::{DEFAULT_DNS_NAMESERVERS, DEFAULT_FAKE_IP_EXCLUSIONS, DNS_UPSTREAM_FIELDS};
 pub mod documents;
 pub mod ingress;
+pub mod load_balance_groups;
 mod locale;
 mod mobile;
 pub use mobile::mobile_safe_config;
@@ -252,6 +253,11 @@ pub struct Settings {
         String,
         std::sync::Arc<Vec<crate::desktop_application_rules::Rule>>,
     >,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub load_balance_groups: std::collections::BTreeMap<
+        String,
+        Vec<load_balance_groups::CrossSubLoadBalanceGroup>,
+    >,
 }
 
 impl Default for Settings {
@@ -306,6 +312,7 @@ impl Default for Settings {
             profile_extensions: Default::default(),
             application_rules: Default::default(),
             desktop_application_rules: Default::default(),
+            load_balance_groups: Default::default(),
         }
     }
 }
@@ -329,6 +336,9 @@ impl Settings {
         proposed
             .profile_extensions
             .clone_from(&self.profile_extensions);
+        proposed
+            .load_balance_groups
+            .clone_from(&self.load_balance_groups);
         *self == proposed
     }
 
@@ -507,6 +517,12 @@ impl Settings {
                 *value = (*default).to_owned();
             }
         }
+        for groups in self.load_balance_groups.values_mut() {
+            for group in groups.iter_mut() {
+                let normalized = std::mem::take(group).normalized();
+                *group = normalized;
+            }
+        }
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -562,6 +578,10 @@ impl Settings {
         for (id, rules) in &self.desktop_application_rules {
             uuid::Uuid::parse_str(id).context("应用规则所属的订阅 ID 无效")?;
             crate::desktop_application_rules::validate(rules)?;
+        }
+        for (id, groups) in &self.load_balance_groups {
+            uuid::Uuid::parse_str(id).context("负载均衡组所属的订阅 ID 无效")?;
+            load_balance_groups::validate_profile_groups(groups)?;
         }
         if let Some(protection) = &self.claude_protection {
             protection.validate()?;
@@ -855,6 +875,14 @@ pub fn runtime_config_with_override(
     runtime_config_with_rule_sets(raw, settings, rules, builtin, global_override, None)
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct LoadBalanceView<'a> {
+    pub groups: &'a [load_balance_groups::CrossSubLoadBalanceGroup],
+    pub snapshots: &'a std::collections::BTreeMap<String, load_balance_groups::SourceSnapshot>,
+    pub inline_providers: bool,
+    pub require_non_empty: bool,
+}
+
 pub fn runtime_config_with_rule_sets(
     raw: &str,
     settings: &Settings,
@@ -862,6 +890,18 @@ pub fn runtime_config_with_rule_sets(
     builtin: bool,
     global_override: Option<&overrides::GlobalOverride>,
     sets: Option<rule_sets::RuleSetView<'_>>,
+) -> Result<String> {
+    runtime_config_with_extensions(raw, settings, rules, builtin, global_override, sets, None)
+}
+
+pub fn runtime_config_with_extensions(
+    raw: &str,
+    settings: &Settings,
+    rules: Option<&crate::rule_manager::ProfileRules>,
+    builtin: bool,
+    global_override: Option<&overrides::GlobalOverride>,
+    sets: Option<rule_sets::RuleSetView<'_>>,
+    load_balance: Option<LoadBalanceView<'_>>,
 ) -> Result<String> {
     settings.validate()?;
     let sets = sets.filter(|view| !view.bindings.is_empty());
@@ -873,6 +913,15 @@ pub fn runtime_config_with_rule_sets(
     }
     if !builtin && let Some(global_override) = global_override {
         global_override.apply(&mut map)?;
+    }
+    if let Some(lb) = load_balance.filter(|view| !view.groups.is_empty()) {
+        load_balance_groups::inject_load_balance_groups(
+            &mut map,
+            lb.groups,
+            lb.snapshots,
+            lb.inline_providers,
+            lb.require_non_empty,
+        )?;
     }
     if let Some(sets) = sets {
         rule_sets::inject_rule_sets(&mut map, sets)?;

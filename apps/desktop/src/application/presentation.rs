@@ -342,6 +342,7 @@ impl App {
                         .into(),
                     expanded,
                     testing: self.testing_groups.contains(group.as_str()),
+                    health_available: proxy.kind == "LoadBalance",
                     page: if expanded {
                         messages::proxy_group_page(
                             language,
@@ -1634,7 +1635,282 @@ impl App {
                 &confirmation.pending,
                 desktop_view::Pending::NotificationSettings
                     | desktop_view::Pending::InstallUpdate(_)
+                    | desktop_view::Pending::OpenReferencingLb(..)
             ));
+        } else if let Some(editor) = &self.lb_editor {
+            kind = 20;
+            data.set_modal_title(
+                language
+                    .text("跨订阅负载均衡", "Cross-subscription load balance")
+                    .into(),
+            );
+            let unlocked = !self.working
+                && !self.exiting
+                && self.settings.claude_protection.is_none()
+                && self.claude.protection_pending.is_none();
+            data.set_lb_profile_name(editor.profile_name.as_str().into());
+            data.set_lb_busy(editor.busy || editor.saving);
+            data.set_lb_editable(unlocked && !editor.saving);
+            data.set_lb_groups(model(
+                data.get_lb_groups(),
+                editor
+                    .groups
+                    .iter()
+                    .map(|g| LbGroupListItem {
+                        id: g.id.to_string().into(),
+                        name: g.name.as_str().into(),
+                        strategy: g.strategy.as_str().into(),
+                        summary: String::new().into(),
+                        selected: Some(g.id) == editor.selected_id,
+                    })
+                    .collect(),
+            ));
+            let selected = editor.selected_group();
+            data.set_lb_can_delete_group(selected.is_some());
+            data.set_lb_group_name(selected.map_or("", |g| g.name.as_str()).into());
+            data.set_lb_strategy(
+                selected
+                    .map_or("round-robin", |g| g.strategy.as_str())
+                    .into(),
+            );
+            data.set_lb_include(selected.map_or("", |g| g.include_filter.as_str()).into());
+            data.set_lb_exclude(selected.map_or("", |g| g.exclude_filter.as_str()).into());
+            data.set_lb_probe_url(
+                selected
+                    .map_or("https://www.gstatic.com/generate_204", |g| {
+                        g.health_policy.url.as_str()
+                    })
+                    .into(),
+            );
+            data.set_lb_expected_status(
+                selected
+                    .map_or("204", |g| g.health_policy.expected_status.as_str())
+                    .into(),
+            );
+            data.set_lb_interval(editor.interval_text.as_str().into());
+            data.set_lb_timeout(editor.timeout_text.as_str().into());
+            data.set_lb_confirm_delay(editor.confirm_delay_text.as_str().into());
+            data.set_lb_lazy(selected.is_none_or(|g| g.health_policy.lazy));
+            data.set_lb_failover(selected.is_none_or(|g| g.health_policy.dial_failover));
+
+            let source_rows: Vec<LbSourceCheckItem> = self
+                .profiles
+                .iter()
+                .filter(|p| !p.is_default())
+                .map(|p| {
+                    let is_selected = selected.is_some_and(|g| g.sources.iter().any(|s| s == &p.id));
+                    let sp = editor
+                        .preview
+                        .as_ref()
+                        .and_then(|pv| pv.sources.iter().find(|s| s.profile_id == p.id));
+                    let (matched, excluded, preview_names, err) = if let Some(sp) = sp {
+                        let m = match language {
+                            Language::English => {
+                                format!("Matched {}/{}", sp.matched_names.len(), sp.total_leaves)
+                            }
+                            _ => format!("命中 {}/{}", sp.matched_names.len(), sp.total_leaves),
+                        };
+                        let ex = if sp.excluded_names.is_empty() {
+                            String::new()
+                        } else {
+                            match language {
+                                Language::English => format!("Excluded {}", sp.excluded_names.len()),
+                                _ => format!("排除 {}", sp.excluded_names.len()),
+                            }
+                        };
+                        let preview_names = if sp.matched_names.is_empty() {
+                            String::new()
+                        } else {
+                            let sample: Vec<&str> =
+                                sp.matched_names.iter().take(6).map(String::as_str).collect();
+                            let tail = if sp.matched_names.len() > 6 {
+                                format!(" …(+{})", sp.matched_names.len() - 6)
+                            } else {
+                                String::new()
+                            };
+                            format!("{}{tail}", sample.join("、"))
+                        };
+                        (m, ex, preview_names, sp.error.clone().unwrap_or_default())
+                    } else {
+                        (String::new(), String::new(), String::new(), String::new())
+                    };
+                    LbSourceCheckItem {
+                        id: p.id.as_str().into(),
+                        label: p.display_name(language).into(),
+                        selected: is_selected,
+                        matched: matched.into(),
+                        excluded: excluded.into(),
+                        preview_names: preview_names.into(),
+                        error: err.into(),
+                    }
+                })
+                .collect();
+            data.set_lb_sources(model(data.get_lb_sources(), source_rows));
+
+            data.set_lb_attach_groups(model(
+                data.get_lb_attach_groups(),
+                editor
+                    .attach_candidates
+                    .iter()
+                    .map(|name| Choice {
+                        id: name.as_str().into(),
+                        label: name.as_str().into(),
+                    })
+                    .collect(),
+            ));
+            data.set_lb_attach_selected(model(
+                data.get_lb_attach_selected(),
+                editor
+                    .attach_candidates
+                    .iter()
+                    .map(|name| selected.is_some_and(|g| g.attach_to_groups.contains(name)))
+                    .collect(),
+            ));
+            let (preview_summary, preview_ok) = if let Some(preview) = &editor.preview {
+                if let Some(err) = &preview.error {
+                    (err.clone(), false)
+                } else {
+                    let msg = match language {
+                        Language::English => {
+                            format!("Total {} candidate leaf nodes matched across selected sources.", preview.total_matched)
+                        }
+                        _ => format!("当前所选来源共匹配 {} 个候选叶节点。", preview.total_matched),
+                    };
+                    (msg, true)
+                }
+            } else {
+                (String::new(), false)
+            };
+            data.set_lb_preview_summary(preview_summary.into());
+            data.set_lb_preview_ok(preview_ok);
+            data.set_lb_error(
+                clash_client_core::error_message::localize(&editor.error, language)
+                    .as_ref()
+                    .into(),
+            );
+            data.set_modal_accept(messages::button_save(language).into());
+            data.set_modal_can_accept(unlocked && !editor.saving);
+        } else if let Some(viewer) = &self.group_health {
+            kind = 21;
+            data.set_modal_title(
+                language
+                    .text("负载均衡健康诊断", "Load-balance group health")
+                    .into(),
+            );
+            data.set_health_group_name(viewer.group.as_str().into());
+            data.set_health_busy(viewer.busy);
+            if let Some(snap) = &viewer.snapshot {
+                let (status_label, tone) = match snap.group_status.as_str() {
+                    "available" => (language.text("可用", "Available"), 1),
+                    "probing" => (language.text("探测中", "Probing"), 2),
+                    "no-healthy-nodes" => (language.text("无健康节点", "No healthy nodes"), 3),
+                    "no-matched-nodes" => (language.text("无匹配节点", "No matched nodes"), 3),
+                    other => (other, 4),
+                };
+                data.set_health_group_status(status_label.into());
+                data.set_health_group_tone(tone);
+                data.set_health_group_strategy(snap.strategy.as_str().into());
+                let lazy_text = if snap.lazy {
+                    language.text("惰性探测", "Lazy")
+                } else {
+                    language.text("常驻探测", "Active")
+                };
+                data.set_health_probe_meta(
+                    format!(
+                        "{} · HTTP {} · {}s / {}ms · {lazy_text}",
+                        snap.probe_url, snap.expected_status, snap.interval_secs, snap.timeout_ms
+                    )
+                    .into(),
+                );
+                data.set_health_counts(
+                    format!(
+                        "{} {} · {} {} · {} {} · {} {}",
+                        language.text("匹配", "Matched"),
+                        snap.matched_count,
+                        language.text("健康", "Healthy"),
+                        snap.healthy_count,
+                        language.text("探测中", "Probing"),
+                        snap.probing_count,
+                        language.text("已剔除", "Evicted"),
+                        snap.evicted_count,
+                    )
+                    .into(),
+                );
+                let failover = snap.last_failover.as_ref().map_or_else(String::new, |f| {
+                    let outcome = if f.succeeded {
+                        language.text("成功", "succeeded")
+                    } else {
+                        language.text("失败", "failed")
+                    };
+                    format!(
+                        "{}: [{}] {} → [{}] {} ({}) · {}",
+                        language.text("最近拨号补位", "Last dial failover"),
+                        f.from_source,
+                        f.from_name,
+                        f.to_source,
+                        f.to_name,
+                        outcome,
+                        f.reason
+                    )
+                });
+                data.set_health_failover_summary(failover.into());
+                let members: Vec<LbMemberHealthItem> = snap
+                    .members
+                    .iter()
+                    .map(|m| {
+                        let (m_status, m_tone) = match m.status.as_str() {
+                            "healthy" => (language.text("健康", "Healthy"), 1),
+                            "probing" => (language.text("探测中", "Probing"), 2),
+                            "evicted" => (language.text("已剔除", "Evicted"), 3),
+                            other => (other, 4),
+                        };
+                        let delay = m.last_delay_ms.map_or_else(
+                            || language.text("未测出", "—").to_owned(),
+                            |ms| format!("{ms} ms"),
+                        );
+                        let counters = format!(
+                            "{} {} / {} {}",
+                            language.text("连胜", "OK"),
+                            m.consecutive_successes,
+                            language.text("连败", "Fail"),
+                            m.consecutive_failures
+                        );
+                        let err = m
+                            .last_error
+                            .as_deref()
+                            .or(m.reason.as_deref())
+                            .unwrap_or("")
+                            .to_owned();
+                        LbMemberHealthItem {
+                            source: m.source.as_str().into(),
+                            source_label: m.source_label.as_deref().unwrap_or("").into(),
+                            name: m.name.as_str().into(),
+                            kind: m.proxy_type.as_str().into(),
+                            udp: m.udp,
+                            status: m_status.into(),
+                            delay: delay.into(),
+                            counters: counters.into(),
+                            error: err.into(),
+                            checked_at: m.last_checked_at.as_deref().unwrap_or("").into(),
+                            tone: m_tone,
+                        }
+                    })
+                    .collect();
+                data.set_health_members(model(data.get_health_members(), members));
+            } else {
+                data.set_health_group_status("".into());
+                data.set_health_group_tone(4);
+                data.set_health_group_strategy("".into());
+                data.set_health_probe_meta("".into());
+                data.set_health_counts("".into());
+                data.set_health_failover_summary("".into());
+                data.set_health_members(model(data.get_health_members(), Vec::new()));
+            }
+            data.set_health_error(
+                clash_client_core::error_message::localize(&viewer.error, language)
+                    .as_ref()
+                    .into(),
+            );
         } else if let Some(editor) = &self.profile_extension {
             kind = 17;
             data.set_modal_title(messages::subscription_extension_title(language).into());

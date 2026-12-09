@@ -45,6 +45,10 @@ fn allowed_during_protection(intent: Intent, value: &str) -> bool {
             | Intent::SystemNotification
             | Intent::ToggleGroup
             | Intent::GroupDelay
+            | Intent::GroupHealthOpen
+            | Intent::GroupHealthRetest
+            | Intent::GroupHealthRefresh
+            | Intent::GroupHealthClose
             | Intent::GroupPage
             | Intent::NodeDelay
             | Intent::ListPage
@@ -559,6 +563,15 @@ impl App {
             Intent::OpenGuide => Message::OpenGuide,
             Intent::OpenWebsite => Message::OpenWebsite,
             Intent::ReportIssue => Message::ReportIssue(a.into()),
+            Intent::LbOpen => return self.open_lb_editor(a, (!b.is_empty()).then_some(b)),
+            Intent::LbAction => return self.handle_lb_action(a, b),
+            Intent::GroupHealthOpen => return self.open_group_health(a),
+            Intent::GroupHealthRefresh => return self.handle_group_health_refresh(),
+            Intent::GroupHealthRetest => return self.handle_group_health_retest(a, b),
+            Intent::GroupHealthClose => {
+                self.group_health = None;
+                return Task::none();
+            }
             Intent::Copy => Message::Copy(a.into()),
             Intent::Quit => return self.request_exit(),
             Intent::FocusSearch => Message::Key(runtime::keyboard::Event::KeyPressed {
@@ -603,6 +616,9 @@ impl App {
             };
             return self.profile_extension_intent(action, "");
         }
+        if self.lb_editor.is_some() {
+            return self.apply_lb_editor();
+        }
         if self.profile_editor.is_some() {
             return self.update(Message::SaveProfileEdit);
         }
@@ -640,6 +656,14 @@ impl App {
         }
         if self.profile_extension.is_some() {
             return self.close_profile_extension();
+        }
+        if self.lb_editor.is_some() {
+            self.lb_editor = None;
+            return Task::none();
+        }
+        if self.group_health.is_some() {
+            self.group_health = None;
+            return Task::none();
         }
         if self.profile_editor.is_some() {
             return self.update(Message::CloseProfileEdit);

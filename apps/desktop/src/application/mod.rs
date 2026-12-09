@@ -12,6 +12,7 @@ mod claude;
 mod format;
 mod intents;
 mod interaction;
+mod load_balance;
 mod logs;
 #[cfg(any(target_os = "macos", all(unix, test)))]
 #[path = "../platform/macos/cli_path.rs"]
@@ -307,6 +308,7 @@ enum Message {
     Confirm,
     Noop,
     ProfileExtensionReply(uuid::Uuid, profile_extension::Reply),
+    LoadBalanceReply(Box<load_balance::LbReply>),
     CancelConfirm,
     ConnectionDetail(String),
     CloseConnectionDetail,
@@ -502,6 +504,8 @@ struct App {
     confirmation: Option<desktop_view::Confirmation>,
     profile_editor: Option<desktop_view::ProfileEditor>,
     profile_extension: Option<profile_extension::Editor>,
+    lb_editor: Option<load_balance::LbEditor>,
+    group_health: Option<load_balance::GroupHealthViewer>,
     import_open: bool,
     accent_open: bool,
     connection_detail: Option<String>,
@@ -769,6 +773,8 @@ impl App {
             confirmation: None,
             profile_editor: None,
             profile_extension: None,
+            lb_editor: None,
+            group_health: None,
             import_open: false,
             accent_open: false,
             connection_detail: None,
@@ -1207,6 +1213,9 @@ impl App {
             Message::Noop => {}
             Message::ProfileExtensionReply(session, reply) => {
                 return self.profile_extension_reply(session, reply);
+            }
+            Message::LoadBalanceReply(reply) => {
+                return self.handle_lb_reply(*reply);
             }
             Message::Key(_)
             | Message::SystemTheme(_)

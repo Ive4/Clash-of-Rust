@@ -190,6 +190,25 @@ impl Document {
             included,
         })
     }
+
+    pub fn from_raw_with_extra_policies(
+        id: &str,
+        builtin: bool,
+        raw: &str,
+        extra_policies: &[String],
+    ) -> Result<Self> {
+        let mut document = Self::from_raw(id, builtin, raw)?;
+        if !extra_policies.is_empty() {
+            let mut policies: BTreeSet<String> = document.policies.into_iter().collect();
+            for policy in extra_policies {
+                if !policy.trim().is_empty() {
+                    policies.insert(policy.trim().to_owned());
+                }
+            }
+            document.policies = policies.into_iter().collect();
+        }
+        Ok(document)
+    }
     pub fn shortcut_status(&self) -> ShortcutStatus {
         ShortcutStatus {
             profile_id: self.profile_id.clone(),

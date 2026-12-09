@@ -8,10 +8,15 @@ use std::{collections::BTreeMap, io::Read, time::Duration};
 
 mod connection_path;
 mod connection_preview;
+pub mod group_health;
 mod measurement;
 mod request_diagnostics;
 pub use connection_path::{connection_paths, dial_attempts};
 pub use connection_preview::{CONNECTION_PREVIEW_LIMIT, ConnectionPreview};
+pub use group_health::{
+    GroupFailoverInfo, GroupHealthSnapshot, GroupMemberHealthInfo,
+    REQUIRED_CROSS_SUB_LB_CAPABILITIES, VersionCapabilities,
+};
 use measurement::{Measurement, MeasurementFailure, MeasurementHistory};
 pub use measurement::{MeasurementCode, MeasurementDiagnostic};
 pub use request_diagnostics::{
@@ -744,6 +749,51 @@ impl Api {
     }
     pub async fn proxy_nodes(&self, name: &str) -> Result<Proxy> {
         let response = self.read_response(self.url(&["proxies", name])?).await?;
+        decode_json(Self::checked(response).await?).await
+    }
+
+    pub async fn version_capabilities(&self) -> Result<VersionCapabilities> {
+        self.get("version").await
+    }
+
+    pub async fn refresh_proxy_provider(&self, name: &str) -> Result<()> {
+        Self::checked(
+            self.request(Method::PUT, self.url(&["providers", "proxies", name])?)
+                .send()
+                .await?,
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn group_health(&self, group: &str) -> Result<Option<GroupHealthSnapshot>> {
+        let response = self
+            .read_response(self.url(&["group", group, "health"])?)
+            .await
+            .context("无法连接 Meow 控制接口")?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        decode_json(Self::checked(response).await?).await.map(Some)
+    }
+
+    pub async fn retest_group_health(
+        &self,
+        group: &str,
+        member: Option<(&str, &str)>,
+    ) -> Result<GroupHealthSnapshot> {
+        let url = self.url(&["group", group, "health", "retest"])?;
+        let request = match member {
+            Some((source, name)) => self
+                .request(Method::POST, url)
+                .json(&json!({ "source": source, "name": name })),
+            None => self.request(Method::POST, url).json(&json!({})),
+        };
+        let response = request
+            .timeout(Duration::from_secs(30))
+            .send()
+            .await
+            .context("无法连接 Meow 控制接口")?;
         decode_json(Self::checked(response).await?).await
     }
     pub async fn patch(&self, body: Value) -> Result<()> {
