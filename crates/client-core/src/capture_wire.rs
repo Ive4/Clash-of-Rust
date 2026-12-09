@@ -8,9 +8,17 @@ use anyhow::{Context, Result, bail, ensure};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use uuid::Uuid;
 
-/// Environment variable passing the serialized capture instance token/endpoint
-/// from a privileged launcher to the managed core child process.
+/// Environment variable passing the serialized Windows capture instance token
+/// from the privileged Windows service to the managed core child process.
 pub const ENV_CAPTURE_INSTANCE: &str = "MEOW_CLASH_CAPTURE_INSTANCE";
+
+/// Environment variable passing the `AF_UNIX` `SOCK_STREAM` capture socket path
+/// from a privileged Unix supervisor to the managed core child process.
+pub const ENV_UNIX_CAPTURE_SOCKET: &str = "MEOW_CLASH_CAPTURE_SOCKET";
+
+/// Optional environment variable pinning the expected Unix capture peer PID
+/// verified via `SO_PEERCRED` (Linux) or `LOCAL_PEERPID` (macOS).
+pub const ENV_UNIX_CAPTURE_PEER_PID: &str = "MEOW_CLASH_CAPTURE_PEER_PID";
 
 /// Control handshake prefix: `CWP1` + generation UUID (16 bytes) + `restricted` flag (1 byte).
 pub const MAGIC_CONTROL: &[u8; 4] = b"CWP1";
@@ -37,6 +45,27 @@ pub struct TransportContract {
 
 pub const CAPTURE_WIRE_CONTRACT: TransportContract = TransportContract {
     instance_env: ENV_CAPTURE_INSTANCE,
+    control_magic: MAGIC_CONTROL,
+    activate_magic: MAGIC_ACTIVATE,
+    flow_magic: MAGIC_FLOW,
+    max_frame: MAX_FRAME,
+    max_image_len: MAX_IMAGE_LEN,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnixTransportContract {
+    pub socket_env: &'static str,
+    pub peer_pid_env: &'static str,
+    pub control_magic: &'static [u8; 4],
+    pub activate_magic: &'static [u8; 4],
+    pub flow_magic: &'static [u8; 4],
+    pub max_frame: usize,
+    pub max_image_len: usize,
+}
+
+pub const UNIX_CAPTURE_WIRE_CONTRACT: UnixTransportContract = UnixTransportContract {
+    socket_env: ENV_UNIX_CAPTURE_SOCKET,
+    peer_pid_env: ENV_UNIX_CAPTURE_PEER_PID,
     control_magic: MAGIC_CONTROL,
     activate_magic: MAGIC_ACTIVATE,
     flow_magic: MAGIC_FLOW,
@@ -272,5 +301,41 @@ mod tests {
         let mut truncated = valid[..valid.len() - 1].to_vec();
         truncated[20] = PROTO_TCP;
         assert!(decode_flow_header(&truncated).is_err());
+    }
+
+    #[test]
+    fn windows_and_unix_contracts_match_meow_bridge_env_and_framing() {
+        assert_eq!(
+            CAPTURE_WIRE_CONTRACT.instance_env,
+            "MEOW_CLASH_CAPTURE_INSTANCE"
+        );
+        assert_eq!(
+            UNIX_CAPTURE_WIRE_CONTRACT.socket_env,
+            "MEOW_CLASH_CAPTURE_SOCKET"
+        );
+        assert_eq!(
+            UNIX_CAPTURE_WIRE_CONTRACT.peer_pid_env,
+            "MEOW_CLASH_CAPTURE_PEER_PID"
+        );
+        assert_eq!(
+            CAPTURE_WIRE_CONTRACT.control_magic,
+            UNIX_CAPTURE_WIRE_CONTRACT.control_magic
+        );
+        assert_eq!(
+            CAPTURE_WIRE_CONTRACT.activate_magic,
+            UNIX_CAPTURE_WIRE_CONTRACT.activate_magic
+        );
+        assert_eq!(
+            CAPTURE_WIRE_CONTRACT.flow_magic,
+            UNIX_CAPTURE_WIRE_CONTRACT.flow_magic
+        );
+        assert_eq!(
+            CAPTURE_WIRE_CONTRACT.max_frame,
+            UNIX_CAPTURE_WIRE_CONTRACT.max_frame
+        );
+        assert_eq!(
+            CAPTURE_WIRE_CONTRACT.max_image_len,
+            UNIX_CAPTURE_WIRE_CONTRACT.max_image_len
+        );
     }
 }

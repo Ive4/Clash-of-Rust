@@ -364,10 +364,14 @@ impl Drop for Peer {
 }
 
 fn assert_unix_wire_readiness() {
-    use clash_client_core::capture_wire::{PROTO_TCP, decode_flow_header};
+    use clash_client_core::capture_wire::{
+        ENV_UNIX_CAPTURE_PEER_PID, ENV_UNIX_CAPTURE_SOCKET, PROTO_TCP, decode_flow_header,
+    };
 
     assert!(!QUALIFIED);
-    assert_eq!(WIRE_CONTRACT, CAPTURE_WIRE_CONTRACT);
+    assert_eq!(WIRE_CONTRACT, UNIX_CAPTURE_WIRE_CONTRACT);
+    assert_eq!(WIRE_CONTRACT.socket_env, ENV_UNIX_CAPTURE_SOCKET);
+    assert_eq!(WIRE_CONTRACT.peer_pid_env, ENV_UNIX_CAPTURE_PEER_PID);
     let (a, _b) = UnixStream::pair().unwrap();
     let pid = std::process::id();
     // SAFETY: geteuid takes no pointers and always succeeds.

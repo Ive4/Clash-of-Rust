@@ -1618,8 +1618,20 @@ msgstr "Remove saved age secret key"
 msgid "已生效代次 {}"
 msgstr "Applied revision {}"
 
-msgid "规则匹配所选可执行文件的完整路径。独立联网的辅助程序请分别添加。"
-msgstr "Rules match the full path of each selected executable. Add helpers that connect independently as separate entries."
+msgid "支持精确路径、目录内同名（适配版本子目录）或仅按进程名匹配。独立联网的辅助程序请分别添加。"
+msgstr "Match by exact path, same executable name inside a directory (for versioned subdirectories), or process name only. Add helpers that connect independently as separate entries."
+
+msgid "匹配"
+msgstr "Match"
+
+msgid "目录"
+msgstr "Directory"
+
+msgid "上一级"
+msgstr "Parent"
+
+msgid "重置"
+msgstr "Reset"
 
 msgid "搜索应用或路径"
 msgstr "Search applications or paths"

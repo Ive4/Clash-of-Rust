@@ -1,7 +1,7 @@
 use super::*;
 use clash_client_core::{
     application_rules::{LIMIT, Target, TargetKind},
-    desktop_application_rules::{Rule, validate},
+    desktop_application_rules::{MatchMode, Rule, parent_directory, validate},
 };
 use clash_desktop_protocol::{ApplicationRuleItem, UiData};
 use clash_of_rust::control::{
@@ -16,6 +16,14 @@ pub(super) enum Event {
     Profile(String),
     Search(String),
     Pick,
+    MatchMode {
+        path: String,
+        mode: MatchMode,
+    },
+    MatchDir {
+        path: String,
+        reset: bool,
+    },
     Target {
         path: String,
         context: u64,
@@ -48,6 +56,8 @@ enum Issue {
     Unconfirmed,
     Pick,
     InvalidPath,
+    DuplicateMatch,
+    InvalidDirectory,
 }
 
 impl Issue {
@@ -60,6 +70,8 @@ impl Issue {
             Self::Unconfirmed => messages::application_rules_save_unconfirmed(lang),
             Self::Pick => messages::application_rules_pick_error(lang),
             Self::InvalidPath => messages::application_rules_invalid_path(lang),
+            Self::DuplicateMatch => messages::application_rules_duplicate_match(lang),
+            Self::InvalidDirectory => messages::application_rules_invalid_directory(lang),
         }
     }
 }
@@ -165,6 +177,25 @@ impl Editor {
 
     fn can_save(&self) -> bool {
         self.dirty() && self.writable() && validate(&self.draft).is_ok()
+    }
+
+    fn draft_issue(&self) -> Option<Issue> {
+        if self.draft.iter().any(|rule| {
+            rule.match_mode == MatchMode::DirectoryImage && rule.match_directory.is_none()
+        }) {
+            return Some(Issue::InvalidDirectory);
+        }
+        let Err(error) = validate(&self.draft) else {
+            return None;
+        };
+        let message = error.to_string();
+        if message.contains("重复") || message.contains("只能有一条") {
+            Some(Issue::DuplicateMatch)
+        } else if message.contains("目录") {
+            Some(Issue::InvalidDirectory)
+        } else {
+            Some(Issue::InvalidPath)
+        }
     }
 
     fn change(&self) -> Option<Change> {
@@ -347,6 +378,36 @@ impl App {
                     self.application_rules.generation,
                 ));
             }
+            Event::MatchMode { path, mode } if writable => {
+                if let Some(rule) = editor.rule_mut(&path) {
+                    rule.match_mode = mode;
+                    match mode {
+                        MatchMode::ExactPath | MatchMode::ProcessName => {
+                            rule.match_directory = None;
+                        }
+                        MatchMode::DirectoryImage => {
+                            if rule.match_directory.is_none() {
+                                rule.match_directory = parent_directory(&rule.image_path);
+                            }
+                        }
+                    }
+                    editor.issue = None;
+                }
+            }
+            Event::MatchDir { path, reset } if writable => {
+                if let Some(rule) = editor.rule_mut(&path)
+                    && rule.match_mode == MatchMode::DirectoryImage
+                {
+                    if reset {
+                        rule.match_directory = parent_directory(&rule.image_path);
+                    } else if let Some(parent) =
+                        rule.match_directory.as_deref().and_then(parent_directory)
+                    {
+                        rule.match_directory = Some(parent);
+                    }
+                    editor.issue = None;
+                }
+            }
             Event::Target {
                 path,
                 context,
@@ -420,11 +481,7 @@ impl App {
                     editor.query.clear();
                     return;
                 }
-                let rule = Rule {
-                    image_path: path.into(),
-                    target: Target::default(),
-                    reject_missing: true,
-                };
+                let rule = Rule::exact(path, Target::default(), true);
                 if editor.draft.len() >= LIMIT || validate(std::slice::from_ref(&rule)).is_err() {
                     report_pick_problem(editor, Issue::InvalidPath);
                     return;
@@ -569,6 +626,13 @@ impl App {
                 .map(|target| target_label(target, lang).into())
                 .collect(),
         ));
+        data.set_application_rules_match_modes(presentation::model(
+            data.get_application_rules_match_modes(),
+            MatchMode::ALL
+                .into_iter()
+                .map(|mode| match_mode_label(mode, lang).into())
+                .collect(),
+        ));
         let context = editor
             .map(|_| self.application_rules.request.to_string())
             .unwrap_or_default();
@@ -579,12 +643,29 @@ impl App {
             editor
                 .draft
                 .iter()
-                .filter(|rule| contains_query(&rule.image_path, &query))
+                .filter(|rule| {
+                    contains_query(&rule.image_path, &query)
+                        || rule
+                            .match_directory
+                            .as_deref()
+                            .is_some_and(|dir| contains_query(dir, &query))
+                })
                 .map(|rule| {
                     let label = target_label(&rule.target, lang);
+                    let default_dir = parent_directory(&rule.image_path);
+                    let active_dir = rule.match_directory.as_deref().unwrap_or("");
                     ApplicationRuleItem {
                         path: rule.image_path.as_str().into(),
                         name: image_name(&rule.image_path).into(),
+                        match_scope: match_scope_label(rule, lang).into(),
+                        match_mode: rule.match_mode.index() as i32,
+                        match_mode_label: match_mode_label(rule.match_mode, lang).into(),
+                        match_directory: active_dir.into(),
+                        can_parent_dir: rule.match_mode == MatchMode::DirectoryImage
+                            && parent_directory(active_dir).is_some(),
+                        can_reset_dir: rule.match_mode == MatchMode::DirectoryImage
+                            && default_dir.is_some()
+                            && rule.match_directory != default_dir,
                         target_label: if targets.contains(&rule.target) {
                             label
                         } else {
@@ -606,9 +687,10 @@ impl App {
     pub(super) fn present_application_rules_dialog(&self, data: &UiData, editor: &Editor) {
         let lang = self.presentation_language;
         let (status, applied) = self.application_rules_status(editor);
+        let issue = editor.issue.or_else(|| editor.draft_issue());
         data.set_modal_title(messages::application_rules_title(lang).into());
         data.set_modal_description(status.into());
-        data.set_modal_error(editor.issue.map_or("", |issue| issue.text(lang)).into());
+        data.set_modal_error(issue.map_or("", |issue| issue.text(lang)).into());
         data.set_application_rules_applied(applied.into());
         data.set_modal_accept(messages::button_save(lang).into());
         data.set_modal_can_accept(self.application_rules_writable(editor) && editor.can_save());
@@ -671,10 +753,27 @@ fn target_label(target: &Target, lang: Language) -> String {
     }
 }
 
-pub(super) fn image_name(path: &str) -> &str {
-    if path.starts_with('/') {
-        path.rsplit('/').next().unwrap_or(path)
-    } else {
-        path.rsplit(['/', '\\']).next().unwrap_or(path)
+fn match_mode_label(mode: MatchMode, lang: Language) -> &'static str {
+    match mode {
+        MatchMode::ExactPath => messages::application_rules_mode_exact(lang),
+        MatchMode::DirectoryImage => messages::application_rules_mode_directory(lang),
+        MatchMode::ProcessName => messages::application_rules_mode_process_name(lang),
     }
+}
+
+fn match_scope_label(rule: &Rule, lang: Language) -> String {
+    let name = image_name(&rule.image_path);
+    match rule.match_mode {
+        MatchMode::ExactPath => rule.image_path.clone(),
+        MatchMode::DirectoryImage => match rule.match_directory.as_deref() {
+            Some(dir) if dir.starts_with('/') => format!("{dir}/**/{name}"),
+            Some(dir) => format!(r"{dir}\**\{name}"),
+            None => rule.image_path.clone(),
+        },
+        MatchMode::ProcessName => messages::application_rules_scope_process_name(lang, name),
+    }
+}
+
+pub(super) fn image_name(path: &str) -> &str {
+    clash_client_core::desktop_application_rules::image_name(path)
 }

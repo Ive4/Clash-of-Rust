@@ -219,11 +219,7 @@ fn state_editable(state: &CaptureState) -> bool {
 }
 
 fn validate_executable_id(path: &str) -> anyhow::Result<()> {
-    let rule = Rule {
-        image_path: path.into(),
-        target: Target::default(),
-        reject_missing: true,
-    };
+    let rule = Rule::exact(path, Target::default(), true);
     validate(&[rule])
 }
 

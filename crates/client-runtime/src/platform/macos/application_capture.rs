@@ -2,7 +2,7 @@
 
 use anyhow::{Result, ensure};
 use clash_client_core::capture_wire::{
-    CAPTURE_WIRE_CONTRACT, TransportContract, encode_flow_header,
+    UNIX_CAPTURE_WIRE_CONTRACT, UnixTransportContract, encode_flow_header,
 };
 use std::os::{fd::AsRawFd, unix::net::UnixStream};
 use uuid::Uuid;
@@ -14,7 +14,7 @@ const QUALIFICATION: &[u8] = include_bytes!("../../../native/macos/Qualification
 pub(crate) const QUALIFIED: bool = false;
 
 #[allow(dead_code)]
-pub(crate) const WIRE_CONTRACT: TransportContract = CAPTURE_WIRE_CONTRACT;
+pub(crate) const WIRE_CONTRACT: UnixTransportContract = UNIX_CAPTURE_WIRE_CONTRACT;
 
 #[allow(dead_code)]
 pub(crate) fn verify_peer_pid(stream: &UnixStream, expected_pid: u32) -> Result<()> {
@@ -55,13 +55,16 @@ pub(crate) fn encode_transparent_flow(
 #[cfg(test)]
 pub(crate) fn assert_unqualified() {
     use clash_client_core::capture_wire::{
-        PROTO_TCP, decode_flow_header, encode_activate, encode_control_hello,
+        ENV_UNIX_CAPTURE_PEER_PID, ENV_UNIX_CAPTURE_SOCKET, PROTO_TCP, decode_flow_header,
+        encode_activate, encode_control_hello,
     };
 
     let qualification: serde_json::Value = serde_json::from_slice(QUALIFICATION).unwrap();
     assert_eq!(qualification["verifiedBuilds"], serde_json::json!([]));
     assert!(!QUALIFIED);
-    assert_eq!(WIRE_CONTRACT, CAPTURE_WIRE_CONTRACT);
+    assert_eq!(WIRE_CONTRACT, UNIX_CAPTURE_WIRE_CONTRACT);
+    assert_eq!(WIRE_CONTRACT.socket_env, ENV_UNIX_CAPTURE_SOCKET);
+    assert_eq!(WIRE_CONTRACT.peer_pid_env, ENV_UNIX_CAPTURE_PEER_PID);
 
     let (a, _b) = UnixStream::pair().unwrap();
     let pid = std::process::id();

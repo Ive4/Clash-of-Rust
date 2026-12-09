@@ -4,7 +4,7 @@
 //! user-delegated cgroup or a PID moved after launch cannot attest a socket.
 use anyhow::{Context, Result, bail, ensure};
 use clash_client_core::capture_wire::{
-    CAPTURE_WIRE_CONTRACT, TransportContract, encode_activate, encode_control_hello,
+    UNIX_CAPTURE_WIRE_CONTRACT, UnixTransportContract, encode_activate, encode_control_hello,
     encode_flow_header,
 };
 use serde_json::Value;
@@ -35,10 +35,10 @@ const ROUTE_PROTOCOL: &str = "186";
 #[allow(dead_code)]
 pub(crate) const QUALIFIED: bool = false;
 
-/// Shared `CWP1`/`ACT1`/`MAF1` transport wire contract exposed for the future
-/// Linux supervisor-to-core channel.
+/// Shared `CWP1`/`ACT1`/`MAF1` Unix socket wire contract aligned with Meow's
+/// `MEOW_CLASH_CAPTURE_SOCKET` / `MEOW_CLASH_CAPTURE_PEER_PID` ingress bridge.
 #[allow(dead_code)]
-pub(crate) const WIRE_CONTRACT: TransportContract = CAPTURE_WIRE_CONTRACT;
+pub(crate) const WIRE_CONTRACT: UnixTransportContract = UNIX_CAPTURE_WIRE_CONTRACT;
 
 #[allow(dead_code)]
 pub(crate) fn verify_peer_credentials(

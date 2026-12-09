@@ -27,7 +27,7 @@ export component ApplicationRulesEditor inherits VerticalLayout {
         color: Theme.success; font-size: Theme.detail-size; wrap: char-wrap;
     }
     Paragraph {
-        text: @tr("规则匹配所选可执行文件的完整路径。独立联网的辅助程序请分别添加。");
+        text: @tr("支持精确路径、目录内同名（适配版本子目录）或仅按进程名匹配。独立联网的辅助程序请分别添加。");
         color: Theme.secondary; font-size: Theme.detail-size;
     }
     HorizontalLayout {
@@ -50,7 +50,35 @@ export component ApplicationRulesEditor inherits VerticalLayout {
         VerticalLayout {
             spacing: Theme.content-gap;
             Label { text: rule.name; font-weight: 600; }
-            Paragraph { text: rule.path; color: Theme.secondary; font-size: Theme.detail-size; wrap: char-wrap; }
+            Paragraph { text: rule.match-scope; color: Theme.secondary; font-size: Theme.detail-size; wrap: char-wrap; }
+            HorizontalLayout {
+                spacing: Theme.content-gap; cross-axis-alignment: center;
+                Caption { text: @tr("匹配"); }
+                Select {
+                    geometry-key: "desktop-application-rules-mode:" + index;
+                    modal-control: true; horizontal-stretch: 1;
+                    enabled: UiData.application-rules-writable;
+                    options: UiData.application-rules-match-modes; value: rule.match-mode-label;
+                    selected(mode, value) => { UiActions.dispatch(Intent.application-rules-match-mode, rule.path, "" + mode); }
+                }
+            }
+            if rule.match-mode == 1: HorizontalLayout {
+                spacing: Theme.content-gap; cross-axis-alignment: center;
+                Caption { text: @tr("目录"); }
+                Paragraph { text: rule.match-directory; color: Theme.secondary; font-size: Theme.detail-size; wrap: char-wrap; horizontal-stretch: 1; }
+                ActionButton {
+                    geometry-key: "desktop-application-rules-dir-up:" + index;
+                    modal-control: true; compact: true; quiet: true; text: @tr("上一级");
+                    enabled: UiData.application-rules-writable && rule.can-parent-dir;
+                    clicked => { UiActions.dispatch(Intent.application-rules-match-dir, rule.path, "up"); }
+                }
+                if rule.can-reset-dir: ActionButton {
+                    geometry-key: "desktop-application-rules-dir-reset:" + index;
+                    modal-control: true; compact: true; quiet: true; text: @tr("重置");
+                    enabled: UiData.application-rules-writable;
+                    clicked => { UiActions.dispatch(Intent.application-rules-match-dir, rule.path, "reset"); }
+                }
+            }
             HorizontalLayout {
                 spacing: Theme.content-gap; cross-axis-alignment: center;
                 Caption { text: @tr("出口"); }

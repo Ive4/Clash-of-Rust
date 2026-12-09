@@ -79,11 +79,11 @@ fn desktop_applied_rules_document(
     let mut doc = desktop_application_document(Status::Applied);
     doc.rules_revision = revision.into();
     doc.applied_rules_revision = Some(revision.into());
-    doc.rules.push(Rule {
-        image_path: r"C:\Fixture\browser.exe".into(),
-        target: doc.targets[0].clone(),
-        reject_missing: true,
-    });
+    doc.rules.push(Rule::exact(
+        r"C:\Fixture\browser.exe",
+        doc.targets[0].clone(),
+        true,
+    ));
     doc
 }
 
@@ -491,11 +491,7 @@ fn desktop_application_rules_editor_keeps_a_null_save_ack_unconfirmed() {
         Ok(Some(path.into())),
     ));
     let _ = app.ui_intent(Intent::Confirm, "", "");
-    doc.rules.push(Rule {
-        image_path: path.into(),
-        target: Target::default(),
-        reject_missing: true,
-    });
+    doc.rules.push(Rule::exact(path, Target::default(), true));
     doc.status = Status::Applied;
     doc.rules_revision = "r2".into();
     doc.applied_rules_revision = Some("r2".into());
@@ -536,11 +532,7 @@ fn desktop_application_rules_editor_explains_availability() {
     let _ = app.ui_intent(Intent::ApplicationRulesRefresh, "", "");
     let mut doc = desktop_application_document(Status::Unqualified);
     let path = r"C:\Portable A\browser.exe";
-    doc.rules.push(Rule {
-        image_path: path.into(),
-        target: Target::default(),
-        reject_missing: true,
-    });
+    doc.rules.push(Rule::exact(path, Target::default(), true));
     let _ = app.update(Message::ApplicationRulesLoaded(2, Ok(Some(doc.clone()))));
     app.present_slint(&data, &mut models);
     assert!(data.get_modal_description().contains("qualified"));
@@ -643,6 +635,144 @@ fn desktop_application_rules_editor_explains_availability() {
     app.present_slint(&data, &mut models);
     assert!(data.get_application_rules_applied().is_empty());
     assert!(data.get_application_rules_dirty());
+}
+
+#[test]
+fn desktop_application_rules_editor_supports_three_matching_strategies() {
+    use clash_of_rust::control::DesktopApplicationRulesStatus as Status;
+    use desktop_view::Picker;
+
+    ui_testing::initialize(950, 700);
+    let window = AppWindow::new().unwrap();
+    let data = window.global::<UiData>();
+    let mut models = ViewModels::default();
+    models.attach(&data);
+    let mut app = fixture(Page::Settings);
+    app.presentation_language = Language::SimplifiedChinese;
+    app.snapshot.tun = true;
+    app.snapshot.mode = "rule".into();
+
+    let _ = app.ui_intent(Intent::ApplicationRulesOpen, "", "");
+    let doc = desktop_application_document(Status::NoRules);
+    let _ = app.update(Message::ApplicationRulesLoaded(1, Ok(Some(doc))));
+    app.present_slint(&data, &mut models);
+    assert_eq!(data.get_application_rules_match_modes().row_count(), 3);
+    assert_eq!(
+        data.get_application_rules_match_modes()
+            .row_data(0)
+            .unwrap(),
+        "精确路径"
+    );
+    assert_eq!(
+        data.get_application_rules_match_modes()
+            .row_data(1)
+            .unwrap(),
+        "目录内同名"
+    );
+    assert_eq!(
+        data.get_application_rules_match_modes()
+            .row_data(2)
+            .unwrap(),
+        "仅按进程名"
+    );
+
+    let generation = app.application_rules.generation;
+    let first = r"C:\Tools\codex\app-1.2.3\codex.exe";
+    let second = r"D:\Other\codex.exe";
+    let root_level = r"C:\single.exe";
+    for path in [first, second, root_level] {
+        let _ = app.ui_intent(Intent::ApplicationRulesPick, "", "");
+        let _ = app.update(Message::FilePicked(
+            Picker::Application(generation),
+            Ok(Some(path.into())),
+        ));
+    }
+    app.present_slint(&data, &mut models);
+    let row0 = data.get_application_rules_rows().row_data(0).unwrap();
+    assert_eq!(row0.match_mode, 0);
+    assert_eq!(row0.match_scope, first);
+    assert!(data.get_modal_can_accept());
+
+    // Switch first rule to DirectoryImage -> initialized to app-1.2.3, then step up to C:\Tools\codex.
+    let _ = app.ui_intent(Intent::ApplicationRulesMatchMode, first, "1");
+    app.present_slint(&data, &mut models);
+    let row0 = data.get_application_rules_rows().row_data(0).unwrap();
+    assert_eq!(row0.match_mode, 1);
+    assert_eq!(row0.match_directory, r"C:\Tools\codex\app-1.2.3");
+    assert_eq!(row0.match_scope, r"C:\Tools\codex\app-1.2.3\**\codex.exe");
+    assert!(row0.can_parent_dir);
+    assert!(!row0.can_reset_dir);
+
+    let _ = app.ui_intent(Intent::ApplicationRulesMatchDir, first, "up");
+    app.present_slint(&data, &mut models);
+    let row0 = data.get_application_rules_rows().row_data(0).unwrap();
+    assert_eq!(row0.match_directory, r"C:\Tools\codex");
+    assert_eq!(row0.match_scope, r"C:\Tools\codex\**\codex.exe");
+    assert!(row0.can_parent_dir);
+    assert!(row0.can_reset_dir);
+
+    // Search matches by match_directory as well as image_path.
+    let _ = app.ui_intent(Intent::ApplicationRulesSearch, r"C:\Tools\codex", "");
+    app.present_slint(&data, &mut models);
+    assert_eq!(data.get_application_rules_rows().row_count(), 1);
+    let _ = app.ui_intent(Intent::ApplicationRulesSearch, "", "");
+
+    // Reset restores the immediate parent directory.
+    let _ = app.ui_intent(Intent::ApplicationRulesMatchDir, first, "reset");
+    app.present_slint(&data, &mut models);
+    assert_eq!(
+        data.get_application_rules_rows()
+            .row_data(0)
+            .unwrap()
+            .match_directory,
+        r"C:\Tools\codex\app-1.2.3"
+    );
+
+    // Root-level executable cannot use DirectoryImage -> displays error and disables Save.
+    let _ = app.ui_intent(Intent::ApplicationRulesMatchMode, root_level, "1");
+    app.present_slint(&data, &mut models);
+    assert!(data.get_modal_error().contains("根目录"));
+    assert!(!data.get_modal_can_accept());
+    let _ = app.ui_intent(Intent::ApplicationRulesRemove, root_level, "");
+    app.present_slint(&data, &mut models);
+    assert!(data.get_modal_error().is_empty());
+    assert!(data.get_modal_can_accept());
+
+    // Switching both codex.exe entries to ProcessName triggers duplicate-match error.
+    let _ = app.ui_intent(Intent::ApplicationRulesMatchMode, first, "2");
+    app.present_slint(&data, &mut models);
+    let row0 = data.get_application_rules_rows().row_data(0).unwrap();
+    assert_eq!(row0.match_mode, 2);
+    assert_eq!(row0.match_scope, "任意路径 · codex.exe");
+    assert!(data.get_modal_can_accept());
+
+    let _ = app.ui_intent(Intent::ApplicationRulesMatchMode, second, "2");
+    app.present_slint(&data, &mut models);
+    assert!(data.get_modal_error().contains("重复"));
+    assert!(!data.get_modal_can_accept());
+
+    // Removing the duplicate resolves the conflict and re-enables Save.
+    let _ = app.ui_intent(Intent::ApplicationRulesRemove, second, "");
+    app.present_slint(&data, &mut models);
+    assert!(data.get_modal_error().is_empty());
+    assert!(data.get_modal_can_accept());
+
+    // English presentation updates labels and scope text cleanly.
+    app.presentation_language = Language::English;
+    app.present_slint(&data, &mut models);
+    assert_eq!(
+        data.get_application_rules_match_modes()
+            .row_data(1)
+            .unwrap(),
+        "Same name in directory"
+    );
+    assert_eq!(
+        data.get_application_rules_rows()
+            .row_data(0)
+            .unwrap()
+            .match_scope,
+        "Any path · codex.exe"
+    );
 }
 
 fn capture_state(

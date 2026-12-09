@@ -41,7 +41,8 @@ export enum Intent {
     dismiss-seasonal-greeting, open-website, import-theme, remove-theme, export-theme-prompt,
     profile-extension,
     application-rules-open, application-rules-profile, application-rules-search,
-    application-rules-pick, application-rules-target, application-rules-missing,
+    application-rules-pick, application-rules-match-mode, application-rules-match-dir,
+    application-rules-target, application-rules-missing,
     application-rules-remove, application-rules-revert, application-rules-refresh,
     application-capture-open, application-capture-mode, application-capture-search,
     application-capture-pick, application-capture-remove, application-capture-revert,
@@ -168,6 +169,7 @@ export global UiData {
     in-out property <bool> descending: true;
     in-out property <[RuleItem]> rules;
     in-out property <[ApplicationRuleItem]> application-rules-rows;
+    in-out property <[string]> application-rules-match-modes;
     in-out property <[string]> application-rules-profile-ids;
     in-out property <[string]> application-rules-profile-options;
     in-out property <[string]> application-rules-targets;

@@ -38,27 +38,209 @@ pub(crate) fn strip_untrusted_table(config: &mut Mapping) -> bool {
     stripped
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MatchMode {
+    /// Matches the exact canonical executable path.
+    #[default]
+    ExactPath,
+    /// Matches any executable with the same file name inside `match_directory`,
+    /// including nested version subdirectories (such as `app-1.2.3\codex.exe`).
+    DirectoryImage,
+    /// Matches any executable with the same file name across all paths.
+    ProcessName,
+}
+
+impl MatchMode {
+    pub const ALL: [Self; 3] = [Self::ExactPath, Self::DirectoryImage, Self::ProcessName];
+
+    pub fn from_index(index: usize) -> Option<Self> {
+        Self::ALL.get(index).copied()
+    }
+
+    pub const fn index(self) -> usize {
+        match self {
+            Self::ExactPath => 0,
+            Self::DirectoryImage => 1,
+            Self::ProcessName => 2,
+        }
+    }
+
+    fn is_exact(&self) -> bool {
+        *self == Self::ExactPath
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rule {
     pub image_path: String,
+    #[serde(default, skip_serializing_if = "MatchMode::is_exact")]
+    pub match_mode: MatchMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub match_directory: Option<String>,
     pub target: Target,
     #[serde(default = "reject_when_missing")]
     pub reject_missing: bool,
+}
+
+impl Rule {
+    pub fn exact(image_path: impl Into<String>, target: Target, reject_missing: bool) -> Self {
+        Self {
+            image_path: image_path.into(),
+            match_mode: MatchMode::ExactPath,
+            match_directory: None,
+            target,
+            reject_missing,
+        }
+    }
 }
 
 fn reject_when_missing() -> bool {
     true
 }
 
+pub fn image_name(path: &str) -> &str {
+    if path.starts_with('/') {
+        path.rsplit('/').next().unwrap_or(path)
+    } else {
+        path.rsplit(['/', '\\']).next().unwrap_or(path)
+    }
+}
+
+fn valid_image_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.chars().any(char::is_control)
+        && !name.contains(['/', '\\'])
+        && !matches!(name, "." | "..")
+}
+
+pub fn absolute_directory_path(path: &str) -> bool {
+    if path.chars().any(char::is_control) || path.ends_with(['/', '\\']) {
+        return false;
+    }
+    if let Some(unc) = path.strip_prefix(r"\\") {
+        let mut parts = unc.split('\\');
+        let (Some(server), Some(share)) = (parts.next(), parts.next()) else {
+            return false;
+        };
+        if server.is_empty()
+            || share.is_empty()
+            || matches!(server, "." | "..")
+            || matches!(share, "." | "..")
+        {
+            return false;
+        }
+        let mut has_dir = false;
+        for segment in parts {
+            if segment.is_empty() || matches!(segment, "." | "..") {
+                return false;
+            }
+            has_dir = true;
+        }
+        return has_dir;
+    }
+    if let Some(rest) = path.strip_prefix('/') {
+        return !rest.is_empty()
+            && rest
+                .split('/')
+                .all(|segment| !segment.is_empty() && !matches!(segment, "." | ".."));
+    }
+    if matches!(path.as_bytes(), [drive, b':', b'\\' | b'/', rest @ ..]
+        if drive.is_ascii_alphabetic() && !rest.is_empty())
+    {
+        return path[3..]
+            .split(['\\', '/'])
+            .all(|segment| !segment.is_empty() && !matches!(segment, "." | ".."));
+    }
+    false
+}
+
+pub fn parent_directory(path: &str) -> Option<String> {
+    let parent = if path.starts_with('/') {
+        path.trim_end_matches('/').rsplit_once('/')?.0
+    } else {
+        path.trim_end_matches(['\\', '/'])
+            .rsplit_once(['\\', '/'])?
+            .0
+    };
+    absolute_directory_path(parent).then(|| parent.to_owned())
+}
+
+fn is_windows_path(path: &str) -> bool {
+    path.starts_with(r"\\")
+        || matches!(path.as_bytes(), [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic())
+}
+
+fn normalized_windows_path(path: &str) -> String {
+    path.replace('/', r"\").to_lowercase()
+}
+
+fn matcher_key(rule: &Rule) -> (MatchMode, String) {
+    match rule.match_mode {
+        MatchMode::ExactPath => (MatchMode::ExactPath, rule.image_path.clone()),
+        MatchMode::DirectoryImage => {
+            let dir = rule.match_directory.as_deref().unwrap_or_default();
+            let name = image_name(&rule.image_path);
+            let key = if is_windows_path(dir) {
+                format!("{}\0{}", normalized_windows_path(dir), name.to_lowercase())
+            } else {
+                format!("{dir}\0{name}")
+            };
+            (MatchMode::DirectoryImage, key)
+        }
+        MatchMode::ProcessName => (
+            MatchMode::ProcessName,
+            image_name(&rule.image_path).to_lowercase(),
+        ),
+    }
+}
+
 pub fn validate(rules: &[Rule]) -> Result<()> {
     ensure!(rules.len() <= LIMIT, "应用规则最多 {LIMIT} 条");
     let mut paths = BTreeSet::new();
+    let mut matchers = BTreeSet::new();
     for rule in rules {
         ensure!(
-            absolute_image_path(&rule.image_path) && !rule.image_path.chars().any(char::is_control),
-            "应用映像必须使用完整路径"
+            !rule.image_path.chars().any(char::is_control),
+            "应用路径包含无效字符"
         );
+        match rule.match_mode {
+            MatchMode::ExactPath => {
+                ensure!(
+                    absolute_image_path(&rule.image_path),
+                    "应用映像必须使用完整路径"
+                );
+                ensure!(
+                    rule.match_directory.is_none(),
+                    "精确路径规则不能设置匹配目录"
+                );
+            }
+            MatchMode::DirectoryImage => {
+                ensure!(
+                    (absolute_image_path(&rule.image_path) || valid_image_name(&rule.image_path))
+                        && valid_image_name(image_name(&rule.image_path)),
+                    "目录内同名规则必须指定有效的应用文件名"
+                );
+                let dir = rule
+                    .match_directory
+                    .as_deref()
+                    .context("目录内同名规则必须指定匹配目录")?;
+                ensure!(
+                    absolute_directory_path(dir),
+                    "匹配目录必须使用有效的完整目录路径"
+                );
+            }
+            MatchMode::ProcessName => {
+                ensure!(
+                    (absolute_image_path(&rule.image_path) || valid_image_name(&rule.image_path))
+                        && valid_image_name(image_name(&rule.image_path)),
+                    "应用进程名无效"
+                );
+                ensure!(rule.match_directory.is_none(), "进程名规则不能设置匹配目录");
+            }
+        }
         ensure!(paths.insert(&rule.image_path), "同一应用只能有一条应用规则");
+        ensure!(matchers.insert(matcher_key(rule)), "存在重复的应用匹配规则");
         validate_target(&rule.target)?;
         ensure!(
             rule.target.provider.is_empty(),
@@ -72,7 +254,7 @@ pub fn validate(rules: &[Rule]) -> Result<()> {
     Ok(())
 }
 
-fn absolute_image_path(path: &str) -> bool {
+pub fn absolute_image_path(path: &str) -> bool {
     // Persist either platform's spelling without rewriting the path returned by the OS.
     if let Some(unc) = path.strip_prefix(r"\\") {
         let mut parts = unc.split('\\');
@@ -285,10 +467,30 @@ pub fn runtime_for_ingress(
     let mut aliases = BTreeMap::new();
     let mut groups = Vec::new();
     let mut routes = Vec::new();
-    for rule in rules.iter() {
+    let mut ordered: Vec<&Rule> = rules.iter().collect();
+    // Evaluate more specific rules first so exact paths beat directory rules and
+    // deeper directories beat shallower directories and catch-all process names.
+    ordered.sort_by_key(|rule| match rule.match_mode {
+        MatchMode::ExactPath => (0u8, 0usize),
+        MatchMode::DirectoryImage => (
+            1u8,
+            usize::MAX - rule.match_directory.as_deref().map_or(0, str::len),
+        ),
+        MatchMode::ProcessName => (2u8, 0usize),
+    });
+    for (position, rule) in ordered.iter().enumerate() {
         let target = &rule.target;
         let destination = match target.kind {
-            TargetKind::Follow => continue,
+            TargetKind::Follow => {
+                if ordered[position + 1..].iter().any(|broader| {
+                    broader.target.kind != TargetKind::Follow
+                        && rule_overlaps_broader(rule, broader)
+                }) {
+                    "PASS"
+                } else {
+                    continue;
+                }
+            }
             TargetKind::Reject => "REJECT",
             TargetKind::Direct => "DIRECT",
             TargetKind::Group | TargetKind::Node => {
@@ -325,16 +527,15 @@ pub fn runtime_for_ingress(
                 }
             }
         };
-        let literal = regex::escape(&rule.image_path).replace(',', r"\x{2c}");
-        let condition = format!(r"(IN-TYPE,{kind}),(PROCESS-PATH-REGEX,(?-i:\A{literal}\z))");
+        let condition = compile_condition(rule, kind);
         // The ordinary selector's UDP capability follows its member in Meow.
         // Enforce the client preference directly in the managed rule table.
-        if destination != "REJECT" && !settings.udp {
+        if !matches!(destination, "REJECT" | "PASS") && !settings.udp {
             routes.push(format!("AND,({condition},(NETWORK,UDP)),REJECT"));
         }
         routes.push(format!("AND,({condition}),{destination}"));
         if rule.reject_missing
-            && destination != "REJECT"
+            && !matches!(destination, "REJECT" | "PASS")
             && matches!(target.kind, TargetKind::Node | TargetKind::Group)
         {
             // A lenient Meow build can drop a declared group or its single-member
@@ -368,6 +569,90 @@ pub fn runtime_for_ingress(
     }
     config.insert(CONFIG_KEY.into(), yaml_serde::to_value(routes)?);
     emit(&config)
+}
+
+fn escape_regex_literal(text: &str) -> String {
+    regex::escape(text).replace(',', r"\x{2c}")
+}
+
+fn compile_condition(rule: &Rule, kind: &str) -> String {
+    match rule.match_mode {
+        MatchMode::ExactPath => {
+            let literal = escape_regex_literal(&rule.image_path);
+            format!(r"(IN-TYPE,{kind}),(PROCESS-PATH-REGEX,(?-i:\A{literal}\z))")
+        }
+        MatchMode::DirectoryImage => {
+            let dir = rule
+                .match_directory
+                .as_deref()
+                .expect("validated directory match requires match_directory");
+            let name = escape_regex_literal(image_name(&rule.image_path));
+            if dir.starts_with('/') {
+                let dir_escaped = escape_regex_literal(dir);
+                format!(
+                    r"(IN-TYPE,{kind}),(PROCESS-PATH-REGEX,(?-i)\A{dir_escaped}/(?:[^/]+/)*{name}\z)"
+                )
+            } else {
+                let normalized = dir.replace('/', r"\");
+                let dir_escaped = escape_regex_literal(&normalized);
+                format!(
+                    r"(IN-TYPE,{kind}),(PROCESS-PATH-REGEX,(?i)\A{dir_escaped}\\(?:[^\\]+\\)*{name}\z)"
+                )
+            }
+        }
+        MatchMode::ProcessName => {
+            let name = escape_regex_literal(image_name(&rule.image_path));
+            format!(r"(IN-TYPE,{kind}),(PROCESS-PATH-REGEX,(?i)\A(?:.*[/\\])?{name}\z)")
+        }
+    }
+}
+
+fn directory_contains_path(dir: &str, candidate: &str) -> bool {
+    if dir.starts_with('/') {
+        candidate
+            .strip_prefix(dir)
+            .is_some_and(|rest| rest.starts_with('/'))
+    } else if is_windows_path(dir) && is_windows_path(candidate) {
+        let dir = normalized_windows_path(dir);
+        let candidate = normalized_windows_path(candidate);
+        candidate
+            .strip_prefix(&dir)
+            .is_some_and(|rest| rest.starts_with('\\'))
+    } else {
+        false
+    }
+}
+
+fn rule_overlaps_broader(narrow: &Rule, broad: &Rule) -> bool {
+    match broad.match_mode {
+        MatchMode::ExactPath => false,
+        MatchMode::ProcessName => {
+            image_name(&narrow.image_path).eq_ignore_ascii_case(image_name(&broad.image_path))
+        }
+        MatchMode::DirectoryImage => {
+            let Some(broad_dir) = broad.match_directory.as_deref() else {
+                return false;
+            };
+            let narrow_name = image_name(&narrow.image_path);
+            let broad_name = image_name(&broad.image_path);
+            let same_name = if is_windows_path(broad_dir) {
+                narrow_name.eq_ignore_ascii_case(broad_name)
+            } else {
+                narrow_name == broad_name
+            };
+            if !same_name {
+                return false;
+            }
+            match narrow.match_mode {
+                MatchMode::ExactPath => directory_contains_path(broad_dir, &narrow.image_path),
+                MatchMode::DirectoryImage => narrow
+                    .match_directory
+                    .as_deref()
+                    .is_some_and(|narrow_dir| directory_contains_path(broad_dir, narrow_dir)),
+                MatchMode::ProcessName => false,
+            }
+        }
+    }
 }
 
 #[cfg(all(test, not(target_os = "android"), not(target_env = "ohos")))]

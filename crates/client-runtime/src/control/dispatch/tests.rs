@@ -788,11 +788,7 @@ async fn desktop_application_rules_wire_defaults_and_general_settings_conflicts(
     let root = tempfile::tempdir().unwrap();
     let mut engine = crate::engine::test_support::fixture(Store::at(root.path().into()).unwrap());
     let id = uuid::Uuid::new_v4().to_string();
-    let rule = Rule {
-        image_path: "/opt/Desktop/App".into(),
-        target: Default::default(),
-        reject_missing: true,
-    };
+    let rule = Rule::exact("/opt/Desktop/App", Default::default(), true);
     let legacy_settings = serde_json::to_value(&engine.settings).unwrap();
     engine
         .settings

@@ -6,7 +6,7 @@ use crate::control::{
 };
 use clash_client_core::{
     application_rules::{Target, TargetKind},
-    desktop_application_rules::Rule,
+    desktop_application_rules::{MatchMode, Rule},
 };
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use yaml_serde::Value as Yaml;
@@ -16,14 +16,14 @@ const RAW: &str = "proxies: [{name: Leaf, type: socks5, server: 192.0.2.1, port:
 const SELECTOR_RAW: &str = "proxies: [{name: Leaf, type: socks5, server: 192.0.2.1, port: 1080}]\nproxy-groups: [{name: Choice, type: select, proxies: [DIRECT, Leaf]}]\nprofile: {store-selected: false}\nrules: ['MATCH,Choice']\n";
 
 fn reject(path: String) -> Rule {
-    Rule {
-        image_path: path,
-        target: Target {
+    Rule::exact(
+        path,
+        Target {
             kind: TargetKind::Reject,
             ..Target::default()
         },
-        reject_missing: true,
-    }
+        true,
+    )
 }
 
 fn fixture() -> (tempfile::TempDir, Engine, String) {
@@ -552,6 +552,89 @@ async fn desktop_application_rules_save_is_transactional() {
         .unwrap();
     assert!(doc.rules.is_empty() && doc.applied_rules_revision.is_none());
     assert_eq!(doc.status, Status::Stopped);
+}
+
+#[tokio::test]
+async fn desktop_application_rules_save_directory_image_and_process_name_modes() {
+    let (root, mut engine, id) = fixture();
+    let controller = attach(&mut engine, &id).await;
+    let initial = engine
+        .desktop_application_rules_document(&id)
+        .await
+        .unwrap();
+
+    let app_root = root.path().join("Codex, Suite");
+    let v1 = app_root.join("app-1.0.0");
+    std::fs::create_dir_all(&v1).unwrap();
+    let image = v1.join("codex.exe");
+    std::fs::copy(std::env::current_exe().unwrap(), &image).unwrap();
+
+    let dir_rule = Rule {
+        image_path: image.to_str().unwrap().into(),
+        match_mode: MatchMode::DirectoryImage,
+        match_directory: Some(app_root.to_str().unwrap().into()),
+        target: Target {
+            kind: TargetKind::Direct,
+            ..Target::default()
+        },
+        reject_missing: true,
+    };
+    let receipt = engine
+        .save_desktop_application_rules(Change {
+            profile: id.clone(),
+            expected_source_digest: initial.source_digest.clone(),
+            expected_rules_revision: initial.rules_revision.clone(),
+            rules: vec![dir_rule],
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(receipt.rules[0].match_mode, MatchMode::DirectoryImage);
+    assert!(
+        receipt.rules[0]
+            .match_directory
+            .as_deref()
+            .unwrap()
+            .ends_with("Codex, Suite")
+    );
+    #[cfg(windows)]
+    assert!(
+        !receipt.rules[0]
+            .match_directory
+            .as_deref()
+            .unwrap()
+            .starts_with(r"\\?\")
+    );
+    let compiled_dir = controller.lock().unwrap().yaml["local-application-rules"][0]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(compiled_dir.contains(r"Codex\x{2c} Suite"));
+    assert!(compiled_dir.contains(r"codex\.exe\z"));
+
+    // Even after the old version directory is removed during an upgrade, switching
+    // the saved rule to ProcessName succeeds without re-opening the deleted binary.
+    std::fs::remove_dir_all(&v1).unwrap();
+    let mut as_process_name = receipt.rules.clone();
+    as_process_name[0].match_mode = MatchMode::ProcessName;
+    as_process_name[0].match_directory = None;
+    let receipt2 = engine
+        .save_desktop_application_rules(Change {
+            profile: id.clone(),
+            expected_source_digest: receipt.source_digest,
+            expected_rules_revision: receipt.rules_revision,
+            rules: as_process_name,
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(receipt2.rules[0].match_mode, MatchMode::ProcessName);
+    assert_eq!(receipt2.rules[0].match_directory, None);
+    let compiled_name = controller.lock().unwrap().yaml["local-application-rules"][0]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(compiled_name.contains(r"(?i)\A(?:.*[/\\])?codex\.exe\z"));
 }
 
 #[tokio::test]

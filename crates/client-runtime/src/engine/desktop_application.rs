@@ -182,6 +182,33 @@ fn canonical_image(path: &str) -> Result<String> {
     Ok(path.to_owned())
 }
 
+fn canonical_directory(path: &str) -> Result<String> {
+    let path = Path::new(path);
+    ensure!(path.is_absolute(), "请选择本机目录的完整路径");
+    let canonical = std::fs::canonicalize(path).context("无法打开所选匹配目录，请重新选择")?;
+    let metadata = canonical.metadata()?;
+    ensure!(metadata.is_dir(), "匹配目录必须是一个文件夹");
+    let path = canonical.to_str().context("匹配目录路径无法表示为文本")?;
+    #[cfg(windows)]
+    {
+        if let Some(unc) = path.strip_prefix(r"\\?\UNC\") {
+            return Ok(format!(r"\\{unc}").trim_end_matches('\\').to_owned());
+        }
+        let path = path.strip_prefix(r"\\?\").unwrap_or(path);
+        ensure!(
+            matches!(path.as_bytes(), [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic()),
+            "此目录路径无法与 Windows 进程路径对应"
+        );
+        Ok(path.trim_end_matches('\\').to_owned())
+    }
+    #[cfg(not(windows))]
+    Ok(if path == "/" {
+        path.to_owned()
+    } else {
+        path.trim_end_matches('/').to_owned()
+    })
+}
+
 fn digest(raw: &str) -> String {
     clash_client_core::file_hash::hex(Sha256::digest(raw.as_bytes()))
 }
@@ -460,13 +487,24 @@ impl Engine {
         );
         rules::validate(&change.rules)?;
         for rule in &mut change.rules {
-            if !old
+            let known_image = old
                 .iter()
-                .any(|existing| existing.image_path == rule.image_path)
-            {
+                .any(|existing| existing.image_path == rule.image_path);
+            if !known_image && rules::absolute_image_path(&rule.image_path) {
                 rule.image_path = canonical_image(&rule.image_path)?;
             }
+            if rule.match_mode == rules::MatchMode::DirectoryImage
+                && let Some(dir) = rule.match_directory.as_mut()
+            {
+                let known_dir = old
+                    .iter()
+                    .any(|existing| existing.match_directory.as_deref() == Some(dir.as_str()));
+                if !known_dir {
+                    *dir = canonical_directory(dir)?;
+                }
+            }
         }
+        rules::validate(&change.rules)?;
         let receipt = DesktopApplicationRulesReceipt {
             profile: id.clone(),
             source_digest: change.expected_source_digest,

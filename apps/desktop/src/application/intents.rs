@@ -175,6 +175,30 @@ impl App {
             Intent::ApplicationRulesProfile => Message::ApplicationRules(A::Profile(a.into())),
             Intent::ApplicationRulesSearch => Message::ApplicationRules(A::Search(a.into())),
             Intent::ApplicationRulesPick => Message::ApplicationRules(A::Pick),
+            Intent::ApplicationRulesMatchMode => {
+                let Some(mode) = b
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(clash_client_core::desktop_application_rules::MatchMode::from_index)
+                else {
+                    return Task::none();
+                };
+                Message::ApplicationRules(A::MatchMode {
+                    path: a.into(),
+                    mode,
+                })
+            }
+            Intent::ApplicationRulesMatchDir => match b {
+                "up" => Message::ApplicationRules(A::MatchDir {
+                    path: a.into(),
+                    reset: false,
+                }),
+                "reset" => Message::ApplicationRules(A::MatchDir {
+                    path: a.into(),
+                    reset: true,
+                }),
+                _ => return Task::none(),
+            },
             Intent::ApplicationRulesTarget => {
                 let Some((context, index)) = b.split_once(':') else {
                     return Task::none();

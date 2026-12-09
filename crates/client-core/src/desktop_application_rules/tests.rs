@@ -1,6 +1,8 @@
 use crate::application_rules::{Target, TargetKind, targets};
 use crate::config::{Settings, Store, parse_profile, runtime_config};
-use crate::desktop_application_rules::{Rule, runtime, validate};
+use crate::desktop_application_rules::{
+    Ingress, MatchMode, Rule, parent_directory, runtime, runtime_for_ingress, validate,
+};
 use std::sync::Arc;
 use yaml_serde::Mapping;
 
@@ -17,14 +19,14 @@ find-process-mode: always
 "#;
 
 fn binding(kind: TargetKind) -> Rule {
-    Rule {
-        image_path: IMAGE.into(),
-        target: Target {
+    Rule::exact(
+        IMAGE,
+        Target {
             kind,
             ..Default::default()
         },
-        reject_missing: true,
-    }
+        true,
+    )
 }
 
 fn settings(rule: Rule) -> Settings {
@@ -494,4 +496,301 @@ inherited: &groups
             .len(),
         64
     );
+}
+
+#[test]
+fn directory_image_and_process_name_modes_compile_for_versioned_paths_and_both_ingresses() {
+    let dir_rule = Rule {
+        image_path: r"C:\Tools\Codex, Suite (dev)\app-1.2.3\codex.exe".into(),
+        match_mode: MatchMode::DirectoryImage,
+        match_directory: Some(r"C:\Tools\Codex, Suite (dev)".into()),
+        target: Target {
+            kind: TargetKind::Direct,
+            ..Default::default()
+        },
+        reject_missing: true,
+    };
+    validate(std::slice::from_ref(&dir_rule)).unwrap();
+    let dir_settings = settings(dir_rule.clone());
+    let dir_compiled = compile(SOURCE, &dir_settings, true);
+    let dir_pattern = route(&dir_compiled)
+        .strip_prefix("AND,((IN-TYPE,TUN),(PROCESS-PATH-REGEX,")
+        .unwrap()
+        .strip_suffix(")),DIRECT")
+        .unwrap();
+    assert!(!dir_pattern.contains(','));
+    let dir_regex = regex::RegexBuilder::new(dir_pattern)
+        .case_insensitive(true)
+        .build()
+        .unwrap();
+    for matched in [
+        r"C:\Tools\Codex, Suite (dev)\codex.exe",
+        r"C:\Tools\Codex, Suite (dev)\app-1.2.4\codex.exe",
+        r"C:\Tools\Codex, Suite (dev)\v2\bin\Codex.exe",
+        r"c:\tools\codex, suite (dev)\app-2.0.0\CODEX.EXE",
+    ] {
+        assert!(dir_regex.is_match(matched), "expected match: {matched}");
+    }
+    for unmatched in [
+        r"C:\Tools\Codex, Suite (dev)2\codex.exe",
+        r"C:\Tools\Codex, Suite (dev)\app-1.2.4\mycodex.exe",
+        r"C:\Tools\Codex, Suite (dev)\app-1.2.4\codex.exe\child",
+        r"D:\Other\codex.exe",
+    ] {
+        assert!(
+            !dir_regex.is_match(unmatched),
+            "unexpected match: {unmatched}"
+        );
+    }
+
+    // POSIX directory matching stays case-sensitive and respects directory boundaries.
+    let posix_rule = Rule {
+        image_path: "/opt/codex,dev/v1/codex".into(),
+        match_mode: MatchMode::DirectoryImage,
+        match_directory: Some("/opt/codex,dev".into()),
+        target: Target {
+            kind: TargetKind::Reject,
+            ..Default::default()
+        },
+        reject_missing: true,
+    };
+    validate(std::slice::from_ref(&posix_rule)).unwrap();
+    let posix_compiled = compile(SOURCE, &settings(posix_rule), true);
+    let posix_pattern = route(&posix_compiled)
+        .strip_prefix("AND,((IN-TYPE,TUN),(PROCESS-PATH-REGEX,")
+        .unwrap()
+        .strip_suffix(")),REJECT")
+        .unwrap();
+    assert!(!posix_pattern.contains(','));
+    let posix_regex = regex::RegexBuilder::new(posix_pattern)
+        .case_insensitive(true)
+        .build()
+        .unwrap();
+    assert!(posix_regex.is_match("/opt/codex,dev/codex"));
+    assert!(posix_regex.is_match("/opt/codex,dev/v2/bin/codex"));
+    assert!(!posix_regex.is_match("/opt/codex,dev/v2/Codex"));
+    assert!(!posix_regex.is_match("/opt/codex,dev2/codex"));
+
+    // ProcessName matches any path with the same executable basename across both ingresses.
+    let name_rule = Rule {
+        image_path: r"C:\Tools\Codex\app-1.2.3\codex,cli.exe".into(),
+        match_mode: MatchMode::ProcessName,
+        match_directory: None,
+        target: Target {
+            kind: TargetKind::Direct,
+            ..Default::default()
+        },
+        reject_missing: true,
+    };
+    validate(std::slice::from_ref(&name_rule)).unwrap();
+    let name_settings = settings(name_rule);
+    let payload = runtime_config(SOURCE, &name_settings).unwrap();
+    let managed = parse_profile(
+        &runtime_for_ingress(
+            SOURCE,
+            &payload,
+            &name_settings,
+            PROFILE,
+            Ingress::ManagedApplication,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let name_pattern = route(&managed)
+        .strip_prefix("AND,((IN-TYPE,MANAGED-APPLICATION),(PROCESS-PATH-REGEX,")
+        .unwrap()
+        .strip_suffix(")),DIRECT")
+        .unwrap();
+    assert!(!name_pattern.contains(','));
+    let name_regex = regex::RegexBuilder::new(name_pattern)
+        .case_insensitive(true)
+        .build()
+        .unwrap();
+    for matched in [
+        r"C:\Tools\Codex\app-1.2.4\codex,cli.exe",
+        r"D:\Portable\CODEX,CLI.EXE",
+        "/usr/local/bin/codex,cli.exe",
+        "codex,cli.exe",
+    ] {
+        assert!(name_regex.is_match(matched), "expected match: {matched}");
+    }
+    for unmatched in [
+        r"C:\Tools\mycodex,cli.exe",
+        r"C:\Tools\codex,cli.exe\helper.exe",
+        r"C:\Tools\codex,cli.exe.bak",
+    ] {
+        assert!(
+            !name_regex.is_match(unmatched),
+            "unexpected match: {unmatched}"
+        );
+    }
+}
+
+#[test]
+fn matching_modes_order_by_specificity_and_honor_narrower_follow_override() {
+    let broad_name = Rule {
+        image_path: r"C:\Tools\codex\v1\codex.exe".into(),
+        match_mode: MatchMode::ProcessName,
+        match_directory: None,
+        target: Target {
+            kind: TargetKind::Reject,
+            ..Default::default()
+        },
+        reject_missing: true,
+    };
+    let shallow_dir = Rule {
+        image_path: r"C:\Tools\codex\v2\codex.exe".into(),
+        match_mode: MatchMode::DirectoryImage,
+        match_directory: Some(r"C:\Tools\codex".into()),
+        target: Target {
+            kind: TargetKind::Direct,
+            ..Default::default()
+        },
+        reject_missing: true,
+    };
+    let deep_dir = Rule {
+        image_path: r"C:\Tools\codex\canary\v3\codex.exe".into(),
+        match_mode: MatchMode::DirectoryImage,
+        match_directory: Some(r"C:\Tools\codex\canary".into()),
+        target: Target {
+            kind: TargetKind::Reject,
+            ..Default::default()
+        },
+        reject_missing: true,
+    };
+    let exact_follow = Rule::exact(
+        r"C:\Tools\codex\canary\pinned\codex.exe",
+        Target {
+            kind: TargetKind::Follow,
+            ..Default::default()
+        },
+        true,
+    );
+    let rules = vec![broad_name, shallow_dir, deep_dir, exact_follow];
+    validate(&rules).unwrap();
+
+    let mut config_settings = Settings {
+        udp: false,
+        ..Default::default()
+    };
+    config_settings
+        .desktop_application_rules
+        .insert(PROFILE.into(), Arc::new(rules));
+    let compiled = compile(SOURCE, &config_settings, true);
+    let emitted: Vec<&str> = compiled[RULES]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .map(|entry| entry.as_str().unwrap())
+        .collect();
+    // 1. ExactPath -> Follow emits PASS (without UDP reject) because broader active rules exist.
+    assert!(emitted[0].contains(r"canary\\pinned\\codex\.exe") && emitted[0].ends_with(",PASS"));
+    // 2. Deeper DirectoryImage (canary) precedes shallower DirectoryImage (codex).
+    assert!(emitted[1].contains(r"codex\\canary\\(?:") && emitted[1].ends_with(",REJECT"));
+    // 3. Shallower DirectoryImage (codex, Direct with udp=false -> UDP reject + Direct).
+    assert!(
+        emitted[2].contains(r"Tools\\codex\\(?:") && emitted[2].ends_with(",(NETWORK,UDP)),REJECT")
+    );
+    assert!(emitted[3].contains(r"Tools\\codex\\(?:") && emitted[3].ends_with(",DIRECT"));
+    // 4. Catch-all ProcessName comes last.
+    assert!(emitted[4].contains(r"(?:.*[/\\])?codex\.exe") && emitted[4].ends_with(",REJECT"));
+    assert_eq!(emitted.len(), 5);
+}
+
+#[test]
+fn match_mode_validation_parent_directory_and_legacy_json_compatibility() {
+    // Legacy JSON without match_mode / match_directory deserializes cleanly to ExactPath,
+    // and ExactPath serializes without emitting extra fields.
+    let legacy_json = serde_json::json!({
+        "image_path": IMAGE,
+        "target": { "kind": "direct" }
+    });
+    let restored: Rule = serde_json::from_value(legacy_json).unwrap();
+    assert_eq!(restored.match_mode, MatchMode::ExactPath);
+    assert_eq!(restored.match_directory, None);
+    let serialized = serde_json::to_value(&restored).unwrap();
+    assert!(serialized.get("match_mode").is_none());
+    assert!(serialized.get("match_directory").is_none());
+
+    // parent_directory steps up and stops before filesystem / share roots.
+    assert_eq!(
+        parent_directory(r"C:\Tools\codex\app-1.2.3\codex.exe").as_deref(),
+        Some(r"C:\Tools\codex\app-1.2.3")
+    );
+    assert_eq!(
+        parent_directory(r"C:\Tools\codex\app-1.2.3").as_deref(),
+        Some(r"C:\Tools\codex")
+    );
+    assert_eq!(parent_directory(r"C:\Tools"), None);
+    assert_eq!(parent_directory(r"C:\codex.exe"), None);
+    assert_eq!(
+        parent_directory("/opt/codex/v1/codex").as_deref(),
+        Some("/opt/codex/v1")
+    );
+    assert_eq!(parent_directory("/opt"), None);
+    assert_eq!(
+        parent_directory(r"\\server\share\apps\codex.exe").as_deref(),
+        Some(r"\\server\share\apps")
+    );
+    assert_eq!(parent_directory(r"\\server\share\apps"), None);
+
+    // Reject invalid combinations and duplicate matchers across distinct image paths.
+    let mut bad_exact_with_dir = binding(TargetKind::Direct);
+    bad_exact_with_dir.match_directory = Some(r"C:\Apps".into());
+    assert!(validate(&[bad_exact_with_dir]).is_err());
+
+    let missing_dir = Rule {
+        image_path: r"C:\Tools\codex\codex.exe".into(),
+        match_mode: MatchMode::DirectoryImage,
+        match_directory: None,
+        target: Target::default(),
+        reject_missing: true,
+    };
+    assert!(validate(&[missing_dir]).is_err());
+
+    for bad_dir in ["/", r"C:\", r"C:\Tools\", r"\\server\share", r"C:\Tools\.."] {
+        let rule = Rule {
+            image_path: r"C:\Tools\codex\codex.exe".into(),
+            match_mode: MatchMode::DirectoryImage,
+            match_directory: Some(bad_dir.into()),
+            target: Target::default(),
+            reject_missing: true,
+        };
+        assert!(
+            validate(&[rule]).is_err(),
+            "expected error for dir {bad_dir}"
+        );
+    }
+
+    let dup_name_a = Rule {
+        image_path: r"C:\Tools\v1\codex.exe".into(),
+        match_mode: MatchMode::ProcessName,
+        match_directory: None,
+        target: Target::default(),
+        reject_missing: true,
+    };
+    let dup_name_b = Rule {
+        image_path: r"D:\Tools\v2\CODEX.EXE".into(),
+        match_mode: MatchMode::ProcessName,
+        match_directory: None,
+        target: Target::default(),
+        reject_missing: true,
+    };
+    assert!(validate(&[dup_name_a, dup_name_b]).is_err());
+
+    let dup_dir_a = Rule {
+        image_path: r"C:\Tools\codex\v1\codex.exe".into(),
+        match_mode: MatchMode::DirectoryImage,
+        match_directory: Some(r"C:\Tools\codex".into()),
+        target: Target::default(),
+        reject_missing: true,
+    };
+    let dup_dir_b = Rule {
+        image_path: r"C:\Tools\codex\v2\Codex.exe".into(),
+        match_mode: MatchMode::DirectoryImage,
+        match_directory: Some(r"c:\tools\codex".into()),
+        target: Target::default(),
+        reject_missing: true,
+    };
+    assert!(validate(&[dup_dir_a, dup_dir_b]).is_err());
 }

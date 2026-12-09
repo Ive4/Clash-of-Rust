@@ -90,7 +90,7 @@ impl<T: Clone> List<T> {
 }
 include!(concat!(env!("OUT_DIR"), "/contract.rs"));
 
-pub const PROTOCOL: u32 = 35;
+pub const PROTOCOL: u32 = 36;
 pub const LIMIT: usize = 8 * 1024 * 1024;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct Size {
@@ -367,10 +367,19 @@ mod tests {
         let application = ApplicationRuleItem {
             path: r"C:\应用 A, Suite\browser.exe".into(),
             name: "browser.exe".into(),
+            match_scope: r"C:\应用 A, Suite\**\browser.exe".into(),
+            match_mode: 1,
+            match_mode_label: "目录内同名".into(),
+            match_directory: r"C:\应用 A, Suite".into(),
+            can_parent_dir: false,
+            can_reset_dir: false,
             target_label: "组 · 线路".into(),
             reject_missing: true,
         };
         data.set_application_rules_rows(vec![application.clone()].into());
+        data.set_application_rules_match_modes(
+            vec!["精确路径".into(), "目录内同名".into(), "仅按进程名".into()].into(),
+        );
         data.set_application_rules_dirty(true);
         data.set_application_rules_target_context("37".into());
         data.set_application_rules_applied("confirmed-revision".into());
@@ -438,6 +447,28 @@ mod tests {
             decoded.application_rules_rows.row_data(0),
             Some(application)
         );
+        assert_eq!(decoded.application_rules_match_modes.row_count(), 3);
+        for intent in [
+            Intent::ApplicationRulesMatchMode,
+            Intent::ApplicationRulesMatchDir,
+        ] {
+            let encoded = encode(&UiEvent::Intent {
+                revision: 8,
+                intent,
+                a: r"C:\应用 A, Suite\browser.exe".into(),
+                b: "1".into(),
+                view: ViewState::default(),
+            })
+            .unwrap();
+            let UiEvent::Intent {
+                intent: decoded_intent,
+                ..
+            } = decode(&encoded).unwrap()
+            else {
+                panic!("wrong packet")
+            };
+            assert_eq!(decoded_intent, intent);
+        }
         assert!(decoded.application_rules_dirty);
         assert_eq!(decoded.application_rules_target_context, "37");
         assert_eq!(decoded.application_rules_applied, "confirmed-revision");
