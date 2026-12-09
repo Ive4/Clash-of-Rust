@@ -44,7 +44,7 @@ pub(super) async fn enrich(args: &Args, mut value: Value) -> Value {
         {
             return Ok(None);
         }
-        Endpoint::read(&store)
+        tokio::task::spawn_blocking(move || Endpoint::read(&store)).await?
     };
     match tokio::time::timeout(std::time::Duration::from_secs(3), owner).await {
         Ok(Ok(endpoint)) => {

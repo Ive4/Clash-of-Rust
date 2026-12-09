@@ -56,7 +56,7 @@ pub fn timeout(args: &Args) -> Result<Duration> {
 async fn reachable(store: &Store, remote: &Remote, language: Language) -> Result<bool> {
     match remote.request::<Meta>(Command::Meta).await {
         Ok(_) => Ok(true),
-        Err(error) if owner_locked(store)? => Err(error.context(Unavailable(
+        Err(error) if owner_locked(store).await? => Err(error.context(Unavailable(
             language
                 .text(RUNNING_BACKEND_UNREACHABLE, RUNNING_BACKEND_UNREACHABLE_EN)
                 .into(),
@@ -65,12 +65,17 @@ async fn reachable(store: &Store, remote: &Remote, language: Language) -> Result
     }
 }
 
+async fn discover_remote(store: &Store, timeout: Duration) -> Result<Option<Remote>> {
+    let store = store.clone();
+    tokio::task::spawn_blocking(move || Remote::discover(&store, timeout)).await?
+}
+
 pub(crate) async fn discover_reachable(
     store: &Store,
     timeout: Duration,
     language: impl FnOnce() -> Language,
 ) -> Result<Option<Remote>> {
-    if let Some(remote) = Remote::discover(store, timeout)?
+    if let Some(remote) = discover_remote(store, timeout).await?
         && reachable(store, &remote, language()).await?
     {
         return Ok(Some(remote));
@@ -82,7 +87,7 @@ pub async fn observed_snapshot(args: &Args, scope: Scope) -> Result<Option<(Remo
     let store = Store {
         root: data_root(args)?,
     };
-    let Some(remote) = Remote::discover(&store, timeout(args)?)? else {
+    let Some(remote) = discover_remote(&store, timeout(args)?).await? else {
         return Ok(None);
     };
     match remote
@@ -104,14 +109,14 @@ pub async fn observed_snapshot(args: &Args, scope: Scope) -> Result<Option<(Remo
 }
 
 pub async fn connect(args: &Args, spawn: bool) -> Result<Option<Remote>> {
+    let root = data_root(args)?;
     let store = if spawn {
-        store(args)?
+        tokio::task::spawn_blocking(move || Store::at(root)).await??
     } else {
-        Store {
-            root: data_root(args)?,
-        }
+        Store { root }
     };
-    if let Some(remote) = discover_reachable(&store, timeout(args)?, || args.language()).await? {
+    let timeout = timeout(args)?;
+    if let Some(remote) = discover_reachable(&store, timeout, || args.language()).await? {
         return Ok(Some(remote));
     }
     if !spawn {
@@ -152,19 +157,20 @@ pub async fn connect(args: &Args, spawn: bool) -> Result<Option<Remote>> {
     )?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     loop {
-        if let Some(remote) = Remote::discover(&store, timeout(args)?)?
+        if let Some(remote) = discover_remote(&store, timeout).await?
             && remote.request::<Meta>(Command::Meta).await.is_ok()
         {
             return Ok(Some(remote));
         }
-        if let Some(status) = child.try_wait()?
-            && store.instance_lock().is_ok()
-        {
-            bail!(Unavailable(match args.language() {
-                Language::SimplifiedChinese =>
-                    format!("后台启动失败（{status}）；请查看 {}", log.display()),
-                _ => format!("Backend startup failed ({status}); see {}", log.display()),
-            }));
+        if let Some(status) = child.try_wait()? {
+            let owner_store = store.clone();
+            if tokio::task::spawn_blocking(move || owner_store.instance_lock().is_ok()).await? {
+                bail!(Unavailable(match args.language() {
+                    Language::SimplifiedChinese =>
+                        format!("后台启动失败（{status}）；请查看 {}", log.display()),
+                    _ => format!("Backend startup failed ({status}); see {}", log.display()),
+                }));
+            }
         }
         if tokio::time::Instant::now() >= deadline {
             bail!(Unavailable(match args.language() {
@@ -196,20 +202,21 @@ async fn open_daemon_log(log: PathBuf) -> Result<fs::File> {
     .await?
 }
 
-fn owner_locked(store: &Store) -> Result<bool> {
-    let file = match std::fs::OpenOptions::new()
-        .read(true)
-        .open(store.root.join("instance.lock"))
-    {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(error).context("无法检查后台的占用锁"),
-    };
-    match file.try_lock_shared() {
-        Ok(()) => Ok(false),
-        Err(std::fs::TryLockError::WouldBlock) => Ok(true),
-        Err(error) => Err(error).context("无法检查后台的占用锁"),
-    }
+async fn owner_locked(store: &Store) -> Result<bool> {
+    let path = store.root.join("instance.lock");
+    tokio::task::spawn_blocking(move || {
+        let file = match fs::OpenOptions::new().read(true).open(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error).context("无法检查后台的占用锁"),
+        };
+        match file.try_lock_shared() {
+            Ok(()) => Ok(false),
+            Err(fs::TryLockError::WouldBlock) => Ok(true),
+            Err(error) => Err(error).context("无法检查后台的占用锁"),
+        }
+    })
+    .await?
 }
 pub async fn remote(args: &Args) -> Result<Remote> {
     connect(args, true)
@@ -403,25 +410,47 @@ mod tests {
     use super::*;
     use clash_client_runtime::{config::Settings, engine::ProxyMode};
 
-    #[tokio::test]
-    async fn inspection_does_not_initialize_a_missing_data_directory() {
-        let temporary = tempfile::tempdir().unwrap();
-        let root = temporary.path().join("absent");
-        let args = crate::args::parse([
-            "node".into(),
-            "list".into(),
-            "--data-dir".into(),
-            root.to_string_lossy().into_owned(),
-        ])
-        .unwrap();
-        assert!(connect(&args, false).await.unwrap().is_none());
-        assert!(
-            observed_snapshot(&args, Scope::Other)
-                .await
-                .unwrap()
-                .is_none()
-        );
-        assert!(!root.exists());
+    #[test]
+    fn inspection_does_not_initialize_a_missing_data_directory() {
+        tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let temporary = tempfile::tempdir().unwrap();
+                let root = temporary.path().join("absent");
+                let args = crate::args::parse([
+                    "node".into(),
+                    "list".into(),
+                    "--data-dir".into(),
+                    root.to_string_lossy().into_owned(),
+                ])
+                .unwrap();
+
+                let (started, ready) = tokio::sync::oneshot::channel();
+                let (release, held) = std::sync::mpsc::channel();
+                let blocker = tokio::task::spawn_blocking(move || {
+                    started.send(()).unwrap();
+                    held.recv().unwrap();
+                });
+                ready.await.unwrap();
+                let mut inspection = std::pin::pin!(connect(&args, false));
+                let first_poll =
+                    std::future::poll_fn(|cx| std::task::Poll::Ready(inspection.as_mut().poll(cx)))
+                        .await;
+                release.send(()).unwrap();
+                blocker.await.unwrap();
+                assert!(first_poll.is_pending(), "endpoint inspection must yield");
+                assert!(inspection.await.unwrap().is_none());
+                assert!(
+                    observed_snapshot(&args, Scope::Other)
+                        .await
+                        .unwrap()
+                        .is_none()
+                );
+                assert!(!root.exists());
+            });
     }
 
     #[tokio::test]
@@ -452,18 +481,18 @@ mod tests {
         assert_eq!(log.metadata().unwrap().len(), 0);
     }
 
-    #[test]
-    fn observing_the_owner_lock_neither_creates_it_nor_steals_it() {
+    #[tokio::test]
+    async fn observing_the_owner_lock_neither_creates_it_nor_steals_it() {
         let temporary = tempfile::tempdir().unwrap();
         let store = Store {
             root: temporary.path().to_owned(),
         };
-        assert!(!owner_locked(&store).unwrap());
+        assert!(!owner_locked(&store).await.unwrap());
         assert!(!store.root.join("instance.lock").exists());
         let owner = store.instance_lock().unwrap();
-        assert!(owner_locked(&store).unwrap());
+        assert!(owner_locked(&store).await.unwrap());
         drop(owner);
-        assert!(!owner_locked(&store).unwrap());
+        assert!(!owner_locked(&store).await.unwrap());
     }
 
     #[test]
