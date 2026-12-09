@@ -1038,6 +1038,7 @@ impl App {
                 | Action::DeleteProfile(_)
                 | Action::Mode(_)
                 | Action::ProxyMode(_)
+                | Action::ToggleProxy(_)
                 | Action::Select(_, _)
         ) {
             self.reset_network_results();
@@ -1048,7 +1049,11 @@ impl App {
         }
         if matches!(
             action,
-            Action::Start | Action::ProxyMode(_) | Action::ClaudeProtection(_) | Action::Ipv6(_)
+            Action::Start
+                | Action::ProxyMode(_)
+                | Action::ToggleProxy(_)
+                | Action::ClaudeProtection(_)
+                | Action::Ipv6(_)
         ) {
             self.network_watch.transition(true);
         }
@@ -2111,7 +2116,7 @@ impl App {
                         self.proxy_order.get_mut().clear();
                         if good == 0
                             && self.settings.claude_protection.is_none()
-                            && self.settings.proxy_mode != ProxyMode::Off
+                            && !self.settings.proxy_selection().is_off()
                         {
                             return self.recover_unreachable();
                         }
@@ -2270,7 +2275,7 @@ impl App {
                     self.proxy_order.get_mut().clear();
                     if unreachable
                         && self.settings.claude_protection.is_none()
-                        && self.settings.proxy_mode != ProxyMode::Off
+                        && !self.settings.proxy_selection().is_off()
                     {
                         return self.recover_unreachable();
                     }
@@ -2398,18 +2403,16 @@ impl App {
                     tray::Command::Global => return self.dispatch(Action::Mode("global".into())),
                     tray::Command::Direct => return self.dispatch(Action::Mode("direct".into())),
                     tray::Command::SystemProxy => {
-                        return self.dispatch(Action::ProxyMode(ProxyMode::System));
+                        return self.dispatch(Action::ToggleProxy(commands::ProxyMethod::System));
                     }
                     tray::Command::Tun => {
-                        if !self.snapshot.tun {
-                            return self.update(Message::Action(Action::ProxyMode(ProxyMode::Tun)));
-                        }
+                        return self.dispatch(Action::ToggleProxy(commands::ProxyMethod::Tun));
                     }
                     tray::Command::ProxyOff => {
                         return self.dispatch(Action::ProxyMode(ProxyMode::Off));
                     }
                     tray::Command::Pac => {
-                        return self.dispatch(Action::ProxyMode(ProxyMode::Pac));
+                        return self.dispatch(Action::ToggleProxy(commands::ProxyMethod::Pac));
                     }
                     tray::Command::RefreshNodes => return self.dispatch(Action::RefreshTray),
                     tray::Command::Select(group, node) => {

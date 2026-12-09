@@ -101,6 +101,7 @@ impl App {
                 "installer_active":self.updates.installing.is_some()},
             "page":format!("{:?}",self.page),"running":self.snapshot.running,
             "proxy":format!("{:?}",self.snapshot.proxy_mode()),
+            "proxy_selection":self.snapshot.proxy_selection(),
             "network_alert":network_alert,"network_tests":network_tests,
             "network_tool":network_tools::Tool::at(self.network_tool).ok().map(|tool| tool.id()),
             "network_test_codes":self.network_codes,

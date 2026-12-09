@@ -22,7 +22,7 @@ impl Engine {
             }
             if !engine.running()
                 || engine.settings.claude_protection.is_some()
-                || engine.settings.proxy_mode == ProxyMode::Off
+                || engine.settings.proxy_selection().is_off()
             {
                 return Ok(None);
             }
@@ -60,7 +60,7 @@ impl Engine {
         {
             return Ok(None);
         }
-        let message = unreachable_notice(engine.settings.proxy_mode);
+        let message = unreachable_notice(engine.settings.proxy_selection());
         append(
             &engine.logs,
             format!("[客户端] 全部节点经两个独立目标复测仍不可达；{message}"),
@@ -191,8 +191,11 @@ impl Engine {
     }
 }
 
-pub(crate) fn unreachable_notice(mode: ProxyMode) -> &'static str {
-    if mode == ProxyMode::Tun {
+pub(crate) fn unreachable_notice(selection: ProxySelection) -> &'static str {
+    let selection = selection.normalized();
+    if selection.tun && selection.uses_system_proxy() {
+        "全部节点不可达，TUN 与系统代理仍开启。请更换节点；更新失败后会自动尝试直连。"
+    } else if selection.tun {
         "全部节点不可达，TUN 仍开启。请更换节点；更新失败后会自动尝试直连。"
     } else {
         "全部节点不可达，系统代理仍开启。请更换节点；更新失败后会自动尝试直连。"

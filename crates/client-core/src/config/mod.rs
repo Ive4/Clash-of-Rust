@@ -227,6 +227,8 @@ pub struct Settings {
     pub active_profile: Option<String>,
     pub run_mode: String,
     pub proxy_mode: crate::model::ProxyMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_selection: Option<crate::model::ProxySelection>,
     pub node_sort: crate::proxy_order::NodeSort,
     pub proxy_groups_paginated: bool,
     pub profiles_paginated: bool,
@@ -286,6 +288,7 @@ impl Default for Settings {
             active_profile: None,
             run_mode: "rule".into(),
             proxy_mode: crate::model::ProxyMode::Off,
+            proxy_selection: None,
             node_sort: crate::proxy_order::NodeSort::default(),
             proxy_groups_paginated: false,
             profiles_paginated: false,
@@ -345,6 +348,22 @@ impl Settings {
                 0
             },
         }
+    }
+
+    pub fn proxy_selection(&self) -> crate::model::ProxySelection {
+        if let Some(selection) = self.proxy_selection {
+            let normalized = selection.normalized();
+            if normalized.legacy_mode() == self.proxy_mode {
+                return normalized;
+            }
+        }
+        crate::model::ProxySelection::from_legacy(self.proxy_mode)
+    }
+
+    pub fn set_proxy_selection(&mut self, selection: crate::model::ProxySelection) {
+        let normalized = selection.normalized();
+        self.proxy_mode = normalized.legacy_mode();
+        self.proxy_selection = normalized.is_combined().then_some(normalized);
     }
 
     /// DNS overrides own the Fake-IP switch. Turning the override off also
@@ -446,6 +465,8 @@ impl Settings {
 
     /// Normalize dependent preferences loaded from older settings files.
     pub fn normalize(&mut self) {
+        let selection = self.proxy_selection();
+        self.set_proxy_selection(selection);
         if !self.dns_override {
             self.fake_ip = false;
         }
@@ -1173,6 +1194,10 @@ mod tests {
             ("active_profile", json!(null)),
             ("run_mode", json!("direct")),
             ("proxy_mode", json!("tun")),
+            (
+                "proxy_selection",
+                json!({"system_proxy": true, "tun": true, "pac": false}),
+            ),
             (
                 "rule_overrides",
                 json!({"enabled": [true, false, false, false, false]}),
@@ -2390,6 +2415,59 @@ dns:
         store.save_settings(&settings).unwrap();
         assert!(!store.load_settings().unwrap().dark);
         assert!(store.profile_path("../../settings").is_err());
+    }
+
+    #[test]
+    fn proxy_selection_persists_combined_modes_and_omits_single_modes() {
+        use crate::model::{ProxyMode, ProxySelection};
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::at(tmp.path().to_owned()).unwrap();
+        let mut settings = store.load_settings().unwrap();
+        assert_eq!(settings.proxy_selection(), ProxySelection::off());
+        assert!(
+            serde_json::to_value(&settings)
+                .unwrap()
+                .get("proxy_selection")
+                .is_none()
+        );
+
+        for mode in [
+            ProxyMode::System,
+            ProxyMode::Tun,
+            ProxyMode::Pac,
+            ProxyMode::Off,
+        ] {
+            settings.set_proxy_selection(ProxySelection::from_legacy(mode));
+            assert_eq!(settings.proxy_mode, mode);
+            assert!(settings.proxy_selection.is_none());
+            assert_eq!(
+                settings.proxy_selection(),
+                ProxySelection::from_legacy(mode)
+            );
+        }
+
+        let tun_system = ProxySelection {
+            system_proxy: true,
+            tun: true,
+            pac: false,
+        };
+        settings.set_proxy_selection(tun_system);
+        assert_eq!(settings.proxy_mode, ProxyMode::Tun);
+        assert_eq!(settings.proxy_selection, Some(tun_system));
+        store.save_settings(&settings).unwrap();
+        let loaded = store.load_settings().unwrap();
+        assert_eq!(loaded.proxy_selection(), tun_system);
+        assert_eq!(loaded.proxy_mode, ProxyMode::Tun);
+
+        let tun_pac = ProxySelection {
+            system_proxy: false,
+            tun: true,
+            pac: true,
+        };
+        settings.set_proxy_selection(tun_pac);
+        store.save_settings(&settings).unwrap();
+        let loaded = store.load_settings().unwrap();
+        assert_eq!(loaded.proxy_selection(), tun_pac);
     }
 }
 

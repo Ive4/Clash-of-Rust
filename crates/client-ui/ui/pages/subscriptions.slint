@@ -1,37 +1,163 @@
-import { PageSurface, Disclosure, Motion } from "../components/motion.slint";
+import { PageSurface, Disclosure, Motion, Presence } from "../components/motion.slint";
 import { Theme } from "../theme/palette.slint";
 import { UiData, UiActions, Intent, ProfileItem } from "../state.slint";
-import { Label, Caption, ContentPanel, ActionButton, Badge, Field } from "../components/controls.slint";
+import { ControlAccess } from "../components/control-access.slint";
+import { Label, Caption, Heading, Paragraph, Panel, ContentPanel, ActionButton, Badge, Field, Divider } from "../components/controls.slint";
 import { ListView } from "../components/page-list.slint";
 import { PageTurn } from "../components/page-turn.slint";
-import { GeometryTarget } from "../components/geometry.slint";
-import { PageViews, ViewToggle } from "../components/view-toggle.slint";
+import { GeometryTarget, UiGeometry } from "../components/geometry.slint";
+import { PageViews, ViewToggle, DensityToggle } from "../components/view-toggle.slint";
 import { YamlDocument } from "../components/yaml-document.slint";
+
+component ProfileSecondaryActions inherits HorizontalLayout {
+    in property <ProfileItem> profile;
+    spacing: 4px; alignment: start;
+    if !root.profile.builtin: ActionButton {
+        text: @tr("订阅扩展"); compact: true; quiet: true;
+        geometry-key: "profile-extension:" + root.profile.id;
+        enabled: !UiData.working && !UiData.protected && !UiData.protection-pending;
+        clicked => { UiActions.dispatch(Intent.profile-extension, "open", root.profile.id); }
+    }
+    if YamlDocument.available: ActionButton {
+        text: @tr("订阅源码"); compact: true; quiet: true;
+        geometry-key: "profile-yaml:" + root.profile.id;
+        clicked => { YamlDocument.open(2, root.profile.id); }
+    }
+    ActionButton {
+        text: @tr("删除订阅"); compact: true; quiet: true; danger: !root.profile.builtin;
+        geometry-key: "profile-delete:" + root.profile.id;
+        enabled: !root.profile.builtin && !UiData.working && !UiData.protected && !UiData.protection-pending;
+        clicked => { UiActions.dispatch(Intent.delete-profile, root.profile.id, ""); }
+    }
+}
 
 component ProfileActions inherits HorizontalLayout {
     in property <ProfileItem> profile;
     in property <bool> expanded;
+    in property <bool> show-detail-button: true;
     callback details();
     property <bool> mutable: !UiData.working && !UiData.protected && !UiData.protection-pending;
     spacing: 4px; alignment: start; horizontal-stretch: 0;
     ActionButton { text: root.profile.active ? @tr("使用中") : @tr("使用"); geometry-key: "profile-use:" + root.profile.id; compact: true; primary: !root.profile.active; selected: root.profile.active; opacity: root.profile.active || self.enabled ? 1 : 0.5; enabled: !root.profile.active && root.mutable; clicked => { UiActions.dispatch(Intent.activate-profile, root.profile.id, ""); } }
     ActionButton { text: @tr("verb" => "更新"); geometry-key: "profile-update:" + root.profile.id; compact: true; quiet: true; enabled: !root.profile.local && !root.profile.builtin && root.mutable; clicked => { UiActions.dispatch(Intent.update-profile, root.profile.id, ""); } }
     ActionButton { text: @tr("编辑"); geometry-key: "profile-edit:" + root.profile.id; compact: true; quiet: true; enabled: !root.profile.builtin && root.mutable; clicked => { UiActions.dispatch(Intent.edit-profile, root.profile.id, ""); } }
-    ActionButton { text: root.expanded ? @tr("收起") : @tr("详情"); geometry-key: "profile-detail:" + root.profile.id; compact: true; quiet: true; clicked => { root.details(); } }
+    if root.show-detail-button: ActionButton { text: root.expanded ? @tr("收起") : @tr("详情"); geometry-key: "profile-detail:" + root.profile.id; compact: true; quiet: true; clicked => { root.details(); } }
+}
+
+component CompactDetailTrigger inherits Rectangle {
+    in property <string> profile-id;
+    in property <bool> expanded;
+    callback clicked();
+    property <bool> interactive: !ControlAccess.modal-blocked() && !ControlAccess.notice-blocked();
+    if UiGeometry.enabled: GeometryTarget {
+        key: "profile-detail:" + root.profile-id;
+        bounds: [root.absolute-position.x, root.absolute-position.y, root.width, root.height];
+    }
+    width: 22px; height: 22px;
+    horizontal-stretch: 0; vertical-stretch: 0;
+    border-radius: 5px;
+    background: root.expanded ? Theme.accent-wash : area.has-hover ? Theme.inset : transparent;
+    accessible-role: button;
+    accessible-label: root.expanded ? @tr("收起") : @tr("详情");
+    accessible-action-default => { if root.interactive { root.clicked(); } }
+    Label {
+        width: parent.width; height: parent.height;
+        text: "⋯";
+        font-size: 13px * Theme.text-scale;
+        font-weight: 600;
+        color: root.expanded ? Theme.accent : Theme.secondary;
+        horizontal-alignment: center;
+    }
+    area := TouchArea {
+        enabled: root.interactive;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
 }
 
 component ProfileCard inherits ContentPanel {
-    postal-envelope: true;
+    postal-envelope: !root.compact;
     GeometryTarget { key: "profile:" + root.profile.id; bounds: [root.absolute-position.x, root.absolute-position.y, root.width, root.height]; }
     in property <ProfileItem> profile;
     in property <bool> expanded;
     in property <bool> list-view;
+    // 0: 大（标准）, 1: 中, 2: 小（紧凑）, 3: 微（极简）
+    in property <int> density;
     callback details();
+    property <bool> compact: root.density >= 1;
+    property <bool> mutable: !UiData.working && !UiData.protected && !UiData.protection-pending;
     min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
-    vertical-padding: root.list-view ? 6px : 14px;
-    horizontal-padding: root.list-view ? 10px : 16px;
-    border-color: root.profile.active ? Theme.accent : Theme.line;
-    if root.list-view: HorizontalLayout {
+    border-radius: root.density >= 2 ? 8px : root.density == 1 ? 10px : 12px;
+    vertical-padding: root.density == 3 ? (root.list-view ? 3px : 5px)
+        : root.density == 2 ? (root.list-view ? 4px : 6px)
+        : root.density == 1 ? (root.list-view ? 5px : 9px)
+        : (root.list-view ? 6px : 14px);
+    horizontal-padding: root.density >= 2 ? (root.list-view ? 8px : 7px)
+        : root.density == 1 ? 10px
+        : (root.list-view ? 10px : 16px);
+    gap: root.compact ? 2px : Theme.content-gap;
+    border-color: root.profile.active || (root.compact && root.expanded) ? Theme.accent : Theme.line;
+    background: root.compact && root.profile.active ? Theme.accent-wash : Theme.panel-fill;
+    interactive: root.compact && !root.profile.active && root.mutable && !ControlAccess.modal-blocked() && !ControlAccess.notice-blocked();
+    clicked => { if root.compact && !root.profile.active && root.mutable { UiActions.dispatch(Intent.activate-profile, root.profile.id, ""); } }
+    if root.compact && root.list-view: HorizontalLayout {
+        spacing: root.density >= 3 ? 6px : 7px; cross-axis-alignment: center;
+        Rectangle {
+            width: 6px; height: 6px; border-radius: 3px;
+            horizontal-stretch: 0; vertical-stretch: 0;
+            background: root.profile.active ? Theme.accent : Theme.line;
+        }
+        Label {
+            text: root.profile.name;
+            font-size: (root.density >= 3 ? 12px : 12.5px) * Theme.text-scale;
+            font-weight: 600;
+            color: root.profile.active ? Theme.accent : Theme.ink;
+            preferred-width: 0px; min-width: 0px; horizontal-stretch: 2;
+        }
+        if root.density <= 2 && root.profile.detail != "": Caption {
+            text: root.profile.detail;
+            font-size: 11px * Theme.text-scale;
+            color: Theme.muted;
+            preferred-width: 0px; min-width: 0px; horizontal-stretch: 1;
+        }
+        if root.density == 1: Badge { text: root.profile.local ? @tr("本地") : @tr("badge" => "订阅"); font-size: 11px * Theme.text-scale; tone: 4; }
+        CompactDetailTrigger {
+            profile-id: root.profile.id;
+            expanded: root.expanded;
+            clicked => { root.details(); }
+        }
+    }
+    if root.compact && !root.list-view: VerticalLayout {
+        spacing: root.density == 1 ? 4px : 2px;
+        HorizontalLayout {
+            spacing: 5px; cross-axis-alignment: center;
+            Rectangle {
+                width: 6px; height: 6px; border-radius: 3px;
+                horizontal-stretch: 0; vertical-stretch: 0;
+                background: root.profile.active ? Theme.accent : Theme.line;
+            }
+            Label {
+                text: root.profile.name;
+                font-size: (root.density == 1 ? 13.5px : root.density == 2 ? 12.5px : 12px) * Theme.text-scale;
+                font-weight: 600;
+                color: root.profile.active ? Theme.accent : Theme.ink;
+                preferred-width: 0px; min-width: 0px; horizontal-stretch: 1;
+            }
+            if root.density == 1: Badge { text: root.profile.local ? @tr("本地") : @tr("badge" => "订阅"); font-size: 11px * Theme.text-scale; tone: 4; }
+            CompactDetailTrigger {
+                profile-id: root.profile.id;
+                expanded: root.expanded;
+                clicked => { root.details(); }
+            }
+        }
+        if root.density <= 2: Caption {
+            text: root.profile.detail != "" ? root.profile.detail : (root.profile.local ? @tr("本地") : @tr("badge" => "订阅"));
+            font-size: (root.density == 1 ? 11.5px : 11px) * Theme.text-scale;
+            color: Theme.secondary;
+            wrap: no-wrap; overflow: elide;
+        }
+    }
+    if !root.compact && root.list-view: HorizontalLayout {
         spacing: 8px; cross-axis-alignment: center;
         Rectangle {
             width: 24px; height: 24px; border-radius: Theme.seasonal && root.profile.active ? 12px : 6px; horizontal-stretch: 0;
@@ -50,7 +176,7 @@ component ProfileCard inherits ContentPanel {
             details => { root.details(); }
         }
     }
-    if !root.list-view: GridLayout { spacing: 6px;
+    if !root.compact && !root.list-view: GridLayout { spacing: 6px;
     HorizontalLayout { col: 0; row: 0;
         spacing: 10px; cross-axis-alignment: center;
         Rectangle {
@@ -73,7 +199,7 @@ component ProfileCard inherits ContentPanel {
         details => { root.details(); }
     }
     }
-    detail := Disclosure {
+    if !root.compact: detail := Disclosure {
         expanded: root.expanded;
         if detail.mounted: VerticalLayout {
             spacing: 8px;
@@ -83,25 +209,68 @@ component ProfileCard inherits ContentPanel {
                 Caption { text: root.profile.detail; wrap: word-wrap; }
                 GeometryTarget { key: "profile-usage:" + root.profile.id; bounds: [usage.absolute-position.x, usage.absolute-position.y, usage.width, usage.height]; }
             }
-            HorizontalLayout {
-                spacing: 4px; alignment: start;
-                if !root.profile.builtin: ActionButton {
-                    text: @tr("订阅扩展"); compact: true; quiet: true;
-                    geometry-key: "profile-extension:" + root.profile.id;
-                    enabled: !UiData.working && !UiData.protected && !UiData.protection-pending;
-                    clicked => { UiActions.dispatch(Intent.profile-extension, "open", root.profile.id); }
+            ProfileSecondaryActions { profile: root.profile; }
+        }
+    }
+}
+
+component CompactProfileDrawer inherits Rectangle {
+    in property <bool> opened;
+    in property <ProfileItem> profile;
+    callback close();
+    presence := Presence { open: root.opened; motion-enabled: Motion.layout-active; }
+    visible: presence.mounted;
+    if presence.mounted: Rectangle {
+        opacity: presence.progress;
+        background: Theme.dark ? #00000040 : #00000018;
+        TouchArea { clicked => { root.close(); } }
+        drawer := Panel {
+            border-radius: 14px;
+            drop-shadow-blur: 24px;
+            drop-shadow-offset-y: 4px;
+            x: parent.width - self.width + (1 - presence.progress) * 28px;
+            y: 0px;
+            width: min(parent.width - 24px, 316px * Theme.text-scale);
+            height: parent.height;
+            TouchArea { }
+            VerticalLayout {
+                padding: 16px;
+                spacing: 12px;
+                alignment: start;
+                HorizontalLayout {
+                    spacing: 8px; cross-axis-alignment: center;
+                    Heading { text: @tr("订阅详情"); font-size: 16px * Theme.text-scale; horizontal-stretch: 1; }
+                    ActionButton {
+                        geometry-key: "profile-drawer-close";
+                        text: @tr("关闭"); compact: true; quiet: true;
+                        clicked => { root.close(); }
+                    }
                 }
-                if YamlDocument.available: ActionButton {
-                    text: @tr("订阅源码"); compact: true; quiet: true;
-                    geometry-key: "profile-yaml:" + root.profile.id;
-                    clicked => { YamlDocument.open(2, root.profile.id); }
+                Divider { }
+                HorizontalLayout {
+                    spacing: 8px; cross-axis-alignment: center;
+                    Label { text: root.profile.name; font-weight: 600; wrap: word-wrap; horizontal-stretch: 1; }
+                    Badge { text: root.profile.local ? @tr("本地") : @tr("badge" => "订阅"); tone: 4; }
                 }
-                ActionButton {
-                    text: @tr("删除订阅"); compact: true; quiet: true; danger: !root.profile.builtin;
-                    geometry-key: "profile-delete:" + root.profile.id;
-                    enabled: !root.profile.builtin && !UiData.working && !UiData.protected && !UiData.protection-pending;
-                    clicked => { UiActions.dispatch(Intent.delete-profile, root.profile.id, ""); }
+                if root.profile.source != "": Paragraph {
+                    text: @tr("来源：{}", root.profile.source);
+                    font-size: 12px * Theme.text-scale;
+                    color: Theme.secondary;
                 }
+                if !root.profile.local && root.profile.detail != "": usage := VerticalLayout {
+                    Paragraph {
+                        text: root.profile.detail;
+                        font-size: 12.5px * Theme.text-scale;
+                        color: Theme.ink;
+                    }
+                    GeometryTarget {
+                        key: "profile-usage:" + root.profile.id;
+                        bounds: [usage.absolute-position.x, usage.absolute-position.y, usage.width, usage.height];
+                    }
+                }
+                Divider { }
+                ProfileActions { profile: root.profile; expanded: false; show-detail-button: false; }
+                ProfileSecondaryActions { profile: root.profile; }
             }
         }
     }
@@ -113,52 +282,81 @@ export component SubscriptionsPage inherits PageSurface {
         bottom: min(0px, grid.visible-height - grid.content-height);
         turn(direction, scope) => { UiActions.dispatch(Intent.list-page, "" + max(0, UiData.page-offset + direction * 60), ""); }
     }
-    motion-revision: PageViews.profiles-list ? 1 : 0;
+    motion-revision: (PageViews.profiles-list ? 1 : 0) + PageViews.profiles-density * 2;
     motion-enabled: Motion.layout-active;
     property <string> expanded-id;
-        VerticalLayout {
-            spacing: Theme.page-gap;
-            HorizontalLayout { spacing: Theme.content-gap; cross-axis-alignment: center;
-                ViewToggle { geometry-key: "profiles-view"; list-view <=> PageViews.profiles-list; }
-                Field { placeholder: @tr("搜索名称或来源"); focus-id: "page-search"; text <=> UiData.query; edited(value) => { UiActions.dispatch(Intent.query, value, ""); } }
-                if YamlDocument.available: ActionButton { text: @tr("全局覆写"); geometry-key: "global-override"; clicked => { YamlDocument.open(1, ""); } }
+    property <int> compact-detail-index: -1;
+    property <int> density-mode: PageViews.profiles-density;
+    changed density-mode => { root.compact-detail-index = -1; }
+    VerticalLayout {
+        spacing: Theme.page-gap;
+        HorizontalLayout { spacing: Theme.content-gap; cross-axis-alignment: center;
+            ViewToggle { geometry-key: "profiles-view"; list-view <=> PageViews.profiles-list; }
+            DensityToggle { geometry-prefix: "profiles-density"; density <=> PageViews.profiles-density; }
+            Field { placeholder: @tr("搜索名称或来源"); focus-id: "page-search"; text <=> UiData.query; edited(value) => { UiActions.dispatch(Intent.query, value, ""); } }
+            if YamlDocument.available: ActionButton { text: @tr("全局覆写"); geometry-key: "global-override"; clicked => { YamlDocument.open(1, ""); } }
+            ActionButton {
+                text: @tr("新增");
+                geometry-key: "profile-add";
+                primary: true;
+                enabled: UiData.ready && !UiData.working && !UiData.protected && !UiData.protection-pending;
+                clicked => { UiActions.dispatch(Intent.add-profile, "", ""); }
             }
-            HorizontalLayout { spacing: Theme.content-gap; cross-axis-alignment: center;
-                Field {
-                    placeholder: @tr("粘贴订阅链接");
-                    text <=> UiData.profile-source; enabled: !UiData.protected && !UiData.protection-pending; edited(value) => { UiActions.dispatch(Intent.profile-source, value, ""); }
-                    accepted => { if UiData.ready && !UiData.working { UiActions.dispatch(Intent.add-profile, "", ""); } }
-                }
-                ActionButton { text: @tr("导入"); primary: true; enabled: UiData.ready && !UiData.working && !UiData.protected && !UiData.protection-pending; clicked => { UiActions.dispatch(Intent.add-profile, "", ""); } }
-            }
-            grid := ListView {
-                content-key: UiData.page-offset + "/" + UiData.query + "/" + (UiData.profiles-paginated ? "paged" : "all");
-                content-y <=> UiData.scroll-profiles;
-                property <int> columns: PageViews.profiles-list ? 1 : max(1, floor((self.visible-width + Theme.page-gap) / (288px * Theme.text-scale + Theme.page-gap)));
-                for row in ceil(UiData.profiles.length / grid.columns): HorizontalLayout {
-                    spacing: Theme.page-gap; cross-axis-alignment: start;
-                    padding-bottom: Theme.page-gap;
-                    for column in grid.columns: VerticalLayout {
-                        min-width: 0px; preferred-width: 0px; horizontal-stretch: 1; alignment: start;
-                        if row * grid.columns + column < UiData.profiles.length: ProfileCard {
-                            list-view: PageViews.profiles-list;
-                            profile: UiData.profiles[row * grid.columns + column];
-                            expanded: root.expanded-id == self.profile.id;
-                            details => { root.expanded-id = root.expanded-id == self.profile.id ? "" : self.profile.id; }
+        }
+        grid := ListView {
+            content-key: UiData.page-offset + "/" + UiData.query + "/" + (UiData.profiles-paginated ? "paged" : "all");
+            content-y <=> UiData.scroll-profiles;
+            property <length> grid-gap: PageViews.profiles-density >= 3 ? (PageViews.profiles-list ? 3px : 5px)
+                : PageViews.profiles-density == 2 ? (PageViews.profiles-list ? 4px : 6px)
+                : PageViews.profiles-density == 1 ? (PageViews.profiles-list ? 6px : 8px)
+                : Theme.page-gap;
+            property <length> col-ref: PageViews.profiles-density >= 3 ? 108px
+                : PageViews.profiles-density == 2 ? 132px
+                : PageViews.profiles-density == 1 ? 196px
+                : 288px;
+            property <int> columns: PageViews.profiles-list ? 1 : max(1, floor((self.visible-width + self.grid-gap) / (self.col-ref * Theme.text-scale + self.grid-gap)));
+            for row in ceil(UiData.profiles.length / grid.columns): HorizontalLayout {
+                spacing: grid.grid-gap; cross-axis-alignment: start;
+                padding-bottom: grid.grid-gap;
+                for column in grid.columns: VerticalLayout {
+                    min-width: 0px; preferred-width: 0px; horizontal-stretch: 1; alignment: start;
+                    if row * grid.columns + column < UiData.profiles.length: ProfileCard {
+                        list-view: PageViews.profiles-list;
+                        density: PageViews.profiles-density;
+                        profile: UiData.profiles[row * grid.columns + column];
+                        expanded: PageViews.profiles-density >= 1
+                            ? root.compact-detail-index == row * grid.columns + column
+                            : root.expanded-id == self.profile.id;
+                        details => {
+                            if PageViews.profiles-density >= 1 {
+                                root.compact-detail-index = root.compact-detail-index == row * grid.columns + column
+                                    ? -1 : row * grid.columns + column;
+                            } else {
+                                root.expanded-id = root.expanded-id == self.profile.id ? "" : self.profile.id;
+                            }
                         }
                     }
                 }
             }
-            if UiData.profiles.length == 0: ContentPanel { Caption { text: UiData.query != "" ? @tr("没有匹配的订阅") : @tr("导入订阅链接或本地 YAML 配置开始使用"); wrap: word-wrap; } }
-            HorizontalLayout { spacing: 8px; cross-axis-alignment: center;
-                Caption { text: UiData.page-status; }
-                ActionButton {
-                    geometry-key: "profiles-pagination"; quiet: true; compact: true;
-                    text: UiData.profiles-paginated ? @tr("显示全部") : @tr("分页显示");
-                    clicked => { UiActions.dispatch(Intent.profile-pagination, UiData.profiles-paginated ? "false" : "true", ""); }
-                }
-                if UiData.profiles-paginated: ActionButton { text: @tr("上一页"); quiet: true; compact: true; enabled: UiData.previous; clicked => { pager.request(-1, "", 0px); } }
-                if UiData.profiles-paginated: ActionButton { text: @tr("下一页"); quiet: true; compact: true; enabled: UiData.next; clicked => { pager.request(1, "", 0px); } }
-            }
         }
+        if UiData.profiles.length == 0: ContentPanel { Caption { text: UiData.query != "" ? @tr("没有匹配的订阅") : @tr("导入订阅链接或本地 YAML 配置开始使用"); wrap: word-wrap; } }
+        HorizontalLayout { spacing: 8px; cross-axis-alignment: center;
+            Caption { text: UiData.page-status; }
+            ActionButton {
+                geometry-key: "profiles-pagination"; quiet: true; compact: true;
+                text: UiData.profiles-paginated ? @tr("显示全部") : @tr("分页显示");
+                clicked => { UiActions.dispatch(Intent.profile-pagination, UiData.profiles-paginated ? "false" : "true", ""); }
+            }
+            if UiData.profiles-paginated: ActionButton { text: @tr("上一页"); quiet: true; compact: true; enabled: UiData.previous; clicked => { pager.request(-1, "", 0px); } }
+            if UiData.profiles-paginated: ActionButton { text: @tr("下一页"); quiet: true; compact: true; enabled: UiData.next; clicked => { pager.request(1, "", 0px); } }
+        }
+    }
+    CompactProfileDrawer {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        opened: PageViews.profiles-density >= 1 && root.compact-detail-index >= 0 && root.compact-detail-index < UiData.profiles.length;
+        profile: root.compact-detail-index >= 0 && root.compact-detail-index < UiData.profiles.length
+            ? UiData.profiles[root.compact-detail-index]
+            : { id: "", name: "", source: "", detail: "", active: false, local: false, builtin: false };
+        close => { root.compact-detail-index = -1; }
+    }
 }

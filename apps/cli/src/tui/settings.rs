@@ -160,6 +160,23 @@ fn proxy_mode_label(mode: ProxyMode, language: Language) -> &'static str {
     }
 }
 
+fn proxy_selection_label(
+    selection: clash_client_runtime::engine::ProxySelection,
+    language: Language,
+) -> String {
+    let selection = selection.normalized();
+    if selection.is_combined() {
+        let os_proxy = if selection.pac {
+            messages::output_value_proxy_pac(language)
+        } else {
+            messages::tui_settings_system_proxy(language)
+        };
+        format!("TUN + {os_proxy}")
+    } else {
+        proxy_mode_label(selection.legacy_mode(), language).into()
+    }
+}
+
 fn routing_mode_label(mode: &str, language: Language) -> &str {
     match mode {
         "rule" => messages::tui_settings_mode_rule(language),
@@ -234,13 +251,13 @@ pub(super) fn display(poll: &Poll, key: &str, language: Language) -> String {
         }
         "run_mode" => routing_mode_label(value.as_str().unwrap_or(""), language).into(),
         "proxy_mode" => {
-            let actual = poll.snapshot.proxy_mode();
-            let label = |mode| proxy_mode_label(mode, language);
-            if actual == poll.meta.settings.proxy_mode {
-                label(actual).into()
+            let actual = poll.snapshot.proxy_selection();
+            let preferred = poll.meta.settings.proxy_selection();
+            if actual == preferred {
+                proxy_selection_label(actual, language)
             } else {
-                let current = label(actual);
-                let preferred = label(poll.meta.settings.proxy_mode);
+                let current = proxy_selection_label(actual, language);
+                let preferred = proxy_selection_label(preferred, language);
                 messages::tui_proxy_startup_preference(language, current, preferred)
             }
         }

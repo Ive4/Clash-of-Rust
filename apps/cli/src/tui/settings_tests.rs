@@ -479,6 +479,11 @@ fn mode_choices_use_observed_state_and_proxy_preferences_are_labelled_separately
     poll.snapshot.tun = true;
     assert_eq!(
         settings::display(&poll, "proxy_mode", SimplifiedChinese),
+        "TUN + PAC 模式（启动偏好：TUN）"
+    );
+    poll.snapshot.pac = false;
+    assert_eq!(
+        settings::display(&poll, "proxy_mode", SimplifiedChinese),
         "TUN"
     );
 }

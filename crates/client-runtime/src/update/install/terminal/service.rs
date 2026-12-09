@@ -107,7 +107,7 @@ impl UserService {
                 &state,
                 &definitions,
                 managed,
-                engine.settings.proxy_mode == crate::engine::ProxyMode::Tun
+                engine.settings.proxy_selection().tun
                     || engine.settings.claude_protection.is_some(),
             )
         })();

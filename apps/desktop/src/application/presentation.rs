@@ -751,6 +751,13 @@ impl App {
                 ProxyMode::Pac => 3,
             }
         );
+        set!(
+            get_proxy_system,
+            set_proxy_system,
+            self.snapshot.system_proxy
+        );
+        set!(get_proxy_tun, set_proxy_tun, self.snapshot.tun);
+        set!(get_proxy_pac, set_proxy_pac, self.snapshot.pac);
         text!(
             get_download_rate,
             set_download_rate,

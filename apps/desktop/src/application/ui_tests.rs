@@ -1084,17 +1084,18 @@ fn home_mode_choices_have_visible_hit_targets_and_dispatch_each_action() {
     let mut models = ViewModels::default();
     models.attach(&data);
     app.present_slint(&data, &mut models);
+    data.set_ready(true);
     data.set_proxy_mode(2);
+    data.set_proxy_system(false);
+    data.set_proxy_tun(false);
+    data.set_proxy_pac(false);
     let events = pointer_events(&window);
     window.show().unwrap();
-    let _ = window.window().take_snapshot().unwrap();
+    motion_frame(&window, 0);
     for (title, expected, value) in [
         ("规则", Intent::Mode, "0"),
         ("全局", Intent::Mode, "1"),
         ("直连", Intent::Mode, "2"),
-        ("系统代理", Intent::ProxyMode, "0"),
-        ("TUN", Intent::ProxyMode, "1"),
-        ("PAC 模式", Intent::ProxyMode, "3"),
     ] {
         let key = format!("button:{title}");
         let bounds = target_bounds(&key);
@@ -1109,14 +1110,59 @@ fn home_mode_choices_have_visible_hit_targets_and_dispatch_each_action() {
         assert_eq!(recorded[0].0, expected);
         assert_eq!(recorded[0].1.as_str(), value);
     }
-    data.set_proxy_mode(0);
+    let trigger = target_bounds("proxy-drawer-trigger");
+    assert!(trigger[2] >= 120.0 && trigger[3] >= 32.0, "{trigger:?}");
+    click_target(&window, "proxy-drawer-trigger");
+    motion_frame(&window, 0);
+    assert!(window.get_proxy_drawer_open());
+    for (title, value) in [("系统代理", "system"), ("TUN", "tun"), ("PAC 模式", "pac")] {
+        let key = format!("button:{title}");
+        let bounds = target_bounds(&key);
+        assert!(
+            bounds[2] >= 120.0 && bounds[3] >= 40.0,
+            "{title}: {bounds:?}"
+        );
+        events.borrow_mut().clear();
+        click_target(&window, &key);
+        let recorded = events.borrow();
+        assert_eq!(recorded.len(), 1, "{title}: {recorded:?}");
+        assert_eq!(recorded[0].0, Intent::ProxyToggle);
+        assert_eq!(recorded[0].1.as_str(), value);
+    }
+    data.set_proxy_mode(1);
+    data.set_proxy_system(true);
+    data.set_proxy_tun(true);
+    data.set_proxy_pac(false);
+    motion_frame(&window, 0);
     events.borrow_mut().clear();
-    click_target(&window, "button:系统代理");
+    click_target(&window, "proxy-drawer-off");
     let recorded = events.borrow();
-    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded.len(), 1, "{recorded:?}");
     assert_eq!(recorded[0].0, Intent::ProxyMode);
     assert_eq!(recorded[0].1.as_str(), "2");
+    click_target(&window, "proxy-drawer-close");
+    motion_frame(&window, 0);
+    assert!(!window.get_proxy_drawer_open());
     window.hide().unwrap();
+}
+
+#[test]
+fn home_proxy_toggle_intents_queue_independent_proxy_actions() {
+    use crate::application::commands::ProxyMethod;
+    let mut app = fixture(Page::Home);
+    app.busy = true;
+    for (value, expected) in [
+        ("system", ProxyMethod::System),
+        ("tun", ProxyMethod::Tun),
+        ("pac", ProxyMethod::Pac),
+    ] {
+        let _ = app.ui_intent(Intent::ProxyToggle, value, "");
+        assert!(
+            matches!(app.queued_actions.back(), Some(Action::ToggleProxy(method)) if *method == expected),
+            "{value}: {:?}",
+            app.queued_actions.back()
+        );
+    }
 }
 
 #[test]
@@ -5752,6 +5798,8 @@ fn recreated_window_models_project_live_proxy_state_instead_of_saved_preferences
         (false, true, false, 1),
         (false, false, false, 2),
         (false, false, true, 3),
+        (true, true, false, 1),
+        (false, true, true, 1),
     ] {
         app.snapshot.system_proxy = system;
         app.snapshot.tun = tun;
@@ -5763,6 +5811,9 @@ fn recreated_window_models_project_live_proxy_state_instead_of_saved_preferences
             models.attach(&data);
             app.present(&data, &mut models);
             assert_eq!(data.get_proxy_mode(), expected);
+            assert_eq!(data.get_proxy_system(), system);
+            assert_eq!(data.get_proxy_tun(), tun);
+            assert_eq!(data.get_proxy_pac(), pac);
             assert_eq!(app.snapshot.system_proxy, system);
             assert_eq!(app.snapshot.tun, tun);
             assert_eq!(app.snapshot.pac, pac);
@@ -6558,6 +6609,9 @@ fn protection_locks_rule_controls_and_proxy_mode_without_a_warning_or_draft_chan
     assert!(!app.updates.checking && !app.geo_updating);
     for mode in ["0", "1", "2"] {
         let _ = app.ui_intent(Intent::ProxyMode, mode, "");
+    }
+    for method in ["system", "tun", "pac"] {
+        let _ = app.ui_intent(Intent::ProxyToggle, method, "");
     }
     app.page = Page::Settings;
     let settings = serde_json::to_value(&app.settings).unwrap();

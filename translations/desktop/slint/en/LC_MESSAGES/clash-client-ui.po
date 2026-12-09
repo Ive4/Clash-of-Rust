@@ -1611,3 +1611,84 @@ msgstr "Leave blank to keep the saved key"
 
 msgid "移除已保存的 age 私钥"
 msgstr "Remove saved age secret key"
+
+msgid "关闭全部代理"
+msgstr "Disable all proxies"
+
+msgid "TUN + 系统代理  ·  全局接管与系统代理同时生效"
+msgstr "TUN + System proxy  ·  Global tunnel and system proxy active together"
+
+msgid "TUN + PAC 模式  ·  全局接管与 PAC 分流同时生效"
+msgstr "TUN + PAC mode  ·  Global tunnel and PAC routing active together"
+
+msgid "紧凑"
+msgstr "Compact"
+
+msgid "代理方式"
+msgstr "Proxy methods"
+
+msgid "当前生效：TUN + 系统代理"
+msgstr "Active: TUN + System proxy"
+
+msgid "当前生效：TUN + PAC 模式"
+msgstr "Active: TUN + PAC mode"
+
+msgid "当前生效：TUN"
+msgstr "Active: TUN"
+
+msgid "当前生效：系统代理"
+msgstr "Active: System proxy"
+
+msgid "当前生效：PAC 模式"
+msgstr "Active: PAC mode"
+
+msgid "当前生效：仅端口代理"
+msgstr "Active: Port-only proxy"
+
+msgid "接管系统代理应用，与 PAC 模式互斥"
+msgstr "Routes apps using OS proxy settings; exclusive with PAC"
+
+msgid "创建虚拟网卡接管全局流量，可独立开关"
+msgstr "Virtual network adapter for global traffic; toggles independently"
+
+msgid "按自动配置脚本分流，与系统代理互斥"
+msgstr "Routes via auto-config script; exclusive with system proxy"
+
+msgid "TUN 可与系统代理或 PAC 同时开启；全部关闭后保留本地混合端口。"
+msgstr "TUN can run alongside System proxy or PAC. Turning all off keeps the local mixed port active."
+
+msgid "关闭全部代理（仅端口代理）"
+msgstr "Disable all proxies (port-only)"
+
+msgid "订阅详情"
+msgstr "Subscription details"
+
+msgid "大"
+msgstr "L"
+
+msgid "中"
+msgstr "M"
+
+msgid "小"
+msgstr "S"
+
+msgid "微"
+msgstr "XS"
+
+msgid "新增"
+msgstr "Add"
+
+msgid "可选，留空自动识别"
+msgstr "Optional; leave blank to detect"
+
+msgid "地址"
+msgstr "Address"
+
+msgid "订阅链接或本地文件路径"
+msgstr "Subscription URL or local file path"
+
+msgid "密码"
+msgstr "Password"
+
+msgid "可选，填写 age 私钥（AGE-SECRET-KEY-…）"
+msgstr "Optional; age secret key (AGE-SECRET-KEY-…)"

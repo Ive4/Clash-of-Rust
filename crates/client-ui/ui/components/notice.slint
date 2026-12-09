@@ -95,7 +95,7 @@ export component DesktopNotice inherits Rectangle {
                 }
             }
             if UiData.notice-error: DiagnosticActions { context: root.message; notice-control: true;
-                if UiData.notice-recover-network && UiData.proxy-mode != 2 && !UiData.protected && !UiData.protection-pending: ActionButton {
+                if UiData.notice-recover-network && (UiData.proxy-system || UiData.proxy-tun || UiData.proxy-pac) && !UiData.protected && !UiData.protection-pending: ActionButton {
                     modal-control: true; notice-control: true; compact: true; quiet: true; text: @tr("仅端口代理"); enabled: !UiData.working;
                     clicked => { UiActions.dispatch(Intent.proxy-mode, "2", ""); }
                 }

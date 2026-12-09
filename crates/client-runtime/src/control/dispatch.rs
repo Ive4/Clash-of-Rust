@@ -296,6 +296,7 @@ pub(super) async fn execute(
             | Command::Select { .. }
             | Command::Mode { .. }
             | Command::Proxy { .. }
+            | Command::ProxySelection { .. }
             | Command::Protect { .. }
             | Command::Delay { .. }
     );
@@ -519,14 +520,28 @@ pub(super) async fn execute(
                     "请先关闭 Claude 保护"
                 );
                 engine.proxy_mode(mode).await?;
-                let settings = Settings {
-                    proxy_mode: mode,
-                    ..engine.settings.clone()
-                };
+                let mut settings = engine.settings.clone();
+                settings.set_proxy_selection(crate::engine::ProxySelection::from_legacy(mode));
                 engine.save_settings(settings).await?;
             } else {
                 start(&mut engine).await?;
                 engine.select_proxy_mode(mode).await?;
+            }
+        }
+        Command::ProxySelection { selection } => {
+            let selection = selection.normalized();
+            if selection.is_off() && !engine.running() {
+                anyhow::ensure!(
+                    engine.settings.claude_protection.is_none(),
+                    "请先关闭 Claude 保护"
+                );
+                engine.proxy_selection(selection).await?;
+                let mut settings = engine.settings.clone();
+                settings.set_proxy_selection(selection);
+                engine.save_settings(settings).await?;
+            } else {
+                start(&mut engine).await?;
+                engine.select_proxy_selection(selection).await?;
             }
         }
         Command::Protect { enabled } => {

@@ -37,6 +37,9 @@ fn legacy_message(message: &str, language: Language) -> Option<&'static str> {
         "订阅定时下载失败，已保留原配置与运行状态" => {
             "Scheduled subscription download failed. Configuration and running state retained"
         }
+        "全部节点不可达，TUN 与系统代理仍开启。请更换节点；更新失败后会自动尝试直连。" => {
+            "All nodes are unreachable; TUN and system proxy remain enabled. Choose another node; failed updates will retry using a direct connection."
+        }
         "全部节点不可达，TUN 仍开启。请更换节点；更新失败后会自动尝试直连。" => {
             "All nodes are unreachable; TUN remains enabled. Choose another node; failed updates will retry using a direct connection."
         }

@@ -211,11 +211,12 @@ pub(super) fn run(
             .build()?,
     );
     let _context = worker.enter();
-    let (nodes_list, profiles_list) = state.list_views();
+    let (nodes_list, profiles_list, profiles_density) = state.list_views();
     let saved_view = Some(wire::ViewState {
         position: state.position(),
         nodes_list,
         profiles_list,
+        profiles_density,
         ..Default::default()
     });
     let (app, initial) = App::new(startup, state);
@@ -413,10 +414,11 @@ impl DesktopHost {
     }
     fn remember_view(&mut self, mut view: wire::ViewState) {
         let minimized = self.window.as_ref().is_some_and(|w| w.metrics.minimized);
-        let views_changed = self
-            .app
-            .window_state
-            .capture_list_views(view.nodes_list, view.profiles_list);
+        let views_changed = self.app.window_state.capture_list_views(
+            view.nodes_list,
+            view.profiles_list,
+            view.profiles_density,
+        );
         if self.app.window_state.capture_position(
             view.position,
             view.maximized,

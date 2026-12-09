@@ -394,7 +394,7 @@ async fn request_bytes(response: &mut reqwest::Response) -> Result<Vec<u8>> {
 #[derive(PartialEq, Eq)]
 struct NetworkState {
     running: bool,
-    preferred: ProxyMode,
+    preferred: ProxySelection,
     owned_pac: Option<String>,
     mixed_port: u16,
 }
@@ -410,7 +410,7 @@ impl NetworkState {
         };
         Ok(Self {
             running: owner.running(),
-            preferred: owner.settings.proxy_mode,
+            preferred: owner.settings.proxy_selection(),
             owned_pac,
             mixed_port: owner.settings.mixed_port,
         })
@@ -1081,7 +1081,7 @@ mod tests {
         owner.pac_server.lock().unwrap().start(server);
         let network = NetworkState {
             running: true,
-            preferred: ProxyMode::Pac,
+            preferred: ProxySelection::from_legacy(ProxyMode::Pac),
             owned_pac: Some(url.clone()),
             mixed_port: port,
         };

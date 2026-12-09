@@ -32,6 +32,15 @@ export component Preview inherits AppWindow {
     in-out property <string> preview-theme-pack-name <=> Theme.pack-name;
     in-out property <bool> preview-list-view;
     changed preview-list-view => { PageViews.nodes-list = root.preview-list-view; PageViews.profiles-list = root.preview-list-view; }
+    in-out property <int> preview-profiles-density;
+    changed preview-profiles-density => { PageViews.profiles-density = root.preview-profiles-density; }
+    in-out property <bool> preview-proxy-system: true;
+    changed preview-proxy-system => { UiData.proxy-system = root.preview-proxy-system; }
+    in-out property <bool> preview-proxy-tun;
+    changed preview-proxy-tun => { UiData.proxy-tun = root.preview-proxy-tun; }
+    in-out property <bool> preview-proxy-pac;
+    changed preview-proxy-pac => { UiData.proxy-pac = root.preview-proxy-pac; }
+    in-out property <bool> preview-proxy-drawer <=> root.proxy-drawer-open;
     in-out property <int> preview-page <=> UiData.page;
     in-out property <int> preview-network-tool <=> UiData.network-tool;
     changed preview-network-tool => {
@@ -64,7 +73,12 @@ export component Preview inherits AppWindow {
     in-out property <float> preview-notice-elapsed <=> UiData.notice-elapsed;
     in-out property <bool> preview-protection-pending <=> UiData.protection-pending;
     in-out property <bool> preview-protected <=> UiData.protected;
-    changed preview-protected => { UiData.proxy-mode = root.preview-protected ? 1 : 0; }
+    changed preview-protected => {
+        UiData.proxy-mode = root.preview-protected ? 1 : 0;
+        UiData.proxy-tun = root.preview-protected;
+        UiData.proxy-system = !root.preview-protected;
+        UiData.proxy-pac = false;
+    }
     in-out property <int> preview-protection-health <=> UiData.protection-health;
     in-out property <string> preview-protection-message <=> UiData.protection-message;
     in-out property <bool> preview-update-prereleases <=> UiData.update-prereleases;
@@ -93,11 +107,11 @@ export component Preview inherits AppWindow {
     in-out property <length> preview-settings-scroll <=> UiData.scroll-settings;
     in-out property <bool> raw-rule <=> UiData.rule-text-mode;
     changed dialog => {
-        UiData.modal = root.dialog == 1 || root.dialog == 2 ? 1 : root.dialog == 3 ? 7 : root.dialog == 5 ? 2 : root.dialog == 6 ? 11 : root.dialog == 10 ? 12 : root.dialog == 11 ? 10 : root.dialog;
+        UiData.modal = root.dialog == 1 || root.dialog == 2 ? 1 : root.dialog == 3 ? 7 : root.dialog == 5 ? 2 : root.dialog == 6 ? 11 : root.dialog == 10 ? 12 : root.dialog == 11 ? 10 : root.dialog == 14 ? 3 : root.dialog;
         UiData.modal-can-accept = true;
-        UiData.modal-title = root.dialog == 1 ? "删除订阅？" : root.dialog == 2 ? "放弃未保存的修改？" : root.dialog == 3 ? "开启 Claude 保护？" : root.dialog == 4 ? "新建规则" : root.dialog == 5 ? "编辑订阅" : root.dialog == 6 ? "Netflix · 检测详情" : root.dialog == 11 ? "连接详情" : "强调色";
+        UiData.modal-title = root.dialog == 1 ? "删除订阅？" : root.dialog == 2 ? "放弃未保存的修改？" : root.dialog == 3 ? "开启 Claude 保护？" : root.dialog == 4 ? "新建规则" : root.dialog == 5 ? "编辑订阅" : root.dialog == 6 ? "Netflix · 检测详情" : root.dialog == 11 ? "连接详情" : root.dialog == 14 ? "新增订阅" : "强调色";
         UiData.modal-description = root.dialog == 1 ? "将删除“备用订阅”及其配置文件。此操作无法撤销。" : root.dialog == 2 ? "尚有未应用的修改。放弃后将恢复已保存的规则。" : root.dialog == 3 ? "将固定当前节点，启用 TUN、代理 DNS、广泛规则与实时拦截，并关闭当前内核连接。共享服务可能影响其他应用，关闭后恢复原设置。" : root.dialog == 6 ? "检测结果：确认可用\n识别地区：德国\n响应时间：128 ms\n\n以下为固定演示数据，不代表真实网络检测。" : "";
-        UiData.modal-accept = root.dialog == 1 ? "删除订阅" : root.dialog == 2 ? "放弃修改" : root.dialog == 3 ? "开启保护" : root.dialog == 10 ? "完成" : root.dialog == 6 || root.dialog == 11 ? "" : "保存";
+        UiData.modal-accept = root.dialog == 1 ? "删除订阅" : root.dialog == 2 ? "放弃修改" : root.dialog == 3 ? "开启保护" : root.dialog == 10 ? "完成" : root.dialog == 6 || root.dialog == 11 ? "" : root.dialog == 14 ? "导入" : "保存";
         UiData.modal-danger = root.dialog == 1 || root.dialog == 2;
         if root.dialog == 13 {
             UiData.modal-title = "日志详情";
@@ -123,6 +137,10 @@ export component Preview inherits AppWindow {
         Motion.enabled = root.preview-motion;
         Theme.hide-seasonal-greeting = !root.preview-greeting;
         UiData.fake-ip-editor = root.preview-fake-ip-editor;
+        PageViews.profiles-density = root.preview-profiles-density;
+        UiData.proxy-system = root.preview-proxy-system;
+        UiData.proxy-tun = root.preview-proxy-tun;
+        UiData.proxy-pac = root.preview-proxy-pac;
         UiData.version = "0.7.5-f1";
         UiData.ready = true; UiData.running = true;
         UiData.profile = root.preview-long-names ? root.long-name : "我的订阅"; UiData.node = root.preview-long-names ? root.long-name : "🇩🇪 德国 01 · IPv6";

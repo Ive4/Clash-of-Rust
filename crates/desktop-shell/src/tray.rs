@@ -1,5 +1,5 @@
 //! Native tray uses AppKit's main thread on macOS, its own thread elsewhere.
-use crate::{config::Language, engine::ProxyMode, messages};
+use crate::{config::Language, engine::ProxySelection, messages};
 use std::{
     sync::{OnceLock, mpsc},
     time::{Duration, Instant},
@@ -163,7 +163,7 @@ pub use clash_client_runtime::tray_model::Nodes;
 struct State {
     language: Language,
     mode: String,
-    proxy_mode: ProxyMode,
+    proxy: ProxySelection,
     running: bool,
     nodes: Option<std::sync::Arc<Nodes>>,
     speed: Option<(u64, u64)>,
@@ -174,7 +174,7 @@ impl State {
         Self {
             language,
             mode: String::new(),
-            proxy_mode: ProxyMode::Off,
+            proxy: ProxySelection::off(),
             running: false,
             nodes: None,
             speed: None,
@@ -192,10 +192,7 @@ fn tray_icon(kind: crate::icons::Kind) -> Icon {
 }
 
 fn update_icon(icon: &tray_icon::TrayIcon, kind: &mut crate::icons::Kind, state: &State) {
-    let next = crate::icons::tray_kind(
-        state.proxy_mode.uses_system_proxy(),
-        state.proxy_mode == ProxyMode::Tun,
-    );
+    let next = crate::icons::tray_kind(state.proxy.uses_system_proxy(), state.proxy.tun);
     if next != *kind {
         #[cfg(target_os = "macos")]
         let result = icon.set_icon_templated(Some(tray_icon(next)));
@@ -259,19 +256,19 @@ impl Guard {
     }
 
     fn publish(&self, snapshot: &crate::engine::Snapshot, language: Language, force: bool) {
-        let proxy_mode = snapshot.proxy_mode();
+        let proxy = snapshot.proxy_selection();
         let changed = self.updates.send_if_modified(|current| {
             if !force
                 && current.language == language
                 && current.mode == snapshot.mode
-                && current.proxy_mode == proxy_mode
+                && current.proxy == proxy
                 && current.running == snapshot.running
             {
                 false
             } else {
                 current.language = language;
                 current.mode.clone_from(&snapshot.mode);
-                current.proxy_mode = proxy_mode;
+                current.proxy = proxy;
                 current.running = snapshot.running;
                 if !snapshot.running {
                     current.nodes = None;
@@ -346,14 +343,13 @@ impl Checks {
             item.set_checked(state.running && state.mode == *mode);
             item.set_enabled(state.running);
         }
-        self.system_proxy
-            .set_checked(state.proxy_mode == ProxyMode::System);
+        self.system_proxy.set_checked(state.proxy.system_proxy);
         self.system_proxy.set_enabled(state.running);
-        self.tun.set_checked(state.proxy_mode == ProxyMode::Tun);
+        self.tun.set_checked(state.proxy.tun);
         self.tun.set_enabled(state.running);
-        self.pac.set_checked(state.proxy_mode == ProxyMode::Pac);
+        self.pac.set_checked(state.proxy.pac);
         self.pac.set_enabled(state.running);
-        self.off.set_checked(state.proxy_mode == ProxyMode::Off);
+        self.off.set_checked(state.proxy.is_off());
         self.traffic.set_text(state.speed.map_or_else(
             || messages::tray_speed_off(language).into(),
             |(up, down)| format!("↑ {}  ↓ {}", speed(up), speed(down)),

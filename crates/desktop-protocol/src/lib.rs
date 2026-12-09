@@ -90,7 +90,7 @@ impl<T: Clone> List<T> {
 }
 include!(concat!(env!("OUT_DIR"), "/contract.rs"));
 
-pub const PROTOCOL: u32 = 33;
+pub const PROTOCOL: u32 = 34;
 pub const LIMIT: usize = 8 * 1024 * 1024;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct Size {
@@ -111,6 +111,8 @@ pub struct ViewState {
     pub nodes_list: bool,
     #[serde(default)]
     pub profiles_list: bool,
+    #[serde(default)]
+    pub profiles_density: u8,
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Metrics {
@@ -312,6 +314,7 @@ mod tests {
         let state = ViewState {
             nodes_list: true,
             profiles_list: true,
+            profiles_density: 2,
             sidebar_collapsed: true,
             ..Default::default()
         };
@@ -321,6 +324,7 @@ mod tests {
         };
         assert!(decoded.nodes_list);
         assert!(decoded.profiles_list);
+        assert_eq!(decoded.profiles_density, 2);
         assert!(decoded.sidebar_collapsed);
     }
     #[test]
@@ -373,6 +377,9 @@ mod tests {
             .into(),
         );
         data.set_fake_ip_removed_defaults(2);
+        data.set_proxy_system(true);
+        data.set_proxy_tun(true);
+        data.set_proxy_pac(false);
         data.set_connection_recording(true);
         data.set_connection_view(2);
         data.set_connection_detail_recorded(true);
@@ -437,6 +444,9 @@ mod tests {
         assert_eq!(exclusion.domain, "localhost");
         assert_eq!(exclusion.source, "用户自定义、DNS 覆盖");
         assert_eq!(decoded.fake_ip_removed_defaults, 2);
+        assert!(decoded.proxy_system);
+        assert!(decoded.proxy_tun);
+        assert!(!decoded.proxy_pac);
         assert!(decoded.connection_recording);
         assert_eq!(decoded.connection_view, 2);
         assert!(decoded.connection_detail_recorded);

@@ -1,10 +1,12 @@
-import { ActionButton } from "controls.slint";
+import { ActionButton, Select } from "controls.slint";
 import { Theme } from "../theme/palette.slint";
 import { Motion } from "motion.slint";
 
 export global PageViews {
     in-out property <bool> nodes-list;
     in-out property <bool> profiles-list;
+    // 0: 大（标准）, 1: 中, 2: 小（紧凑）, 3: 微（极简）
+    in-out property <int> profiles-density: 0;
 }
 
 export component ViewModeIcon inherits Rectangle {
@@ -38,4 +40,17 @@ export component ViewToggle inherits ActionButton {
         width: 18px; height: 18px;
     }
     clicked => { root.list-view = !root.list-view; }
+}
+
+export component DensityToggle inherits Select {
+    in-out property <int> density;
+    in property <string> geometry-prefix: "density";
+    geometry-key: root.geometry-prefix;
+    min-width: max(72px, 78px * Theme.text-scale);
+    preferred-width: max(72px, 78px * Theme.text-scale);
+    minimum-popup-width: 88px * Theme.text-scale;
+    horizontal-stretch: 0;
+    options: [@tr("大"), @tr("中"), @tr("小"), @tr("微")];
+    value: self.options[max(0, min(3, root.density))];
+    selected(index, chosen) => { root.density = index; }
 }

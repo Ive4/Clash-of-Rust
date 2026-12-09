@@ -9,11 +9,12 @@ macro_rules! view_state {
         pub fn capture(window:&AppWindow)->ViewState{
             let data=window.global::<UiData>();let position=native_position(window);let(maximized,fullscreen)=native_state(window);
             let views=window.global::<PageViews>();
-            ViewState{page:data.get_page(),scroll:[$(data.$get()),+],accent:(data.get_modal()==12).then(||window.get_accent_draft()),position,maximized,fullscreen,sidebar_collapsed:window.get_sidebar_collapsed(),nodes_list:views.get_nodes_list(),profiles_list:views.get_profiles_list()}
+            ViewState{page:data.get_page(),scroll:[$(data.$get()),+],accent:(data.get_modal()==12).then(||window.get_accent_draft()),position,maximized,fullscreen,sidebar_collapsed:window.get_sidebar_collapsed(),nodes_list:views.get_nodes_list(),profiles_list:views.get_profiles_list(),profiles_density:views.get_profiles_density().clamp(0,3) as u8}
         }
         pub fn prepare(state:&ViewState,window:&AppWindow)->bool{
             window.global::<PageViews>().set_nodes_list(state.nodes_list);
             window.global::<PageViews>().set_profiles_list(state.profiles_list);
+            window.global::<PageViews>().set_profiles_density(i32::from(state.profiles_density.min(3)));
             if let Some((x,y))=state.position{window.window().set_position(fit_window_position(window,slint::PhysicalPosition::new(x,y)));}
             if window.window().is_maximized()!=state.maximized{window.window().set_maximized(state.maximized);}
             if window.window().is_fullscreen()!=state.fullscreen{window.window().set_fullscreen(state.fullscreen);}
@@ -174,27 +175,40 @@ mod tests {
     #[test]
     fn list_views_restore_before_initial_geometry_and_late_frames_preserve_new_input() {
         slint::platform::set_platform(Box::new(Headless)).unwrap();
-        for (nodes_list, profiles_list) in [(true, false), (false, true)] {
+        for (nodes_list, profiles_list, profiles_density) in
+            [(true, false, 2_u8), (false, true, 3_u8)]
+        {
             let window = AppWindow::new().unwrap();
             let saved = ViewState {
                 nodes_list,
                 profiles_list,
+                profiles_density,
                 ..Default::default()
             };
             prepare(&saved, &window);
             let initial = capture(&window);
             assert_eq!(
-                (initial.nodes_list, initial.profiles_list),
-                (nodes_list, profiles_list)
+                (
+                    initial.nodes_list,
+                    initial.profiles_list,
+                    initial.profiles_density
+                ),
+                (nodes_list, profiles_list, profiles_density)
             );
+            let next_density = if profiles_density == 0 { 1 } else { 0 };
             let views = window.global::<PageViews>();
             views.set_nodes_list(!nodes_list);
             views.set_profiles_list(!profiles_list);
+            views.set_profiles_density(i32::from(next_density));
             restore(&saved, &window);
             let current = capture(&window);
             assert_eq!(
-                (current.nodes_list, current.profiles_list),
-                (!nodes_list, !profiles_list)
+                (
+                    current.nodes_list,
+                    current.profiles_list,
+                    current.profiles_density
+                ),
+                (!nodes_list, !profiles_list, next_density)
             );
         }
     }

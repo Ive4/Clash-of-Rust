@@ -17,15 +17,17 @@ slint::slint! {
     import { RuleDragHandle } from "../ui/components/rule-drag.slint";
     import { ConnectionsPage } from "../ui/pages/connections.slint";
     import { LogsPage } from "../ui/pages/logs.slint";
+    import { SubscriptionsPage } from "../ui/pages/subscriptions.slint";
     import { SettingsPage, SettingsNavigation } from "../ui/pages/settings.slint";
     import { NetworkPage } from "../ui/pages/network.slint";
     import { IpCheckPage } from "../ui/pages/ip-check.slint";
     import { PreviewReports } from "../ui/preview-reports.slint";
     import "../../../resources/fonts/SourceHanSansCN-Regular.otf";
     import { UiData } from "../ui/state.slint";
-    import { ConnectionItem, LogItem } from "../ui/models.slint";
-    export { ConnectionItem, LogItem } from "../ui/models.slint";
+    import { ConnectionItem, LogItem, ProfileItem } from "../ui/models.slint";
+    export { ConnectionItem, LogItem, ProfileItem } from "../ui/models.slint";
     export { Intent, UiActions } from "../ui/state.slint";
+    export { PageViews } from "../ui/components/view-toggle.slint";
     import { Theme } from "../ui/theme/palette.slint";
     export { UiGeometry } from "../ui/components/geometry.slint";
     import { YamlDocumentPanel } from "../ui/components/yaml-document.slint";
@@ -54,6 +56,14 @@ slint::slint! {
         preferred-width: 950px; preferred-height: 540px;
         in-out property <[LogItem]> logs <=> UiData.logs;
         LogsPage { width: parent.width; height: parent.height; }
+    }
+
+    export component DesktopSubscriptionsProbe inherits Window {
+        preferred-width: 950px; preferred-height: 640px;
+        default-font-family: "Source Han Sans CN";
+        in-out property <[ProfileItem]> profiles <=> UiData.profiles;
+        in-out property <bool> ready <=> UiData.ready;
+        SubscriptionsPage { width: parent.width; height: parent.height; }
     }
 
     export component DesktopNetworkToolboxProbe inherits Window {
@@ -1414,4 +1424,155 @@ fn settings_navigation_tracks_scroll_and_preserves_drafts() {
     assert_eq!(active_section(&pixels), 0);
     assert_eq!(settings.get_draft(), "7897");
     settings.hide().unwrap();
+}
+
+#[test]
+fn subscriptions_density_toggle_switches_between_standard_and_compact_independently_of_list_view() {
+    let (adapter, clock) = headless(950, 640);
+    let page = DesktopSubscriptionsProbe::new().unwrap();
+    page.set_ready(true);
+    page.set_profiles(slint::ModelRc::new(slint::VecModel::from(vec![
+        ProfileItem {
+            id: "main".into(),
+            name: "我的订阅".into(),
+            source: "https://example.com/subscription".into(),
+            detail: "已用 2.4/100 GiB · 到期 2026-12-31 · 更新 10-15 10:30".into(),
+            active: true,
+            local: false,
+            builtin: false,
+        },
+        ProfileItem {
+            id: "backup".into(),
+            name: "备用订阅".into(),
+            source: "https://example.org/sub".into(),
+            detail: "已用 1/50 GiB · 不限期 · 更新 10-14 18:20".into(),
+            active: false,
+            local: false,
+            builtin: false,
+        },
+    ])));
+    let targets = Rc::new(RefCell::new(std::collections::BTreeMap::new()));
+    let measured = targets.clone();
+    page.global::<UiGeometry>().on_measured(move |key, bounds| {
+        measured
+            .borrow_mut()
+            .insert(key.to_string(), bounds.iter().collect::<Vec<f32>>());
+    });
+    let geometry = page.global::<UiGeometry>();
+    geometry.set_enabled(true);
+    geometry.set_revision(geometry.get_revision().wrapping_add(1));
+    let views = page.global::<PageViews>();
+    views.set_profiles_list(false);
+    views.set_profiles_density(0);
+    page.show().unwrap();
+    frame(&adapter, 950, 640);
+    advance(&clock, Duration::from_millis(50));
+    frame(&adapter, 950, 640);
+
+    let click_key = |key: &str| {
+        let bounds = targets.borrow()[key].clone();
+        assert!(bounds[2] > 0. && bounds[3] > 0., "{key}: {bounds:?}");
+        let position = LogicalPosition::new(bounds[0] + bounds[2] / 2., bounds[1] + bounds[3] / 2.);
+        for event in [
+            WindowEvent::PointerPressed {
+                position,
+                button: PointerEventButton::Left,
+            },
+            WindowEvent::PointerReleased {
+                position,
+                button: PointerEventButton::Left,
+            },
+        ] {
+            page.window().dispatch_event(event);
+        }
+        geometry.set_revision(geometry.get_revision().wrapping_add(1));
+        advance(&clock, Duration::from_millis(250));
+        frame(&adapter, 950, 640);
+    };
+
+    let click_density = |index: usize| {
+        click_key("profiles-density");
+        let popup = targets.borrow()["popup:profiles-density"].clone();
+        let option = targets.borrow()[&format!("option:profiles-density/{index}")].clone();
+        let position = LogicalPosition::new(
+            popup[0].clamp(0.0, (950.0 - popup[2]).max(0.0)) + option[0] + option[2] / 2.0,
+            popup[1].clamp(0.0, (640.0 - popup[3]).max(0.0)) + option[1] + option[3] / 2.0,
+        );
+        for event in [
+            WindowEvent::PointerPressed {
+                position,
+                button: PointerEventButton::Left,
+            },
+            WindowEvent::PointerReleased {
+                position,
+                button: PointerEventButton::Left,
+            },
+        ] {
+            page.window().dispatch_event(event);
+        }
+        geometry.set_revision(geometry.get_revision().wrapping_add(1));
+        advance(&clock, Duration::from_millis(250));
+        frame(&adapter, 950, 640);
+    };
+
+    let standard_grid_bounds = targets.borrow()["profile:main"].clone();
+    click_density(1);
+    assert_eq!(views.get_profiles_density(), 1);
+    assert!(!views.get_profiles_list());
+    let medium_grid_bounds = targets.borrow()["profile:main"].clone();
+    assert!(medium_grid_bounds[3] < standard_grid_bounds[3]);
+    assert!(medium_grid_bounds[2] < standard_grid_bounds[2]);
+
+    click_density(2);
+    assert_eq!(views.get_profiles_density(), 2);
+    let compact_grid_bounds = targets.borrow()["profile:main"].clone();
+    assert!(compact_grid_bounds[3] < medium_grid_bounds[3]);
+    assert!(compact_grid_bounds[2] < medium_grid_bounds[2]);
+
+    click_density(3);
+    assert_eq!(views.get_profiles_density(), 3);
+    let micro_grid_bounds = targets.borrow()["profile:main"].clone();
+    assert!(micro_grid_bounds[3] < compact_grid_bounds[3]);
+    assert!(micro_grid_bounds[2] <= compact_grid_bounds[2]);
+
+    click_key("profile-detail:main");
+    let usage = targets.borrow()["profile-usage:main"].clone();
+    assert!(
+        usage[2] > 0. && usage[3] > 0.,
+        "compact detail usage: {usage:?}"
+    );
+    click_key("profile-drawer-close");
+
+    click_key("profiles-view");
+    assert!(views.get_profiles_list());
+    assert_eq!(views.get_profiles_density(), 3);
+    let add_bounds = targets.borrow()["profile-add"].clone();
+    assert!(
+        add_bounds[2] >= 48. && add_bounds[3] >= 32.,
+        "{add_bounds:?}"
+    );
+    let dispatched = Rc::new(RefCell::new(Vec::<(Intent, String, String)>::new()));
+    let dispatched_sink = dispatched.clone();
+    page.global::<UiActions>().on_dispatch(move |intent, a, b| {
+        dispatched_sink
+            .borrow_mut()
+            .push((intent, a.to_string(), b.to_string()));
+    });
+    click_key("profile-add");
+    assert_eq!(
+        dispatched.borrow().last().map(|d| d.0),
+        Some(Intent::AddProfile)
+    );
+
+    let micro_list_height = targets.borrow()["profile:main"][3];
+
+    click_density(0);
+    assert_eq!(views.get_profiles_density(), 0);
+    assert!(views.get_profiles_list());
+    let standard_list_height = targets.borrow()["profile:main"][3];
+    assert!(
+        micro_list_height < standard_list_height,
+        "micro list ({micro_list_height}) should be shorter than standard list ({standard_list_height})"
+    );
+    page.hide().unwrap();
 }

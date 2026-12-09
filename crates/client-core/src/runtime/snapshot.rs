@@ -1,6 +1,6 @@
 //! Page data shared by clients, with bounded lifetime and explicit release of inactive data.
 use crate::api::{Connections, Proxies, Rules};
-use crate::model::ProxyMode;
+use crate::model::{ProxyMode, ProxySelection};
 use serde::{Deserialize, Serialize};
 use std::{sync::Arc, time::Instant};
 
@@ -58,15 +58,16 @@ pub struct Snapshot {
 
 impl Snapshot {
     pub fn proxy_mode(&self) -> ProxyMode {
-        if self.tun {
-            ProxyMode::Tun
-        } else if self.pac {
-            ProxyMode::Pac
-        } else if self.system_proxy {
-            ProxyMode::System
-        } else {
-            ProxyMode::Off
+        self.proxy_selection().legacy_mode()
+    }
+
+    pub fn proxy_selection(&self) -> ProxySelection {
+        ProxySelection {
+            system_proxy: self.system_proxy,
+            tun: self.tun,
+            pac: self.pac,
         }
+        .normalized()
     }
 
     /// Release heap-backed page data, including spare vector capacity.
@@ -116,6 +117,15 @@ mod tests {
             };
             snapshot.retain_scope(Scope::Other);
             assert_eq!(snapshot.proxy_mode(), expected);
+            assert_eq!(
+                snapshot.proxy_selection(),
+                ProxySelection {
+                    system_proxy: system,
+                    tun,
+                    pac,
+                }
+                .normalized()
+            );
         }
     }
 

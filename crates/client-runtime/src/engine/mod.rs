@@ -54,7 +54,7 @@ use tokio::{
     task::JoinHandle,
 };
 
-pub use crate::proxy::ProxyMode;
+pub use crate::proxy::{ProxyMode, ProxySelection};
 use clash_client_core::runtime::logging::{LOG_FRAME_LIMIT, LogFrames, append, read_core_logs};
 pub use clash_client_core::runtime::logging::{LOG_LIMIT, LogBuffer};
 
@@ -270,7 +270,7 @@ pub struct Engine {
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct RestartState {
     mode: String,
-    proxy_mode: ProxyMode,
+    proxy: ProxySelection,
     selectors: Vec<(String, String)>,
 }
 
@@ -326,7 +326,7 @@ impl Engine {
         }
         #[cfg(target_os = "macos")]
         let keep_proxy = settings.as_ref().is_ok_and(|settings| {
-            settings.proxy_mode == ProxyMode::System
+            settings.proxy_selection().system_proxy
                 && platform::is_owned_at_port(
                     &store.root.join("system-proxy.json"),
                     settings.mixed_port,
@@ -634,8 +634,7 @@ impl Engine {
         let _ = interactive;
         #[cfg(windows)]
         if !self.running()
-            && (self.settings.proxy_mode == ProxyMode::Tun
-                || self.settings.claude_protection.is_some())
+            && (self.settings.proxy_selection().tun || self.settings.claude_protection.is_some())
         {
             trace.stage("prepare_network_helper");
             self.ensure_windows_service(interactive).await?;
@@ -875,7 +874,7 @@ impl Engine {
         let started = async {
             #[cfg(target_os = "macos")]
             if !self.running()
-                && (self.settings.proxy_mode == ProxyMode::Tun
+                && (self.settings.proxy_selection().tun
                     || self.settings.claude_protection.is_some())
                 && !self
                     .mac_tun
@@ -1563,7 +1562,7 @@ impl Engine {
         if let platform::PacOwnership::Owned(url) = ownership {
             let state = state
                 .as_ref()
-                .filter(|state| state.proxy_mode == ProxyMode::Pac)
+                .filter(|state| state.proxy.pac)
                 .context("无法确认正在运行的 PAC 和内核状态，请检查系统代理")?;
             ensure!(
                 self.pac_server
@@ -1624,14 +1623,16 @@ impl Engine {
         }
         let config: Value = self.api.get("configs").await?;
         let proxies: Proxies = self.api.get("proxies").await?;
-        let proxy_mode = if config["tun"]["enable"].as_bool() == Some(true) {
-            ProxyMode::Tun
-        } else {
-            self.owned_system_proxy()?
-        };
+        let system = self.owned_system_proxy()?;
+        let proxy = ProxySelection {
+            system_proxy: system == ProxyMode::System,
+            tun: config["tun"]["enable"].as_bool() == Some(true),
+            pac: system == ProxyMode::Pac,
+        }
+        .normalized();
         Ok(Some(RestartState {
             mode: config["mode"].as_str().unwrap_or("rule").into(),
-            proxy_mode,
+            proxy,
             selectors: proxies
                 .proxies
                 .into_iter()
@@ -2115,8 +2116,10 @@ impl Engine {
     async fn resume(&mut self, state: &RestartState) -> Result<()> {
         self.start().await?;
         self.resume_core_settings(state).await?;
-        if state.proxy_mode == ProxyMode::Tun {
-            self.tun(true).await?;
+        if !state.proxy.is_off() {
+            self.proxy_selection(state.proxy).await?;
+        }
+        if state.proxy.tun {
             #[cfg(target_os = "linux")]
             if self.settings.claude_protection.is_some() {
                 self.check_protection_tun_routes().await?;
@@ -2125,8 +2128,6 @@ impl Engine {
             self.mac_protection_dns(self.settings.claude_protection.is_some())
                 .await?;
             self.start_protection_guard();
-        } else if state.proxy_mode.uses_system_proxy() {
-            self.proxy_mode(state.proxy_mode).await?;
         }
         Ok(())
     }
@@ -2273,10 +2274,11 @@ impl Engine {
             node,
             Previous {
                 mode: previous.mode.clone(),
-                proxy_mode: previous.proxy_mode,
+                proxy_mode: previous.proxy.legacy_mode(),
                 selectors: previous.selectors.clone(),
             },
         );
+        protection.set_previous_proxy_selection(previous.proxy);
         protection.provider = provider;
         protection.capture_automatic_groups(&self.api.get("proxies").await?);
         protection.locked_groups.extend(route_groups);
@@ -2336,24 +2338,22 @@ impl Engine {
             }
             RestartState {
                 mode: protection.run_mode().into(),
-                proxy_mode: ProxyMode::Tun,
+                proxy: ProxySelection::from_legacy(ProxyMode::Tun),
                 selectors,
             }
         } else {
-            let saved = &old
+            let saved = old
                 .claude_protection
                 .as_ref()
-                .context("Claude 保护恢复记录缺失")?
-                .previous;
+                .context("Claude 保护恢复记录缺失")?;
             RestartState {
-                mode: saved.mode.clone(),
-                proxy_mode: saved.proxy_mode,
-                selectors: saved.selectors.clone(),
+                mode: saved.previous.mode.clone(),
+                proxy: saved.previous_proxy_selection(),
+                selectors: saved.previous.selectors.clone(),
             }
         };
         next["mode"] = desired.mode.clone().into();
-        next["tun"]["enable"] =
-            yaml_serde::Value::from(self.running() && desired.proxy_mode == ProxyMode::Tun);
+        next["tun"]["enable"] = yaml_serde::Value::from(self.running() && desired.proxy.tun);
         let payload = rule_sets::emit_payload(&next, managed)?;
         self.validate(&payload).await?;
         // Authorization is requested before the durable transaction is opened.
@@ -2362,7 +2362,7 @@ impl Engine {
             self.prepare_protection_tun(true).await?;
         }
         #[cfg(windows)]
-        if protection.is_none() && self.running() && desired.proxy_mode == ProxyMode::Tun {
+        if protection.is_none() && self.running() && desired.proxy.tun {
             self.prepare_windows_tun(true).await?;
         }
         #[cfg(target_os = "macos")]
@@ -2370,11 +2370,12 @@ impl Engine {
             // This is an explicit user action, even in a login-started GUI.
             // A saved protection can outlive the old network helper after an
             // upgrade; repair it before restoring the user's original mode.
-            if desired.proxy_mode == ProxyMode::Tun {
+            if desired.proxy.tun {
                 self.prepare_mac_tun(true).await?;
-            } else if desired.proxy_mode == ProxyMode::System {
+            }
+            if desired.proxy.system_proxy {
                 self.prepare_mac_system(true).await?;
-            } else if desired.proxy_mode == ProxyMode::Pac {
+            } else if desired.proxy.pac {
                 self.prepare_pac(self.settings.mixed_port, false).await?;
             }
         }
@@ -2382,7 +2383,7 @@ impl Engine {
         let mut original = rule_sets::parse_payload(&read_runtime_config(&path)?, managed)?;
         if let Some(previous) = &previous {
             original["mode"] = previous.mode.clone().into();
-            original["tun"]["enable"] = (previous.proxy_mode == ProxyMode::Tun).into();
+            original["tun"]["enable"] = previous.proxy.tun.into();
         }
         // Meow's inbound listeners capture their sniffer at startup. Reload
         // rejects a changed sniffer and cannot apply it to those listeners.
@@ -2517,7 +2518,7 @@ impl Engine {
             self.finish_startup(trace, &started).await;
             started?;
         } else {
-            self.proxy_mode(ProxyMode::Off).await?;
+            self.proxy_selection(ProxySelection::off()).await?;
             self.api.reload(payload).await?;
             self.healthy().await?;
         }
@@ -2525,14 +2526,14 @@ impl Engine {
             self.api.select(group, node).await?;
         }
         self.mode(&state.mode).await?;
-        self.proxy_mode(state.proxy_mode).await?;
+        self.proxy_selection(state.proxy).await?;
         #[cfg(target_os = "linux")]
-        if protected && state.proxy_mode == ProxyMode::Tun {
+        if protected && state.proxy.tun {
             self.check_protection_tun_routes().await?;
         }
         #[cfg(target_os = "macos")]
         {
-            let port = if protected && state.proxy_mode == ProxyMode::Tun {
+            let port = if protected && state.proxy.tun {
                 let config: yaml_serde::Value = yaml_serde::from_str(payload)?;
                 let address: std::net::SocketAddr = config["dns"]["listen"]
                     .as_str()
@@ -2784,40 +2785,55 @@ impl Engine {
     }
 
     pub async fn select_proxy_mode(&mut self, mode: ProxyMode) -> Result<()> {
-        if mode.uses_system_proxy() {
+        self.select_proxy_selection(ProxySelection::from_legacy(mode))
+            .await
+    }
+
+    pub async fn select_proxy_selection(&mut self, selection: ProxySelection) -> Result<()> {
+        let selection = selection.normalized();
+        if selection.uses_system_proxy() {
             platform::ensure_system_proxy_supported()?;
         }
         if self.remote.is_some() {
-            self.remote_mutate(ControlCommand::Proxy { mode }).await?;
+            let command = if selection.is_combined() {
+                ControlCommand::ProxySelection { selection }
+            } else {
+                ControlCommand::Proxy {
+                    mode: selection.legacy_mode(),
+                }
+            };
+            self.remote_mutate(command).await?;
             return Ok(());
         }
         if self.settings.claude_protection.is_some() {
             bail!("Claude 保护正在接管 TUN，请先在 A÷检测中关闭保护");
         }
         #[cfg(target_os = "macos")]
-        if mode == ProxyMode::System {
+        if selection.system_proxy {
             self.prepare_mac_system(true).await?;
         }
         #[cfg(windows)]
-        if mode == ProxyMode::Tun {
+        if selection.tun {
             self.prepare_windows_tun(true).await?;
         }
         #[cfg(target_os = "linux")]
-        if mode == ProxyMode::Tun {
+        if selection.tun {
             self.prepare_linux_tun(true).await?;
         }
         #[cfg(target_os = "macos")]
-        if mode == ProxyMode::Tun {
+        if selection.tun {
             self.prepare_mac_tun(true).await?;
         }
-        let previous = crate::proxy::current(self).await?;
-        let settings = Settings {
-            proxy_mode: mode,
-            ..self.settings.clone()
+        let previous = if selection.is_off() && !self.running() {
+            ProxySelection::from_legacy(self.owned_system_proxy()?)
+        } else {
+            crate::proxy::current_selection(self).await?
         };
+        let mut settings = self.settings.clone();
+        settings.set_proxy_selection(selection);
         let mut transaction = self.stage_mode_settings(&settings)?;
         if let Err(error) = self
-            .proxy_mode_with_intent(mode, ProxyModeIntent::User)
+            .proxy_selection_with_intent(selection, ProxyModeIntent::User)
             .await
         {
             let disk = transaction.rollback();
@@ -2827,7 +2843,7 @@ impl Engine {
             )));
         }
         if let Err(error) = transaction.commit() {
-            let runtime = self.proxy_mode(previous).await;
+            let runtime = self.proxy_selection(previous).await;
             let disk = transaction.rollback();
             return Err(error.context(format!(
                 "代理模式保存失败；运行状态恢复：{}；文件恢复：{}",
@@ -2837,6 +2853,26 @@ impl Engine {
         }
         self.settings = settings;
         Ok(())
+    }
+
+    pub async fn current_proxy_selection(&self) -> Result<ProxySelection> {
+        if let Some(remote) = &self.remote {
+            let poll: crate::control::Poll = remote
+                .request(ControlCommand::Snapshot {
+                    scope: Scope::Other,
+                    header: false,
+                })
+                .await?;
+            return Ok(if poll.snapshot.running {
+                poll.snapshot.proxy_selection()
+            } else {
+                poll.meta.settings.proxy_selection()
+            });
+        }
+        if !self.running() {
+            return Ok(self.settings.proxy_selection());
+        }
+        crate::proxy::current_selection(self).await
     }
 
     pub async fn restore_proxy_mode(&mut self) -> Result<()> {
@@ -2881,31 +2917,32 @@ impl Engine {
             );
             return Ok(());
         }
+        let selection = self.settings.proxy_selection();
         #[cfg(target_os = "macos")]
-        if self.settings.proxy_mode == ProxyMode::System {
+        if selection.system_proxy {
             self.prepare_mac_system(interactive)
                 .await
                 .context(NetworkStage("prepare_system_proxy", "准备系统代理失败"))?;
         }
         #[cfg(windows)]
-        if self.settings.proxy_mode == ProxyMode::Tun {
+        if selection.tun {
             self.prepare_windows_tun(interactive)
                 .await
                 .context(NetworkStage("prepare_tun", "准备 TUN 失败"))?;
         }
         #[cfg(target_os = "linux")]
-        if self.settings.proxy_mode == ProxyMode::Tun {
+        if selection.tun {
             self.prepare_linux_tun(interactive)
                 .await
                 .context(NetworkStage("prepare_tun", "准备 TUN 失败"))?;
         }
         #[cfg(target_os = "macos")]
-        if self.settings.proxy_mode == ProxyMode::Tun {
+        if selection.tun {
             self.prepare_mac_tun(interactive)
                 .await
                 .context(NetworkStage("prepare_tun", "准备 TUN 失败"))?;
         }
-        self.proxy_mode_with_intent(self.settings.proxy_mode, ProxyModeIntent::Startup)
+        self.proxy_selection_with_intent(selection, ProxyModeIntent::Startup)
             .await
             .context(NetworkStage("apply_proxy_mode", "应用代理模式失败"))?;
         Ok(())
@@ -3109,20 +3146,40 @@ impl Engine {
     }
 
     pub async fn proxy_mode(&self, mode: ProxyMode) -> Result<()> {
-        self.proxy_mode_with_intent(mode, ProxyModeIntent::Internal)
+        self.proxy_selection_with_intent(
+            ProxySelection::from_legacy(mode),
+            ProxyModeIntent::Internal,
+        )
+        .await
+    }
+
+    pub async fn proxy_selection(&self, selection: ProxySelection) -> Result<()> {
+        self.proxy_selection_with_intent(selection, ProxyModeIntent::Internal)
             .await
     }
 
-    async fn proxy_mode_with_intent(&self, mode: ProxyMode, intent: ProxyModeIntent) -> Result<()> {
+    async fn proxy_selection_with_intent(
+        &self,
+        selection: ProxySelection,
+        intent: ProxyModeIntent,
+    ) -> Result<()> {
+        let selection = selection.normalized();
         if let Some(remote) = &self.remote {
-            return remote.request(ControlCommand::Proxy { mode }).await;
+            let command = if selection.is_combined() {
+                ControlCommand::ProxySelection { selection }
+            } else {
+                ControlCommand::Proxy {
+                    mode: selection.legacy_mode(),
+                }
+            };
+            return remote.request(command).await;
         }
-        if mode == ProxyMode::Off && !self.running() {
+        if selection.is_off() && !self.running() {
             return self.clear_system_proxy();
         }
         self.advance_request_diagnostics_generation();
         self.healthy().await?;
-        if mode == ProxyMode::Pac {
+        if selection.pac {
             let prepared = self
                 .prepare_pac(self.settings.mixed_port, intent.allows_authorization())
                 .await?;
@@ -3130,9 +3187,9 @@ impl Engine {
                 engine: self,
                 prepared: Mutex::new(Some(prepared)),
             };
-            return crate::proxy::select(&transition, mode).await;
+            return crate::proxy::select_selection(&transition, selection).await;
         }
-        crate::proxy::select(self, mode).await
+        crate::proxy::select_selection(self, selection).await
     }
 
     fn owned_system_proxy(&self) -> Result<ProxyMode> {
@@ -3693,7 +3750,11 @@ impl pac::CoreRestart for PacPortRestart<'_> {
         let result = self.engine.start_core(&mut trace).await;
         self.engine.finish_startup(trace, &result).await;
         result?;
-        self.engine.resume_core_settings(self.state).await
+        self.engine.resume_core_settings(self.state).await?;
+        if self.state.proxy.tun {
+            self.engine.set_tun_state(true).await?;
+        }
+        Ok(())
     }
 
     fn switch_pac(&mut self) -> Result<()> {

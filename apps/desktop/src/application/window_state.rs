@@ -65,6 +65,8 @@ struct Geometry {
     nodes_list: bool,
     #[serde(default)]
     profiles_list: bool,
+    #[serde(default)]
+    profiles_density: u8,
 }
 
 fn valid_position(position: (i32, i32)) -> bool {
@@ -86,7 +88,7 @@ pub(super) struct State(Arc<Inner>);
 
 impl Default for State {
     fn default() -> Self {
-        Self::new(DEFAULT_WINDOW_SIZE, None, None, (false, false))
+        Self::new(DEFAULT_WINDOW_SIZE, None, None, (false, false, 0))
     }
 }
 
@@ -95,13 +97,14 @@ impl State {
         size: Size,
         position: Option<(i32, i32)>,
         path: Option<PathBuf>,
-        list_views: (bool, bool),
+        list_views: (bool, bool, u8),
     ) -> Self {
         let geometry = Geometry {
             dimensions: Dimensions::from_size(size).expect("valid initial window size"),
             position: position.filter(|p| valid_position(*p)),
             nodes_list: list_views.0,
             profiles_list: list_views.1,
+            profiles_density: list_views.2.min(3),
         };
         Self(Arc::new(Inner {
             geometry: SyncMutex::new(GeometryState {
@@ -125,8 +128,12 @@ impl State {
             stored.map_or(DEFAULT_WINDOW_SIZE, |g| g.dimensions.size()),
             stored.and_then(|g| g.position),
             Some(path),
-            stored.map_or((false, false), |geometry| {
-                (geometry.nodes_list, geometry.profiles_list)
+            stored.map_or((false, false, 0), |geometry| {
+                (
+                    geometry.nodes_list,
+                    geometry.profiles_list,
+                    geometry.profiles_density.min(3),
+                )
             }),
         )
     }
@@ -139,17 +146,29 @@ impl State {
         self.0.geometry.lock().unwrap().normal.position
     }
 
-    pub(super) fn list_views(&self) -> (bool, bool) {
+    pub(super) fn list_views(&self) -> (bool, bool, u8) {
         let geometry = self.0.geometry.lock().unwrap();
-        (geometry.normal.nodes_list, geometry.normal.profiles_list)
+        (
+            geometry.normal.nodes_list,
+            geometry.normal.profiles_list,
+            geometry.normal.profiles_density.min(3),
+        )
     }
 
-    pub(super) fn capture_list_views(&self, nodes_list: bool, profiles_list: bool) -> bool {
+    pub(super) fn capture_list_views(
+        &self,
+        nodes_list: bool,
+        profiles_list: bool,
+        profiles_density: u8,
+    ) -> bool {
+        let profiles_density = profiles_density.min(3);
         let mut geometry = self.0.geometry.lock().unwrap();
         let changed = geometry.normal.nodes_list != nodes_list
-            || geometry.normal.profiles_list != profiles_list;
+            || geometry.normal.profiles_list != profiles_list
+            || geometry.normal.profiles_density != profiles_density;
         geometry.normal.nodes_list = nodes_list;
         geometry.normal.profiles_list = profiles_list;
+        geometry.normal.profiles_density = profiles_density;
         changed
     }
 
@@ -297,20 +316,20 @@ mod tests {
         store.load_settings().unwrap();
         let before = std::fs::read(store.root.join("settings.json")).unwrap();
         let state = State::load(&store);
-        assert_eq!(state.list_views(), (false, false));
-        assert!(state.capture_list_views(true, false));
-        assert!(!state.capture_list_views(true, false));
+        assert_eq!(state.list_views(), (false, false, 0));
+        assert!(state.capture_list_views(true, false, 2));
+        assert!(!state.capture_list_views(true, false, 2));
         state.save().await.unwrap();
         let restored = State::load(&store);
         assert_eq!(restored.position(), None);
-        assert_eq!(restored.list_views(), (true, false));
-        assert!(restored.capture_list_views(false, true));
+        assert_eq!(restored.list_views(), (true, false, 2));
+        assert!(restored.capture_list_views(false, true, 0));
         let delayed = restored.clone();
         let writer = tokio::spawn(async move { delayed.save().await });
-        restored.capture_list_views(true, true);
+        restored.capture_list_views(true, true, 3);
         restored.save().await.unwrap();
         writer.await.unwrap().unwrap();
-        assert_eq!(State::load(&store).list_views(), (true, true));
+        assert_eq!(State::load(&store).list_views(), (true, true, 3));
         assert_eq!(
             std::fs::read(store.root.join("settings.json")).unwrap(),
             before
@@ -343,7 +362,7 @@ mod tests {
         let state = State::load(&store);
         assert_eq!(state.size(), Size::new(900.0, 500.0));
         assert_eq!(state.position(), None);
-        assert_eq!(state.list_views(), (false, false));
+        assert_eq!(state.list_views(), (false, false, 0));
         assert!(state.capture_position(Some((-1800, 120)), false, false, false));
         assert!(!state.capture_position(Some((0, 0)), true, false, false));
         assert!(!state.capture_position(Some((0, 0)), false, true, false));

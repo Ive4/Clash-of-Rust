@@ -15,7 +15,7 @@ use crate::{
     assets::GeoManifest,
     config::{Profile, Settings},
     engine::{
-        PacSource, ProxyMode, Scope,
+        PacSource, ProxyMode, ProxySelection, Scope,
         backup_remote::{BackupAuth, BackupDestination, BackupReceipt},
     },
 };
@@ -242,6 +242,9 @@ pub enum Command {
     },
     Proxy {
         mode: ProxyMode,
+    },
+    ProxySelection {
+        selection: ProxySelection,
     },
     Protect {
         enabled: bool,
@@ -473,6 +476,7 @@ impl Command {
             | Self::Select { .. }
             | Self::Mode { .. }
             | Self::Proxy { .. }
+            | Self::ProxySelection { .. }
             | Self::Protect { enabled: true }
             | Self::RequestDiagnosticsSet { .. }
             | Self::RequestDiagnosticsSetForView { .. }

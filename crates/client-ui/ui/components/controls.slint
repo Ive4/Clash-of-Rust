@@ -390,12 +390,13 @@ export component Select inherits Rectangle {
     in property <bool> modal-control: false;
     in property <[string]> options;
     in property <string> value;
+    in property <length> minimum-popup-width: 180px;
     pure callback display-value(string) -> string;
     display-value(value) => { value }
     callback selected(int, string);
     property <length> popup-request-x: 0px;
     property <length> popup-request-y: root.height + 4px;
-    property <length> popup-request-width: max(root.width, 180px);
+    property <length> popup-request-width: max(root.width, root.minimum-popup-width);
     property <length> popup-request-height: min(320px, root.options.length * (Theme.control-height + 4px) + 12px);
     height: Theme.control-height;
     min-width: 100px;

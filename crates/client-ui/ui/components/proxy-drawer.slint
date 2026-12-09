@@ -1,0 +1,208 @@
+import { Motion, Presence } from "motion.slint";
+import { Theme } from "../theme/palette.slint";
+import { UiData, UiActions, Intent } from "../state.slint";
+import { ControlAccess } from "control-access.slint";
+import { GeometryTarget, UiGeometry } from "geometry.slint";
+import { Label, Caption, Heading, Paragraph, Panel, ActionButton, Divider } from "controls.slint";
+
+component ProxyDrawerRow inherits Rectangle {
+    in property <string> title;
+    in property <string> description;
+    in property <bool> active;
+    in property <bool> enabled: true;
+    in property <string> geometry-key: "button:" + root.title;
+    callback clicked();
+    property <bool> interactive: root.enabled && !ControlAccess.modal-blocked() && !ControlAccess.notice-blocked();
+    property <bool> keyboard-focus: false;
+    property <bool> pressed: root.interactive && area.pressed;
+    if UiGeometry.enabled && root.geometry-key != "": GeometryTarget {
+        key: root.geometry-key;
+        bounds: [root.absolute-position.x, root.absolute-position.y, root.width, root.height];
+    }
+    accessible-role: checkbox;
+    accessible-checked: root.active;
+    accessible-label: root.title;
+    accessible-action-default => { if root.interactive { root.clicked(); } }
+    forward-focus: key-scope;
+    vertical-stretch: 0;
+    height: content.preferred-height;
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: root.interactive && root.keyboard-focus && key-scope.has-focus ? Theme.ink
+        : root.active || root.pressed ? Theme.accent : Theme.line;
+    background: root.active || root.pressed ? Theme.accent-wash
+        : root.interactive && area.has-hover ? Theme.inset : Theme.surface;
+    opacity: root.enabled ? 1 : 0.5;
+    animate background, border-color, opacity { duration: Motion.fast; enabled: Motion.active; }
+    content := HorizontalLayout {
+        padding-left: 14px; padding-right: 14px;
+        padding-top: 12px; padding-bottom: 12px;
+        spacing: 12px; cross-axis-alignment: center;
+        VerticalLayout {
+            horizontal-stretch: 1; min-width: 0px; spacing: 3px;
+            Label {
+                text: root.title;
+                font-size: Theme.body-size;
+                font-weight: 600;
+                color: root.active ? Theme.accent : Theme.ink;
+            }
+            Paragraph {
+                text: root.description;
+                font-size: 12px * Theme.text-scale;
+                color: Theme.secondary;
+            }
+        }
+        Rectangle {
+            width: 36px; height: 20px; border-radius: 10px;
+            horizontal-stretch: 0; vertical-stretch: 0;
+            background: root.active ? Theme.primary : Theme.dark ? Theme.line : Theme.line.darker(0.22);
+            animate background { duration: Motion.control; enabled: Motion.active; }
+            Rectangle {
+                x: root.active ? 19px : 3px;
+                animate x { duration: Motion.control; easing: ease-out; enabled: Motion.active; }
+                y: 3px; width: 14px; height: 14px; border-radius: 7px;
+                background: #ffffff;
+            }
+        }
+    }
+    key-scope := FocusScope {
+        enabled: root.interactive;
+        focus-gained(reason) => { root.keyboard-focus = reason == FocusReason.tab-navigation; }
+        key-pressed(event) => {
+            root.keyboard-focus = true;
+            if event.text == "\n" || event.text == Key.Return || event.text == " " { root.clicked(); return accept; }
+            return reject;
+        }
+    }
+    area := TouchArea {
+        enabled: root.interactive;
+        mouse-cursor: pointer;
+        clicked => {
+            root.keyboard-focus = false;
+            key-scope.focus();
+            root.clicked();
+        }
+    }
+}
+
+export component ProxyDrawer inherits Rectangle {
+    in-out property <bool> opened;
+    in property <bool> blocked;
+    property <bool> effective-open: root.opened && !root.blocked;
+    property <bool> any-proxy: UiData.proxy-system || UiData.proxy-tun || UiData.proxy-pac;
+    property <bool> controls-enabled: UiData.running && !UiData.working && !UiData.protected && !UiData.protection-pending;
+    presence := Presence { open: root.effective-open; motion-enabled: Motion.layout-active; }
+    visible: presence.mounted;
+    if presence.mounted: Rectangle {
+        opacity: presence.progress;
+        background: Theme.dark ? #00000048 : #00000020;
+        TouchArea {
+            clicked => { root.opened = false; }
+        }
+        drawer := Panel {
+            GeometryTarget {
+                key: "proxy-drawer-panel";
+                bounds: [drawer.absolute-position.x, drawer.absolute-position.y, drawer.width, drawer.height];
+            }
+            border-radius: 0px;
+            drop-shadow-blur: 28px;
+            drop-shadow-offset-y: 0px;
+            x: parent.width - self.width + (1 - presence.progress) * 32px;
+            y: 0px;
+            width: min(parent.width - 48px, 340px * Theme.text-scale);
+            height: parent.height;
+            TouchArea { }
+            VerticalLayout {
+                padding: 20px;
+                spacing: 14px;
+                HorizontalLayout {
+                    spacing: 8px; cross-axis-alignment: center;
+                    Heading {
+                        text: @tr("代理方式");
+                        font-size: 18px * Theme.text-scale;
+                        horizontal-stretch: 1;
+                    }
+                    ActionButton {
+                        geometry-key: "proxy-drawer-close";
+                        text: @tr("关闭");
+                        compact: true; quiet: true;
+                        clicked => { root.opened = false; }
+                    }
+                }
+                Rectangle {
+                    height: summary-row.preferred-height;
+                    border-radius: 8px;
+                    background: Theme.inset;
+                    summary-row := HorizontalLayout {
+                        padding-left: 12px; padding-right: 12px;
+                        padding-top: 8px; padding-bottom: 8px;
+                        spacing: 8px; cross-axis-alignment: center;
+                        Rectangle {
+                            width: 7px; height: 7px; border-radius: 3.5px;
+                            horizontal-stretch: 0; vertical-stretch: 0;
+                            background: UiData.running && root.any-proxy ? Theme.success : Theme.muted;
+                        }
+                        Caption {
+                            text: !UiData.running ? @tr("内核未启动")
+                                : UiData.proxy-tun && UiData.proxy-system ? @tr("当前生效：TUN + 系统代理")
+                                : UiData.proxy-tun && UiData.proxy-pac ? @tr("当前生效：TUN + PAC 模式")
+                                : UiData.proxy-tun ? @tr("当前生效：TUN")
+                                : UiData.proxy-system ? @tr("当前生效：系统代理")
+                                : UiData.proxy-pac ? @tr("当前生效：PAC 模式")
+                                : @tr("当前生效：仅端口代理");
+                            color: Theme.ink;
+                            font-size: 12.5px * Theme.text-scale;
+                            horizontal-stretch: 1;
+                        }
+                    }
+                }
+                Divider { }
+                VerticalLayout {
+                    vertical-stretch: 1;
+                    alignment: start;
+                    spacing: 10px;
+                    ProxyDrawerRow {
+                        title: @tr("系统代理");
+                        description: @tr("接管系统代理应用，与 PAC 模式互斥");
+                        active: UiData.proxy-system;
+                        enabled: root.controls-enabled;
+                        geometry-key: "button:系统代理";
+                        clicked => { UiActions.dispatch(Intent.proxy-toggle, "system", ""); }
+                    }
+                    ProxyDrawerRow {
+                        title: "TUN";
+                        description: @tr("创建虚拟网卡接管全局流量，可独立开关");
+                        active: UiData.proxy-tun;
+                        enabled: root.controls-enabled;
+                        geometry-key: "button:TUN";
+                        clicked => { UiActions.dispatch(Intent.proxy-toggle, "tun", ""); }
+                    }
+                    ProxyDrawerRow {
+                        title: @tr("PAC 模式");
+                        description: @tr("按自动配置脚本分流，与系统代理互斥");
+                        active: UiData.proxy-pac;
+                        enabled: root.controls-enabled;
+                        geometry-key: "button:PAC 模式";
+                        clicked => { UiActions.dispatch(Intent.proxy-toggle, "pac", ""); }
+                    }
+                }
+                Divider { }
+                VerticalLayout {
+                    spacing: 10px;
+                    Paragraph {
+                        text: @tr("TUN 可与系统代理或 PAC 同时开启；全部关闭后保留本地混合端口。");
+                        font-size: 12px * Theme.text-scale;
+                        color: Theme.muted;
+                    }
+                    ActionButton {
+                        geometry-key: "proxy-drawer-off";
+                        width: parent.width;
+                        text: @tr("关闭全部代理（仅端口代理）");
+                        enabled: root.controls-enabled && root.any-proxy;
+                        clicked => { UiActions.dispatch(Intent.proxy-mode, "2", ""); }
+                    }
+                }
+            }
+        }
+    }
+}

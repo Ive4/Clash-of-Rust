@@ -4,6 +4,13 @@ use clash_client_core::subscription::{AgeKeyUpdate, AgeSecretKey};
 use clash_client_runtime::control::Command;
 use rule_library::Effect;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ProxyMethod {
+    System,
+    Tun,
+    Pac,
+}
+
 #[derive(Debug, Clone)]
 pub(super) enum Action {
     Refresh,
@@ -45,6 +52,7 @@ pub(super) enum Action {
     OpenProfiles,
     Mode(String),
     ProxyMode(ProxyMode),
+    ToggleProxy(ProxyMethod),
     Select(String, String),
     Delay(String),
     Close(String),
@@ -559,6 +567,39 @@ pub(super) async fn execute(
                     ProxyMode::Tun => messages::action_tun_enabled(language),
                     ProxyMode::Pac => messages::action_pac_enabled(language),
                     ProxyMode::Off => messages::action_proxy_mode_disabled(language),
+                }
+                .into())
+            }
+            Action::ToggleProxy(method) => {
+                let current = engine.current_proxy_selection().await?;
+                let next = match method {
+                    ProxyMethod::System => current.toggle_system_proxy(),
+                    ProxyMethod::Tun => current.toggle_tun(),
+                    ProxyMethod::Pac => current.toggle_pac(),
+                };
+                engine.select_proxy_selection(next).await?;
+                Ok(match method {
+                    ProxyMethod::System => {
+                        if next.system_proxy {
+                            messages::action_system_proxy_enabled(language)
+                        } else {
+                            messages::action_system_proxy_disabled(language)
+                        }
+                    }
+                    ProxyMethod::Tun => {
+                        if next.tun {
+                            messages::action_tun_enabled(language)
+                        } else {
+                            messages::action_tun_disabled(language)
+                        }
+                    }
+                    ProxyMethod::Pac => {
+                        if next.pac {
+                            messages::action_pac_enabled(language)
+                        } else {
+                            messages::action_pac_disabled(language)
+                        }
+                    }
                 }
                 .into())
             }

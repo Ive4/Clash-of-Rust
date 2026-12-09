@@ -129,6 +129,7 @@ impl App {
                 intent,
                 Intent::Mode
                     | Intent::ProxyMode
+                    | Intent::ProxyToggle
                     | Intent::MixedPort
                     | Intent::SavePorts
                     | Intent::DnsOverride
@@ -231,6 +232,12 @@ impl App {
                 "3" => ProxyMode::Pac,
                 _ => ProxyMode::Off,
             })),
+            Intent::ProxyToggle => match a {
+                "system" => Message::Action(Action::ToggleProxy(commands::ProxyMethod::System)),
+                "tun" => Message::Action(Action::ToggleProxy(commands::ProxyMethod::Tun)),
+                "pac" => Message::Action(Action::ToggleProxy(commands::ProxyMethod::Pac)),
+                _ => Message::Noop,
+            },
             Intent::NodeSort => Message::NodeSort(
                 NodeSort::ALL
                     .get(a.parse::<usize>().unwrap_or(0))

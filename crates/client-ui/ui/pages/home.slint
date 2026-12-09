@@ -1,12 +1,91 @@
-import { PageSurface } from "../components/motion.slint";
+import { PageSurface, Motion } from "../components/motion.slint";
 import { UiData, UiActions, Intent } from "../state.slint";
 import { Theme } from "../theme/palette.slint";
 import { PostalLandscape } from "../theme/postal.slint";
 import { ConnectionPower } from "../components/brand.slint";
+import { ControlAccess } from "../components/control-access.slint";
+import { GeometryTarget, UiGeometry } from "../components/geometry.slint";
 import { PageScroll, Label, Caption, Heading, ContentPanel, Panel, ActionButton, Divider, Select } from "../components/controls.slint";
 import { ChoiceBar } from "../components/sections.slint";
 import { NetworkOverview } from "../components/desktop-overview.slint";
 import { HomeConnections } from "../components/home-section.slint";
+
+component ProxyStatusChip inherits Rectangle {
+    in property <string> text;
+    in property <bool> active;
+    min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: root.active ? Theme.accent : transparent;
+    background: root.active ? Theme.accent-wash : transparent;
+    animate background, border-color { duration: Motion.fast; enabled: Motion.active; }
+    Label {
+        width: parent.width - 8px;
+        height: parent.height;
+        text: root.text;
+        font-size: Theme.detail-size;
+        font-weight: root.active ? 600 : 400;
+        color: root.active ? Theme.accent : Theme.ink;
+        horizontal-alignment: center;
+    }
+}
+
+component ProxyStatusTrigger inherits Rectangle {
+    in property <bool> system-active;
+    in property <bool> tun-active;
+    in property <bool> pac-active;
+    in property <bool> drawer-open;
+    in property <bool> enabled: true;
+    in property <length> available-width: 220px;
+    callback clicked();
+    property <bool> interactive: root.enabled && !ControlAccess.modal-blocked() && !ControlAccess.notice-blocked();
+    property <bool> keyboard-focus: false;
+    property <bool> pressed: root.interactive && area.pressed;
+    property <length> press-offset: root.pressed ? 1px : 0px;
+    animate press-offset { duration: Motion.fast; easing: ease-out; enabled: Motion.active; }
+    if UiGeometry.enabled: GeometryTarget {
+        key: "proxy-drawer-trigger";
+        bounds: [root.absolute-position.x, root.absolute-position.y, root.width, root.height];
+    }
+    accessible-role: button;
+    accessible-label: @tr("代理方式");
+    accessible-action-default => { if root.interactive { root.clicked(); } }
+    forward-focus: key-scope;
+    width: root.available-width;
+    height: Theme.control-height;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: root.interactive && root.keyboard-focus && key-scope.has-focus ? Theme.ink
+        : root.drawer-open || (root.interactive && area.has-hover) ? Theme.accent : transparent;
+    background: Theme.inset;
+    opacity: root.enabled ? 1 : 0.55;
+    animate border-color, opacity { duration: Motion.fast; enabled: Motion.active; }
+    HorizontalLayout {
+        x: 0px; y: root.press-offset; width: parent.width; height: parent.height;
+        padding: 3px; spacing: 2px; cross-axis-alignment: center;
+        ProxyStatusChip { height: parent.height - 6px; text: @tr("系统代理"); active: root.system-active; }
+        ProxyStatusChip { height: parent.height - 6px; text: "TUN"; active: root.tun-active; }
+        ProxyStatusChip { height: parent.height - 6px; text: "PAC"; active: root.pac-active; }
+    }
+    key-scope := FocusScope {
+        enabled: root.interactive;
+        focus-gained(reason) => { root.keyboard-focus = reason == FocusReason.tab-navigation; }
+        key-pressed(event) => {
+            root.keyboard-focus = true;
+            if event.text == "\n" || event.text == Key.Return || event.text == " " { root.clicked(); return accept; }
+            return reject;
+        }
+    }
+    area := TouchArea {
+        enabled: root.interactive;
+        mouse-cursor: pointer;
+        clicked => {
+            root.keyboard-focus = false;
+            key-scope.focus();
+            root.clicked();
+        }
+    }
+}
 
 component TrafficMetric inherits Rectangle {
     in property <string> title;
@@ -23,7 +102,14 @@ component TrafficMetric inherits Rectangle {
 }
 
 export component HomePage inherits PageSurface {
-    property <length> choice-width: (root.width - (Theme.text-scale > 1.25 ? 28px : 36px)) / (Theme.text-scale > 1.25 ? 1 : 2);
+    in-out property <bool> proxy-drawer-open;
+    property <bool> any-proxy: UiData.proxy-system || UiData.proxy-tun || UiData.proxy-pac;
+    property <bool> combined-proxy: UiData.proxy-tun && (UiData.proxy-system || UiData.proxy-pac);
+    property <bool> controls-enabled: UiData.running && !UiData.working && !UiData.protected && !UiData.protection-pending;
+    property <bool> stacked-footer: Theme.text-scale > 1.25 || root.width < 560px * Theme.text-scale;
+    property <length> footer-choice-width: root.stacked-footer
+        ? max(180px, root.width - 28px)
+        : max(180px, (root.width - 36px) / 2);
     PageScroll {
         content-y <=> UiData.scroll-home;
         VerticalLayout {
@@ -38,14 +124,14 @@ export component HomePage inherits PageSurface {
                       height: connection.preferred-height;
                       if Theme.seasonal: PostalLandscape {
                           x: parent.width * 0.27; width: parent.width - self.x; height: parent.height;
-                          inline-art: true; connected: UiData.running && UiData.proxy-mode != 2;
+                          inline-art: true; connected: UiData.running && root.any-proxy;
                       }
                       connection := HorizontalLayout {
                         width: parent.width;
                         padding: 24px; spacing: 24px; cross-axis-alignment: center;
                         VerticalLayout { spacing: 10px; min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
                             HorizontalLayout { spacing: 8px; cross-axis-alignment: center;
-                                Caption { text: "● " + (!UiData.running ? @tr("内核未启动") : UiData.proxy-mode == 2 ? @tr("仅端口代理") : @tr("已连接")); color: UiData.running && UiData.proxy-mode != 2 ? Theme.success : Theme.secondary; horizontal-stretch: 0; }
+                                Caption { text: "● " + (!UiData.running ? @tr("内核未启动") : root.any-proxy ? @tr("已连接") : @tr("仅端口代理")); color: UiData.running && root.any-proxy ? Theme.success : Theme.secondary; horizontal-stretch: 0; }
                                 Caption { text: "·  " + UiData.profile; preferred-width: 0px; }
                             }
                             Rectangle {
@@ -55,45 +141,51 @@ export component HomePage inherits PageSurface {
                             }
                             Caption {
                                 text: !UiData.running ? @tr("启动内核以恢复连接")
-                                    : UiData.proxy-mode == 1 ? @tr("TUN  ·  全局网络接管")
-                                    : UiData.proxy-mode == 0 ? @tr("系统代理  ·  按当前规则路由")
-                                    : UiData.proxy-mode == 3 ? @tr("PAC 模式  ·  按当前规则路由")
+                                    : UiData.proxy-tun && UiData.proxy-system ? @tr("TUN + 系统代理  ·  全局接管与系统代理同时生效")
+                                    : UiData.proxy-tun && UiData.proxy-pac ? @tr("TUN + PAC 模式  ·  全局接管与 PAC 分流同时生效")
+                                    : UiData.proxy-tun ? @tr("TUN  ·  全局网络接管")
+                                    : UiData.proxy-system ? @tr("系统代理  ·  按当前规则路由")
+                                    : UiData.proxy-pac ? @tr("PAC 模式  ·  按当前规则路由")
                                     : @tr("通过本地混合端口代理");
                             }
                         }
                         ConnectionPower {
-                            connected: UiData.running && UiData.proxy-mode != 2;
+                            connected: UiData.running && root.any-proxy;
                             label: UiData.retry-core ? @tr("重试启动")
-                                : UiData.proxy-mode == 1 ? @tr("关闭 TUN")
-                                : UiData.proxy-mode == 0 ? @tr("关闭系统代理")
-                                : UiData.proxy-mode == 3 ? @tr("关闭 PAC 模式")
+                                : root.combined-proxy ? @tr("关闭全部代理")
+                                : UiData.proxy-tun ? @tr("关闭 TUN")
+                                : UiData.proxy-system ? @tr("关闭系统代理")
+                                : UiData.proxy-pac ? @tr("关闭 PAC 模式")
                                 : @tr("开启系统代理");
                             enabled: (UiData.ready || UiData.retry-core) && !UiData.working && (UiData.retry-core || (!UiData.protected && !UiData.protection-pending)) && UiData.modal == 0 && !UiData.notice-modal;
                             clicked => {
                                 if UiData.retry-core { UiActions.dispatch(Intent.restart-core, "", ""); }
-                                else { UiActions.dispatch(Intent.proxy-mode, UiData.proxy-mode == 2 ? "0" : "2", ""); }
+                                else { UiActions.dispatch(Intent.proxy-mode, root.any-proxy ? "2" : "0", ""); }
                             }
                         }
                       }
                     }
                     if !Theme.seasonal: Divider { }
-                    GridLayout { padding: 10px; spacing: 8px;
+                    GridLayout {
+                        padding: 10px; spacing: 8px;
                         ChoiceBar {
-                            col: 0; row: 0; options: [@tr("规则"), @tr("全局"), @tr("直连")]; selected: UiData.mode;
-                            available-width: root.choice-width;
-                            enabled: UiData.running && !UiData.working && !UiData.protected && !UiData.protection-pending;
+                            col: 0; row: 0;
+                            options: [@tr("规则"), @tr("全局"), @tr("直连")];
+                            selected: UiData.mode;
+                            available-width: root.footer-choice-width;
+                            enabled: root.controls-enabled;
                             chosen(index) => { UiActions.dispatch(Intent.mode, "" + index, ""); }
                         }
-                        ChoiceBar {
-                            col: Theme.text-scale > 1.25 ? 0 : 1; row: Theme.text-scale > 1.25 ? 1 : 0;
-                            available-width: root.choice-width;
-                            options: [@tr("系统代理"), "TUN", @tr("PAC 模式")];
-                            selected: UiData.proxy-mode == 2 ? -1 : UiData.proxy-mode == 3 ? 2 : UiData.proxy-mode;
-                            enabled: UiData.running && !UiData.working && !UiData.protected && !UiData.protection-pending;
-                            chosen(index) => {
-                                UiActions.dispatch(Intent.proxy-mode,
-                                    index == 0 && UiData.proxy-mode == 0 ? "2" : index == 2 ? "3" : "" + index, "");
-                            }
+                        ProxyStatusTrigger {
+                            col: root.stacked-footer ? 0 : 1;
+                            row: root.stacked-footer ? 1 : 0;
+                            available-width: root.footer-choice-width;
+                            system-active: UiData.proxy-system;
+                            tun-active: UiData.proxy-tun;
+                            pac-active: UiData.proxy-pac;
+                            drawer-open: root.proxy-drawer-open;
+                            enabled: (UiData.ready || UiData.running) && !UiData.exiting;
+                            clicked => { root.proxy-drawer-open = !root.proxy-drawer-open; }
                         }
                     }
                 }

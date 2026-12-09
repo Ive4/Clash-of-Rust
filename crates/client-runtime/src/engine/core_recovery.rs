@@ -18,7 +18,7 @@ enum Phase {
 pub(super) struct Recovery {
     initial_exit: ExitStatus,
     profile: Option<String>,
-    proxy_mode: ProxyMode,
+    proxy: ProxySelection,
     attempts: usize,
     phase: Phase,
 }
@@ -28,14 +28,14 @@ impl Recovery {
         Self {
             initial_exit: status,
             profile: settings.active_profile.clone(),
-            proxy_mode: settings.proxy_mode,
+            proxy: settings.proxy_selection(),
             attempts: 0,
             phase: Phase::Waiting(now + RETRY_DELAYS[0]),
         }
     }
 
     fn matches(&self, settings: &Settings) -> bool {
-        self.profile == settings.active_profile && self.proxy_mode == settings.proxy_mode
+        self.profile == settings.active_profile && self.proxy == settings.proxy_selection()
     }
 
     fn failed_attempt(&mut self, now: Instant, language: Language, error: &str) {

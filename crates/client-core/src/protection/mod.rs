@@ -311,6 +311,8 @@ pub struct Protection {
     pub route: String,
     pub previous: Previous,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_proxy_selection: Option<crate::model::ProxySelection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_mobile_vpn_plan: Option<MobileVpnPlan>,
 }
 impl Protection {
@@ -321,6 +323,22 @@ impl Protection {
         } else {
             "rule"
         }
+    }
+
+    pub fn previous_proxy_selection(&self) -> crate::model::ProxySelection {
+        if let Some(selection) = self.previous_proxy_selection {
+            let normalized = selection.normalized();
+            if normalized.legacy_mode() == self.previous.proxy_mode {
+                return normalized;
+            }
+        }
+        crate::model::ProxySelection::from_legacy(self.previous.proxy_mode)
+    }
+
+    pub fn set_previous_proxy_selection(&mut self, selection: crate::model::ProxySelection) {
+        let normalized = selection.normalized();
+        self.previous.proxy_mode = normalized.legacy_mode();
+        self.previous_proxy_selection = normalized.is_combined().then_some(normalized);
     }
 
     pub fn new(profile_id: String, node: String, previous: Previous) -> Self {
@@ -334,6 +352,7 @@ impl Protection {
             mac_dns_port: None,
             locked_groups: Default::default(),
             fixed_groups: Default::default(),
+            previous_proxy_selection: None,
             previous_mobile_vpn_plan: None,
             route: format!("COR-Claude-{}", uuid::Uuid::new_v4().simple()),
             previous,

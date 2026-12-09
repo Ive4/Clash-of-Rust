@@ -238,8 +238,7 @@ fn start_requires_authorization(
         settings.require_mutable()?;
     }
     Ok((!running || restarting)
-        && (settings.proxy_mode == clash_client_runtime::engine::ProxyMode::Tun
-            || settings.claude_protection.is_some()))
+        && (settings.proxy_selection().tun || settings.claude_protection.is_some()))
 }
 pub async fn authorize_tun(args: &Args) -> Result<()> {
     #[cfg(target_os = "linux")]
@@ -297,9 +296,7 @@ pub async fn run(args: &Args) -> Result<()> {
         ))?;
     if !args.flag("no-core") {
         let state = engine.lock().await.settings.clone();
-        if state.proxy_mode == clash_client_runtime::engine::ProxyMode::Tun
-            || state.claude_protection.is_some()
-        {
+        if state.proxy_selection().tun || state.claude_protection.is_some() {
             authorize_tun(args).await?;
         }
         let mut owner = engine.lock().await;
