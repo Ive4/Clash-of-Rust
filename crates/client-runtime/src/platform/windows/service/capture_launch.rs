@@ -8,7 +8,7 @@ use std::{
     process::Stdio,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU8, Ordering},
+        atomic::{AtomicU8, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -20,6 +20,7 @@ use tokio::{
 use uuid::Uuid;
 
 const LOST: u8 = u8::MAX;
+static NEXT_ORDER: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone)]
 pub(crate) struct CaptureLaunch {
@@ -45,7 +46,11 @@ impl CaptureLaunch {
 
     pub(crate) fn new(generation: Uuid, scope: Scope) -> Self {
         Self {
-            request: capture::Request { generation, scope },
+            request: capture::Request {
+                generation,
+                scope,
+                order: NEXT_ORDER.fetch_add(1, Ordering::Relaxed),
+            },
             state: Arc::new(State {
                 command: AtomicU8::new(capture::PREPARING),
                 receipt: Mutex::new((capture::PREPARING, Instant::now())),
@@ -69,10 +74,12 @@ impl CaptureLaunch {
             .tempfile_in(temp)?;
         config.write_all(yaml.as_bytes())?;
         let config = config.into_temp_path();
+        let config_digest: [u8; 32] = Sha256::digest(yaml.as_bytes()).into();
         let mut wire = serde_json::to_vec(&capture::Reserve {
             capture: self.request.clone(),
             directory: directory.into(),
             config: config.to_path_buf(),
+            config_digest,
         })?;
         wire.push(b'\n');
         ensure!(
@@ -118,7 +125,7 @@ impl CaptureLaunch {
                 .lock()
                 .expect("capture reservation keeper") = Some(Keeper {
                 _process: process,
-                config_digest: Sha256::digest(yaml.as_bytes()).into(),
+                config_digest,
             });
             Ok::<_, anyhow::Error>(())
         })

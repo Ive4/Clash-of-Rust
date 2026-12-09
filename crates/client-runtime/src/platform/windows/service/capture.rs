@@ -51,6 +51,7 @@ pub(super) const RESERVED: u8 = 4;
 pub(super) struct Request {
     pub(super) generation: Uuid,
     pub(super) scope: Scope,
+    pub(super) order: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -59,6 +60,7 @@ pub(super) struct Reserve {
     pub(super) capture: Request,
     pub(super) directory: PathBuf,
     pub(super) config: PathBuf,
+    pub(super) config_digest: [u8; 32],
 }
 
 pub(super) struct Pending {
