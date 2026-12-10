@@ -289,6 +289,24 @@ impl Engine {
             } else {
                 "订阅下载失败"
             })?;
+        // Validate the candidate outside the shared engine lock so slow or
+        // unresponsive core validation cannot block unrelated queries or actions.
+        let prepared = {
+            let engine = shared.lock().await;
+            job.ensure_current(&disconnected)?;
+            if let Some(pending) = &pending {
+                ensure!(
+                    pending.is_unchanged(&engine.settings, &engine.profiles, &engine.store)?,
+                    "订阅在下载期间已改变，已保留现有配置"
+                );
+            }
+            engine.prepare_import_validation(existing.as_deref(), &download.raw)?
+        };
+        let prevalidated = if let Some(prepared) = prepared {
+            Some(job.download(prepared.validate(), &mut disconnected).await?)
+        } else {
+            None
+        };
         let mut engine = shared.lock().await;
         job.ensure_current(&disconnected)?;
         if let Some(pending) = pending {
@@ -298,7 +316,14 @@ impl Engine {
             );
         }
         engine
-            .import_content(name, source, existing, download, age_key)
+            .import_content_with_prevalidated(
+                name,
+                source,
+                existing,
+                download,
+                age_key,
+                prevalidated.as_ref(),
+            )
             .await
     }
 
@@ -923,5 +948,77 @@ mod tests {
                 .begin("busy")
                 .is_ok()
         );
+    }
+
+    #[tokio::test]
+    async fn import_validation_runs_outside_engine_lock_and_reuses_result() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::at(root.path().to_owned()).unwrap();
+        let mut owner = fixture(store);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let release_rx = Arc::new(std::sync::Mutex::new(release_rx));
+        let calls_hook = calls.clone();
+        owner.test_desktop = Some(crate::engine::test_support::DesktopController {
+            qualified: true,
+            running: Some(false),
+            #[cfg(target_os = "linux")]
+            start: None,
+            system_proxy: Default::default(),
+            validate: |_| Ok(()),
+            validate_hook: Some(Arc::new(move |_| {
+                calls_hook.fetch_add(1, Ordering::SeqCst);
+                let _ = started_tx.send(());
+                let _ = release_rx.lock().unwrap().recv();
+                Ok(())
+            })),
+        });
+        let shared = Arc::new(tokio::sync::Mutex::new(owner));
+        let running = shared.clone();
+        let import_task = tokio::spawn(async move {
+            Engine::import_remote_with(
+                &running,
+                SubscriptionImport {
+                    name: "New Sub".into(),
+                    source: "https://example.test/new-sub".into(),
+                    existing: None,
+                    expect_current: false,
+                    age_key: None,
+                },
+                None,
+                |_, _, _| async {
+                    Ok(DownloadedSubscription {
+                        raw: "proxies: []\nrules: ['MATCH,DIRECT']\n".into(),
+                        usage: None,
+                        name: None,
+                    })
+                },
+            )
+            .await
+        });
+
+        tokio::task::spawn_blocking(move || started_rx.recv_timeout(Duration::from_secs(3)))
+            .await
+            .unwrap()
+            .expect("validation should start");
+        {
+            let owner = shared
+                .try_lock()
+                .expect("validation must not hold the shared engine lock");
+            assert!(owner.profiles.is_empty());
+        }
+        release_tx.send(()).unwrap();
+        import_task.await.unwrap().unwrap();
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "prevalidated import must not re-run validation inside the commit lock"
+        );
+        let owner = shared.lock().await;
+        assert_eq!(owner.profiles.len(), 1);
+        assert_eq!(owner.profiles[0].name, "New Sub");
     }
 }

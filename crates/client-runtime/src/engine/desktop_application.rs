@@ -43,7 +43,7 @@ impl RuntimeReceipt {
 #[derive(Clone)]
 pub(super) struct ProfilePayload {
     pub(super) ordinary: String,
-    rule_tun: Option<String>,
+    pub(super) rule_tun: Option<String>,
     receipt: Option<AppliedRules>,
 }
 

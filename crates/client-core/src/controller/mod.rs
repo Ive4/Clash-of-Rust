@@ -25,6 +25,11 @@ pub use request_diagnostics::{
 };
 
 const JSON_LIMIT: usize = 32 * 1024 * 1024;
+const CONTROLLER_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+const CONTROLLER_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+const CONTROLLER_READ_FIRST_TIMEOUT: Duration = Duration::from_millis(3500);
+const CONTROLLER_READ_RETRY_TIMEOUT: Duration = Duration::from_millis(1500);
+const CONTROLLER_RELOAD_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug)]
 struct ApiResponseError(reqwest::StatusCode);
@@ -687,8 +692,8 @@ impl Api {
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
                 .pool_max_idle_per_host(0)
-                .connect_timeout(Duration::from_secs(2))
-                .timeout(Duration::from_secs(8))
+                .connect_timeout(CONTROLLER_CONNECT_TIMEOUT)
+                .timeout(CONTROLLER_REQUEST_TIMEOUT)
                 .build()?,
             base: Url::parse(&format!("http://127.0.0.1:{}/", settings.controller_port))?,
             secret: settings.secret.clone(),
@@ -716,7 +721,8 @@ impl Api {
     }
     async fn read_request(&self, request: reqwest::RequestBuilder) -> Result<reqwest::Response> {
         let retry = request.try_clone().context("无法重建控制查询")?;
-        let first = match tokio::time::timeout(Duration::from_secs(8), request.send()).await {
+        let first = match tokio::time::timeout(CONTROLLER_READ_FIRST_TIMEOUT, request.send()).await
+        {
             Ok(Ok(response)) => return Ok(response),
             Ok(Err(error)) if !error.is_timeout() && !error.is_connect() && !error.is_request() => {
                 return Err(error.into());
@@ -724,7 +730,7 @@ impl Api {
             Ok(Err(error)) => anyhow::Error::from(error),
             Err(error) => anyhow::Error::from(error),
         };
-        tokio::time::timeout(Duration::from_secs(2), retry.send())
+        tokio::time::timeout(CONTROLLER_READ_RETRY_TIMEOUT, retry.send())
             .await
             .context("控制查询重试超时")
             .and_then(|result| result.map_err(anyhow::Error::from))
@@ -872,7 +878,7 @@ impl Api {
         url.query_pairs_mut().append_pair("force", "false");
         Self::checked(
             self.request(Method::PUT, url)
-                .timeout(Duration::from_secs(320))
+                .timeout(CONTROLLER_RELOAD_TIMEOUT)
                 .json(&Payload {
                     payload: STANDARD.encode(payload),
                 })
@@ -2417,5 +2423,49 @@ rules: ['MATCH,group']\n";
         assert_eq!(aq.members["HK-01"].circuit_state.as_str(), "healthy");
         assert_eq!(aq.members["HK-01"].effective_cost_ms, Some(42.5));
         assert_eq!(aq.members["SG-01"].circuit_state.as_str(), "open");
+    }
+
+    #[tokio::test]
+    async fn unresponsive_core_read_and_reload_fail_within_five_seconds() {
+        assert_eq!(CONTROLLER_REQUEST_TIMEOUT, Duration::from_secs(5));
+        assert_eq!(
+            CONTROLLER_READ_FIRST_TIMEOUT + CONTROLLER_READ_RETRY_TIMEOUT,
+            Duration::from_secs(5)
+        );
+        assert_eq!(CONTROLLER_RELOAD_TIMEOUT, Duration::from_secs(5));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        // Hold accepted sockets open without writing a response to simulate a wedged core.
+        let _server = tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((socket, _)) = listener.accept().await {
+                held.push(socket);
+            }
+        });
+        let api = Api::new(&Settings {
+            controller_port: port,
+            secret: "test-secret".into(),
+            ..Settings::default()
+        })
+        .unwrap();
+
+        let started = std::time::Instant::now();
+        let read_result = api.get::<Value>("configs").await;
+        assert!(read_result.is_err());
+        assert!(
+            started.elapsed() < Duration::from_secs(7),
+            "core read waited {:?}",
+            started.elapsed()
+        );
+
+        let started = std::time::Instant::now();
+        let reload_result = api.reload("mode: rule\n").await;
+        assert!(reload_result.is_err());
+        assert!(
+            started.elapsed() < Duration::from_secs(7),
+            "core reload waited {:?}",
+            started.elapsed()
+        );
     }
 }

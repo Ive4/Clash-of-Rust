@@ -178,7 +178,11 @@ pub(super) async fn execute(
 ) -> Reply {
     let profile_edit = matches!(&action, Action::EditProfile(..));
     let profile_import = matches!(&action, Action::Import(..));
-    let updating_profile = matches!(&action, Action::UpdateProfile(_));
+    let updated_profile_id = match &action {
+        Action::UpdateProfile(id) => Some(id.clone()),
+        _ => None,
+    };
+    let updating_profile = updated_profile_id.is_some();
     let refresh_tray = matches!(
         action,
         Action::RefreshTray
@@ -667,17 +671,27 @@ pub(super) async fn execute(
     } else {
         scope
     };
+    let skip_live_poll = should_skip_live_poll(
+        profile_import,
+        profile_edit,
+        updated_profile_id.as_deref(),
+        engine.settings.active_profile.as_deref(),
+    );
     let was_running = engine.running();
-    let snapshot = match engine.poll_with_header(poll_scope, header).await {
-        Ok(snapshot) => Some(snapshot),
-        Err(error) => {
-            let error = format!("{error:#}");
-            if was_running && !engine.running() && notice.is_ok() {
-                notice = Err(error);
-            } else {
-                engine.record_failure(&error);
+    let snapshot = if skip_live_poll {
+        None
+    } else {
+        match engine.poll_with_header(poll_scope, header).await {
+            Ok(snapshot) => Some(snapshot),
+            Err(error) => {
+                let error = format!("{error:#}");
+                if was_running && !engine.running() && notice.is_ok() {
+                    notice = Err(error);
+                } else {
+                    engine.record_failure(&error);
+                }
+                None
             }
-            None
         }
     };
     // A remote poll refreshes metadata as well. Compare revisions afterwards,
@@ -726,7 +740,7 @@ pub(super) async fn execute(
     if let Err(error) = &notice {
         engine.record_failure(error);
     }
-    let tray_nodes = if refresh_tray || external_change || profile_updated {
+    let tray_nodes = if !skip_live_poll && (refresh_tray || external_change || profile_updated) {
         Some(engine.tray_nodes().await.unwrap_or(None))
     } else {
         None
@@ -756,6 +770,16 @@ pub(super) async fn execute(
         autostart: platform::autostart_enabled().unwrap_or(false),
         protection_changed,
     }
+}
+
+fn should_skip_live_poll(
+    profile_import: bool,
+    profile_edit: bool,
+    updated_profile_id: Option<&str>,
+    active_profile: Option<&str>,
+) -> bool {
+    let updating_inactive_profile = updated_profile_id.is_some_and(|id| active_profile != Some(id));
+    profile_import || profile_edit || updating_inactive_profile
 }
 
 #[cfg(test)]
@@ -849,5 +873,24 @@ mod synchronization_tests {
                 .refresh_rule(true, Scope::Rules, Some("new"), |id| id != "old")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn subscription_import_edit_and_inactive_update_skip_blocking_live_poll() {
+        assert!(should_skip_live_poll(true, false, None, Some("active")));
+        assert!(should_skip_live_poll(false, true, None, Some("active")));
+        assert!(should_skip_live_poll(
+            false,
+            false,
+            Some("other"),
+            Some("active")
+        ));
+        assert!(!should_skip_live_poll(
+            false,
+            false,
+            Some("active"),
+            Some("active")
+        ));
+        assert!(!should_skip_live_poll(false, false, None, Some("active")));
     }
 }

@@ -293,8 +293,50 @@ struct RestartState {
 
 enum ProfileCommitMode<'a> {
     Ordinary(Option<&'a overrides::Change>),
+    PrevalidatedOrdinary(&'a PrevalidatedImport),
     BackupRestore,
     Extension(Option<&'a profile_extensions::PreparedProfileExtension>),
+}
+
+pub(crate) struct PreparedImportValidation {
+    payload: ProfilePayload,
+    validation: ValidationContext,
+    runtime: PathBuf,
+    private: bool,
+}
+
+pub(crate) struct PrevalidatedImport {
+    ordinary: String,
+    rule_tun: Option<String>,
+    private: bool,
+}
+
+impl PreparedImportValidation {
+    pub(crate) async fn validate(self) -> Result<PrevalidatedImport> {
+        self.validation
+            .validate_candidate(&self.payload.ordinary, &self.runtime, self.private)
+            .await?;
+        desktop_application::validate_staged_application_rules_with(
+            &self.payload,
+            &self.validation,
+            &self.runtime,
+            self.private,
+        )
+        .await?;
+        Ok(PrevalidatedImport {
+            ordinary: self.payload.ordinary,
+            rule_tun: self.payload.rule_tun,
+            private: self.private,
+        })
+    }
+}
+
+impl PrevalidatedImport {
+    fn matches(&self, payload: &ProfilePayload, private: bool) -> bool {
+        self.private == private
+            && self.ordinary == payload.ordinary
+            && self.rule_tun == payload.rule_tun
+    }
 }
 
 impl Engine {
@@ -649,12 +691,18 @@ impl Engine {
             .context("无法启动内核校验程序")?;
         let stdout = child.stdout.take().context("无法读取校验输出")?;
         let stderr = child.stderr.take().context("无法读取校验错误输出")?;
-        tokio::time::timeout(Duration::from_secs(30), async {
+        const VALIDATION_TIMEOUT: Duration = Duration::from_secs(5);
+        match tokio::time::timeout(VALIDATION_TIMEOUT, async {
             tokio::try_join!(child.wait(), capture_output(stdout), capture_output(stderr))
         })
         .await
-        .context("内核配置校验超时")?
-        .map_err(Into::into)
+        {
+            Ok(result) => result.map_err(Into::into),
+            Err(error) => {
+                let _ = child.start_kill();
+                Err(anyhow::Error::from(error).context("内核配置校验超时"))
+            }
+        }
     }
 }
 
@@ -2238,23 +2286,45 @@ impl Engine {
             .map(|_| ())
     }
 
-    pub(crate) async fn update_subscription(
+    pub(crate) async fn update_subscription_with_prevalidated(
         &mut self,
         pending: &clash_client_core::subscription::schedule::PendingUpdate,
         download: DownloadedSubscription,
+        prevalidated: Option<&PrevalidatedImport>,
     ) -> Result<bool> {
         if !pending.is_current(&self.settings, &self.profiles, &self.store)? {
             return Ok(false);
         }
-        self.import_content(
+        self.import_content_with_prevalidated(
             pending.profile.name.clone(),
             pending.profile.source.clone(),
             Some(pending.profile.id.clone()),
             download,
             pending.profile.age_secret_key.clone(),
+            prevalidated,
         )
         .await?;
         Ok(true)
+    }
+
+    pub(crate) fn prepare_import_validation(
+        &self,
+        existing: Option<&str>,
+        raw: &str,
+    ) -> Result<Option<PreparedImportValidation>> {
+        self.settings.require_mutable()?;
+        let id = existing.unwrap_or("__new-import__");
+        let active = existing.is_some_and(|id| self.settings.active_profile.as_deref() == Some(id));
+        if self.settings.profile_extensions.contains_key(id) || (active && self.running()) {
+            return Ok(None);
+        }
+        let payload = self.profile_payload(raw, &self.settings, id)?;
+        Ok(Some(PreparedImportValidation {
+            payload,
+            validation: self.validation_context(),
+            runtime: self.store.runtime(),
+            private: self.settings.global_override_enabled,
+        }))
     }
 
     async fn import_content(
@@ -2264,6 +2334,26 @@ impl Engine {
         existing: Option<String>,
         download: DownloadedSubscription,
         age_secret_key: Option<AgeSecretKey>,
+    ) -> Result<Option<String>> {
+        self.import_content_with_prevalidated(
+            name,
+            source,
+            existing,
+            download,
+            age_secret_key,
+            None,
+        )
+        .await
+    }
+
+    pub(super) async fn import_content_with_prevalidated(
+        &mut self,
+        name: String,
+        source: String,
+        existing: Option<String>,
+        download: DownloadedSubscription,
+        age_secret_key: Option<AgeSecretKey>,
+        prevalidated: Option<&PrevalidatedImport>,
     ) -> Result<Option<String>> {
         self.settings.require_mutable()?;
         let DownloadedSubscription {
@@ -2323,6 +2413,17 @@ impl Engine {
         if settings.profile_extensions.contains_key(&id) {
             self.commit_profile_extension(transaction, &payload, active, None)
                 .await?;
+        } else if let Some(prevalidated) = prevalidated {
+            let catalog = crate::config::rule_sets::Catalog::load(&self.store.root)?;
+            self.commit_profile_with_catalog(
+                transaction,
+                &payload,
+                active,
+                ProfileCommitMode::PrevalidatedOrdinary(prevalidated),
+                &catalog,
+                &catalog,
+            )
+            .await?;
         } else {
             self.commit_profile(transaction, &payload, active).await?;
         }
@@ -2388,7 +2489,13 @@ impl Engine {
         let extension = matches!(mode, ProfileCommitMode::Extension(_));
         let override_change = match mode {
             ProfileCommitMode::Ordinary(change) => change,
-            ProfileCommitMode::BackupRestore | ProfileCommitMode::Extension(_) => None,
+            ProfileCommitMode::PrevalidatedOrdinary(_)
+            | ProfileCommitMode::BackupRestore
+            | ProfileCommitMode::Extension(_) => None,
+        };
+        let prevalidated = match mode {
+            ProfileCommitMode::PrevalidatedOrdinary(prevalidated) => Some(prevalidated),
+            _ => None,
         };
         let private = backup || override_change.is_some() || self.settings.global_override_enabled;
         let running = active.is_some() && self.running();
@@ -2437,18 +2544,20 @@ impl Engine {
             }
             Some((previous, next, current))
         } else {
-            if backup {
-                self.validate_private_backup_payload(&payload.ordinary)
-                    .await?;
-            } else if extension {
-                self.validate_profile_extension_payload(&payload.ordinary)
-                    .await?;
-            } else {
-                self.validate_candidate(&payload.ordinary, &self.store.runtime(), private)
+            if !prevalidated.is_some_and(|checked| checked.matches(payload, private)) {
+                if backup {
+                    self.validate_private_backup_payload(&payload.ordinary)
+                        .await?;
+                } else if extension {
+                    self.validate_profile_extension_payload(&payload.ordinary)
+                        .await?;
+                } else {
+                    self.validate_candidate(&payload.ordinary, &self.store.runtime(), private)
+                        .await?;
+                }
+                self.validate_staged_application_rules(payload, private)
                     .await?;
             }
-            self.validate_staged_application_rules(payload, private)
-                .await?;
             None
         };
         if let Some(change) = override_change {
@@ -4277,92 +4386,100 @@ impl Engine {
             );
             return Ok(snapshot);
         }
+        const LIVE_POLL_TIMEOUT: Duration = Duration::from_secs(5);
         snapshot.version = self.version.clone();
-        let config: ConfigStatus = self.api.get("configs").await?;
-        snapshot.mode = if config.mode.is_empty() {
-            "rule".into()
-        } else {
-            config.mode
-        };
-        snapshot.tun = config.tun.enable;
-        if self.settings.claude_protection.is_some() {
-            snapshot.protection_status = self.protection_guard.as_ref().map_or_else(
-                || {
-                    clash_client_core::protection::status::Status::observe(
-                        true,
-                        false,
-                        snapshot.running,
-                        snapshot.tun,
-                        None,
-                    )
-                },
-                |guard| guard.status(snapshot.running, snapshot.tun),
-            );
-            #[cfg(target_os = "macos")]
-            if let Some(error) = &self.mac_dns_error {
-                snapshot.protection_status = clash_client_core::protection::status::Status {
-                    state: clash_client_core::protection::status::State::Error,
-                    message: error.clone(),
-                };
-            }
-        }
-        if matches!(scope, Scope::Home | Scope::Connections) || self.settings.tray_speed {
-            if scope == Scope::Home {
-                let preview: crate::api::ConnectionPreview = self.api.get("connections").await?;
-                snapshot.connection_count = preview.count;
-                snapshot.connections = preview.connections;
-            } else if scope != Scope::Connections {
-                let stats: ConnectionStats = self.api.get("connections").await?;
-                snapshot.connection_count = stats.count;
-                snapshot.connections.upload_total = stats.upload_total;
-                snapshot.connections.download_total = stats.download_total;
+        tokio::time::timeout(LIVE_POLL_TIMEOUT, async {
+            let config: ConfigStatus = self.api.get("configs").await?;
+            snapshot.mode = if config.mode.is_empty() {
+                "rule".into()
             } else {
-                snapshot.connections = self.api.get("connections").await?;
-                snapshot.connection_count = snapshot.connections.connections.len();
+                config.mode
+            };
+            snapshot.tun = config.tun.enable;
+            if self.settings.claude_protection.is_some() {
+                snapshot.protection_status = self.protection_guard.as_ref().map_or_else(
+                    || {
+                        clash_client_core::protection::status::Status::observe(
+                            true,
+                            false,
+                            snapshot.running,
+                            snapshot.tun,
+                            None,
+                        )
+                    },
+                    |guard| guard.status(snapshot.running, snapshot.tun),
+                );
+                #[cfg(target_os = "macos")]
+                if let Some(error) = &self.mac_dns_error {
+                    snapshot.protection_status = clash_client_core::protection::status::Status {
+                        state: clash_client_core::protection::status::State::Error,
+                        message: error.clone(),
+                    };
+                }
             }
-            let now = Instant::now();
-            if matches!(scope, Scope::Home | Scope::Connections) {
-                snapshot.connections_sampled_at = Some(now);
+            if matches!(scope, Scope::Home | Scope::Connections) || self.settings.tray_speed {
+                if scope == Scope::Home {
+                    let preview: crate::api::ConnectionPreview =
+                        self.api.get("connections").await?;
+                    snapshot.connection_count = preview.count;
+                    snapshot.connections = preview.connections;
+                } else if scope != Scope::Connections {
+                    let stats: ConnectionStats = self.api.get("connections").await?;
+                    snapshot.connection_count = stats.count;
+                    snapshot.connections.upload_total = stats.upload_total;
+                    snapshot.connections.download_total = stats.download_total;
+                } else {
+                    snapshot.connections = self.api.get("connections").await?;
+                    snapshot.connection_count = snapshot.connections.connections.len();
+                }
+                let now = Instant::now();
+                if matches!(scope, Scope::Home | Scope::Connections) {
+                    snapshot.connections_sampled_at = Some(now);
+                }
+                let up = snapshot.connections.upload_total;
+                let down = snapshot.connections.download_total;
+                if let Some((last, old_up, old_down)) = self.last_totals {
+                    let seconds = now.duration_since(last).as_secs_f64().max(0.001);
+                    snapshot.upload_rate = (up.saturating_sub(old_up) as f64 / seconds) as u64;
+                    snapshot.download_rate =
+                        (down.saturating_sub(old_down) as f64 / seconds) as u64;
+                }
+                self.last_totals = Some((now, up, down));
             }
-            let up = snapshot.connections.upload_total;
-            let down = snapshot.connections.download_total;
-            if let Some((last, old_up, old_down)) = self.last_totals {
-                let seconds = now.duration_since(last).as_secs_f64().max(0.001);
-                snapshot.upload_rate = (up.saturating_sub(old_up) as f64 / seconds) as u64;
-                snapshot.download_rate = (down.saturating_sub(old_down) as f64 / seconds) as u64;
+            if scope == Scope::Proxies {
+                snapshot.proxies = self.api.get("proxies").await?;
+                let route = self.default_route().ok();
+                snapshot.active_group = route.as_deref().and_then(|route| {
+                    crate::active_route::group(&snapshot.mode, route, &snapshot.proxies)
+                        .map(str::to_owned)
+                });
+                snapshot.route_group = route.as_deref().and_then(|route| {
+                    crate::active_route::group("rule", route, &snapshot.proxies).map(str::to_owned)
+                });
             }
-            self.last_totals = Some((now, up, down));
-        }
-        if scope == Scope::Proxies {
-            snapshot.proxies = self.api.get("proxies").await?;
-            let route = self.default_route().ok();
-            snapshot.active_group = route.as_deref().and_then(|route| {
-                crate::active_route::group(&snapshot.mode, route, &snapshot.proxies)
-                    .map(str::to_owned)
-            });
-            snapshot.route_group = route.as_deref().and_then(|route| {
-                crate::active_route::group("rule", route, &snapshot.proxies).map(str::to_owned)
-            });
-        }
-        if scope == Scope::Rules {
-            snapshot.rules = self.api.get("rules").await?;
-        }
-        if header {
-            // Header failures do not erase useful page data or report a core
-            // failure. Hidden-window polling does not request any node details.
-            snapshot.active_route = tokio::time::timeout(
-                Duration::from_millis(900),
-                self.current_route(&snapshot.mode, &snapshot.proxies),
-            )
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .flatten();
-            snapshot.active_node = snapshot
-                .active_route
-                .as_ref()
-                .and_then(|route| route.last().cloned());
-        }
+            if scope == Scope::Rules {
+                snapshot.rules = self.api.get("rules").await?;
+            }
+            if header {
+                // Header failures do not erase useful page data or report a core
+                // failure. Hidden-window polling does not request any node details.
+                snapshot.active_route = tokio::time::timeout(
+                    Duration::from_millis(900),
+                    self.current_route(&snapshot.mode, &snapshot.proxies),
+                )
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .flatten();
+                snapshot.active_node = snapshot
+                    .active_route
+                    .as_ref()
+                    .and_then(|route| route.last().cloned());
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await
+        .context("内核响应超时")??;
         Ok(snapshot)
     }
 }

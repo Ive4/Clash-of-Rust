@@ -64,18 +64,60 @@ pub(super) fn start(
             if *shutdown.borrow() {
                 break;
             }
-            let mut owner = shared.lock().await;
-            if job.ensure_current(&disconnected).is_err() {
-                continue;
-            }
             match result {
                 Ok(download) => {
-                    if let Err(error) = owner.update_subscription(&pending, download).await {
+                    let prepared = {
+                        let owner = shared.lock().await;
+                        if job.ensure_current(&disconnected).is_err() {
+                            continue;
+                        }
+                        if !pending
+                            .is_current(&owner.settings, &owner.profiles, &owner.store)
+                            .unwrap_or(false)
+                        {
+                            continue;
+                        }
+                        owner.prepare_import_validation(Some(&pending.profile.id), &download.raw)
+                    };
+                    let prevalidated = match prepared {
+                        Ok(Some(prepared)) => {
+                            match job.download(prepared.validate(), &mut disconnected).await {
+                                Ok(checked) => Ok(Some(checked)),
+                                Err(error) => Err(error),
+                            }
+                        }
+                        Ok(None) => Ok(None),
+                        Err(error) => Err(error),
+                    };
+                    if *shutdown.borrow() {
+                        break;
+                    }
+                    let mut owner = shared.lock().await;
+                    if job.ensure_current(&disconnected).is_err() {
+                        continue;
+                    }
+                    let outcome = match prevalidated {
+                        Ok(checked) => {
+                            owner
+                                .update_subscription_with_prevalidated(
+                                    &pending,
+                                    download,
+                                    checked.as_ref(),
+                                )
+                                .await
+                        }
+                        Err(error) => Err(error),
+                    };
+                    if let Err(error) = outcome {
                         owner.record_subscription_format_failure(&error);
                         owner.record_failure("订阅定时更新失败，已保留原配置与运行状态");
                     }
                 }
                 Err(error) => {
+                    let mut owner = shared.lock().await;
+                    if job.ensure_current(&disconnected).is_err() {
+                        continue;
+                    }
                     if pending
                         .is_current(&owner.settings, &owner.profiles, &owner.store)
                         .unwrap_or(false)
