@@ -1576,3 +1576,119 @@ fn subscriptions_density_toggle_switches_between_standard_and_compact_independen
     );
     page.hide().unwrap();
 }
+
+#[test]
+fn auto_managed_proxy_group_cards_block_select_node_while_preserving_delay() {
+    use clash_client_ui as desktop;
+
+    let (adapter, clock) = headless(950, 700);
+    let window = desktop::AppWindow::new().unwrap();
+    let data = window.global::<desktop::UiData>();
+    data.set_page(1);
+    data.set_ready(true);
+    data.set_running(true);
+    data.set_groups(
+        Rc::new(slint::VecModel::from(vec![
+            desktop::GroupItem {
+                id: "Proxy".into(),
+                title: "Proxy".into(),
+                expanded: true,
+                active_route: true,
+                auto_managed: false,
+                nodes: Rc::new(slint::VecModel::from(vec![desktop::NodePair {
+                    left: desktop::NodeItem {
+                        group: "Proxy".into(),
+                        name: "sel-node".into(),
+                        kind: "AnyTLS".into(),
+                        selected: true,
+                        valid: true,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }]))
+                .into(),
+                ..Default::default()
+            },
+            desktop::GroupItem {
+                id: "AI".into(),
+                title: "AI".into(),
+                expanded: true,
+                active_route: false,
+                auto_managed: true,
+                nodes: Rc::new(slint::VecModel::from(vec![desktop::NodePair {
+                    left: desktop::NodeItem {
+                        group: "AI".into(),
+                        name: "lb-node".into(),
+                        kind: "AnyTLS".into(),
+                        selected: true,
+                        valid: true,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }]))
+                .into(),
+                ..Default::default()
+            },
+        ]))
+        .into(),
+    );
+
+    let targets = Rc::new(RefCell::new(std::collections::BTreeMap::new()));
+    let measured = targets.clone();
+    let geometry = window.global::<desktop::UiGeometry>();
+    geometry.set_enabled(true);
+    geometry.on_measured(move |key, bounds| {
+        measured
+            .borrow_mut()
+            .insert(key.to_string(), bounds.iter().collect::<Vec<_>>());
+    });
+    let events = Rc::new(RefCell::new(Vec::<(desktop::Intent, String, String)>::new()));
+    let sink = events.clone();
+    window
+        .global::<desktop::UiActions>()
+        .on_dispatch(move |intent, a, b| sink.borrow_mut().push((intent, a.into(), b.into())));
+
+    window.show().unwrap();
+    frame(&adapter, 950, 700);
+    advance(&clock, Duration::from_millis(300));
+    geometry.set_revision(geometry.get_revision().wrapping_add(1));
+    frame(&adapter, 950, 700);
+
+    let click_at = |key: &str, rx: f32, ry: f32| {
+        let bounds = targets.borrow()[key].clone();
+        assert!(bounds[2] > 0. && bounds[3] > 0., "{key}: {bounds:?}");
+        let position = LogicalPosition::new(bounds[0] + bounds[2] * rx, bounds[1] + bounds[3] * ry);
+        for event in [
+            WindowEvent::PointerPressed {
+                position,
+                button: PointerEventButton::Left,
+            },
+            WindowEvent::PointerReleased {
+                position,
+                button: PointerEventButton::Left,
+            },
+        ] {
+            window.window().dispatch_event(event);
+        }
+    };
+
+    click_at("node:sel-node", 0.15, 0.2);
+    assert_eq!(
+        events.borrow().as_slice(),
+        &[(desktop::Intent::SelectNode, "Proxy".into(), "sel-node".into())]
+    );
+    events.borrow_mut().clear();
+
+    click_at("node:lb-node", 0.15, 0.2);
+    assert!(
+        events.borrow().is_empty(),
+        "auto-managed group card must not dispatch select-node"
+    );
+
+    click_at("node-delay:lb-node", 0.5, 0.5);
+    assert_eq!(
+        events.borrow().as_slice(),
+        &[(desktop::Intent::NodeDelay, "lb-node".into(), "".into())]
+    );
+    window.hide().unwrap();
+}

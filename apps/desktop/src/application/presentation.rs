@@ -346,6 +346,10 @@ impl App {
             self.snapshot.route_group.as_deref(),
             &self.snapshot.proxies,
         );
+        let active_chain = clash_client_core::active_route::active_chain_groups(
+            self.snapshot.active_group.as_deref(),
+            &self.snapshot.proxies,
+        );
         let total = groups.len();
         let offset = if self.settings.proxy_groups_paginated {
             self.list_offset
@@ -439,6 +443,8 @@ impl App {
                     expanded,
                     testing: self.testing_groups.contains(group.as_str()),
                     health_available: matches!(proxy.kind.as_str(), "LoadBalance" | "Auto"),
+                    auto_managed: proxy.kind != "Selector",
+                    active_route: active_chain.iter().any(|name| *name == group.as_str()),
                     page: if expanded {
                         messages::proxy_group_page(
                             language,

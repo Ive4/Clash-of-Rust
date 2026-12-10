@@ -9266,3 +9266,113 @@ fn proxies_page_maps_synthesized_sub_prefix_and_filters_by_subscription() {
     assert_eq!(filtered.len(), 1);
     assert_eq!(filtered[0].0.id.as_str(), synth_group);
 }
+
+#[test]
+fn auto_managed_groups_do_not_dispatch_select_node_and_active_route_is_marked() {
+    use clash_client_ui::{GroupItem, NodeItem, NodePair};
+    use clash_of_rust::api::{Proxies, Proxy};
+
+    let _surface = ui_testing::initialize(950, 700);
+    let mut app = fixture(Page::Proxies);
+    app.snapshot.running = true;
+    app.snapshot.mode = "rule".into();
+    app.snapshot.active_group = Some("Proxy".into());
+    app.snapshot.proxies = Proxies {
+        proxies: BTreeMap::from([
+            (
+                "Proxy".into(),
+                Proxy {
+                    kind: "Selector".into(),
+                    now: "Auto".into(),
+                    all: vec!["Auto".into(), "shared-node".into()],
+                    ..Default::default()
+                },
+            ),
+            (
+                "Auto".into(),
+                Proxy {
+                    kind: "URLTest".into(),
+                    now: "shared-node".into(),
+                    all: vec!["shared-node".into()],
+                    ..Default::default()
+                },
+            ),
+            (
+                "AI".into(),
+                Proxy {
+                    kind: "LoadBalance".into(),
+                    now: "".into(),
+                    all: vec!["shared-node".into()],
+                    ..Default::default()
+                },
+            ),
+            (
+                "Streaming".into(),
+                Proxy {
+                    kind: "Selector".into(),
+                    now: "shared-node".into(),
+                    all: vec!["shared-node".into()],
+                    ..Default::default()
+                },
+            ),
+        ]),
+    };
+
+    let (_, groups) = app.proxy_rows();
+    let by_id = |id: &str| {
+        groups
+            .iter()
+            .find(|(g, _)| g.id.as_str() == id)
+            .map(|(g, _)| (g.active_route, g.auto_managed))
+            .unwrap()
+    };
+    assert_eq!(by_id("Proxy"), (true, false));
+    assert_eq!(by_id("Auto"), (true, true));
+    assert_eq!(by_id("AI"), (false, true));
+    assert_eq!(by_id("Streaming"), (false, false));
+
+    let window = AppWindow::new().unwrap();
+    let data = window.global::<UiData>();
+    let mut models = ViewModels::default();
+    models.attach(&data);
+    app.present_slint(&data, &mut models);
+    models.set_groups(vec![(
+        GroupItem {
+            id: "AI".into(),
+            title: "AI".into(),
+            expanded: true,
+            auto_managed: true,
+            active_route: false,
+            ..Default::default()
+        },
+        vec![NodePair {
+            left: NodeItem {
+                group: "AI".into(),
+                name: "lb-node".into(),
+                kind: "AnyTLS".into(),
+                valid: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        }],
+    )]);
+    let events = std::rc::Rc::new(RefCell::new(Vec::new()));
+    let recorded = events.clone();
+    track_targets(&window);
+    window
+        .global::<UiActions>()
+        .on_dispatch(move |intent, a, b| recorded.borrow_mut().push((intent, a, b)));
+    window.show().unwrap();
+    let _ = window.window().take_snapshot().unwrap();
+    click_target_at(&window, "node:lb-node", 0.15, 0.2);
+    assert!(
+        events.borrow().is_empty(),
+        "auto-managed groups must not dispatch select-node when a card is clicked"
+    );
+    click_target(&window, "node-delay:lb-node");
+    assert_eq!(
+        events.borrow().as_slice(),
+        &[(Intent::NodeDelay, "lb-node".into(), "".into())]
+    );
+    window.hide().unwrap();
+}

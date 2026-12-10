@@ -2,7 +2,7 @@ export struct DetailItem { label: string, value: string }
 export struct FakeIpExclusionItem { domain: string, source: string }
 export struct NodeItem { group: string, name: string, kind: string, delay: string, tone: int, selected: bool, valid: bool, details: string }
 export struct NodePair { left: NodeItem, right: NodeItem }
-export struct GroupItem { id: string, title: string, detail: string, current: string, expanded: bool, testing: bool, health-available: bool, page: string, previous: bool, next: bool, nodes: [NodePair] }
+export struct GroupItem { id: string, title: string, detail: string, current: string, expanded: bool, testing: bool, health-available: bool, auto-managed: bool, active-route: bool, page: string, previous: bool, next: bool, nodes: [NodePair] }
 export struct LbGroupListItem { id: string, name: string, strategy: string, summary: string, selected: bool }
 export struct LbSourceCheckItem { id: string, label: string, selected: bool, matched: string, excluded: string, preview-names: string, error: string }
 export struct LbMemberHealthItem { source: string, source-label: string, name: string, kind: string, udp: bool, status: string, delay: string, counters: string, error: string, checked-at: string, tone: int }

@@ -14,6 +14,8 @@ component NodeCard inherits ContentPanel {
     if UiGeometry.enabled: GeometryTarget { key: "node:" + root.node.name; bounds: [root.absolute-position.x, root.absolute-position.y, root.width, root.height]; }
     in property <bool> detailed;
     in property <bool> list-view;
+    in property <bool> selectable: true;
+    in property <bool> group-active: false;
     callback detail-requested();
     preferred-width: 0px; min-width: 0px; horizontal-stretch: 1;
     vertical-padding: root.list-view ? 4px : 10px;
@@ -21,12 +23,19 @@ component NodeCard inherits ContentPanel {
     gap: root.list-view ? 2px : 4px;
     drop-shadow-blur: 0px;
     drop-shadow-offset-y: 0px;
-    interactive: UiData.running && !UiData.working && !UiData.protected && !UiData.protection-pending;
-    clicked => { UiActions.dispatch(Intent.select-node, root.node.group, root.node.name); }
-    border-color: node.selected ? Theme.accent : Theme.line;
-    background: node.selected ? Theme.accent-wash : Theme.seasonal ? Theme.raised : Theme.canvas;
+    interactive: root.selectable && UiData.running && !UiData.working && !UiData.protected && !UiData.protection-pending;
+    clicked => { if root.selectable { UiActions.dispatch(Intent.select-node, root.node.group, root.node.name); } }
+    border-width: node.selected && root.group-active ? 2px : 1px;
+    border-color: node.selected && root.group-active ? Theme.accent : Theme.line;
+    background: node.selected ? (root.group-active ? Theme.accent-wash : Theme.seasonal ? Theme.raised : Theme.inset) : Theme.seasonal ? Theme.raised : Theme.canvas;
     if root.list-view: HorizontalLayout { spacing: Theme.content-gap; cross-axis-alignment: center;
         Label { text: root.node.name; preferred-width: 0px; font-size: 14px * Theme.text-scale; font-weight: root.node.selected ? 600 : 500; }
+        if root.node.selected: Badge {
+            text: root.group-active
+                ? (root.selectable ? @tr("当前使用") : @tr("当前命中"))
+                : (root.selectable ? @tr("组内已选") : @tr("自动命中"));
+            tone: root.group-active ? 0 : 4;
+        }
         ActionButton { geometry-key: "node-delay:" + root.node.name; text: root.node.delay; width: 78px; compact: true; quiet: true; text-color: Theme.tone-color(root.node.tone); enabled: UiData.running && !UiData.working;
             accessible-label: @tr("测速 {}，{}", root.node.name, root.node.delay);
             clicked => { UiActions.dispatch(Intent.node-delay, root.node.name, ""); }
@@ -36,6 +45,12 @@ component NodeCard inherits ContentPanel {
     if !root.list-view: GridLayout { spacing: Theme.content-gap;
         HorizontalLayout { col: 0; row: 0; colspan: 3; cross-axis-alignment: center; spacing: Theme.content-gap;
             Label { text: root.node.name; preferred-width: 0px; font-size: 14px * Theme.text-scale; font-weight: root.node.selected ? 600 : 500; }
+            if root.node.selected: Badge {
+                text: root.group-active
+                    ? (root.selectable ? @tr("当前使用") : @tr("当前命中"))
+                    : (root.selectable ? @tr("组内已选") : @tr("自动命中"));
+                tone: root.group-active ? 0 : 4;
+            }
         }
         Rectangle { col: 0; row: 1; min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
             if !Theme.seasonal: Caption { text: root.node.kind; }
@@ -111,6 +126,7 @@ export component ProxiesPage inherits PageSurface {
                     UiActions.dispatch(Intent.toggle-group, group.id, "");
                 }
                 vertical-padding: 12px; gap: 10px;
+                border-color: group.active-route ? Theme.accent : Theme.line;
                 HorizontalLayout { cross-axis-alignment: center; spacing: Theme.content-gap;
                     header := Rectangle {
                         GeometryTarget { key: "group:" + group.id; bounds: [header.absolute-position.x, header.absolute-position.y, header.width, header.height]; }
@@ -118,6 +134,8 @@ export component ProxiesPage inherits PageSurface {
                         heading := HorizontalLayout { spacing: Theme.content-gap; cross-axis-alignment: center;
                             Chevron { expanded: group-card.expanded; }
                             Heading { text: group.title; preferred-width: 0px; font-size: Theme.body-size; }
+                            if group.active-route: Badge { text: @tr("使用中"); tone: 1; }
+                            if group.auto-managed: Badge { text: @tr("自动调度"); tone: 4; }
                             Caption { text: group.detail; max-width: 150px * Theme.text-scale; }
                             if root.width > 720px: Caption { text: group.current; preferred-width: 0px; horizontal-alignment: right; }
                         }
@@ -150,6 +168,8 @@ export component ProxiesPage inherits PageSurface {
                                     if row * grid.columns + column < grid.count: NodeCard {
                                         list-view: PageViews.nodes-list;
                                         node: grid.node(row * grid.columns + column);
+                                        selectable: !group.auto-managed;
+                                        group-active: group.active-route;
                                         detailed: root.detail-group == self.node.group && root.detail-node == self.node.name;
                                         detail-requested => {
                                             root.detail-group = self.node.group;

@@ -1966,3 +1966,18 @@ msgstr "No Group"
 
 msgid "为此应用分流"
 msgstr "Route App"
+
+msgid "自动调度"
+msgstr "Auto Managed"
+
+msgid "当前使用"
+msgstr "Active"
+
+msgid "当前命中"
+msgstr "Active Hit"
+
+msgid "组内已选"
+msgstr "Selected"
+
+msgid "自动命中"
+msgstr "Auto Pick"
