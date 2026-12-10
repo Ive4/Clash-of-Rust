@@ -11364,7 +11364,6 @@ class CacheRetentionTests(unittest.TestCase):
             'android-v2-arm64',
             'android-v2-armv7',
             'android-v2-x64',
-            'android-go-build-v1-arm64-'+'a'*64,
             'android-maven-v1-ubuntu-24.04-x64-'+'a'*64,
             'memory-ubuntu22-v2-release',
         ]

@@ -1639,11 +1639,7 @@ impl App {
             ));
         } else if let Some(editor) = &self.lb_editor {
             kind = 20;
-            data.set_modal_title(
-                language
-                    .text("跨订阅负载均衡", "Cross-subscription load balance")
-                    .into(),
-            );
+            data.set_modal_title(messages::lb_editor_title(language).into());
             let unlocked = !self.working
                 && !self.exiting
                 && self.settings.claude_protection.is_none()
@@ -1705,21 +1701,15 @@ impl App {
                         .as_ref()
                         .and_then(|pv| pv.sources.iter().find(|s| s.profile_id == p.id));
                     let (matched, excluded, preview_names, err) = if let Some(sp) = sp {
-                        let m = match language {
-                            Language::English => {
-                                format!("Matched {}/{}", sp.matched_names.len(), sp.total_leaves)
-                            }
-                            _ => format!("命中 {}/{}", sp.matched_names.len(), sp.total_leaves),
-                        };
+                        let m = messages::lb_source_matched(
+                            language,
+                            sp.matched_names.len(),
+                            sp.total_leaves,
+                        );
                         let ex = if sp.excluded_names.is_empty() {
                             String::new()
                         } else {
-                            match language {
-                                Language::English => {
-                                    format!("Excluded {}", sp.excluded_names.len())
-                                }
-                                _ => format!("排除 {}", sp.excluded_names.len()),
-                            }
+                            messages::lb_source_excluded(language, sp.excluded_names.len())
                         };
                         let preview_names = if sp.matched_names.is_empty() {
                             String::new()
@@ -1777,19 +1767,10 @@ impl App {
                 if let Some(err) = &preview.error {
                     (err.clone(), false)
                 } else {
-                    let msg = match language {
-                        Language::English => {
-                            format!(
-                                "Total {} candidate leaf nodes matched across selected sources.",
-                                preview.total_matched
-                            )
-                        }
-                        _ => format!(
-                            "当前所选来源共匹配 {} 个候选叶节点。",
-                            preview.total_matched
-                        ),
-                    };
-                    (msg, true)
+                    (
+                        messages::lb_preview_summary(language, preview.total_matched),
+                        true,
+                    )
                 }
             } else {
                 (String::new(), false)
@@ -1807,9 +1788,9 @@ impl App {
             kind = 21;
             data.set_modal_title(
                 if viewer.is_auto {
-                    language.text("自动切换质量诊断", "Auto-switch quality diagnostics")
+                    messages::group_health_auto_title(language)
                 } else {
-                    language.text("负载均衡健康诊断", "Load-balance group health")
+                    messages::group_health_lb_title(language)
                 }
                 .into(),
             );
@@ -2179,19 +2160,19 @@ fn present_lb_health(
     language: Language,
 ) {
     let (status_label, tone) = match snap.group_status.as_str() {
-        "available" => (language.text("可用", "Available"), 1),
-        "probing" => (language.text("探测中", "Probing"), 2),
-        "no-healthy-nodes" => (language.text("无健康节点", "No healthy nodes"), 3),
-        "no-matched-nodes" => (language.text("无匹配节点", "No matched nodes"), 3),
+        "available" => (messages::group_health_status_available(language), 1),
+        "probing" => (messages::group_health_status_probing(language), 2),
+        "no-healthy-nodes" => (messages::group_health_status_no_healthy_nodes(language), 3),
+        "no-matched-nodes" => (messages::group_health_status_no_matched_nodes(language), 3),
         other => (other, 4),
     };
     data.set_health_group_status(status_label.into());
     data.set_health_group_tone(tone);
     data.set_health_group_strategy(snap.strategy.as_str().into());
     let lazy_text = if snap.lazy {
-        language.text("惰性探测", "Lazy")
+        messages::group_health_probe_lazy(language)
     } else {
-        language.text("常驻探测", "Active")
+        messages::group_health_probe_active(language)
     };
     data.set_health_probe_meta(
         format!(
@@ -2201,34 +2182,29 @@ fn present_lb_health(
         .into(),
     );
     data.set_health_counts(
-        format!(
-            "{} {} · {} {} · {} {} · {} {}",
-            language.text("匹配", "Matched"),
-            snap.matched_count,
-            language.text("健康", "Healthy"),
-            snap.healthy_count,
-            language.text("探测中", "Probing"),
-            snap.probing_count,
-            language.text("已剔除", "Evicted"),
+        messages::lb_health_counts(
+            language,
             snap.evicted_count,
+            snap.healthy_count,
+            snap.matched_count,
+            snap.probing_count,
         )
         .into(),
     );
     let failover = snap.last_failover.as_ref().map_or_else(String::new, |f| {
         let outcome = if f.succeeded {
-            language.text("成功", "succeeded")
+            messages::group_health_outcome_succeeded(language)
         } else {
-            language.text("失败", "failed")
+            messages::group_health_outcome_failed(language)
         };
-        format!(
-            "{}: [{}] {} → [{}] {} ({}) · {}",
-            language.text("最近拨号补位", "Last dial failover"),
-            f.from_source,
-            f.from_name,
-            f.to_source,
-            f.to_name,
+        messages::lb_health_last_failover(
+            language,
+            &f.from_name,
+            &f.from_source,
             outcome,
-            f.reason
+            &f.reason,
+            &f.to_name,
+            &f.to_source,
         )
     });
     data.set_health_failover_summary(failover.into());
@@ -2237,21 +2213,19 @@ fn present_lb_health(
         .iter()
         .map(|m| {
             let (m_status, m_tone) = match m.status.as_str() {
-                "healthy" => (language.text("健康", "Healthy"), 1),
-                "probing" => (language.text("探测中", "Probing"), 2),
-                "evicted" => (language.text("已剔除", "Evicted"), 3),
+                "healthy" => (messages::group_health_member_healthy(language), 1),
+                "probing" => (messages::group_health_member_probing(language), 2),
+                "evicted" => (messages::group_health_member_evicted(language), 3),
                 other => (other, 4),
             };
             let delay = m.last_delay_ms.map_or_else(
-                || language.text("未测出", "—").to_owned(),
+                || messages::group_health_delay_unmeasured(language).to_owned(),
                 |ms| format!("{ms} ms"),
             );
-            let counters = format!(
-                "{} {} / {} {}",
-                language.text("连胜", "OK"),
+            let counters = messages::lb_health_member_counters(
+                language,
+                m.consecutive_failures,
                 m.consecutive_successes,
-                language.text("连败", "Fail"),
-                m.consecutive_failures
             );
             let err = m
                 .last_error
@@ -2284,14 +2258,9 @@ fn present_auto_health(
     language: Language,
 ) {
     let strategy = if !proxy.fixed.is_empty() {
-        format!(
-            "Auto · {} · {}: {}",
-            language.text("已手动固定", "Pinned"),
-            language.text("当前", "Active"),
-            proxy.fixed
-        )
+        messages::auto_health_strategy_pinned(language, &proxy.fixed)
     } else if !proxy.now.is_empty() {
-        format!("Auto · {}: {}", language.text("当前", "Active"), proxy.now)
+        messages::auto_health_strategy_active(language, &proxy.now)
     } else {
         "Auto".to_owned()
     };
@@ -2307,10 +2276,12 @@ fn present_auto_health(
     data.set_health_probe_meta(probe_parts.join(" · ").into());
 
     let Some(aq) = &proxy.auto_quality else {
-        data.set_health_group_status(language.text("暂无质量数据", "No quality data").into());
+        data.set_health_group_status(
+            messages::group_health_status_no_quality_data(language).into(),
+        );
         data.set_health_group_tone(4);
         data.set_health_counts(
-            format!("{} {}", language.text("成员", "Members"), proxy.all.len()).into(),
+            messages::auto_health_counts_no_quality(language, proxy.all.len()).into(),
         );
         data.set_health_failover_summary("".into());
         data.set_health_members(model(data.get_health_members(), Vec::new()));
@@ -2327,24 +2298,20 @@ fn present_auto_health(
         }
     }
     let (status_label, tone) = if aq.members.is_empty() {
-        (language.text("暂无探测数据", "No probe data"), 4)
+        (messages::group_health_status_no_probe_data(language), 4)
     } else if healthy > 0 || half_open > 0 {
-        (language.text("可用", "Available"), 1)
+        (messages::group_health_status_available(language), 1)
     } else {
-        (language.text("全员熔断", "All circuits open"), 3)
+        (messages::group_health_status_all_circuits_open(language), 3)
     };
     data.set_health_group_status(status_label.into());
     data.set_health_group_tone(tone);
     data.set_health_counts(
-        format!(
-            "{} {} · {} {} · {} {} · {} {}",
-            language.text("成员", "Members"),
-            proxy.all.len().max(aq.members.len()),
-            language.text("健康", "Healthy"),
-            healthy,
-            language.text("半开", "Half-open"),
+        messages::auto_health_counts(
+            language,
             half_open,
-            language.text("熔断", "Open"),
+            healthy,
+            proxy.all.len().max(aq.members.len()),
             open,
         )
         .into(),
@@ -2355,10 +2322,10 @@ fn present_auto_health(
         .as_ref()
         .map_or_else(String::new, |reason| {
             let reason_label = match reason.as_str() {
-                "initial" => language.text("初始选择", "Initial selection"),
-                "circuit_open" => language.text("故障熔断切换", "Circuit-breaker failover"),
-                "promoted" => language.text("质量优势晋升", "Quality promotion"),
-                "pinned" => language.text("手动固定", "Manual pin"),
+                "initial" => messages::auto_health_switch_reason_initial(language),
+                "circuit_open" => messages::auto_health_switch_reason_circuit_open(language),
+                "promoted" => messages::auto_health_switch_reason_promoted(language),
+                "pinned" => messages::auto_health_switch_reason_pinned(language),
                 other => other,
             };
             let timestamp = aq
@@ -2371,17 +2338,8 @@ fn present_auto_health(
                         .to_string()
                 });
             match timestamp {
-                Some(ts) => format!(
-                    "{}: {} · {}",
-                    language.text("最近切换", "Last switch"),
-                    reason_label,
-                    ts
-                ),
-                None => format!(
-                    "{}: {}",
-                    language.text("最近切换", "Last switch"),
-                    reason_label
-                ),
+                Some(ts) => messages::auto_health_last_switch_with_time(language, reason_label, ts),
+                None => messages::auto_health_last_switch(language, reason_label),
             }
         });
     data.set_health_failover_summary(summary.into());
@@ -2398,44 +2356,41 @@ fn present_auto_health(
             let quality = aq.members.get(name);
             let node = proxies.proxies.get(name);
             let (m_status, m_tone) = match quality.map(|q| q.circuit_state.as_str()) {
-                Some("healthy") => (language.text("健康", "Healthy"), 1),
-                Some("half_open") => (language.text("半开探测", "Half-open"), 2),
-                Some("open") => (language.text("熔断", "Open"), 3),
+                Some("healthy") => (messages::group_health_member_healthy(language), 1),
+                Some("half_open") => (messages::auto_health_member_half_open(language), 2),
+                Some("open") => (messages::auto_health_member_open(language), 3),
                 Some(other) if !other.is_empty() => (other, 4),
-                _ => (language.text("未探测", "Unprobed"), 4),
+                _ => (messages::auto_health_member_unprobed(language), 4),
             };
             let delay = match quality {
                 Some(q) => match (q.effective_cost_ms, q.rtt_ewma_ms) {
-                    (Some(cost), Some(rtt)) => format!(
-                        "{} {:.0} ms · RTT {:.0} ms",
-                        language.text("综合", "Cost"),
-                        cost,
-                        rtt
+                    (Some(cost), Some(rtt)) => messages::auto_health_delay_cost_rtt(
+                        language,
+                        format!("{cost:.0}"),
+                        format!("{rtt:.0}"),
                     ),
                     (Some(cost), None) => {
-                        format!("{} {:.0} ms", language.text("综合", "Cost"), cost)
+                        messages::auto_health_delay_cost(language, format!("{cost:.0}"))
                     }
                     (None, Some(rtt)) => format!("RTT {:.0} ms", rtt),
-                    (None, None) => language.text("未测出", "—").to_owned(),
+                    (None, None) => messages::group_health_delay_unmeasured(language).to_owned(),
                 },
-                None => language.text("未测出", "—").to_owned(),
+                None => messages::group_health_delay_unmeasured(language).to_owned(),
             };
             let mut metric_parts = Vec::new();
             if let Some(q) = quality {
                 if q.jitter_ms > 0.0 {
-                    metric_parts.push(format!(
-                        "{} {:.0} ms",
-                        language.text("抖动", "Jitter"),
-                        q.jitter_ms
+                    metric_parts.push(messages::auto_health_metric_jitter(
+                        language,
+                        format!("{:.0}", q.jitter_ms),
                     ));
                 }
                 if let Some(ttfb) = q.ttfb_ewma_ms {
                     metric_parts.push(format!("TTFB {:.0} ms", ttfb));
                 }
-                metric_parts.push(format!(
-                    "{} {:.0}%",
-                    language.text("失败率", "Fail"),
-                    q.fail_rate * 100.0
+                metric_parts.push(messages::auto_health_metric_fail_rate(
+                    language,
+                    format!("{:.0}", q.fail_rate * 100.0),
                 ));
                 if let Some(kbps) = q.throughput_kbps {
                     metric_parts.push(format!("{:.0} KiB/s", kbps));
@@ -2444,7 +2399,7 @@ fn present_auto_health(
             LbMemberHealthItem {
                 source: "".into(),
                 source_label: if proxy.now.as_str() == name {
-                    language.text("当前使用", "Active").into()
+                    messages::auto_health_member_active(language).into()
                 } else {
                     "".into()
                 },
