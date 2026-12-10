@@ -7,6 +7,8 @@ pub use backup_text::{backup_export_note, describe_restore, localize_backup_mess
 mod control;
 mod core_recovery;
 mod desktop_application;
+mod import_plugins;
+pub use import_plugins::PluginImportReceipt;
 mod load_balance_groups;
 pub mod running_processes;
 use desktop_application::{ProfilePayload, RuleIngress, RuntimeReceipt, live_yaml};
@@ -850,10 +852,19 @@ impl Engine {
         let id = self
             .settings
             .active_profile
-            .as_ref()
+            .clone()
             .context("请先导入并选择一个订阅配置")?;
-        let raw = read_profile(&self.store.profile_path(id)?)?;
-        let payload = self.profile_payload(&raw, &self.settings, id)?;
+        let raw = match self
+            .refresh_plugin_profile(
+                &id,
+                clash_client_core::import_plugins::PluginEvent::BeforeActivate,
+            )
+            .await?
+        {
+            Some(fresh) => fresh,
+            None => read_profile(&self.store.profile_path(&id)?)?,
+        };
+        let payload = self.profile_payload(&raw, &self.settings, &id)?;
         let rules_receipt = payload.receipt(&self.settings.run_mode, false);
         let payload = payload.selected(&self.settings.run_mode, false).to_owned();
         #[cfg(windows)]
@@ -2137,8 +2148,63 @@ impl Engine {
             return Ok(());
         }
         self.settings.require_mutable()?;
+        if let Some(existing_id) = existing.as_deref()
+            && self
+                .store
+                .load_profile_plugin_binding(existing_id)?
+                .is_some()
+        {
+            if let Some(fresh) = self
+                .refresh_plugin_profile(
+                    existing_id,
+                    clash_client_core::import_plugins::PluginEvent::Refresh,
+                )
+                .await?
+            {
+                let active = self.settings.active_profile.as_deref() == Some(existing_id);
+                if active {
+                    let payload = self.profile_payload(&fresh, &self.settings, existing_id)?;
+                    let transaction =
+                        crate::profile_transaction::Transaction::new(&self.store.root)?;
+                    if self.settings.profile_extensions.contains_key(existing_id) {
+                        self.commit_profile_extension(
+                            transaction,
+                            &payload,
+                            Some(existing_id),
+                            None,
+                        )
+                        .await?;
+                    } else {
+                        self.commit_profile(transaction, &payload, Some(existing_id))
+                            .await?;
+                    }
+                }
+            }
+            return Ok(());
+        }
         if source.trim().is_empty() {
             bail!("请输入订阅 URL 或本地 YAML 路径");
+        }
+        if existing.is_none() {
+            let matched = self.store.match_approved_import_plugins(&source)?;
+            if matched.len() == 1 {
+                self.import_with_plugin(
+                    matched[0].manifest.id.clone(),
+                    name,
+                    Some(source),
+                    std::collections::BTreeMap::new(),
+                )
+                .await?;
+                return Ok(());
+            }
+            if matched.len() > 1 {
+                let ids = matched
+                    .iter()
+                    .map(|item| item.manifest.id.as_str())
+                    .collect::<Vec<_>>()
+                    .join("、");
+                bail!("输入匹配到多个已批准的导入插件（{ids}），请显式指定插件 ID 导入");
+            }
         }
         let remote = source.starts_with("https://") || source.starts_with("http://");
         let age_key = existing.as_ref().filter(|_| remote).and_then(|id| {
@@ -2495,7 +2561,16 @@ impl Engine {
         if !self.profiles.iter().any(|p| p.id == id) {
             bail!("配置不存在");
         }
-        let raw = read_profile(&self.store.profile_path(&id)?)?;
+        let raw = match self
+            .refresh_plugin_profile(
+                &id,
+                clash_client_core::import_plugins::PluginEvent::BeforeActivate,
+            )
+            .await?
+        {
+            Some(fresh) => fresh,
+            None => read_profile(&self.store.profile_path(&id)?)?,
+        };
         let payload = self.profile_payload(&raw, &self.settings, &id)?;
         let settings = Settings {
             active_profile: Some(id),
@@ -3172,6 +3247,7 @@ impl Engine {
         self.settings = settings;
         self.clear_replaced_rule_set_deferral();
         self.profiles = profiles;
+        let _ = self.store.remove_profile_plugin_binding(id);
         Ok(())
     }
 

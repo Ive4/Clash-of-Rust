@@ -22,7 +22,19 @@
 
 ### Windows GNU
 
-Windows x64 和 ARM64 分别使用 `x86_64-pc-windows-gnullvm` 和 `aarch64-pc-windows-gnullvm`。在本机架构的 PowerShell 中安装对应的 Rust，再由同一脚本准备 LLVM-MinGW 并运行构建命令。
+Windows x64 和 ARM64 分别使用 `x86_64-pc-windows-gnullvm` 和 `aarch64-pc-windows-gnullvm`。可直接使用仓库提供的 PowerShell 一键快捷脚本完成固定工具链检查、内核与 Geo 资源准备、Release 编译（隔离到 `target/desktop`）及 NSIS 安装包打包：
+
+```powershell
+.\scripts\build-win.ps1
+# 常用参数：
+#   -DryRun                         仅预览计划执行的步骤与产物目录，不改磁盘
+#   -SkipResources                  跳过 Meow 内核与 Geo 资源准备（复用已有 bundle）
+#   -SkipInstaller                  仅编译 target/desktop/release 二进制，不生成安装包
+#   -Proxy http://127.0.0.1:7897    下载工具链或 Geo 资源时使用的代理
+#   -MeowSourceDir D:\Projects\meow-rs  从本地 Meow-rs 仓库读取固定提交
+```
+
+如需分步手动执行，在本机架构的 PowerShell 中安装对应的 Rust，再由 `windows_gnu.py` 准备 LLVM-MinGW 并运行构建命令：
 
 ```powershell
 $rustArch = if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq 'Arm64') { 'aarch64' } else { 'x86_64' }

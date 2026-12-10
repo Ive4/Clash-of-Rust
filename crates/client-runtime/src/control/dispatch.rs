@@ -456,6 +456,17 @@ pub(super) async fn execute(
         Command::Import { .. } | Command::ImportWithAge { .. } => {
             unreachable!("handled before locking the owner")
         }
+        Command::ImportWithPlugin {
+            plugin_id,
+            name,
+            raw_input,
+            fields,
+        } => {
+            let receipt = engine
+                .import_with_plugin(plugin_id, name, raw_input, fields)
+                .await?;
+            return Ok(Payload::Json(serde_json::to_value(receipt)?));
+        }
         Command::EditProfile { id, name, source } => engine.edit_profile(&id, &name, &source)?,
         Command::EditProfileAge {
             id,

@@ -19,6 +19,7 @@ pub mod error_message;
 #[path = "storage/hash.rs"]
 pub mod file_hash;
 pub mod geodata;
+pub mod import_plugins;
 #[path = "detection/ip/mod.rs"]
 pub mod ip_check;
 #[path = "detection/ip/report.rs"]

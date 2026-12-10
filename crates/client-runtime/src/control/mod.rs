@@ -216,6 +216,14 @@ pub enum Command {
         source: String,
         key: AgeSecretKey,
     },
+    ImportWithPlugin {
+        plugin_id: String,
+        name: String,
+        #[serde(default)]
+        raw_input: Option<String>,
+        #[serde(default)]
+        fields: std::collections::BTreeMap<String, String>,
+    },
     EditProfile {
         id: String,
         name: String,
@@ -605,6 +613,7 @@ impl Command {
             | Self::Ports { .. }
             | Self::Import { .. }
             | Self::ImportWithAge { .. }
+            | Self::ImportWithPlugin { .. }
             | Self::EditProfile { .. }
             | Self::EditProfileAge { .. }
             | Self::Activate { .. }

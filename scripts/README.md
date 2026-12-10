@@ -43,6 +43,8 @@
 | `linux_gnome_login.py` / `linux_cosmic_*.py` | Linux 兼容模块 | 从真实 Wayland 会话验证窗口、桌面授权或代理，限定于一次性来宾。 |
 | `linux_vm_console.py` / `linux_vm_monitor.py` | Linux VM 模块 | 隔离串口、QMP 和虚拟显示截图，供 ISO 安装及 COSMIC 诊断复用。 |
 | `windows_ci.py` | 模块 | Windows 普通用户、服务、含空格和中文的自定义目录安装与更新，以及安装包/未压缩 EXE/DLL 的 Defender 验证；扫描证据进入打包收据。 |
+| `windows_gnu.py` | CLI / 模块 | 准备固定的 Windows GNU（LLVM-MinGW UCRT）与 Rust 工具链，提供 `actions`、`run` 和隔离 `target/desktop` 的本地 `package` 打包编排。 |
+| `build-win.ps1` | PowerShell CLI | Windows 本地一键构建与 NSIS 安装包打包快捷入口，自动核对固定 Rust GNU 工具链并调用 `windows_gnu.py package`。 |
 | `macos_ci.py` | CLI / 模块 | macOS 原生验证、安装检查和诊断报告。 |
 | `macos_runner_network.py` | 共享模块 | 供 macOS 安装验收采集 runner 原生 DNS、路由与解析探针。 |
 | `macos_test_network.py` | 共享模块 | 可丢弃 Mac runner 安装测试前的网络快照、测试助手取证/清理、失败恢复和附件端点检查；由安装验收及上传前检查调用，不用于用户网络。 |

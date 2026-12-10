@@ -396,6 +396,7 @@ pub async fn serve(engine: &Arc<Mutex<Engine>>, owner: Owner) -> Result<()> {
                         | Command::RuleSetRefresh { .. }
                         | Command::Import { .. }
                         | Command::ImportWithAge { .. }
+                        | Command::ImportWithPlugin { .. }
                         | Command::SubscriptionSource { .. }
                         | Command::BackupPreview { .. }
                         | Command::ProfileExtensionPreview { .. }

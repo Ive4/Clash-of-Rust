@@ -182,19 +182,166 @@ def verify_runtime_imports(paths):
         print('Verified Windows runtime imports:', path.name, flush=True)
 
 
+def local_package_plan(
+    arch,
+    *,
+    native=None,
+    proxy='',
+    skip_resources=False,
+    skip_installer=False,
+    meow_source_dir='',
+    target_dir=None,
+    stage_dir=None,
+):
+    """Build the ordered step list and output binary directory for Windows GNU packaging."""
+    if arch not in WINDOWS_GNU_TARGETS:
+        raise ValueError(f'Unsupported Windows GNU architecture: {arch}')
+    native = host_arch() if native is None else native
+    if not skip_installer and arch != native:
+        raise ValueError('Windows installer packaging requires a native build on the selected architecture')
+    del meow_source_dir  # Passed via MEOW_SOURCE_DIR during execution.
+    resolved_target_dir = Path(target_dir) if target_dir else ROOT/'target/desktop'
+    binaries_dir = (resolved_target_dir/'release'
+                    if arch == native
+                    else resolved_target_dir/WINDOWS_GNU_TARGETS[arch]/'release')
+    steps = [
+        [sys.executable, str(ROOT/'scripts/build_inputs.py'), 'resolve'],
+    ]
+    if not skip_resources:
+        resource_command = [
+            sys.executable, str(ROOT/'scripts/prepare-resources.py'),
+            '--system', 'windows', '--arch', arch,
+        ]
+        if proxy:
+            resource_command.extend(['--proxy', proxy])
+        steps.append(resource_command)
+    steps.append([
+        'cargo', 'build', '--target-dir', str(resolved_target_dir),
+        '-p', 'clash-of-rust', '-p', 'clash-desktop-ui', '-p', 'clash-cli',
+        '--release', '--locked', '--bins',
+    ])
+    if not skip_installer:
+        stage = Path(stage_dir) if stage_dir else Path('<stage>')
+        export_dir = stage/'export'
+        build_dir = stage/'build'
+        steps.append([
+            sys.executable, '-X', 'utf8', '-c',
+            'import sys; sys.path.insert(0, sys.argv[1]); import windows_gnu; '
+            'windows_gnu._export_and_extract(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6])',
+            str(ROOT/'scripts'), arch, str(resolved_target_dir), str(binaries_dir), str(export_dir), str(build_dir),
+        ])
+        installer_command = [
+            sys.executable, str(ROOT/'scripts/build-installer.py'),
+            '--system', 'windows', '--arch', arch, '--prebuilt', str(build_dir),
+        ]
+        if proxy:
+            installer_command.extend(['--proxy', proxy])
+        steps.append(installer_command)
+    return steps, binaries_dir
+
+
+def _export_and_extract(arch, target_dir, binaries_dir, export_dir, build_dir):
+    from build_support import cargo_messages
+    from workflow_artifacts import export_build, extract_build, test_binaries
+
+    cargo = shutil.which('cargo') or 'cargo'
+    messages = cargo_messages([
+        cargo, 'test', '--target-dir', str(target_dir),
+        '-p', 'clash-of-rust', '--test', 'core_integration',
+        '--release', '--locked', '--no-run', '--message-format=json',
+    ])
+    tests = test_binaries(messages)
+    archive = export_build('windows', arch, tests, Path(export_dir), binaries=Path(binaries_dir))
+    extract_build(archive, Path(build_dir))
+
+
+def package_windows(args):
+    if host_system() != 'windows':
+        raise ValueError('Windows local packaging requires a Windows host')
+    native = host_arch()
+    arch = args.arch or native
+    steps, binaries_dir = local_package_plan(
+        arch,
+        native=native,
+        proxy=args.proxy,
+        skip_resources=args.skip_resources,
+        skip_installer=args.skip_installer,
+        meow_source_dir=args.meow_source_dir,
+    )
+    if args.dry_run:
+        print(f'Target architecture: {arch} (native: {native})', flush=True)
+        print(f'Release binaries directory: {binaries_dir}', flush=True)
+        for index, step in enumerate(steps, start=1):
+            print(f'[{index}/{len(steps)}] {subprocess.list2cmdline(step)}', flush=True)
+        return 0
+
+    environment = windows_gnu_environment(arch, proxy=args.proxy)
+    if args.meow_source_dir:
+        environment['MEOW_SOURCE_DIR'] = str(Path(args.meow_source_dir).resolve(strict=True))
+    if arch != native:
+        environment['CARGO_BUILD_TARGET'] = WINDOWS_GNU_TARGETS[arch]
+
+    def run_step(step):
+        executable = step[0]
+        if executable == 'cargo':
+            resolved = shutil.which('cargo', path=environment['PATH'])
+            if not resolved:
+                raise FileNotFoundError('cargo')
+            executable = resolved
+        subprocess.run([executable, *step[1:]], cwd=ROOT, env=environment, check=True)
+
+    if args.skip_installer:
+        for step in steps:
+            run_step(step)
+        print('Windows binaries ready:', binaries_dir, flush=True)
+        return 0
+
+    dist_dir = ROOT/'dist'
+    dist_dir.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='.win-stage-', dir=dist_dir) as temporary:
+        staged_steps, binaries_dir = local_package_plan(
+            arch,
+            native=native,
+            proxy=args.proxy,
+            skip_resources=args.skip_resources,
+            skip_installer=False,
+            meow_source_dir=args.meow_source_dir,
+            stage_dir=temporary,
+        )
+        for step in staged_steps:
+            run_step(step)
+    from build_support import package_version
+    version = package_version()
+    installer = dist_dir/f'Clash-of-Rust-{version}-windows-{arch}-setup.exe'
+    checksum = installer.with_name(installer.name+'.sha256')
+    print('Windows installer ready:', installer, flush=True)
+    print('Windows installer checksum:', checksum, flush=True)
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('operation', choices=('actions', 'run'))
+    parser.add_argument('operation', choices=('actions', 'run', 'package'))
     parser.add_argument('--arch', choices=WINDOWS_GNU_TARGETS)
     parser.add_argument('--proxy', default='')
+    parser.add_argument('--skip-resources', action='store_true')
+    parser.add_argument('--skip-installer', action='store_true')
+    parser.add_argument('--meow-source-dir', default='')
+    parser.add_argument('--dry-run', action='store_true')
     arguments = sys.argv[1:]
     separator = arguments.index('--') if '--' in arguments else len(arguments)
     args = parser.parse_args(arguments[:separator])
     command = arguments[separator+1:]
     if args.operation == 'run' and not command:
         parser.error('run requires a command after --')
-    if args.operation == 'actions' and separator < len(arguments):
-        parser.error('actions does not accept a command')
+    if args.operation in ('actions', 'package') and separator < len(arguments):
+        parser.error(f'{args.operation} does not accept a command')
+    if args.operation != 'package' and (
+        args.skip_resources or args.skip_installer or args.meow_source_dir or args.dry_run
+    ):
+        parser.error('package options are only valid with the package operation')
+    if args.operation == 'package':
+        return package_windows(args)
     native = host_arch()
     arch = args.arch or native
     if args.operation == 'actions' and arch != native:

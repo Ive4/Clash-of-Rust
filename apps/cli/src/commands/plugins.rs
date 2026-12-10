@@ -1,0 +1,170 @@
+use super::*;
+use clash_client_core::import_plugins::{
+    PluginEvent, PluginOutcome, PluginRunInput, SessionUpdate, load_plugin_from_dir, run_plugin,
+};
+use std::{collections::BTreeMap, path::Path};
+
+pub(super) async fn execute(args: &Args) -> Result<()> {
+    match args.path.as_str() {
+        "plugin list" => {
+            let store = backend::store(args)?;
+            let plugins: Vec<_> = store
+                .list_import_plugins()?
+                .into_iter()
+                .map(|plugin| plugin.summary())
+                .collect();
+            output::emit(args, serde_json::to_value(plugins)?)
+        }
+        "plugin install" => {
+            let store = backend::store(args)?;
+            let installed = store.install_import_plugin(Path::new(&args.positional[0]))?;
+            output::emit(args, serde_json::to_value(installed.summary())?)
+        }
+        "plugin approve" => {
+            let store = backend::store(args)?;
+            let approved = store.approve_import_plugin(&args.positional[0])?;
+            output::emit(args, serde_json::to_value(approved.summary())?)
+        }
+        "plugin remove" => {
+            let store = backend::store(args)?;
+            let id = &args.positional[0];
+            store.remove_import_plugin(id)?;
+            output::emit(args, json!({ "removed": id }))
+        }
+        "plugin import" => {
+            let plugin_id = args.positional[0].clone();
+            let name = args.get("name").unwrap_or("").to_owned();
+            let raw_input = args.get("input").map(ToOwned::to_owned);
+            let fields = parse_fields_json(args.get("fields-json"))?;
+            let receipt: Value = backend::request(
+                args,
+                Command::ImportWithPlugin {
+                    plugin_id,
+                    name,
+                    raw_input,
+                    fields,
+                },
+            )
+            .await?;
+            output::emit(args, receipt)
+        }
+        "plugin test" => {
+            let dir = Path::new(&args.positional[0]);
+            let (manifest, entry_source, _, digest) = load_plugin_from_dir(dir)?;
+            let event = parse_event(args.get("event"))?;
+            let raw_input = args.get("input").map(ToOwned::to_owned);
+            let fields = parse_fields_json(args.get("fields-json"))?;
+            let outcome = run_plugin(
+                &manifest,
+                &entry_source,
+                PluginRunInput {
+                    event,
+                    raw_input,
+                    fields,
+                    session: None,
+                },
+                &[],
+            )
+            .await?;
+
+            let report = match outcome {
+                PluginOutcome::Yaml {
+                    yaml,
+                    name,
+                    usage,
+                    warnings,
+                    session,
+                    trace,
+                } => {
+                    let yaml_valid = clash_client_core::config::parse_profile(&yaml).is_ok();
+                    json!({
+                        "plugin_id": manifest.id,
+                        "digest": digest,
+                        "event": event,
+                        "outcome": "yaml",
+                        "name": name,
+                        "usage": usage,
+                        "yaml_bytes": yaml.len(),
+                        "yaml_valid": yaml_valid,
+                        "warnings": warnings,
+                        "session_keys": redact_session_keys(&session),
+                        "trace": trace,
+                    })
+                }
+                PluginOutcome::SubscriptionUrl {
+                    url,
+                    name,
+                    warnings,
+                    session,
+                    trace,
+                } => json!({
+                    "plugin_id": manifest.id,
+                    "digest": digest,
+                    "event": event,
+                    "outcome": "subscription_url",
+                    "name": name,
+                    "subscription_host": url.host_str(),
+                    "warnings": warnings,
+                    "session_keys": redact_session_keys(&session),
+                    "trace": trace,
+                }),
+                PluginOutcome::ReauthRequired {
+                    message,
+                    clear_session,
+                    trace,
+                } => json!({
+                    "plugin_id": manifest.id,
+                    "digest": digest,
+                    "event": event,
+                    "outcome": "reauth_required",
+                    "message": message,
+                    "clear_session": clear_session,
+                    "trace": trace,
+                }),
+            };
+            output::emit(args, report)
+        }
+        _ => unreachable!(),
+    }
+}
+
+fn parse_fields_json(raw: Option<&str>) -> Result<BTreeMap<String, String>> {
+    let Some(raw) = raw else {
+        return Ok(BTreeMap::new());
+    };
+    let value: Value = serde_json::from_str(raw).context("--fields-json 必须是合法的 JSON 对象")?;
+    let obj = value
+        .as_object()
+        .context("--fields-json 必须是 JSON 对象（键值均为字符串）")?;
+    let mut fields = BTreeMap::new();
+    for (key, val) in obj {
+        let text = match val {
+            Value::String(s) => s.clone(),
+            Value::Bool(b) => b.to_string(),
+            Value::Number(n) => n.to_string(),
+            _ => bail!("--fields-json 字段 {key} 的值必须是字符串、布尔值或数字"),
+        };
+        fields.insert(key.clone(), text);
+    }
+    Ok(fields)
+}
+
+fn parse_event(raw: Option<&str>) -> Result<PluginEvent> {
+    match raw.unwrap_or("import") {
+        "import" => Ok(PluginEvent::Import),
+        "refresh" => Ok(PluginEvent::Refresh),
+        "before_activate" => Ok(PluginEvent::BeforeActivate),
+        other => bail!("--event 仅支持 import、refresh 或 before_activate（收到：{other}）"),
+    }
+}
+
+fn redact_session_keys(update: &SessionUpdate) -> Value {
+    match update {
+        SessionUpdate::Keep => Value::Null,
+        SessionUpdate::Clear => json!([]),
+        SessionUpdate::Replace(Value::Object(map)) => {
+            json!(map.keys().cloned().collect::<Vec<_>>())
+        }
+        SessionUpdate::Replace(_) => json!([]),
+    }
+}

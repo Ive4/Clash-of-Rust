@@ -2,6 +2,7 @@ mod backup;
 mod documents;
 pub(crate) mod inspection;
 mod maintenance;
+mod plugins;
 mod profiles;
 pub(crate) mod rules;
 use crate::{args::Args, backend, output};
@@ -40,6 +41,7 @@ pub async fn execute(args: &Args) -> Result<()> {
         ),
         "agent guide" => crate::agent_guide::print(args),
         path if path.starts_with("backup ") => backup::execute(args).await,
+        path if path.starts_with("plugin ") => plugins::execute(args).await,
         path if path.starts_with("pac ") => pac(args).await,
         "profile source" => documents::source(args).await,
         "config override edit" => crate::tui::edit_override(args).await,

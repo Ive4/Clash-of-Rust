@@ -227,6 +227,54 @@ pub static COMMANDS: &[Spec] = &[
         ""
     ),
     command!(
+        "plugin list",
+        help_describe_plugin_list,
+        "plugin list",
+        0,
+        0,
+        ""
+    ),
+    command!(
+        "plugin install",
+        help_describe_plugin_install,
+        "plugin install DIR",
+        1,
+        1,
+        ""
+    ),
+    command!(
+        "plugin approve",
+        help_describe_plugin_approve,
+        "plugin approve PLUGIN_ID",
+        1,
+        1,
+        ""
+    ),
+    command!(
+        "plugin remove",
+        help_describe_plugin_remove,
+        "plugin remove PLUGIN_ID",
+        1,
+        1,
+        ""
+    ),
+    command!(
+        "plugin import",
+        help_describe_plugin_import,
+        "plugin import PLUGIN_ID [--name NAME] [--input TEXT] [--fields-json JSON]",
+        1,
+        1,
+        "name input fields-json"
+    ),
+    command!(
+        "plugin test",
+        help_describe_plugin_test,
+        "plugin test DIR [--input TEXT] [--fields-json JSON] [--event import|refresh|before_activate]",
+        1,
+        1,
+        "input fields-json event"
+    ),
+    command!(
         "node list",
         help_describe_node_list,
         "node list [GROUP] [--sort name|latency|original] [--reverse]",
@@ -863,7 +911,7 @@ pub static COMMANDS: &[Spec] = &[
 
 const GLOBAL: &str =
     "help version json jsonl timeout data-dir resources user yes show-secrets quiet no-color lang";
-pub(crate) const VALUES: &str = "timeout data-dir resources user lang filter name source age-key-file output sort limit offset group profile position interval level shell url host category count interval-ms seconds max-bytes max-hops type method view revision state format behavior target scope";
+pub(crate) const VALUES: &str = "timeout data-dir resources user lang filter name source age-key-file output sort limit offset group profile position interval level shell url host category count interval-ms seconds max-bytes max-hops type method view revision state format behavior target scope input fields-json event";
 
 #[derive(Debug)]
 pub struct Usage(pub String);
@@ -1442,6 +1490,9 @@ fn option_help(key: &str, command: &str, language: Language) -> String {
         "name" => messages::help_option_name(language),
         "source" => messages::help_option_source(language),
         "age-key-file" => messages::help_option_age_key_file(language),
+        "input" => messages::help_option_input(language),
+        "fields-json" => messages::help_option_fields_json(language),
+        "event" => messages::help_option_event(language),
         "clear-age-key" => messages::help_option_clear_age_key(language),
         "all" => messages::help_option_all(language),
         "group" => messages::help_option_group(language),

@@ -1,5 +1,6 @@
 """Offline regression tests for immutable CI payloads and package-only builds."""
 import argparse
+import contextlib
 import copy
 import hashlib
 import importlib.util
@@ -11,6 +12,7 @@ import re
 import stat
 import struct
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -165,6 +167,83 @@ class WindowsBuildTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, r'LIBC\+\+\.dll, VCRUNTIME140_1\.dll'):
                 windows_gnu.verify_runtime_imports([binary])
         inspect.assert_called_with([toolchain/'bin/llvm-readobj.exe', '--coff-imports', binary], text=True, timeout=60)
+
+
+class WindowsGnuPackageTests(unittest.TestCase):
+    def test_native_x64_full_package_plan_uses_isolated_desktop_target(self):
+        steps, binaries = windows_gnu.local_package_plan('x64', native='x64')
+        self.assertEqual(binaries, build.ROOT/'target/desktop/release')
+        self.assertEqual(len(steps), 5)
+        self.assertTrue(steps[0][1].endswith('build_inputs.py'))
+        self.assertEqual(steps[0][2:], ['resolve'])
+        self.assertTrue(steps[1][1].endswith('prepare-resources.py'))
+        self.assertEqual(steps[1][2:], ['--system', 'windows', '--arch', 'x64'])
+        self.assertEqual(
+            steps[2],
+            [
+                'cargo', 'build', '--target-dir', str(build.ROOT/'target/desktop'),
+                '-p', 'clash-of-rust', '-p', 'clash-desktop-ui', '-p', 'clash-cli',
+                '--release', '--locked', '--bins',
+            ],
+        )
+        self.assertIn('windows_gnu._export_and_extract', steps[3][4])
+        self.assertTrue(steps[4][1].endswith('build-installer.py'))
+        self.assertIn('--system', steps[4])
+        self.assertIn('windows', steps[4])
+        self.assertIn('--arch', steps[4])
+        self.assertIn('x64', steps[4])
+        self.assertIn('--prebuilt', steps[4])
+
+    def test_skip_resources_and_skip_installer_omit_corresponding_steps(self):
+        steps_no_res, binaries = windows_gnu.local_package_plan(
+            'x64', native='x64', skip_resources=True, proxy='http://127.0.0.1:7897')
+        self.assertEqual(binaries, build.ROOT/'target/desktop/release')
+        self.assertEqual(len(steps_no_res), 4)
+        self.assertFalse(any('prepare-resources.py' in part for step in steps_no_res for part in step))
+        self.assertEqual(steps_no_res[-1][-2:], ['--proxy', 'http://127.0.0.1:7897'])
+
+        steps_no_inst, binaries = windows_gnu.local_package_plan(
+            'x64', native='x64', skip_resources=True, skip_installer=True)
+        self.assertEqual(binaries, build.ROOT/'target/desktop/release')
+        self.assertEqual(len(steps_no_inst), 2)
+        self.assertFalse(any('build-installer.py' in part for step in steps_no_inst for part in step))
+        self.assertFalse(any('_export_and_extract' in part for step in steps_no_inst for part in step))
+
+    def test_cross_arch_requires_skip_installer_and_uses_target_triple_dir(self):
+        with self.assertRaisesRegex(ValueError, 'native build'):
+            windows_gnu.local_package_plan('arm64', native='x64')
+        steps, binaries = windows_gnu.local_package_plan(
+            'arm64', native='x64', skip_installer=True)
+        self.assertEqual(
+            binaries,
+            build.ROOT/'target/desktop/aarch64-pc-windows-gnullvm/release',
+        )
+        self.assertEqual(len(steps), 3)
+        self.assertEqual(steps[1][-2:], ['--arch', 'arm64'])
+
+    def test_package_dry_run_exits_zero_without_setting_up_toolchain(self):
+        with patch.object(windows_gnu, 'host_system', return_value='windows'), \
+                patch.object(windows_gnu, 'host_arch', return_value='x64'), \
+                patch.object(windows_gnu, 'windows_gnu_environment') as setup_env, \
+                patch.object(sys, 'argv', ['windows_gnu.py', 'package', '--dry-run']), \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            code = windows_gnu.main()
+        self.assertEqual(code, 0)
+        setup_env.assert_not_called()
+        text = output.getvalue()
+        self.assertIn('Target architecture: x64', text)
+        self.assertIn('prepare-resources.py', text)
+        self.assertIn('build-installer.py', text)
+
+    def test_cli_rejects_mismatched_package_flags_or_passthrough_command(self):
+        with patch.object(sys, 'argv', ['windows_gnu.py', 'actions', '--dry-run']), \
+                contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                windows_gnu.main()
+        with patch.object(sys, 'argv', ['windows_gnu.py', 'package', '--', 'echo', 'hi']), \
+                contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                windows_gnu.main()
 
 
 class ArtifactTests(unittest.TestCase):
