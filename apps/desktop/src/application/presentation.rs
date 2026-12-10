@@ -229,18 +229,113 @@ fn connection_record_item(record: &RecordedConnection, language: Language) -> Co
 }
 
 impl App {
+    fn proxy_group_meta(&self, group_name: &str, language: Language) -> (Option<String>, String) {
+        if let Some(rest) = group_name.strip_prefix("cor-sub-") {
+            use sha2::{Digest, Sha256};
+            for profile in &self.profiles {
+                let hash = clash_client_core::file_hash::hex(Sha256::digest(profile.id.as_bytes()));
+                let hash8 = &hash[..8];
+                if let Some(after_hash) = rest.strip_prefix(hash8)
+                    && let Some(mut inner) = after_hash.strip_prefix('-')
+                {
+                    if let Some((maybe_idx, remainder)) = inner.split_once('-')
+                        && !maybe_idx.is_empty()
+                        && maybe_idx.bytes().all(|b| b.is_ascii_digit())
+                        && !remainder.is_empty()
+                    {
+                        inner = remainder;
+                    }
+                    let title = format!("[{}] {}", profile.display_name(language), inner);
+                    return (Some(title), profile.id.clone());
+                }
+            }
+        }
+        if let Some(active) = self.settings.active_profile.as_deref()
+            && self
+                .settings
+                .load_balance_groups
+                .get(active)
+                .is_some_and(|groups| groups.iter().any(|g| g.name.trim() == group_name))
+        {
+            return (None, "__lb__".into());
+        }
+        (None, "__default__".into())
+    }
+
+    pub(super) fn present_proxy_sub_filter(&self, data: &UiData) {
+        let language = self.presentation_language;
+        let mut has_secondary = false;
+        let mut has_lb = false;
+        let mut seen_subs = std::collections::BTreeSet::new();
+        for (group, proxy) in &self.snapshot.proxies.proxies {
+            if proxy.all.is_empty() {
+                continue;
+            }
+            let (_, bucket) = self.proxy_group_meta(group, language);
+            if bucket == "__lb__" {
+                has_lb = true;
+            } else if bucket != "__default__" {
+                has_secondary = true;
+                seen_subs.insert(bucket);
+            }
+        }
+        let mut ids: Vec<clash_desktop_protocol::Text> = Vec::new();
+        let mut options: Vec<clash_desktop_protocol::Text> = Vec::new();
+        if has_secondary || has_lb {
+            ids.push("".into());
+            options.push(messages::proxy_sub_filter_all(language).into());
+            ids.push("__default__".into());
+            options.push(messages::proxy_sub_filter_default(language).into());
+            for profile in &self.profiles {
+                if seen_subs.contains(&profile.id) {
+                    ids.push(profile.id.as_str().into());
+                    options.push(profile.display_name(language).into());
+                }
+            }
+            if has_lb {
+                ids.push("__lb__".into());
+                options.push(messages::proxy_sub_filter_lb(language).into());
+            }
+        }
+        let active_id = if ids.iter().any(|id| id.as_str() == self.proxy_sub_filter) {
+            self.proxy_sub_filter.as_str()
+        } else {
+            ""
+        };
+        let active_label = ids
+            .iter()
+            .position(|id| id.as_str() == active_id)
+            .and_then(|i| options.get(i))
+            .map_or("", |t| t.as_str());
+        data.set_proxy_sub_filter(active_id.into());
+        data.set_proxy_sub_filter_label(active_label.into());
+        data.set_proxy_sub_filter_ids(presentation::model(data.get_proxy_sub_filter_ids(), ids));
+        data.set_proxy_sub_filter_options(presentation::model(
+            data.get_proxy_sub_filter_options(),
+            options,
+        ));
+    }
+
     pub(super) fn proxy_rows(&self) -> (usize, Vec<(GroupItem, Vec<NodePair>)>) {
         let language = self.presentation_language;
         let query = self.query.to_lowercase();
+        let sub_filter = self.proxy_sub_filter.as_str();
         let mut groups: Vec<_> = self
             .snapshot
             .proxies
             .proxies
             .iter()
             .filter(|(group, proxy)| {
-                !proxy.all.is_empty()
-                    && (contains_query(group, &query)
-                        || proxy.all.iter().any(|node| contains_query(node, &query)))
+                if proxy.all.is_empty() {
+                    return false;
+                }
+                let (title, bucket) = self.proxy_group_meta(group, language);
+                if !sub_filter.is_empty() && bucket != sub_filter {
+                    return false;
+                }
+                contains_query(group, &query)
+                    || title.as_deref().is_some_and(|t| contains_query(t, &query))
+                    || proxy.all.iter().any(|node| contains_query(node, &query))
             })
             .collect();
         clash_client_core::active_route::arrange_groups(
@@ -333,10 +428,11 @@ impl App {
                     });
                 }
             }
+            let (display_title, _) = self.proxy_group_meta(group, language);
             rows.push((
                 GroupItem {
                     id: group_name.clone(),
-                    title: group_name,
+                    title: display_title.map_or(group_name, Into::into),
                     current: proxy.now.shared().into(),
                     detail: messages::proxy_group_detail(language, proxy.all.len(), &proxy.kind)
                         .into(),
@@ -433,6 +529,7 @@ impl App {
                     down: rate(connection.rates.map(|rate| rate.download)).into(),
                     upload: bytes(connection.upload).into(),
                     download: bytes(connection.download).into(),
+                    process: connection.metadata.process.shared().into(),
                 }
             })
             .collect();
@@ -1005,6 +1102,7 @@ impl App {
         }
         let query = self.query.to_lowercase();
         if self.page == Page::Proxies {
+            self.present_proxy_sub_filter(data);
             let (total, groups) = self.proxy_rows();
             models.set_groups(groups);
             set!(
@@ -1946,12 +2044,16 @@ impl App {
             data.set_modal_title(messages::subscription_add_title(language).into());
             data.set_modal_accept(messages::button_import(language).into());
             data.set_modal_can_accept(!self.working && !self.profile_source.trim().is_empty());
-        } else if let Some(editor) = &self.application_rules.editor {
-            kind = 18;
-            self.present_application_rules_dialog(data, editor);
         } else if let Some(editor) = &self.application_capture.editor {
             kind = 19;
             self.present_application_capture_dialog(data, editor);
+        } else if let Some(editor) = &self.application_rules.editor {
+            kind = if self.page != Page::ApplicationProxy {
+                18
+            } else {
+                0
+            };
+            self.present_application_rules_dialog(data, editor);
         } else if let Some(profile) = self
             .rule_state
             .pending_profile

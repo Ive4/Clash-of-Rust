@@ -255,6 +255,8 @@ impl Engine {
             .clone()
             .filter(|id| id == profile_id);
         let payload = super::ProfilePayload::compile(
+            &self.store,
+            Some(self.profiles.as_slice()),
             &pending.materials.source,
             pending.payload.clone(),
             &settings,

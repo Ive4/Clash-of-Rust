@@ -34,8 +34,14 @@ fn allowed_during_protection(intent: Intent, value: &str) -> bool {
             | Intent::ApplicationRulesOpen
             | Intent::ApplicationRulesProfile
             | Intent::ApplicationRulesSearch
+            | Intent::ApplicationRulesFilter
+            | Intent::ApplicationRulesPickerToggle
+            | Intent::ApplicationRulesPickerSearch
+            | Intent::ApplicationRulesPickerRefresh
             | Intent::ApplicationRulesRevert
             | Intent::ApplicationRulesRefresh
+            | Intent::ConnectionRouteApp
+            | Intent::ProxySubFilter
             | Intent::ApplicationCaptureOpen
             | Intent::ApplicationCaptureSearch
             | Intent::ApplicationCaptureRevert
@@ -179,7 +185,39 @@ impl App {
             Intent::ApplicationRulesOpen => Message::ApplicationRules(A::Open),
             Intent::ApplicationRulesProfile => Message::ApplicationRules(A::Profile(a.into())),
             Intent::ApplicationRulesSearch => Message::ApplicationRules(A::Search(a.into())),
+            Intent::ApplicationRulesFilter => Message::ApplicationRules(A::Filter(a.into())),
             Intent::ApplicationRulesPick => Message::ApplicationRules(A::Pick),
+            Intent::ApplicationRulesPickerToggle => Message::ApplicationRules(A::PickerToggle),
+            Intent::ApplicationRulesPickerSearch => {
+                Message::ApplicationRules(A::PickerSearch(a.into()))
+            }
+            Intent::ApplicationRulesPickerRefresh => Message::ApplicationRules(A::PickerRefresh),
+            Intent::ApplicationRulesPickerAdd => Message::ApplicationRules(A::PickerAdd(a.into())),
+            Intent::ApplicationRulesGroupName => Message::ApplicationRules(A::GroupName(a.into())),
+            Intent::ApplicationRulesGroupAssign => Message::ApplicationRules(A::GroupAssign {
+                path: a.into(),
+                group_name: b.into(),
+            }),
+            Intent::ApplicationRulesGroupTarget => {
+                let Some((context, index)) = b.split_once(':') else {
+                    return Task::none();
+                };
+                let (Ok(context), Ok(index)) = (context.parse(), index.parse()) else {
+                    return Task::none();
+                };
+                Message::ApplicationRules(A::GroupTarget {
+                    group_id: a.into(),
+                    context,
+                    index,
+                })
+            }
+            Intent::ApplicationRulesGroupMissing => Message::ApplicationRules(A::GroupMissing {
+                group_id: a.into(),
+                reject: boolean(b),
+            }),
+            Intent::ApplicationRulesSave => Message::ApplicationRules(A::Save),
+            Intent::ConnectionRouteApp => Message::ConnectionRouteApp(a.into()),
+            Intent::ProxySubFilter => Message::ProxySubFilter(a.into()),
             Intent::ApplicationRulesMatchMode => {
                 let Some(mode) = b
                     .parse::<usize>()
@@ -219,6 +257,18 @@ impl App {
             }
             Intent::ApplicationRulesMissing => {
                 Message::ApplicationRules(A::Missing(a.into(), boolean(b)))
+            }
+            Intent::ApplicationRulesDefaultTarget => {
+                let Some((context, index)) = a.split_once(':') else {
+                    return Task::none();
+                };
+                let (Ok(context), Ok(index)) = (context.parse(), index.parse()) else {
+                    return Task::none();
+                };
+                Message::ApplicationRules(A::DefaultTarget { context, index })
+            }
+            Intent::ApplicationRulesDefaultMissing => {
+                Message::ApplicationRules(A::DefaultMissing(boolean(a)))
             }
             Intent::ApplicationRulesRemove => Message::ApplicationRules(A::Remove(a.into())),
             Intent::ApplicationRulesRevert => Message::ApplicationRules(A::Revert),
@@ -625,14 +675,14 @@ impl App {
         if self.import_open {
             return self.update(Message::ImportProfile);
         }
-        if self.application_rules.editor.is_some() {
-            return self.update(Message::ApplicationRules(
-                application_rules_view::Event::Save,
-            ));
-        }
         if self.application_capture.editor.is_some() {
             return self.update(Message::ApplicationCapture(
                 application_capture_view::Event::Save,
+            ));
+        }
+        if self.application_rules.editor.is_some() {
+            return self.update(Message::ApplicationRules(
+                application_rules_view::Event::Save,
             ));
         }
         if self.rule_state.pending_profile.is_some() {
@@ -671,11 +721,11 @@ impl App {
         if self.import_open {
             return self.update(Message::ImportDialog(false));
         }
-        if self.application_rules.editor.is_some() {
-            return self.leave_application_rules(application_rules_view::Leave::Close);
-        }
         if self.application_capture.editor.is_some() {
             return self.leave_application_capture(application_capture_view::Leave::Close);
+        }
+        if self.application_rules.editor.is_some() {
+            return self.leave_application_rules(application_rules_view::Leave::Close);
         }
         if self.rule_state.pending_profile.is_some() {
             return self.update(Message::Rules(rules_view::Event::CancelProfile));

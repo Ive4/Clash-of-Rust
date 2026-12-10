@@ -91,6 +91,107 @@ async fn application_capture_windows_rule_mode_uses_managed_payload_without_tun(
     );
 }
 
+#[tokio::test]
+async fn desktop_application_rules_global_scope_persists_across_profile_switches() {
+    use clash_client_core::desktop_application_rules::GLOBAL_PROFILE_ID;
+    let (_root, mut engine, id_a) = fixture();
+    engine.settings.desktop_application_rules.clear();
+    let id_b = uuid::Uuid::new_v4().to_string();
+    engine.profiles.push(Profile {
+        age_secret_key: None,
+        id: id_b.clone(),
+        name: "BackupSub".into(),
+        source: "backup.yaml".into(),
+        updated: 0,
+        usage: None,
+        builtin: false,
+    });
+    let raw_b = "proxies: [{name: NodeB, type: socks5, server: 192.0.2.2, port: 1081}]\nproxy-groups: [{name: ProxyB, type: select, proxies: [NodeB]}]\nrules: ['MATCH,ProxyB']\n";
+    std::fs::write(engine.store.profile_path(&id_b).unwrap(), raw_b).unwrap();
+    let controller = attach(&mut engine, &id_a).await;
+
+    let doc = engine
+        .desktop_application_rules_document(GLOBAL_PROFILE_ID)
+        .await
+        .unwrap();
+    assert_eq!(doc.profile, GLOBAL_PROFILE_ID);
+    assert_eq!(doc.status, Status::NoRules);
+    assert!(
+        doc.targets
+            .iter()
+            .any(|t| t.kind == TargetKind::Profile && t.profile_id == id_a),
+        "global targets should include active profile as secondary option"
+    );
+    assert!(
+        doc.targets
+            .iter()
+            .any(|t| t.kind == TargetKind::Profile && t.profile_id == id_b),
+        "global targets should include secondary profile option"
+    );
+
+    let sub_b_target = doc
+        .targets
+        .iter()
+        .find(|t| t.kind == TargetKind::Profile && t.profile_id == id_b)
+        .unwrap()
+        .clone();
+    let global_rule = Rule {
+        image_path: "codex.exe".into(),
+        match_mode: MatchMode::ProcessName,
+        match_directory: None,
+        target: Target {
+            kind: TargetKind::Direct,
+            ..Target::default()
+        },
+        reject_missing: true,
+        group: None,
+    };
+    let receipt = engine
+        .save_desktop_application_rules(Change {
+            profile: GLOBAL_PROFILE_ID.into(),
+            expected_source_digest: doc.source_digest.clone(),
+            expected_rules_revision: doc.rules_revision.clone(),
+            rules: vec![global_rule],
+            default_target: sub_b_target,
+            default_reject_missing: false,
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(receipt.profile, GLOBAL_PROFILE_ID);
+    assert_eq!(receipt.rules.len(), 1);
+    assert!(controller.lock().unwrap().yaml["local-application-rules"].is_sequence());
+    let after_save = engine
+        .desktop_application_rules_document(GLOBAL_PROFILE_ID)
+        .await
+        .unwrap();
+    assert_eq!(after_save.status, Status::Applied);
+
+    // Switch active default subscription to profile B; global rules must still apply!
+    engine.activate(id_b.clone()).await.unwrap();
+    assert!(
+        controller.lock().unwrap().yaml["local-application-rules"].is_sequence(),
+        "global rules must remain compiled after switching active profile"
+    );
+    let after_switch = engine
+        .desktop_application_rules_document(GLOBAL_PROFILE_ID)
+        .await
+        .unwrap();
+    assert_eq!(after_switch.status, Status::Applied);
+}
+
+#[tokio::test]
+async fn desktop_application_list_running_processes_returns_entries() {
+    let (_root, engine, _id) = fixture();
+    let processes = engine.list_running_processes().await.unwrap();
+    assert!(!processes.is_empty());
+    assert!(
+        processes
+            .iter()
+            .all(|p| !p.name.is_empty() && !p.path.is_empty())
+    );
+}
+
 struct Controller {
     yaml: Yaml,
     configs_available: bool,
@@ -330,6 +431,8 @@ async fn desktop_application_rules_rollback_failure_invalidates_attached_clients
             expected_source_digest: saved.source_digest,
             expected_rules_revision: saved.rules_revision.clone(),
             rules,
+            default_target: Default::default(),
+            default_reject_missing: true,
         },
     };
     controller.lock().unwrap().rejected_reloads = 2;
@@ -411,6 +514,8 @@ async fn desktop_application_rules_save_is_transactional() {
         expected_source_digest: initial.source_digest,
         expected_rules_revision: initial.rules_revision.clone(),
         rules: vec![reject(image.to_str().unwrap().into())],
+        default_target: Default::default(),
+        default_reject_missing: true,
     };
     assert!(
         engine
@@ -508,6 +613,8 @@ async fn desktop_application_rules_save_is_transactional() {
         expected_source_digest: doc.source_digest.clone(),
         expected_rules_revision: doc.rules_revision.clone(),
         rules: direct,
+        default_target: Default::default(),
+        default_reject_missing: true,
     };
     let failure = engine
         .save_desktop_application_rules(staged.clone())
@@ -544,6 +651,8 @@ async fn desktop_application_rules_save_is_transactional() {
             expected_source_digest: doc.source_digest,
             expected_rules_revision: doc.rules_revision,
             rules: vec![],
+            default_target: Default::default(),
+            default_reject_missing: true,
         })
         .await
         .unwrap();
@@ -579,6 +688,7 @@ async fn desktop_application_rules_save_directory_image_and_process_name_modes()
             ..Target::default()
         },
         reject_missing: true,
+        group: None,
     };
     let receipt = engine
         .save_desktop_application_rules(Change {
@@ -586,6 +696,8 @@ async fn desktop_application_rules_save_directory_image_and_process_name_modes()
             expected_source_digest: initial.source_digest.clone(),
             expected_rules_revision: initial.rules_revision.clone(),
             rules: vec![dir_rule],
+            default_target: Default::default(),
+            default_reject_missing: true,
         })
         .await
         .unwrap()
@@ -625,6 +737,8 @@ async fn desktop_application_rules_save_directory_image_and_process_name_modes()
             expected_source_digest: receipt.source_digest,
             expected_rules_revision: receipt.rules_revision,
             rules: as_process_name,
+            default_target: Default::default(),
+            default_reject_missing: true,
         })
         .await
         .unwrap()
@@ -719,6 +833,8 @@ async fn desktop_application_rules_follow_engine_lifecycle() {
             expected_source_digest: inactive.source_digest,
             expected_rules_revision: inactive.rules_revision,
             rules: inactive.rules,
+            default_target: Default::default(),
+            default_reject_missing: true,
         })
         .await
         .unwrap();
@@ -750,6 +866,8 @@ async fn desktop_application_rules_follow_engine_lifecycle() {
             expected_source_digest: doc.source_digest.clone(),
             expected_rules_revision: doc.rules_revision.clone(),
             rules: bound,
+            default_target: Default::default(),
+            default_reject_missing: true,
         })
         .await
         .unwrap();
@@ -833,7 +951,9 @@ async fn desktop_application_rules_follow_engine_lifecycle() {
                     profile: id.clone(),
                     expected_source_digest: refreshed.source_digest,
                     expected_rules_revision: refreshed.rules_revision.clone(),
-                    rules: vec![]
+                    rules: vec![],
+                    default_target: Default::default(),
+                    default_reject_missing: true,
                 })
                 .await
                 .is_err()
@@ -1026,6 +1146,8 @@ async fn desktop_application_rules_source_waits_for_confirmed_recovery_after_rol
                 expected_source_digest: document.source_digest,
                 expected_rules_revision: document.rules_revision.clone(),
                 rules,
+                default_target: Default::default(),
+                default_reject_missing: true,
             })
             .await
             .is_err()
@@ -1146,6 +1268,131 @@ async fn check_system_switch_rollback(fail_commit: bool) {
     engine.windows_tun = true;
     assert!(engine.select_proxy_mode(ProxyMode::Tun).await.is_err());
     assert_eq!(controller.lock().unwrap().yaml["tun"]["enable"], false);
+}
+
+#[tokio::test]
+async fn desktop_application_rules_default_target_and_multi_subscription_roundtrip() {
+    use clash_client_core::config::load_balance_groups::{CrossSubLoadBalanceGroup, LbStrategy};
+
+    let (_root, mut engine, id) = fixture();
+    let controller = attach(&mut engine, &id).await;
+
+    // Import a secondary subscription.
+    let secondary_raw = r#"
+proxies:
+  - {name: WorkNode, type: socks5, server: 127.0.0.1, port: 1082}
+proxy-groups:
+  - {name: WorkProxy, type: select, proxies: [WorkNode, DIRECT]}
+rules:
+  - DOMAIN-SUFFIX,work.test,WorkProxy
+  - MATCH,DIRECT
+"#;
+    engine
+        .import_content(
+            "Work".into(),
+            "work.yaml".into(),
+            None,
+            DownloadedSubscription {
+                raw: secondary_raw.into(),
+                usage: None,
+                name: None,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let secondary_id = engine
+        .profiles
+        .iter()
+        .find(|p| p.name == "Work")
+        .unwrap()
+        .id
+        .clone();
+    engine.settings.load_balance_groups.insert(
+        id.clone(),
+        vec![CrossSubLoadBalanceGroup {
+            name: "FastLB".into(),
+            sources: vec![id.clone()],
+            strategy: LbStrategy::RoundRobin,
+            ..Default::default()
+        }],
+    );
+
+    let initial = engine
+        .desktop_application_rules_document(&id)
+        .await
+        .unwrap();
+    let profile_target = initial
+        .targets
+        .iter()
+        .find(|t| t.kind == TargetKind::Profile && t.profile_id == secondary_id)
+        .cloned()
+        .expect("secondary profile must be listed in targets");
+    assert!(
+        initial
+            .targets
+            .iter()
+            .any(|t| t.kind == TargetKind::LoadBalanceGroup && t.name == "FastLB")
+    );
+
+    let receipt = engine
+        .save_desktop_application_rules(Change {
+            profile: id.clone(),
+            expected_source_digest: initial.source_digest.clone(),
+            expected_rules_revision: initial.rules_revision.clone(),
+            rules: vec![],
+            default_target: profile_target.clone(),
+            default_reject_missing: true,
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(receipt.default_target, profile_target);
+    assert!(receipt.default_reject_missing);
+    assert_ne!(receipt.rules_revision, initial.rules_revision);
+
+    let reloaded = engine
+        .desktop_application_rules_document(&id)
+        .await
+        .unwrap();
+    assert_eq!(reloaded.status, Status::Applied);
+    assert_eq!(reloaded.default_target, profile_target);
+    assert!(reloaded.default_reject_missing);
+
+    // Verify compiled runtime YAML synthesized the rematch entry proxy and catch-all route.
+    let live_yaml = controller.lock().unwrap().yaml.clone();
+    let proxies = live_yaml["proxies"].as_sequence().unwrap();
+    let entry = proxies
+        .iter()
+        .find(|p| p["type"].as_str() == Some("rematch"))
+        .expect("synthesized rematch proxy must be present in live runtime YAML");
+    let entry_name = entry["name"].as_str().unwrap();
+    let routes: Vec<&str> = live_yaml["local-application-rules"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert!(routes.contains(&format!("IN-TYPE,TUN,{entry_name}").as_str()));
+
+    // Clearing back to Follow removes desktop_application_default_outbound cleanly.
+    engine
+        .save_desktop_application_rules(Change {
+            profile: id.clone(),
+            expected_source_digest: reloaded.source_digest,
+            expected_rules_revision: reloaded.rules_revision,
+            rules: vec![],
+            default_target: Target::default(),
+            default_reject_missing: true,
+        })
+        .await
+        .unwrap();
+    assert!(
+        !engine
+            .settings
+            .desktop_application_default_outbound
+            .contains_key(&id)
+    );
 }
 
 #[cfg(target_os = "linux")]

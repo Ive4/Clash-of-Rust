@@ -509,6 +509,7 @@ fn directory_image_and_process_name_modes_compile_for_versioned_paths_and_both_i
             ..Default::default()
         },
         reject_missing: true,
+        group: None,
     };
     validate(std::slice::from_ref(&dir_rule)).unwrap();
     let dir_settings = settings(dir_rule.clone());
@@ -553,6 +554,7 @@ fn directory_image_and_process_name_modes_compile_for_versioned_paths_and_both_i
             ..Default::default()
         },
         reject_missing: true,
+        group: None,
     };
     validate(std::slice::from_ref(&posix_rule)).unwrap();
     let posix_compiled = compile(SOURCE, &settings(posix_rule), true);
@@ -581,6 +583,7 @@ fn directory_image_and_process_name_modes_compile_for_versioned_paths_and_both_i
             ..Default::default()
         },
         reject_missing: true,
+        group: None,
     };
     validate(std::slice::from_ref(&name_rule)).unwrap();
     let name_settings = settings(name_rule);
@@ -637,6 +640,7 @@ fn matching_modes_order_by_specificity_and_honor_narrower_follow_override() {
             ..Default::default()
         },
         reject_missing: true,
+        group: None,
     };
     let shallow_dir = Rule {
         image_path: r"C:\Tools\codex\v2\codex.exe".into(),
@@ -647,6 +651,7 @@ fn matching_modes_order_by_specificity_and_honor_narrower_follow_override() {
             ..Default::default()
         },
         reject_missing: true,
+        group: None,
     };
     let deep_dir = Rule {
         image_path: r"C:\Tools\codex\canary\v3\codex.exe".into(),
@@ -657,6 +662,7 @@ fn matching_modes_order_by_specificity_and_honor_narrower_follow_override() {
             ..Default::default()
         },
         reject_missing: true,
+        group: None,
     };
     let exact_follow = Rule::exact(
         r"C:\Tools\codex\canary\pinned\codex.exe",
@@ -745,6 +751,7 @@ fn match_mode_validation_parent_directory_and_legacy_json_compatibility() {
         match_directory: None,
         target: Target::default(),
         reject_missing: true,
+        group: None,
     };
     assert!(validate(&[missing_dir]).is_err());
 
@@ -755,6 +762,7 @@ fn match_mode_validation_parent_directory_and_legacy_json_compatibility() {
             match_directory: Some(bad_dir.into()),
             target: Target::default(),
             reject_missing: true,
+            group: None,
         };
         assert!(
             validate(&[rule]).is_err(),
@@ -768,6 +776,7 @@ fn match_mode_validation_parent_directory_and_legacy_json_compatibility() {
         match_directory: None,
         target: Target::default(),
         reject_missing: true,
+        group: None,
     };
     let dup_name_b = Rule {
         image_path: r"D:\Tools\v2\CODEX.EXE".into(),
@@ -775,6 +784,7 @@ fn match_mode_validation_parent_directory_and_legacy_json_compatibility() {
         match_directory: None,
         target: Target::default(),
         reject_missing: true,
+        group: None,
     };
     assert!(validate(&[dup_name_a, dup_name_b]).is_err());
 
@@ -784,6 +794,7 @@ fn match_mode_validation_parent_directory_and_legacy_json_compatibility() {
         match_directory: Some(r"C:\Tools\codex".into()),
         target: Target::default(),
         reject_missing: true,
+        group: None,
     };
     let dup_dir_b = Rule {
         image_path: r"C:\Tools\codex\v2\Codex.exe".into(),
@@ -791,6 +802,606 @@ fn match_mode_validation_parent_directory_and_legacy_json_compatibility() {
         match_directory: Some(r"c:\tools\codex".into()),
         target: Target::default(),
         reject_missing: true,
+        group: None,
     };
     assert!(validate(&[dup_dir_a, dup_dir_b]).is_err());
+}
+
+#[test]
+fn default_outbound_and_explicit_follow_pass() {
+    use crate::desktop_application_rules::{DefaultOutbound, Ingress, runtime_for_ingress};
+
+    let raw = "proxies:\n  - {name: Leaf, type: socks5, server: 127.0.0.1, port: 1080}\nproxy-groups:\n  - {name: Proxy, type: select, proxies: [Leaf, DIRECT]}\nrules:\n  - MATCH,Proxy\n";
+    let mut settings = Settings::default();
+    settings.udp = false;
+    settings.desktop_application_rules.insert(
+        PROFILE.into(),
+        std::sync::Arc::new(vec![Rule::exact(
+            r"C:\Apps\follow.exe",
+            Target::default(),
+            true,
+        )]),
+    );
+    settings.desktop_application_default_outbound.insert(
+        PROFILE.into(),
+        DefaultOutbound {
+            target: Target {
+                kind: TargetKind::Group,
+                name: "Proxy".into(),
+                ..Default::default()
+            },
+            reject_missing: true,
+        },
+    );
+
+    let payload = crate::config::runtime_config(raw, &settings).unwrap();
+    let compiled = runtime_for_ingress(raw, &payload, &settings, PROFILE, Ingress::Tun).unwrap();
+    let doc: yaml_serde::Value = yaml_serde::from_str(&compiled).unwrap();
+    let routes: Vec<&str> = doc["local-application-rules"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(routes.len(), 4);
+    assert!(routes[0].contains("follow\\.exe") && routes[0].ends_with(",PASS"));
+    assert_eq!(routes[1], "AND,((IN-TYPE,TUN),(NETWORK,UDP)),REJECT");
+    assert_eq!(routes[2], "IN-TYPE,TUN,Proxy");
+    assert_eq!(routes[3], "IN-TYPE,TUN,REJECT");
+}
+
+#[test]
+fn custom_load_balance_group_target_validates_and_compiles() {
+    use crate::config::load_balance_groups::{CrossSubLoadBalanceGroup, LbStrategy};
+    use crate::desktop_application_rules::{Ingress, runtime_for_ingress, targets_with_context};
+
+    let raw = "proxies:\n  - {name: Leaf, type: socks5, server: 127.0.0.1, port: 1080}\nproxy-groups:\n  - {name: Proxy, type: select, proxies: [Leaf]}\n  - {name: MyLB, type: load-balance, proxies: [Leaf]}\nrules:\n  - MATCH,Proxy\n";
+    let lb_group = CrossSubLoadBalanceGroup {
+        name: "MyLB".into(),
+        sources: vec![PROFILE.into()],
+        strategy: LbStrategy::RoundRobin,
+        ..Default::default()
+    };
+    let catalog = targets_with_context(raw, std::slice::from_ref(&lb_group), &[]).unwrap();
+    let lb_target = catalog
+        .iter()
+        .find(|t| t.kind == TargetKind::LoadBalanceGroup && t.name == "MyLB")
+        .cloned()
+        .expect("custom LB group must appear in target catalog");
+
+    let mut settings = Settings::default();
+    settings
+        .load_balance_groups
+        .insert(PROFILE.into(), vec![lb_group]);
+    settings.desktop_application_rules.insert(
+        PROFILE.into(),
+        std::sync::Arc::new(vec![Rule::exact(
+            r"C:\Apps\lb.exe",
+            lb_target.clone(),
+            true,
+        )]),
+    );
+    let payload = crate::config::runtime_config(raw, &settings).unwrap();
+    let compiled = runtime_for_ingress(raw, &payload, &settings, PROFILE, Ingress::Tun).unwrap();
+    let doc: yaml_serde::Value = yaml_serde::from_str(&compiled).unwrap();
+    let routes: Vec<&str> = doc["local-application-rules"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert!(routes[0].ends_with(",MyLB"));
+    assert!(routes[1].ends_with(",REJECT"));
+
+    // Missing LB group fails closed when reject_missing=true and skips when false.
+    let missing_lb = Target {
+        kind: TargetKind::LoadBalanceGroup,
+        name: "GoneLB".into(),
+        ..Default::default()
+    };
+    settings.desktop_application_rules.insert(
+        PROFILE.into(),
+        std::sync::Arc::new(vec![
+            Rule::exact(r"C:\Apps\closed.exe", missing_lb.clone(), true),
+            Rule::exact(r"C:\Apps\open.exe", missing_lb, false),
+        ]),
+    );
+    let compiled_missing =
+        runtime_for_ingress(raw, &payload, &settings, PROFILE, Ingress::Tun).unwrap();
+    let doc_missing: yaml_serde::Value = yaml_serde::from_str(&compiled_missing).unwrap();
+    let missing_routes: Vec<&str> = doc_missing["local-application-rules"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(missing_routes.len(), 1);
+    assert!(missing_routes[0].contains("closed\\.exe") && missing_routes[0].ends_with(",REJECT"));
+}
+
+#[test]
+fn multi_subscription_namespace_synthesis_and_fail_closed() {
+    use crate::config::multi_subscription::SecondaryProfile;
+    use crate::desktop_application_rules::{
+        DefaultOutbound, Ingress, runtime_for_ingress_with_context, targets_with_context,
+    };
+
+    const SUB_B: &str = "22345678-1234-4234-8234-123456789abc";
+    const SUB_MISSING: &str = "32345678-1234-4234-8234-123456789abc";
+
+    let primary = r#"
+dns:
+  enable: true
+  nameserver-policy:
+    "shared.example": "1.1.1.1"
+proxies:
+  - {name: Leaf, type: socks5, server: 10.0.0.1, port: 1080}
+proxy-groups:
+  - {name: Proxy, type: select, proxies: [Leaf, DIRECT]}
+rules:
+  - MATCH,Proxy
+"#;
+    let secondary = r#"
+dns:
+  nameserver-policy:
+    "shared.example": "8.8.8.8"
+    "corp.internal": "10.0.0.53"
+proxies:
+  - {name: Relay, type: socks5, server: 10.0.0.2, port: 1080}
+  - {name: Leaf, type: socks5, server: 10.0.0.3, port: 1081, dialer-proxy: Relay}
+proxy-groups:
+  - {name: Auto, type: url-test, proxies: [Leaf], url: "http://example.com", interval: 300}
+  - {name: Proxy, type: select, proxies: [Auto, DIRECT, REJECT], use: [SubProv]}
+proxy-providers:
+  SubProv:
+    type: file
+    path: ./sub.yaml
+rule-providers:
+  ads:
+    type: file
+    behavior: domain
+    path: ./ads.yaml
+sub-rules:
+  inner:
+    - DOMAIN,inner.example,Proxy
+rules:
+  - RULE-SET,ads,REJECT
+  - SUB-RULE,(AND,((RULE-SET,ads),(NETWORK,TCP))),inner
+  - DOMAIN-SUFFIX,corp.internal,Proxy
+  - MATCH,DIRECT
+"#;
+    let sec = SecondaryProfile {
+        id: SUB_B,
+        name: "Work Sub",
+        raw: secondary,
+    };
+
+    let catalog = targets_with_context(primary, &[], &[sec]).unwrap();
+    let profile_target = catalog
+        .iter()
+        .find(|t| t.kind == TargetKind::Profile && t.profile_id == SUB_B)
+        .cloned()
+        .expect("secondary profile entry must be selectable");
+    let sec_node = catalog
+        .iter()
+        .find(|t| t.kind == TargetKind::Node && t.profile_id == SUB_B && t.name == "Leaf")
+        .cloned()
+        .expect("secondary node must be selectable with fingerprint");
+    assert!(!sec_node.fingerprint.is_empty());
+
+    // Zero overhead when no rule references secondary profile.
+    let mut plain_settings = Settings::default();
+    plain_settings.desktop_application_rules.insert(
+        PROFILE.into(),
+        std::sync::Arc::new(vec![Rule::exact(
+            r"C:\Apps\direct.exe",
+            Target {
+                kind: TargetKind::Direct,
+                ..Default::default()
+            },
+            true,
+        )]),
+    );
+    let plain_payload = crate::config::runtime_config(primary, &plain_settings).unwrap();
+    let plain_compiled = runtime_for_ingress_with_context(
+        primary,
+        &plain_payload,
+        &plain_settings,
+        PROFILE,
+        Ingress::Tun,
+        &[sec],
+    )
+    .unwrap();
+    assert!(!plain_compiled.contains("cor-sub-"));
+
+    // Multi-subscription synthesis: Profile + secondary Node + missing secondary fail-closed.
+    let mut settings = Settings::default();
+    settings.desktop_application_rules.insert(
+        PROFILE.into(),
+        std::sync::Arc::new(vec![
+            Rule::exact(r"C:\Apps\work.exe", profile_target.clone(), true),
+            Rule::exact(r"C:\Apps\node.exe", sec_node.clone(), true),
+            Rule::exact(
+                r"C:\Apps\missing.exe",
+                Target {
+                    kind: TargetKind::Profile,
+                    profile_id: SUB_MISSING.into(),
+                    ..Default::default()
+                },
+                true,
+            ),
+        ]),
+    );
+    settings.desktop_application_default_outbound.insert(
+        PROFILE.into(),
+        DefaultOutbound {
+            target: profile_target,
+            reject_missing: true,
+        },
+    );
+    let payload = crate::config::runtime_config(primary, &settings).unwrap();
+    let compiled = runtime_for_ingress_with_context(
+        primary,
+        &payload,
+        &settings,
+        PROFILE,
+        Ingress::Tun,
+        &[sec],
+    )
+    .unwrap();
+    let doc: yaml_serde::Value = yaml_serde::from_str(&compiled).unwrap();
+
+    // Verify rematch entry proxy exists and points to rewritten sub-rules block.
+    let proxies = doc["proxies"].as_sequence().unwrap();
+    let entry = proxies
+        .iter()
+        .find(|p| p["type"].as_str() == Some("rematch"))
+        .expect("hidden rematch entry proxy must be synthesized");
+    let entry_name = entry["name"].as_str().unwrap();
+    let prefix = entry_name.strip_suffix("-entry").unwrap();
+    assert!(prefix.starts_with("cor-sub-"));
+    assert!(entry.get("hidden").is_none());
+    assert_eq!(
+        entry["target-sub-rule"].as_str(),
+        Some(format!("{prefix}-rules").as_str())
+    );
+
+    // Verify dialer-proxy was rewritten to namespaced Relay.
+    let sec_leaf = proxies
+        .iter()
+        .find(|p| p["name"].as_str() == Some(format!("{prefix}-Leaf").as_str()))
+        .expect("namespaced Leaf proxy must exist");
+    assert_eq!(
+        sec_leaf["dialer-proxy"].as_str(),
+        Some(format!("{prefix}-Relay").as_str())
+    );
+
+    // Verify url-test group got default lazy: true and rewritten proxies/use.
+    let groups = doc["proxy-groups"].as_sequence().unwrap();
+    let auto = groups
+        .iter()
+        .find(|g| g["name"].as_str() == Some(format!("{prefix}-Auto").as_str()))
+        .expect("namespaced Auto group must exist");
+    assert_eq!(auto["lazy"].as_bool(), Some(true));
+    assert_eq!(
+        auto["proxies"][0].as_str(),
+        Some(format!("{prefix}-Leaf").as_str())
+    );
+    let sec_proxy = groups
+        .iter()
+        .find(|g| g["name"].as_str() == Some(format!("{prefix}-Proxy").as_str()))
+        .expect("namespaced Proxy group must exist");
+    assert_eq!(sec_proxy["proxies"][1].as_str(), Some("DIRECT"));
+    assert_eq!(sec_proxy["proxies"][2].as_str(), Some("REJECT"));
+    assert_eq!(
+        sec_proxy["use"][0].as_str(),
+        Some(format!("{prefix}-SubProv").as_str())
+    );
+
+    // Verify sub-rules block rewritten with RULE-SET, SUB-RULE, built-in preservation.
+    let sub_rules = doc["sub-rules"][format!("{prefix}-rules")]
+        .as_sequence()
+        .unwrap();
+    assert_eq!(
+        sub_rules[0].as_str(),
+        Some(format!("RULE-SET,{prefix}-ads,REJECT").as_str())
+    );
+    assert_eq!(
+        sub_rules[1].as_str(),
+        Some(
+            format!("SUB-RULE,(AND,((RULE-SET,{prefix}-ads),(NETWORK,TCP))),{prefix}-inner")
+                .as_str()
+        )
+    );
+    assert_eq!(
+        sub_rules[2].as_str(),
+        Some(format!("DOMAIN-SUFFIX,corp.internal,{prefix}-Proxy").as_str())
+    );
+    assert_eq!(sub_rules[3].as_str(), Some("MATCH,DIRECT"));
+
+    // Verify DNS nameserver-policy merge: primary wins on conflict, non-conflicting merged.
+    assert_eq!(
+        doc["dns"]["nameserver-policy"]["shared.example"].as_str(),
+        Some("1.1.1.1")
+    );
+    assert_eq!(
+        doc["dns"]["nameserver-policy"]["corp.internal"].as_str(),
+        Some("10.0.0.53")
+    );
+
+    // Verify local-application-rules routes: missing secondary fails closed to REJECT.
+    let routes: Vec<&str> = doc["local-application-rules"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert!(
+        routes
+            .iter()
+            .any(|r| r.contains("work\\.exe") && r.ends_with(&format!(",{entry_name}")))
+    );
+    assert!(
+        routes
+            .iter()
+            .any(|r| r.contains("node\\.exe") && r.ends_with(&format!(",{prefix}-Leaf")))
+    );
+    assert!(
+        routes
+            .iter()
+            .any(|r| r.contains("missing\\.exe") && r.ends_with(",REJECT"))
+    );
+    assert!(
+        routes
+            .iter()
+            .any(|r| *r == format!("IN-TYPE,TUN,{entry_name}"))
+    );
+
+    // Verify rematch entry proxy emits reject-missing: true.
+    let rematch = doc["proxies"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"].as_str() == Some(entry_name))
+        .expect("rematch entry proxy must exist");
+    assert_eq!(rematch["type"].as_str(), Some("rematch"));
+    assert_eq!(rematch["reject-missing"].as_bool(), Some(true));
+}
+
+#[test]
+fn global_scope_rules_and_default_outbound_apply_across_profile_switches() {
+    use crate::config::multi_subscription::SecondaryProfile;
+    use crate::desktop_application_rules::{
+        DefaultOutbound, GLOBAL_PROFILE_ID, effective_rules_and_default,
+        referenced_secondary_profiles_for_settings, runtime_for_ingress_with_context,
+    };
+
+    let profile_a = "11111111-1111-4111-8111-111111111111";
+    let profile_b = "22222222-2222-4222-8222-222222222222";
+    let raw_a = "proxies:\n  - {name: NodeA, type: socks5, server: a.example, port: 1080}\nproxy-groups:\n  - {name: GroupA, type: select, proxies: [NodeA]}\nrules:\n  - MATCH,GroupA\n";
+    let raw_b = "proxies:\n  - {name: NodeB, type: socks5, server: b.example, port: 1080}\nproxy-groups:\n  - {name: GroupB, type: select, proxies: [NodeB]}\nrules:\n  - MATCH,GroupB\n";
+
+    let mut settings = Settings::default();
+    settings.desktop_application_rules.insert(
+        GLOBAL_PROFILE_ID.into(),
+        Arc::new(vec![
+            Rule::exact(
+                r"C:\Apps\work.exe",
+                Target {
+                    kind: TargetKind::Profile,
+                    name: "SubB".into(),
+                    profile_id: profile_b.into(),
+                    ..Default::default()
+                },
+                true,
+            ),
+            Rule::exact(
+                r"C:\Apps\shared.exe",
+                Target {
+                    kind: TargetKind::Direct,
+                    ..Default::default()
+                },
+                true,
+            ),
+        ]),
+    );
+    // Per-profile rule on profile_a tries to override shared.exe -> REJECT, plus adds local.exe -> REJECT.
+    settings.desktop_application_rules.insert(
+        profile_a.into(),
+        Arc::new(vec![
+            Rule::exact(
+                r"C:\Apps\shared.exe",
+                Target {
+                    kind: TargetKind::Reject,
+                    ..Default::default()
+                },
+                true,
+            ),
+            Rule::exact(
+                r"C:\Apps\local.exe",
+                Target {
+                    kind: TargetKind::Reject,
+                    ..Default::default()
+                },
+                true,
+            ),
+        ]),
+    );
+    // Global default outbound -> Direct; profile_a default outbound -> Reject (global wins).
+    settings.desktop_application_default_outbound.insert(
+        GLOBAL_PROFILE_ID.into(),
+        DefaultOutbound {
+            target: Target {
+                kind: TargetKind::Direct,
+                ..Default::default()
+            },
+            reject_missing: true,
+        },
+    );
+    settings.desktop_application_default_outbound.insert(
+        profile_a.into(),
+        DefaultOutbound {
+            target: Target {
+                kind: TargetKind::Reject,
+                ..Default::default()
+            },
+            reject_missing: true,
+        },
+    );
+
+    // Settings::validate accepts GLOBAL_PROFILE_ID keys.
+    settings.validate().unwrap();
+
+    // When profile_a is active: global rules + non-colliding profile_a rules, global default wins,
+    // and profile_b is referenced as a secondary profile.
+    let (eff_a, def_a) = effective_rules_and_default(&settings, profile_a);
+    assert_eq!(eff_a.len(), 3);
+    assert_eq!(
+        eff_a
+            .iter()
+            .find(|r| r.image_path == r"C:\Apps\shared.exe")
+            .unwrap()
+            .target
+            .kind,
+        TargetKind::Direct
+    );
+    assert_eq!(def_a.as_ref().unwrap().target.kind, TargetKind::Direct);
+    let refs_a = referenced_secondary_profiles_for_settings(&settings, profile_a);
+    assert!(refs_a.contains(profile_b));
+
+    let sec_b = [SecondaryProfile {
+        id: profile_b,
+        name: "SubB",
+        raw: raw_b,
+    }];
+    let payload_a = runtime_config(raw_a, &settings).unwrap();
+    let compiled_a = parse_profile(
+        &runtime_for_ingress_with_context(
+            raw_a,
+            &payload_a,
+            &settings,
+            profile_a,
+            Ingress::Tun,
+            &sec_b,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let routes_a: Vec<&str> = compiled_a[RULES]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert!(
+        routes_a
+            .iter()
+            .any(|r| r.contains("work\\.exe") && r.contains("cor-sub-") && r.ends_with("-entry"))
+    );
+    assert!(
+        routes_a
+            .iter()
+            .any(|r| r.contains("shared\\.exe") && r.ends_with(",DIRECT"))
+    );
+    assert!(
+        routes_a
+            .iter()
+            .any(|r| r.contains("local\\.exe") && r.ends_with(",REJECT"))
+    );
+    assert!(routes_a.iter().any(|r| *r == "IN-TYPE,TUN,DIRECT"));
+
+    // Switch active profile to profile_b: global rules and default outbound still apply,
+    // profile_b is NOT synthesized as secondary, and work.exe -> Profile(profile_b) emits PASS
+    // so it follows active profile_b instead of hitting global default DIRECT!
+    let refs_b = referenced_secondary_profiles_for_settings(&settings, profile_b);
+    assert!(refs_b.is_empty());
+    let payload_b = runtime_config(raw_b, &settings).unwrap();
+    let compiled_b = parse_profile(
+        &runtime_for_ingress_with_context(
+            raw_b,
+            &payload_b,
+            &settings,
+            profile_b,
+            Ingress::Tun,
+            &[],
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let routes_b: Vec<&str> = compiled_b[RULES]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert!(
+        routes_b
+            .iter()
+            .any(|r| r.contains("work\\.exe") && r.ends_with(",PASS"))
+    );
+    assert!(
+        routes_b
+            .iter()
+            .any(|r| r.contains("shared\\.exe") && r.ends_with(",DIRECT"))
+    );
+    assert!(routes_b.iter().any(|r| *r == "IN-TYPE,TUN,DIRECT"));
+    assert!(!routes_b.iter().any(|r| r.contains("local\\.exe")));
+}
+
+#[test]
+fn desktop_named_rule_groups_validate_consistency_and_uniqueness() {
+    use crate::application_rules::groups::Label;
+
+    let group_a = Label {
+        id: "ai-tools".into(),
+        name: "AI 工具".into(),
+    };
+    let mut r1 = Rule::exact(
+        r"C:\Apps\claude.exe",
+        Target {
+            kind: TargetKind::Direct,
+            ..Default::default()
+        },
+        true,
+    );
+    r1.group = Some(group_a.clone());
+    let mut r2 = Rule::exact(
+        r"C:\Apps\codex.exe",
+        Target {
+            kind: TargetKind::Direct,
+            ..Default::default()
+        },
+        true,
+    );
+    r2.group = Some(group_a.clone());
+    validate(&[r1.clone(), r2.clone()]).unwrap();
+
+    // Inconsistent reject_missing within the same group ID is rejected.
+    let mut bad_reject = r2.clone();
+    bad_reject.reject_missing = false;
+    assert!(validate(&[r1.clone(), bad_reject]).is_err());
+
+    // Inconsistent target within the same group ID is rejected.
+    let mut bad_target = r2.clone();
+    bad_target.target = Target {
+        kind: TargetKind::Reject,
+        ..Default::default()
+    };
+    assert!(validate(&[r1.clone(), bad_target]).is_err());
+
+    // Duplicate group name (case-insensitive) with a different group ID is rejected.
+    let mut dup_name = r2.clone();
+    dup_name.group = Some(Label {
+        id: "ai-tools-2".into(),
+        name: "ai 工具".into(),
+    });
+    assert!(validate(&[r1.clone(), dup_name]).is_err());
+
+    // Invalid group label (blank name) is rejected.
+    let mut blank_name = r1.clone();
+    blank_name.group = Some(Label {
+        id: "ai-tools".into(),
+        name: "   ".into(),
+    });
+    assert!(validate(&[blank_name]).is_err());
 }

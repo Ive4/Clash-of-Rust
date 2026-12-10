@@ -4,8 +4,9 @@ use crate::control::{
     DesktopApplicationRulesStatus as Status,
 };
 use clash_client_core::api::Text;
-use clash_client_core::desktop_application_rules::{self as rules, Rule};
-use std::collections::BTreeMap;
+use clash_client_core::config::multi_subscription::SecondaryProfile;
+use clash_client_core::desktop_application_rules::{self as rules, DefaultOutbound, Rule};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -63,18 +64,19 @@ impl ProfilePayload {
     }
 
     pub(super) fn compile(
+        store: &Store,
+        profiles: Option<&[Profile]>,
         raw: &str,
         ordinary: String,
         settings: &Settings,
         id: &str,
         ingress: RuleIngress,
     ) -> Result<Self> {
-        let binding = settings.desktop_application_rules.get(id).filter(|r| {
-            ingress != RuleIngress::Unavailable
-                && settings.claude_protection.is_none()
-                && !r.is_empty()
-        });
-        let (rule_tun, receipt) = if let Some(binding) = binding {
+        let (app_rules, default_outbound) = rules::effective_rules_and_default(settings, id);
+        let active = ingress != RuleIngress::Unavailable
+            && settings.claude_protection.is_none()
+            && (!app_rules.is_empty() || default_outbound.is_some());
+        let (rule_tun, receipt) = if active {
             // Keep the ordinary configuration intact, including its groups. A live
             // profile commit chooses the variant after reading the controller state.
             let mut eligible = settings.clone();
@@ -86,11 +88,29 @@ impl ProfilePayload {
                     (rules::Ingress::ManagedApplication, Some(generation))
                 }
             };
-            let yaml = rules::runtime_for_ingress(raw, &ordinary, &eligible, id, ingress)?;
+            let referenced = rules::referenced_secondary_profiles_for_settings(settings, id);
+            let loaded_secondary = load_secondary_profiles(store, profiles, id, Some(&referenced));
+            let secondary_views: Vec<SecondaryProfile<'_>> = loaded_secondary
+                .iter()
+                .map(|(sec_id, sec_name, sec_raw)| SecondaryProfile {
+                    id: sec_id.as_str(),
+                    name: sec_name.as_str(),
+                    raw: sec_raw.as_str(),
+                })
+                .collect();
+            let yaml = rules::runtime_for_ingress_with_context(
+                raw,
+                &ordinary,
+                &eligible,
+                id,
+                ingress,
+                &secondary_views,
+            )?;
+            let default_for_rev = default_outbound.unwrap_or_default();
             let receipt = AppliedRules {
                 profile: id.into(),
                 source_digest: digest(raw),
-                rules_revision: revision(binding)?,
+                rules_revision: revision(&app_rules, &default_for_rev)?,
                 capture_generation,
             };
             ((yaml != ordinary).then_some(yaml), Some(receipt))
@@ -232,10 +252,49 @@ fn digest(raw: &str) -> String {
     clash_client_core::file_hash::hex(Sha256::digest(raw.as_bytes()))
 }
 
-fn revision(rules: &[Rule]) -> Result<String> {
-    Ok(clash_client_core::file_hash::hex(Sha256::digest(
-        serde_json::to_vec(rules)?,
-    )))
+fn revision(rules: &[Rule], default_outbound: &DefaultOutbound) -> Result<String> {
+    let bytes = if default_outbound.is_default() {
+        serde_json::to_vec(rules)?
+    } else {
+        serde_json::to_vec(&(rules, default_outbound))?
+    };
+    Ok(clash_client_core::file_hash::hex(Sha256::digest(bytes)))
+}
+
+fn load_secondary_profiles(
+    store: &Store,
+    profiles: Option<&[Profile]>,
+    current_id: &str,
+    filter: Option<&BTreeSet<String>>,
+) -> Vec<(String, String, String)> {
+    if filter.is_some_and(BTreeSet::is_empty) {
+        return Vec::new();
+    }
+    let loaded;
+    let list = match profiles {
+        Some(slice) => slice,
+        None => {
+            loaded = store.profiles().unwrap_or_default();
+            loaded.as_slice()
+        }
+    };
+    let mut result = Vec::new();
+    for profile in list {
+        if profile.id == current_id {
+            continue;
+        }
+        if let Some(allowed) = filter
+            && !allowed.contains(&profile.id)
+        {
+            continue;
+        }
+        if let Ok(path) = store.profile_path(&profile.id)
+            && let Ok(raw) = read_profile(&path)
+        {
+            result.push((profile.id.clone(), profile.name.clone(), raw));
+        }
+    }
+    result
 }
 
 impl Engine {
@@ -303,10 +362,12 @@ impl Engine {
             .as_deref()
             .context("未选择订阅")?;
         let previous_receipt = self.runtime_receipt();
+        let (eff_rules, eff_default) = rules::effective_rules_and_default(&self.settings, id);
         if previous_receipt
             .as_ref()
             .is_some_and(|receipt| receipt.rules.is_none())
-            && !self.settings.desktop_application_rules.contains_key(id)
+            && eff_rules.is_empty()
+            && eff_default.is_none()
         {
             return Ok(false);
         }
@@ -398,6 +459,15 @@ impl Engine {
         !self.is_remote() || self.remote_desktop_documents
     }
 
+    pub async fn list_running_processes(&self) -> Result<Vec<crate::engine::RunningProcess>> {
+        if let Some(remote) = &self.remote {
+            return remote.request(ControlCommand::ListRunningProcesses).await;
+        }
+        tokio::task::spawn_blocking(crate::engine::running_processes::list_running_processes)
+            .await
+            .context("列举运行中进程失败")
+    }
+
     pub async fn desktop_application_rules_document(
         &self,
         profile: &str,
@@ -413,54 +483,103 @@ impl Engine {
                 })
                 .await;
         }
-        let (_, raw) = self.rule_source(profile)?;
+        let is_global = profile == rules::GLOBAL_PROFILE_ID;
+        let base_profile_id = if is_global {
+            self.settings
+                .active_profile
+                .as_deref()
+                .or_else(|| self.profiles.first().map(|p| p.id.as_str()))
+        } else {
+            Some(profile)
+        };
+        let raw = match base_profile_id {
+            Some(base_id) => self.rule_source(base_id)?.1,
+            None => "proxies: []\nrules: []\n".to_owned(),
+        };
         let rules = self
             .settings
             .desktop_application_rules
             .get(profile)
             .map(|r| r.as_ref().clone())
             .unwrap_or_default();
-        let rules_revision = revision(&rules)?;
+        let default_outbound = self
+            .settings
+            .desktop_application_default_outbound
+            .get(profile)
+            .cloned()
+            .unwrap_or_default();
+        let rules_revision = revision(&rules, &default_outbound)?;
         let source_digest = digest(&raw);
         let capture_generation = self.managed_capture_generation();
+        let active_matches = if is_global {
+            self.settings.active_profile.is_some()
+        } else {
+            self.settings.active_profile.as_deref() == Some(profile)
+        };
         let status = if !self.desktop_qualified() && capture_generation.is_none() {
             Status::Unqualified
         } else if self.settings.claude_protection.is_some() {
             Status::Protected
         } else if !self.running() {
             Status::Stopped
-        } else if self.settings.active_profile.as_deref() != Some(profile) {
+        } else if !active_matches {
             Status::InactiveProfile
         } else {
+            let active_id = self.settings.active_profile.as_deref().unwrap_or(profile);
             let live: ConfigStatus = self.api.get("configs").await?;
             if live.tun.enable == capture_generation.is_some() {
                 Status::TunRequired
             } else if !live.mode.eq_ignore_ascii_case("rule") {
                 Status::RuleModeRequired
-            } else if rules.is_empty() {
+            } else if rules.is_empty() && default_outbound.is_follow() {
                 Status::NoRules
-            } else if !self
-                .runtime_receipt()
-                .and_then(|receipt| receipt.rules)
-                .is_some_and(|r| {
-                    r.profile == profile
-                        && r.source_digest == source_digest
-                        && r.rules_revision == rules_revision
-                        && r.capture_generation == capture_generation
-                })
-            {
-                Status::RuntimeUnconfirmed
             } else {
-                Status::Applied
+                let (eff_rules, eff_default) =
+                    rules::effective_rules_and_default(&self.settings, active_id);
+                let eff_revision = revision(&eff_rules, &eff_default.unwrap_or_default())?;
+                if !self
+                    .runtime_receipt()
+                    .and_then(|receipt| receipt.rules)
+                    .is_some_and(|r| {
+                        r.profile == active_id
+                            && r.source_digest == source_digest
+                            && r.rules_revision == eff_revision
+                            && r.capture_generation == capture_generation
+                    })
+                {
+                    Status::RuntimeUnconfirmed
+                } else {
+                    Status::Applied
+                }
             }
         };
+        let lb_groups = base_profile_id
+            .and_then(|base_id| self.settings.load_balance_groups.get(base_id))
+            .map_or(&[][..], Vec::as_slice);
+        let exclude_id = if is_global { "" } else { profile };
+        let loaded_secondary = load_secondary_profiles(
+            &self.store,
+            Some(self.profiles.as_slice()),
+            exclude_id,
+            None,
+        );
+        let secondary_views: Vec<SecondaryProfile<'_>> = loaded_secondary
+            .iter()
+            .map(|(sec_id, sec_name, sec_raw)| SecondaryProfile {
+                id: sec_id.as_str(),
+                name: sec_name.as_str(),
+                raw: sec_raw.as_str(),
+            })
+            .collect();
         Ok(DesktopApplicationRulesDocument {
             profile: profile.into(),
             source_digest,
             applied_rules_revision: (status == Status::Applied).then(|| rules_revision.clone()),
             rules_revision,
             rules,
-            targets: rules::targets(&raw)?,
+            default_target: default_outbound.target,
+            default_reject_missing: default_outbound.reject_missing,
+            targets: rules::targets_with_context(&raw, lb_groups, &secondary_views)?,
             status,
         })
     }
@@ -484,21 +603,44 @@ impl Engine {
             "请更新到已验证本平台 TUN 应用分流的内核及客户端"
         );
         let id = &change.profile;
-        let (_, raw) = self.rule_source(id)?;
+        let is_global = id == rules::GLOBAL_PROFILE_ID;
+        let base_profile_id = if is_global {
+            self.settings
+                .active_profile
+                .clone()
+                .or_else(|| self.profiles.first().map(|p| p.id.clone()))
+        } else {
+            Some(id.clone())
+        };
+        let raw = match base_profile_id.as_deref() {
+            Some(base_id) => self.rule_source(base_id)?.1,
+            None => "proxies: []\nrules: []\n".to_owned(),
+        };
         let old = self
             .settings
             .desktop_application_rules
             .get(id)
             .map_or(&[][..], |r| r.as_slice());
+        let old_default = self
+            .settings
+            .desktop_application_default_outbound
+            .get(id)
+            .cloned()
+            .unwrap_or_default();
         ensure!(
             change.expected_source_digest == digest(&raw),
             "订阅已刷新，请重新检查应用规则"
         );
         ensure!(
-            change.expected_rules_revision == revision(old)?,
+            change.expected_rules_revision == revision(old, &old_default)?,
             "应用规则已被另一客户端修改，请刷新后重试"
         );
         rules::validate(&change.rules)?;
+        let next_default = DefaultOutbound {
+            target: change.default_target.clone(),
+            reject_missing: change.default_reject_missing,
+        };
+        rules::validate_default_outbound(&next_default)?;
         for rule in &mut change.rules {
             let known_image = old
                 .iter()
@@ -518,11 +660,18 @@ impl Engine {
             }
         }
         rules::validate(&change.rules)?;
+        let normalized_default = if next_default.is_follow() {
+            DefaultOutbound::default()
+        } else {
+            next_default
+        };
         let receipt = DesktopApplicationRulesReceipt {
             profile: id.clone(),
             source_digest: change.expected_source_digest,
-            rules_revision: revision(&change.rules)?,
+            rules_revision: revision(&change.rules, &normalized_default)?,
             rules: change.rules.clone(),
+            default_target: normalized_default.target.clone(),
+            default_reject_missing: normalized_default.reject_missing,
         };
         let mut settings = self.settings.clone();
         if change.rules.is_empty() {
@@ -532,20 +681,34 @@ impl Engine {
                 .desktop_application_rules
                 .insert(id.clone(), Arc::new(change.rules));
         }
+        if normalized_default.is_follow() {
+            settings.desktop_application_default_outbound.remove(id);
+        } else {
+            settings
+                .desktop_application_default_outbound
+                .insert(id.clone(), normalized_default);
+        }
         settings.validate()?;
-        let payload = self.profile_payload(&raw, &settings, id)?;
         let mut transaction = crate::profile_transaction::Transaction::new(&self.store.root)?;
         transaction.stage(
             &self.store.root.join("settings.json"),
             &serde_json::to_vec_pretty(&settings)?,
         )?;
-        let active = self
-            .settings
-            .active_profile
-            .clone()
-            .filter(|active| active == id);
-        self.commit_profile(transaction, &payload, active.as_deref())
-            .await?;
+        if let Some(compile_id) = base_profile_id.as_deref() {
+            let payload = self.profile_payload(&raw, &settings, compile_id)?;
+            let active = if is_global {
+                self.settings.active_profile.clone()
+            } else {
+                self.settings
+                    .active_profile
+                    .clone()
+                    .filter(|active| active == id)
+            };
+            self.commit_profile(transaction, &payload, active.as_deref())
+                .await?;
+        } else {
+            transaction.commit()?;
+        }
         self.settings = settings;
         self.invalidate_views();
         Ok(Some(receipt))

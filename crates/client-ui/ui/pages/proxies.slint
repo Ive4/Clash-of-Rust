@@ -77,10 +77,22 @@ export component ProxiesPage inherits PageSurface {
             HorizontalLayout { cross-axis-alignment: center; spacing: Theme.content-gap;
                 ViewToggle { geometry-key: "nodes-view"; list-view <=> PageViews.nodes-list; }
                 Field { placeholder: @tr("搜索节点或代理组"); focus-id: "page-search"; text <=> UiData.query; edited(value) => { UiActions.dispatch(Intent.query, value, ""); } }
+                if UiData.proxy-sub-filter-options.length > 1: Select {
+                    geometry-key: "proxy-sub-filter";
+                    width: 168px * Theme.text-scale;
+                    horizontal-stretch: 0;
+                    options: UiData.proxy-sub-filter-options;
+                    value: UiData.proxy-sub-filter-label;
+                    selected(index, value) => {
+                        if index >= 0 && index < UiData.proxy-sub-filter-ids.length {
+                            UiActions.dispatch(Intent.proxy-sub-filter, UiData.proxy-sub-filter-ids[index], "");
+                        }
+                    }
+                }
                 Select { geometry-key: "node-sort"; width: 172px; horizontal-stretch: 0; options: [@tr("默认排序"), @tr("延迟从低到高"), @tr("延迟从高到低"), @tr("名称排序")]; value: self.options[UiData.node-sort]; selected(index, value) => { UiActions.dispatch(Intent.node-sort, "" + index, ""); } }
             }
             list := ListView {
-                content-key: UiData.page-offset + "/" + UiData.query + "/" + UiData.node-sort + "/" + (UiData.groups-paginated ? "paged" : "all");
+                content-key: UiData.page-offset + "/" + UiData.query + "/" + UiData.node-sort + "/" + UiData.proxy-sub-filter + "/" + (UiData.groups-paginated ? "paged" : "all");
                 content-y <=> UiData.scroll-proxies;
                 for group in UiData.groups: VerticalLayout {
                 padding-bottom: Theme.page-gap;

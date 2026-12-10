@@ -30,6 +30,33 @@ export component ApplicationRulesEditor inherits VerticalLayout {
         text: @tr("支持精确路径、目录内同名（适配版本子目录）或仅按进程名匹配。独立联网的辅助程序请分别添加。");
         color: Theme.secondary; font-size: Theme.detail-size;
     }
+    ContentPanel {
+        VerticalLayout {
+            spacing: Theme.content-gap;
+            HorizontalLayout {
+                spacing: Theme.content-gap; cross-axis-alignment: center;
+                Caption { text: @tr("未指定应用的默认出口"); }
+                Select {
+                    geometry-key: "desktop-application-rules-default-target";
+                    popup-context: UiData.application-rules-target-context;
+                    modal-control: true; horizontal-stretch: 1;
+                    enabled: UiData.application-rules-writable;
+                    options: UiData.application-rules-targets;
+                    value: UiData.application-rules-default-target-label;
+                    selected(target, value) => { UiActions.dispatch(Intent.application-rules-default-target, UiData.application-rules-target-context + ":" + target, ""); }
+                }
+            }
+            if UiData.application-rules-default-show-missing: HorizontalLayout {
+                spacing: Theme.content-gap; cross-axis-alignment: center;
+                Caption { text: @tr("出口失效时拦截"); }
+                Toggle {
+                    modal-control: true; checked: UiData.application-rules-default-reject-missing;
+                    enabled: UiData.application-rules-writable;
+                    toggled(value) => { UiActions.dispatch(Intent.application-rules-default-missing, value ? "true" : "false", ""); }
+                }
+            }
+        }
+    }
     HorizontalLayout {
         cross-axis-alignment: center; spacing: Theme.content-gap;
         Field {

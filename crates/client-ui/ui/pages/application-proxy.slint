@@ -1,0 +1,406 @@
+import { PageSurface } from "../components/motion.slint";
+import { Theme } from "../theme/palette.slint";
+import { UiData, UiActions, Intent } from "../state.slint";
+import {
+    PageScroll, Label, Caption, Heading, Paragraph, ContentPanel,
+    ActionButton, Badge, Field, Select, Toggle, Divider,
+} from "../components/controls.slint";
+
+export component ApplicationProxyPage inherits PageSurface {
+    VerticalLayout {
+        spacing: Theme.page-gap;
+
+        // Sticky unsaved draft bar
+        if UiData.application-rules-dirty: ContentPanel {
+            horizontal-padding: 14px;
+            vertical-padding: 10px;
+            border-color: Theme.accent;
+            background: Theme.accent-wash;
+            HorizontalLayout {
+                spacing: Theme.content-gap;
+                cross-axis-alignment: center;
+                Label {
+                    text: @tr("有未保存更改");
+                    font-weight: 600;
+                    color: Theme.accent;
+                    horizontal-stretch: 1;
+                }
+                ActionButton {
+                    geometry-key: "app-proxy-revert";
+                    text: @tr("撤销");
+                    compact: true;
+                    quiet: true;
+                    enabled: !UiData.application-rules-busy;
+                    clicked => { UiActions.dispatch(Intent.application-rules-revert, "", ""); }
+                }
+                ActionButton {
+                    geometry-key: "app-proxy-save";
+                    text: @tr("保存并应用");
+                    compact: true;
+                    primary: true;
+                    busy: UiData.application-rules-busy;
+                    enabled: UiData.application-rules-can-save;
+                    clicked => { UiActions.dispatch(Intent.application-rules-save, "", ""); }
+                }
+            }
+        }
+
+        PageScroll {
+            vertical-stretch: 1;
+            VerticalLayout {
+                alignment: start;
+                padding-right: Theme.content-gap;
+                padding-bottom: Theme.card-padding;
+                spacing: Theme.page-gap;
+
+                // Section 1: Top Status & Scope Bar
+                ContentPanel {
+                    gap: Theme.content-gap;
+                    HorizontalLayout {
+                        spacing: Theme.content-gap;
+                        cross-axis-alignment: center;
+                        Caption { text: @tr("生效范围"); horizontal-stretch: 0; }
+                        Select {
+                            geometry-key: "app-proxy-scope";
+                            width: 240px * Theme.text-scale;
+                            horizontal-stretch: 0;
+                            options: UiData.application-rules-profile-options;
+                            value: UiData.application-rules-profile-label;
+                            enabled: !UiData.application-rules-busy && UiData.application-rules-profile-options.length > 0;
+                            selected(index, value) => {
+                                if index >= 0 && index < UiData.application-rules-profile-ids.length {
+                                    UiActions.dispatch(Intent.application-rules-profile, UiData.application-rules-profile-ids[index], "");
+                                }
+                            }
+                        }
+                        ActionButton {
+                            geometry-key: "app-proxy-refresh";
+                            text: @tr("刷新");
+                            compact: true;
+                            quiet: true;
+                            busy: UiData.application-rules-busy;
+                            enabled: !UiData.application-rules-busy;
+                            clicked => { UiActions.dispatch(Intent.application-rules-refresh, "", ""); }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        Badge {
+                            text: UiData.application-rules-status-tone == 1 ? @tr("已生效")
+                                : UiData.application-rules-status-tone == 2 ? @tr("已暂停")
+                                : @tr("未生效");
+                            tone: UiData.application-rules-status-tone;
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.content-gap;
+                        cross-axis-alignment: center;
+                        Paragraph {
+                            text: UiData.application-rules-status-text;
+                            color: UiData.application-rules-status-tone == 1 ? Theme.success : Theme.secondary;
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                        }
+                        if UiData.application-rules-paused-action == "tun": ActionButton {
+                            geometry-key: "app-proxy-enable-tun";
+                            text: @tr("切换到 TUN");
+                            compact: true;
+                            primary: true;
+                            enabled: UiData.ready && !UiData.working && !UiData.protected && !UiData.protection-pending;
+                            clicked => { UiActions.dispatch(Intent.proxy-mode, "1", ""); }
+                        }
+                        if UiData.application-rules-paused-action == "rule": ActionButton {
+                            geometry-key: "app-proxy-enable-rule";
+                            text: @tr("切回规则模式");
+                            compact: true;
+                            primary: true;
+                            enabled: UiData.ready && !UiData.working && !UiData.protected && !UiData.protection-pending;
+                            clicked => { UiActions.dispatch(Intent.mode, "0", ""); }
+                        }
+                    }
+                    if UiData.application-rules-error != "": Paragraph {
+                        text: UiData.application-rules-error;
+                        color: Theme.danger;
+                    }
+                }
+
+                // Section 2: Default Outbound & Application Capture (D2) Cards
+                ContentPanel {
+                    gap: Theme.content-gap;
+                    HorizontalLayout {
+                        spacing: Theme.content-gap;
+                        cross-axis-alignment: center;
+                        Heading { text: @tr("未指定应用的默认出口"); font-size: Theme.body-size; horizontal-stretch: 1; }
+                        Select {
+                            geometry-key: "app-proxy-default-target";
+                            popup-context: UiData.application-rules-target-context;
+                            width: 240px * Theme.text-scale;
+                            horizontal-stretch: 0;
+                            options: UiData.application-rules-targets;
+                            value: UiData.application-rules-default-target-label;
+                            enabled: UiData.application-rules-writable && UiData.application-rules-targets.length > 0;
+                            selected(index, value) => {
+                                UiActions.dispatch(
+                                    Intent.application-rules-default-target,
+                                    UiData.application-rules-target-context + ":" + index,
+                                    ""
+                                );
+                            }
+                        }
+                    }
+                    if UiData.application-rules-default-show-missing: HorizontalLayout {
+                        spacing: Theme.content-gap;
+                        cross-axis-alignment: center;
+                        Caption { text: @tr("出口失效时拦截"); horizontal-stretch: 1; }
+                        Toggle {
+                            checked: UiData.application-rules-default-reject-missing;
+                            enabled: UiData.application-rules-writable;
+                            toggled(value) => {
+                                UiActions.dispatch(Intent.application-rules-default-missing, value ? "true" : "false", "");
+                            }
+                        }
+                    }
+                    if UiData.application-rules-default-chain != "": Caption {
+                        text: UiData.application-rules-default-chain;
+                        color: Theme.muted;
+                        wrap: word-wrap;
+                    }
+                }
+
+                ContentPanel {
+                    gap: 6px;
+                    HorizontalLayout {
+                        spacing: Theme.content-gap;
+                        cross-axis-alignment: center;
+                        Heading { text: @tr("系统应用接管"); font-size: Theme.body-size; horizontal-stretch: 0; }
+                        Caption {
+                            text: UiData.application-capture-summary;
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                        }
+                        ActionButton {
+                            geometry-key: "app-proxy-capture-open";
+                            text: @tr("管理接管列表");
+                            compact: true;
+                            quiet: true;
+                            enabled: UiData.ready && !UiData.exiting;
+                            clicked => { UiActions.dispatch(Intent.application-capture-open, "", ""); }
+                        }
+                    }
+                    Paragraph {
+                        text: @tr("排除接管会绕过 TUN 与 DNS 接管，适合彻底不经代理的应用；内核直连（DIRECT）仍经由内核规则评估后再直连。");
+                        color: Theme.muted;
+                    }
+                }
+
+                // Section 3: Multi-Entry Add & Filter Toolbar
+                ContentPanel {
+                    gap: Theme.content-gap;
+                    HorizontalLayout {
+                        spacing: Theme.content-gap;
+                        cross-axis-alignment: center;
+                        Field {
+                            placeholder: @tr("搜索应用名、路径、规则组或出口");
+                            text <=> UiData.application-rules-query;
+                            edited(value) => { UiActions.dispatch(Intent.application-rules-search, value, ""); }
+                        }
+                        HorizontalLayout {
+                            spacing: 4px;
+                            horizontal-stretch: 0;
+                            ActionButton { text: @tr("全部"); compact: true; quiet: true; selected: UiData.application-rules-filter == "all"; clicked => { UiActions.dispatch(Intent.application-rules-filter, "all", ""); } }
+                            ActionButton { text: @tr("代理与订阅"); compact: true; quiet: true; selected: UiData.application-rules-filter == "proxy"; clicked => { UiActions.dispatch(Intent.application-rules-filter, "proxy", ""); } }
+                            ActionButton { text: @tr("直连"); compact: true; quiet: true; selected: UiData.application-rules-filter == "direct"; clicked => { UiActions.dispatch(Intent.application-rules-filter, "direct", ""); } }
+                            ActionButton { text: @tr("拦截"); compact: true; quiet: true; selected: UiData.application-rules-filter == "reject"; clicked => { UiActions.dispatch(Intent.application-rules-filter, "reject", ""); } }
+                            ActionButton { text: @tr("失效预警"); compact: true; quiet: true; selected: UiData.application-rules-filter == "missing"; clicked => { UiActions.dispatch(Intent.application-rules-filter, "missing", ""); } }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.content-gap;
+                        cross-axis-alignment: center;
+                        ActionButton {
+                            geometry-key: "app-proxy-picker-toggle";
+                            text: UiData.application-rules-picker-open ? @tr("收起运行中应用") : @tr("从运行中应用添加");
+                            compact: true;
+                            primary: !UiData.application-rules-picker-open;
+                            enabled: UiData.application-rules-can-add || UiData.application-rules-picker-open;
+                            clicked => { UiActions.dispatch(Intent.application-rules-picker-toggle, "", ""); }
+                        }
+                        ActionButton {
+                            geometry-key: "app-proxy-pick-exe";
+                            text: @tr("选择可执行文件");
+                            compact: true;
+                            quiet: true;
+                            enabled: UiData.application-rules-can-add;
+                            clicked => { UiActions.dispatch(Intent.application-rules-pick, "", ""); }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        Field {
+                            width: 180px * Theme.text-scale;
+                            horizontal-stretch: 0;
+                            placeholder: @tr("新建规则组名称");
+                            text <=> UiData.application-rules-new-group-name;
+                            enabled: UiData.application-rules-writable;
+                            edited(value) => { UiActions.dispatch(Intent.application-rules-group-name, value, ""); }
+                        }
+                    }
+
+                    // Inline Running Processes Picker
+                    if UiData.application-rules-picker-open: VerticalLayout {
+                        spacing: 8px;
+                        Divider { }
+                        HorizontalLayout {
+                            spacing: Theme.content-gap;
+                            cross-axis-alignment: center;
+                            Field {
+                                placeholder: @tr("筛选运行中进程名称或路径");
+                                text <=> UiData.application-rules-picker-query;
+                                edited(value) => { UiActions.dispatch(Intent.application-rules-picker-search, value, ""); }
+                            }
+                            ActionButton {
+                                text: @tr("刷新进程");
+                                compact: true;
+                                quiet: true;
+                                busy: UiData.application-rules-picker-busy;
+                                enabled: !UiData.application-rules-picker-busy;
+                                clicked => { UiActions.dispatch(Intent.application-rules-picker-refresh, "", ""); }
+                            }
+                        }
+                        if UiData.application-rules-running-processes.length == 0: Caption {
+                            text: UiData.application-rules-picker-busy ? @tr("正在扫描运行中的应用…") : @tr("没有匹配的运行中应用");
+                        }
+                        for proc in UiData.application-rules-running-processes: Rectangle {
+                            height: proc-row.preferred-height + 12px;
+                            background: Theme.inset;
+                            border-radius: 6px;
+                            proc-row := HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                spacing: Theme.content-gap;
+                                cross-axis-alignment: center;
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    spacing: 2px;
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        cross-axis-alignment: center;
+                                        Label { text: proc.name; font-weight: 500; horizontal-stretch: 0; }
+                                        if proc.suggested-dir != "": Badge { text: @tr("自动目录匹配"); tone: 1; }
+                                    }
+                                    Caption { text: proc.path; color: Theme.muted; }
+                                }
+                                ActionButton {
+                                    text: proc.added ? @tr("已添加") : @tr("添加");
+                                    compact: true;
+                                    quiet: proc.added;
+                                    enabled: !proc.added && UiData.application-rules-can-add;
+                                    clicked => { UiActions.dispatch(Intent.application-rules-picker-add, proc.path, ""); }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Section 4: Full-Width Rules List
+                if UiData.application-rules-rows.length == 0: ContentPanel {
+                    Caption {
+                        text: UiData.application-rules-query != "" || UiData.application-rules-filter != "all"
+                            ? @tr("当前筛选条件下没有匹配的应用规则")
+                            : @tr("暂无应用规则，可从运行中应用或本地可执行文件添加。");
+                    }
+                }
+
+                for rule[index] in UiData.application-rules-rows: ContentPanel {
+                    gap: 8px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        cross-axis-alignment: center;
+                        Label { text: rule.name; font-weight: 600; horizontal-stretch: 0; }
+                        if rule.group-name != "": Badge { text: rule.group-name; tone: 1; }
+                        if rule.target-missing: Badge { text: @tr("目标失效"); tone: 3; }
+                        if rule.passthrough: Badge { text: @tr("穿透回默认订阅"); tone: 2; }
+                        Rectangle { horizontal-stretch: 1; }
+                        if UiData.application-rules-group-options.length > 1: Select {
+                            width: 132px * Theme.text-scale;
+                            horizontal-stretch: 0;
+                            options: UiData.application-rules-group-options;
+                            value: rule.group-name == "" ? @tr("无分组") : rule.group-name;
+                            enabled: UiData.application-rules-writable;
+                            selected(index, value) => {
+                                UiActions.dispatch(Intent.application-rules-group-assign, rule.path, value);
+                            }
+                        }
+                        ActionButton {
+                            text: @tr("移除");
+                            compact: true;
+                            quiet: true;
+                            danger: true;
+                            enabled: UiData.application-rules-writable;
+                            clicked => { UiActions.dispatch(Intent.application-rules-remove, rule.path, ""); }
+                        }
+                    }
+                    Caption {
+                        text: rule.match-scope;
+                        color: Theme.muted;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.content-gap;
+                        cross-axis-alignment: center;
+                        Select {
+                            width: 130px * Theme.text-scale;
+                            horizontal-stretch: 0;
+                            options: UiData.application-rules-match-modes;
+                            value: rule.match-mode-label;
+                            enabled: UiData.application-rules-writable;
+                            selected(index, value) => {
+                                UiActions.dispatch(Intent.application-rules-match-mode, rule.path, "" + index);
+                            }
+                        }
+                        if rule.match-mode == 1 && rule.can-parent-dir: ActionButton {
+                            text: @tr("上一级");
+                            compact: true;
+                            quiet: true;
+                            enabled: UiData.application-rules-writable;
+                            clicked => { UiActions.dispatch(Intent.application-rules-match-dir, rule.path, "up"); }
+                        }
+                        if rule.match-mode == 1 && rule.can-reset-dir: ActionButton {
+                            text: @tr("重置");
+                            compact: true;
+                            quiet: true;
+                            enabled: UiData.application-rules-writable;
+                            clicked => { UiActions.dispatch(Intent.application-rules-match-dir, rule.path, "reset"); }
+                        }
+                        Select {
+                            geometry-key: "desktop-application-rules-target:" + index;
+                            popup-context: UiData.application-rules-target-context;
+                            width: 220px * Theme.text-scale;
+                            horizontal-stretch: 1;
+                            options: UiData.application-rules-targets;
+                            value: rule.target-label;
+                            enabled: UiData.application-rules-writable && UiData.application-rules-targets.length > 0;
+                            selected(index, value) => {
+                                UiActions.dispatch(
+                                    Intent.application-rules-target,
+                                    rule.path,
+                                    UiData.application-rules-target-context + ":" + index
+                                );
+                            }
+                        }
+                        if rule.show-missing: HorizontalLayout {
+                            spacing: 6px;
+                            cross-axis-alignment: center;
+                            horizontal-stretch: 0;
+                            Caption { text: @tr("出口失效时拦截"); }
+                            Toggle {
+                                checked: rule.reject-missing;
+                                enabled: UiData.application-rules-writable;
+                                toggled(value) => {
+                                    UiActions.dispatch(Intent.application-rules-missing, rule.path, value ? "true" : "false");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

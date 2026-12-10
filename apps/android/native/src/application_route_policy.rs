@@ -36,7 +36,7 @@ impl ApplicationRoute {
     }
 
     pub(crate) fn decision(&self, status: TargetStatus, udp: bool) -> ApplicationDecision {
-        if !self.missing_target && matches!(self.target.as_str(), "DIRECT" | "REJECT") {
+        if !self.missing_target && matches!(self.target.as_str(), "DIRECT" | "REJECT" | "PASS") {
             return ApplicationDecision::Match;
         }
         if self.missing_target || self.target.is_empty() || status == TargetStatus::Missing {

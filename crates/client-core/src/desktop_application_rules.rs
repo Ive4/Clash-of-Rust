@@ -1,4 +1,6 @@
 use crate::application_rules::{LIMIT, TargetKind, fingerprint, validate_target};
+use crate::config::load_balance_groups::CrossSubLoadBalanceGroup;
+use crate::config::multi_subscription::{self, SecondaryProfile};
 use crate::config::{Settings, parse_profile};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -6,7 +8,9 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use yaml_serde::{Mapping, Value};
 
-pub use crate::application_rules::Target;
+pub use crate::application_rules::{DefaultOutbound, Target};
+
+pub const GLOBAL_PROFILE_ID: &str = "__global__";
 
 const CONFIG_KEY: &str = "local-application-rules";
 
@@ -81,6 +85,8 @@ pub struct Rule {
     pub target: Target,
     #[serde(default = "reject_when_missing")]
     pub reject_missing: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<crate::application_rules::groups::Label>,
 }
 
 impl Rule {
@@ -91,12 +97,106 @@ impl Rule {
             match_directory: None,
             target,
             reject_missing,
+            group: None,
         }
     }
 }
 
 fn reject_when_missing() -> bool {
     true
+}
+
+pub fn validate_default_outbound(default_outbound: &DefaultOutbound) -> Result<()> {
+    validate_target(&default_outbound.target)?;
+    ensure!(
+        default_outbound.target.provider.is_empty(),
+        "桌面应用规则只支持静态节点和已有策略组"
+    );
+    ensure!(
+        default_outbound.target.kind != TargetKind::Node
+            || !default_outbound.target.fingerprint.is_empty(),
+        "请选择带有身份的静态节点"
+    );
+    Ok(())
+}
+
+pub fn effective_rules_and_default(
+    settings: &Settings,
+    profile: &str,
+) -> (Vec<Rule>, Option<DefaultOutbound>) {
+    let global_rules = settings
+        .desktop_application_rules
+        .get(GLOBAL_PROFILE_ID)
+        .map_or(&[][..], |r| r.as_slice());
+    let profile_rules = if profile == GLOBAL_PROFILE_ID {
+        &[][..]
+    } else {
+        settings
+            .desktop_application_rules
+            .get(profile)
+            .map_or(&[][..], |r| r.as_slice())
+    };
+    let mut merged = Vec::with_capacity(global_rules.len() + profile_rules.len());
+    let mut seen_paths = BTreeSet::new();
+    let mut seen_matchers = BTreeSet::new();
+    for rule in global_rules {
+        seen_paths.insert(rule.image_path.clone());
+        seen_matchers.insert(matcher_key(rule));
+        merged.push(rule.clone());
+    }
+    for rule in profile_rules {
+        let mkey = matcher_key(rule);
+        if seen_paths.contains(&rule.image_path) || seen_matchers.contains(&mkey) {
+            continue;
+        }
+        seen_paths.insert(rule.image_path.clone());
+        seen_matchers.insert(mkey);
+        merged.push(rule.clone());
+    }
+    let global_default = settings
+        .desktop_application_default_outbound
+        .get(GLOBAL_PROFILE_ID)
+        .filter(|d| !d.is_follow());
+    let profile_default = if profile == GLOBAL_PROFILE_ID {
+        None
+    } else {
+        settings
+            .desktop_application_default_outbound
+            .get(profile)
+            .filter(|d| !d.is_follow())
+    };
+    let default_outbound = global_default.or(profile_default).cloned();
+    (merged, default_outbound)
+}
+
+pub fn referenced_secondary_profiles_for_settings(
+    settings: &Settings,
+    current_profile: &str,
+) -> BTreeSet<String> {
+    let (rules, default_outbound) = effective_rules_and_default(settings, current_profile);
+    referenced_secondary_profiles(&rules, default_outbound.as_ref(), current_profile)
+}
+
+pub fn referenced_secondary_profiles(
+    rules: &[Rule],
+    default_outbound: Option<&DefaultOutbound>,
+    current_profile: &str,
+) -> BTreeSet<String> {
+    let mut ids = BTreeSet::new();
+    let mut record = |target: &Target| {
+        if !target.profile_id.is_empty() && target.profile_id != current_profile {
+            ids.insert(target.profile_id.clone());
+        }
+    };
+    for rule in rules {
+        record(&rule.target);
+    }
+    if let Some(default) = default_outbound
+        && !default.is_follow()
+    {
+        record(&default.target);
+    }
+    ids
 }
 
 pub fn image_name(path: &str) -> &str {
@@ -199,6 +299,8 @@ pub fn validate(rules: &[Rule]) -> Result<()> {
     ensure!(rules.len() <= LIMIT, "应用规则最多 {LIMIT} 条");
     let mut paths = BTreeSet::new();
     let mut matchers = BTreeSet::new();
+    let mut groups = BTreeMap::new();
+    let mut group_names = BTreeMap::new();
     for rule in rules {
         ensure!(
             !rule.image_path.chars().any(char::is_control),
@@ -241,6 +343,19 @@ pub fn validate(rules: &[Rule]) -> Result<()> {
         }
         ensure!(paths.insert(&rule.image_path), "同一应用只能有一条应用规则");
         ensure!(matchers.insert(matcher_key(rule)), "存在重复的应用匹配规则");
+        if let Some(group) = &rule.group {
+            crate::application_rules::groups::validate_label(group)?;
+            if let Some(previous) = group_names.insert(group.name.to_lowercase(), &group.id) {
+                ensure!(previous == &group.id, "规则名称已存在，请换一个名称");
+            }
+            let identity = (&group.name, &rule.target, rule.reject_missing);
+            if let Some(previous) = groups.insert(&group.id, identity) {
+                ensure!(
+                    previous == identity,
+                    "同一规则组的名称、出口和失效策略必须一致"
+                );
+            }
+        }
         validate_target(&rule.target)?;
         ensure!(
             rule.target.provider.is_empty(),
@@ -330,6 +445,15 @@ fn selectable_name(name: &str) -> bool {
 
 /// The editor and runtime resolve names in the same subscription namespace.
 pub fn targets(raw: &str) -> Result<Vec<Target>> {
+    targets_with_context(raw, &[], &[])
+}
+
+/// Returns selectable targets including custom load-balance groups and secondary subscriptions.
+pub fn targets_with_context(
+    raw: &str,
+    lb_groups: &[CrossSubLoadBalanceGroup],
+    secondary_profiles: &[SecondaryProfile<'_>],
+) -> Result<Vec<Target>> {
     let config = parse_profile(raw)?;
     let mut choices: Vec<_> = [TargetKind::Follow, TargetKind::Direct, TargetKind::Reject]
         .into_iter()
@@ -338,7 +462,46 @@ pub fn targets(raw: &str) -> Result<Vec<Target>> {
             ..Default::default()
         })
         .collect();
-    for (name, entry) in outbounds(&config) {
+    for group in lb_groups {
+        let name = group.name.trim();
+        if selectable_name(name) {
+            let target = Target {
+                kind: TargetKind::LoadBalanceGroup,
+                name: name.into(),
+                ..Default::default()
+            };
+            if validate_target(&target).is_ok() {
+                choices.push(target);
+            }
+        }
+    }
+    push_profile_outbounds(&config, "", &mut choices)?;
+    for sec in secondary_profiles {
+        if sec.id.trim().is_empty() {
+            continue;
+        }
+        let profile_target = Target {
+            kind: TargetKind::Profile,
+            name: sec.name.into(),
+            profile_id: sec.id.into(),
+            ..Default::default()
+        };
+        if validate_target(&profile_target).is_ok() {
+            choices.push(profile_target);
+        }
+        if let Ok(sec_config) = parse_profile(sec.raw) {
+            let _ = push_profile_outbounds(&sec_config, sec.id, &mut choices);
+        }
+    }
+    Ok(choices)
+}
+
+fn push_profile_outbounds(
+    config: &Mapping,
+    profile_id: &str,
+    choices: &mut Vec<Target>,
+) -> Result<()> {
+    for (name, entry) in outbounds(config) {
         if let Some((kind, value)) = entry
             && selectable_name(name)
         {
@@ -351,6 +514,7 @@ pub fn targets(raw: &str) -> Result<Vec<Target>> {
                 kind,
                 name: name.into(),
                 fingerprint,
+                profile_id: profile_id.into(),
                 ..Default::default()
             };
             if validate_target(&target).is_ok() {
@@ -358,7 +522,7 @@ pub fn targets(raw: &str) -> Result<Vec<Target>> {
             }
         }
     }
-    Ok(choices)
+    Ok(())
 }
 
 fn named_target_matches(
@@ -427,6 +591,18 @@ pub fn runtime_for_ingress(
     profile: &str,
     ingress: Ingress,
 ) -> Result<String> {
+    runtime_for_ingress_with_context(source, payload, settings, profile, ingress, &[])
+}
+
+/// Compile for the trusted ingress with optional secondary subscriptions for multi-subscription routing.
+pub fn runtime_for_ingress_with_context(
+    source: &str,
+    payload: &str,
+    settings: &Settings,
+    profile: &str,
+    ingress: Ingress,
+    secondary_profiles: &[SecondaryProfile<'_>],
+) -> Result<String> {
     let managed = payload.starts_with(crate::config::rule_sets::MANAGED_HEADER);
     let mut config = crate::config::parse_profile_yaml(payload, managed).context("运行配置无效")?;
     let stripped = strip_untrusted_table(&mut config);
@@ -449,22 +625,54 @@ pub fn runtime_for_ingress(
         Ingress::Tun => "TUN",
         Ingress::ManagedApplication => "MANAGED-APPLICATION",
     };
-    let Some(rules) = settings
-        .desktop_application_rules
-        .get(profile)
-        .filter(|rules| {
-            !rules.is_empty() && settings.run_mode == "rule" && settings.claude_protection.is_none()
-        })
-    else {
+    if settings.run_mode != "rule" || settings.claude_protection.is_some() {
         return unchanged(&config);
-    };
-    validate(rules)?;
+    }
+    if let Some(global_rules) = settings.desktop_application_rules.get(GLOBAL_PROFILE_ID)
+        && !global_rules.is_empty()
+    {
+        validate(global_rules)?;
+    }
+    if profile != GLOBAL_PROFILE_ID
+        && let Some(profile_rules) = settings.desktop_application_rules.get(profile)
+        && !profile_rules.is_empty()
+    {
+        validate(profile_rules)?;
+    }
+    let (rules, default_outbound) = effective_rules_and_default(settings, profile);
+    let default_outbound = default_outbound
+        .filter(|d| !(d.target.kind == TargetKind::Profile && d.target.profile_id == profile));
+    if rules.is_empty() && default_outbound.is_none() {
+        return unchanged(&config);
+    }
+    if let Some(default_outbound) = default_outbound.as_ref() {
+        validate_default_outbound(default_outbound)?;
+    }
+
     let source_config = parse_profile(source)?;
-    let source = outbounds(&source_config);
+    let source_outbounds = outbounds(&source_config);
+    let mut occupied: BTreeSet<String> = outbounds(&config)
+        .keys()
+        .map(|name| (*name).into())
+        .collect();
+    let referenced = referenced_secondary_profiles(&rules, default_outbound.as_ref(), profile);
+    let synthesized = multi_subscription::synthesize(
+        &mut config,
+        &referenced,
+        secondary_profiles,
+        &mut occupied,
+    )?;
     let payload_targets = outbounds(&config);
-    let mut occupied: BTreeSet<String> =
-        payload_targets.keys().map(|name| (*name).into()).collect();
-    let mut aliases = BTreeMap::new();
+    let lb_group_names: BTreeSet<&str> = settings
+        .load_balance_groups
+        .get(profile)
+        .into_iter()
+        .flatten()
+        .map(|group| group.name.trim())
+        .filter(|name| selectable_name(name))
+        .collect();
+
+    let mut aliases: BTreeMap<String, String> = BTreeMap::new();
     let mut groups = Vec::new();
     let mut routes = Vec::new();
     let mut ordered: Vec<&Rule> = rules.iter().collect();
@@ -478,71 +686,148 @@ pub fn runtime_for_ingress(
         ),
         MatchMode::ProcessName => (2u8, 0usize),
     });
+
+    let mut resolve_destination =
+        |target: &Target, reject_missing: bool| -> Result<Option<String>> {
+            let resolved_name = match target.kind {
+                TargetKind::Follow => return Ok(None),
+                TargetKind::Reject => return Ok(Some("REJECT".into())),
+                TargetKind::Direct => return Ok(Some("DIRECT".into())),
+                TargetKind::Profile => match synthesized.get(&target.profile_id) {
+                    Some(sub) => Some(sub.entry_proxy.clone()),
+                    None => None,
+                },
+                TargetKind::LoadBalanceGroup => {
+                    let name = target.name.as_str();
+                    if lb_group_names.contains(name)
+                        && matches!(
+                            payload_targets.get(name),
+                            Some(Some((TargetKind::Group, _)))
+                        )
+                    {
+                        Some(name.to_owned())
+                    } else {
+                        None
+                    }
+                }
+                TargetKind::Group | TargetKind::Node => {
+                    if target.profile_id.is_empty() || target.profile_id == profile {
+                        if named_target_matches(
+                            target,
+                            &source_outbounds,
+                            &payload_targets,
+                            settings.udp,
+                        )? {
+                            Some(target.name.clone())
+                        } else {
+                            None
+                        }
+                    } else {
+                        synthesized
+                            .get(&target.profile_id)
+                            .and_then(|sub| sub.namespaced_target(target))
+                    }
+                }
+            };
+            let Some(name) = resolved_name else {
+                return Ok(reject_missing.then(|| "REJECT".into()));
+            };
+            if !name.contains(',') && name.trim() == name {
+                return Ok(Some(name));
+            }
+            let alias = match aliases.entry(name.clone()) {
+                std::collections::btree_map::Entry::Occupied(entry) => entry.get().clone(),
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    let hash = crate::file_hash::hex(Sha256::digest(name.as_bytes()));
+                    let base = format!("cor-application-{}", &hash[..16]);
+                    let mut alias = base.clone();
+                    for index in 1.. {
+                        if occupied.insert(alias.clone()) {
+                            break;
+                        }
+                        alias = format!("{base}-{index}");
+                    }
+                    groups.push(yaml_serde::to_value(serde_json::json!({
+                        "name": alias,
+                        "type": "select",
+                        "hidden": true,
+                        "proxies": [name],
+                    }))?);
+                    entry.insert(alias.clone());
+                    alias
+                }
+            };
+            Ok(Some(alias))
+        };
+
     for (position, rule) in ordered.iter().enumerate() {
         let target = &rule.target;
-        let destination = match target.kind {
-            TargetKind::Follow => {
-                if ordered[position + 1..].iter().any(|broader| {
-                    broader.target.kind != TargetKind::Follow
-                        && rule_overlaps_broader(rule, broader)
-                }) {
-                    "PASS"
-                } else {
-                    continue;
-                }
+        let is_follow_active = target.kind == TargetKind::Follow
+            || (target.kind == TargetKind::Profile && target.profile_id == profile);
+        let destination = if is_follow_active {
+            let needs_pass = default_outbound.is_some()
+                || ordered[position + 1..].iter().any(|broader| {
+                    let broader_follow = broader.target.kind == TargetKind::Follow
+                        || (broader.target.kind == TargetKind::Profile
+                            && broader.target.profile_id == profile);
+                    !broader_follow && rule_overlaps_broader(rule, broader)
+                });
+            if needs_pass {
+                "PASS".to_owned()
+            } else {
+                continue;
             }
-            TargetKind::Reject => "REJECT",
-            TargetKind::Direct => "DIRECT",
-            TargetKind::Group | TargetKind::Node => {
-                if !named_target_matches(target, &source, &payload_targets, settings.udp)? {
-                    if !rule.reject_missing {
-                        continue;
-                    }
-                    "REJECT"
-                } else if !target.name.contains(',') && target.name.trim() == target.name {
-                    target.name.as_str()
-                } else {
-                    match aliases.entry(target.name.as_str()) {
-                        std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-                        std::collections::btree_map::Entry::Vacant(entry) => {
-                            let hash =
-                                crate::file_hash::hex(Sha256::digest(target.name.as_bytes()));
-                            let base = format!("cor-application-{}", &hash[..16]);
-                            let mut alias = base.clone();
-                            for index in 1.. {
-                                if occupied.insert(alias.clone()) {
-                                    break;
-                                }
-                                alias = format!("{base}-{index}");
-                            }
-                            groups.push(yaml_serde::to_value(serde_json::json!({
-                                "name": alias,
-                                "type": "select",
-                                "hidden": true,
-                                "proxies": [target.name],
-                            }))?);
-                            entry.insert(alias)
-                        }
-                    }
-                }
+        } else {
+            match resolve_destination(target, rule.reject_missing)? {
+                Some(dest) => dest,
+                None => continue,
             }
         };
         let condition = compile_condition(rule, kind);
         // The ordinary selector's UDP capability follows its member in Meow.
         // Enforce the client preference directly in the managed rule table.
-        if !matches!(destination, "REJECT" | "PASS") && !settings.udp {
+        if !matches!(destination.as_str(), "REJECT" | "PASS") && !settings.udp {
             routes.push(format!("AND,({condition},(NETWORK,UDP)),REJECT"));
         }
         routes.push(format!("AND,({condition}),{destination}"));
         if rule.reject_missing
-            && !matches!(destination, "REJECT" | "PASS")
-            && matches!(target.kind, TargetKind::Node | TargetKind::Group)
+            && !matches!(destination.as_str(), "REJECT" | "PASS")
+            && matches!(
+                target.kind,
+                TargetKind::Node
+                    | TargetKind::Group
+                    | TargetKind::Profile
+                    | TargetKind::LoadBalanceGroup
+            )
         {
             // A lenient Meow build can drop a declared group or its single-member
             // alias. The managed matcher continues to this rule on a registry miss.
             routes.push(format!("AND,({condition}),REJECT"));
         }
     }
+
+    if let Some(default_outbound) = default_outbound.as_ref()
+        && let Some(destination) =
+            resolve_destination(&default_outbound.target, default_outbound.reject_missing)?
+    {
+        if !matches!(destination.as_str(), "REJECT" | "PASS") && !settings.udp {
+            routes.push(format!("AND,((IN-TYPE,{kind}),(NETWORK,UDP)),REJECT"));
+        }
+        routes.push(format!("IN-TYPE,{kind},{destination}"));
+        if default_outbound.reject_missing
+            && !matches!(destination.as_str(), "REJECT" | "PASS")
+            && matches!(
+                default_outbound.target.kind,
+                TargetKind::Node
+                    | TargetKind::Group
+                    | TargetKind::Profile
+                    | TargetKind::LoadBalanceGroup
+            )
+        {
+            routes.push(format!("IN-TYPE,{kind},REJECT"));
+        }
+    }
+
     if routes.is_empty() {
         return unchanged(&config);
     }

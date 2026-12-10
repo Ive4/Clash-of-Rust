@@ -25,11 +25,39 @@ impl Session {
     }
 
     pub fn application_policy_targets(&self) -> Result<Vec<core::application_rules::Target>> {
+        let active_id = self.profile().id.clone();
         let raw = self.raw()?;
-        let source =
-            self.store
-                .profile_extension_source(&self.profile().id, &raw, &self.settings)?;
-        core::application_rules::targets(&source)
+        let source = self
+            .store
+            .profile_extension_source(&active_id, &raw, &self.settings)?;
+        let lb_groups = self
+            .settings
+            .load_balance_groups
+            .get(&active_id)
+            .map_or(&[][..], Vec::as_slice);
+        let mut secondary_owned: Vec<(String, String, String)> = Vec::new();
+        for profile in &self.profiles {
+            if profile.id == active_id {
+                continue;
+            }
+            if let Ok(path) = self.store.profile_path(&profile.id)
+                && let Ok(sec_raw) = core::config::read_profile(&path)
+            {
+                secondary_owned.push((profile.id.clone(), profile.name.clone(), sec_raw));
+            }
+        }
+        let secondary: Vec<core::config::multi_subscription::SecondaryProfile<'_>> =
+            secondary_owned
+                .iter()
+                .map(
+                    |(id, name, raw)| core::config::multi_subscription::SecondaryProfile {
+                        id,
+                        name,
+                        raw,
+                    },
+                )
+                .collect();
+        core::application_rules::targets_with_context(&source, lb_groups, &secondary)
     }
 
     pub(crate) fn application_runtime_supported(
@@ -37,10 +65,15 @@ impl Session {
         settings: &core::config::Settings,
         profile: &str,
     ) -> Result<bool> {
-        if settings
+        let has_rules = settings
             .application_rules
             .get(profile)
-            .is_some_and(|rules| !rules.is_empty())
+            .is_some_and(|rules| !rules.is_empty());
+        let has_default = settings
+            .application_default_outbound
+            .get(profile)
+            .is_some_and(|default_outbound| !default_outbound.is_follow());
+        if (has_rules || has_default)
             && settings.claude_protection.is_none()
             && settings.run_mode == "rule"
         {
@@ -62,9 +95,13 @@ impl Session {
         );
         core::application_rules::validate(&rules)?;
         let mut next = self.settings.clone();
+        let has_default = next
+            .application_default_outbound
+            .get(profile)
+            .is_some_and(|default_outbound| !default_outbound.is_follow());
         let rules: Vec<_> = rules
             .into_iter()
-            .filter(|rule| rule.target.kind != TargetKind::Follow)
+            .filter(|rule| has_default || rule.target.kind != TargetKind::Follow)
             .collect();
         if rules.is_empty() {
             next.application_rules.remove(profile);
@@ -88,7 +125,42 @@ pub(super) fn application_runtime_with_extension(
         return Ok(raw.into());
     }
     let source = store.profile_extension_source(profile, source, settings)?;
-    core::application_rules::runtime(&source, raw, settings, profile, true)
+    let rules = settings
+        .application_rules
+        .get(profile)
+        .map_or(&[][..], |rules| rules.as_slice());
+    let default_outbound = settings
+        .application_default_outbound
+        .get(profile)
+        .filter(|d| !d.is_follow());
+    let referenced =
+        core::application_rules::referenced_secondary_profiles(rules, default_outbound, profile);
+    let mut secondary_owned: Vec<(String, String, String)> = Vec::new();
+    if !referenced.is_empty()
+        && let Ok(profiles) = store.profiles()
+    {
+        for item in profiles {
+            if !referenced.contains(&item.id) {
+                continue;
+            }
+            if let Ok(path) = store.profile_path(&item.id)
+                && let Ok(sec_raw) = core::config::read_profile(&path)
+            {
+                secondary_owned.push((item.id, item.name, sec_raw));
+            }
+        }
+    }
+    let secondary: Vec<core::config::multi_subscription::SecondaryProfile<'_>> = secondary_owned
+        .iter()
+        .map(|(id, name, raw)| core::config::multi_subscription::SecondaryProfile { id, name, raw })
+        .collect();
+    let lb_groups = settings
+        .load_balance_groups
+        .get(profile)
+        .map_or(&[][..], Vec::as_slice);
+    core::application_rules::runtime_with_context(
+        &source, raw, settings, profile, true, lb_groups, &secondary,
+    )
 }
 
 #[cfg(test)]

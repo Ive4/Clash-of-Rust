@@ -107,12 +107,20 @@ pub struct Poll {
     pub snapshot: crate::engine::Snapshot,
 }
 
+fn default_reject_missing_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DesktopApplicationRulesChange {
     pub profile: String,
     pub expected_source_digest: String,
     pub expected_rules_revision: String,
     pub rules: Vec<clash_client_core::desktop_application_rules::Rule>,
+    #[serde(default)]
+    pub default_target: clash_client_core::application_rules::Target,
+    #[serde(default = "default_reject_missing_true")]
+    pub default_reject_missing: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -121,6 +129,10 @@ pub struct DesktopApplicationRulesReceipt {
     pub source_digest: String,
     pub rules_revision: String,
     pub rules: Vec<clash_client_core::desktop_application_rules::Rule>,
+    #[serde(default)]
+    pub default_target: clash_client_core::application_rules::Target,
+    #[serde(default = "default_reject_missing_true")]
+    pub default_reject_missing: bool,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,6 +157,10 @@ pub struct DesktopApplicationRulesDocument {
     pub rules_revision: String,
     pub applied_rules_revision: Option<String>,
     pub rules: Vec<clash_client_core::desktop_application_rules::Rule>,
+    #[serde(default)]
+    pub default_target: clash_client_core::application_rules::Target,
+    #[serde(default = "default_reject_missing_true")]
+    pub default_reject_missing: bool,
     pub targets: Vec<clash_client_core::application_rules::Target>,
     pub status: DesktopApplicationRulesStatus,
 }
@@ -332,6 +348,7 @@ pub enum Command {
     DesktopApplicationRules {
         change: DesktopApplicationRulesChange,
     },
+    ListRunningProcesses,
     GlobalOverrideDocument,
     SubscriptionSource {
         request: crate::config::source_view::Request,
@@ -540,6 +557,8 @@ impl Command {
                 let mut next = next.clone();
                 next.desktop_application_rules
                     .clone_from(&settings.desktop_application_rules);
+                next.desktop_application_default_outbound
+                    .clone_from(&settings.desktop_application_default_outbound);
                 settings.require_settings_change(&next)
             }
             Self::ConfigSet { key, value } => {
@@ -558,6 +577,7 @@ impl Command {
             | Self::GroupHealthRetest { .. }
             | Self::RuleDocument { .. }
             | Self::DesktopApplicationRulesDocument { .. }
+            | Self::ListRunningProcesses
             | Self::GlobalOverrideDocument
             | Self::SubscriptionSource { .. }
             | Self::ProfileExtensionShow { .. }

@@ -63,6 +63,8 @@ fn desktop_application_document(
         rules_revision: "r1".into(),
         applied_rules_revision: None,
         rules: Vec::new(),
+        default_target: Default::default(),
+        default_reject_missing: true,
         targets: clash_client_core::desktop_application_rules::targets(
             "proxies: []\nrules: ['MATCH,DIRECT']\n",
         )
@@ -159,6 +161,8 @@ fn desktop_application_rules_editor_refreshes_a_save_observed_before_a_newer_pol
         source_digest: second.source_digest.clone(),
         rules_revision: second.rules_revision.clone(),
         rules: second.rules.clone(),
+        default_target: second.default_target.clone(),
+        default_reject_missing: second.default_reject_missing,
     };
     let mut third = desktop_applied_rules_document("r3");
     third.rules[0].target = third.targets[2].clone();
@@ -570,6 +574,8 @@ fn desktop_application_rules_editor_explains_availability() {
         source_digest: doc.source_digest.clone(),
         rules_revision: doc.rules_revision.clone(),
         rules: doc.rules.clone(),
+        default_target: doc.default_target.clone(),
+        default_reject_missing: doc.default_reject_missing,
     };
     app.snapshot.system_proxy = false;
     app.snapshot.tun = true;
@@ -773,6 +779,96 @@ fn desktop_application_rules_editor_supports_three_matching_strategies() {
             .match_scope,
         "Any path · codex.exe"
     );
+}
+
+#[test]
+fn desktop_application_rules_editor_edits_saves_and_reverts_default_target() {
+    use clash_client_core::application_rules::{Target, TargetKind};
+    use clash_of_rust::control::{
+        DesktopApplicationRulesReceipt as Receipt, DesktopApplicationRulesStatus as Status,
+    };
+
+    ui_testing::initialize(950, 700);
+    let window = AppWindow::new().unwrap();
+    let data = window.global::<UiData>();
+    let mut models = ViewModels::default();
+    let mut app = fixture(Page::Settings);
+    app.snapshot.tun = true;
+    app.snapshot.mode = "rule".into();
+    let mut doc = desktop_application_document(Status::NoRules);
+    doc.targets.push(Target {
+        kind: TargetKind::Profile,
+        name: "备用订阅".into(),
+        profile_id: "22345678-1234-4234-8234-123456789abc".into(),
+        ..Default::default()
+    });
+    let profile_idx = doc.targets.len() - 1;
+
+    let _ = app.ui_intent(Intent::ApplicationRulesOpen, "", "");
+    let _ = app.update(Message::ApplicationRulesLoaded(1, Ok(Some(doc.clone()))));
+    app.present_slint(&data, &mut models);
+    assert!(!data.get_application_rules_dirty());
+    assert!(!data.get_application_rules_default_show_missing());
+    assert!(data.get_application_rules_default_reject_missing());
+
+    // Selecting the secondary profile as default outbound marks dirty and shows missing toggle.
+    let ctx = data.get_application_rules_target_context().to_string();
+    let _ = app.ui_intent(
+        Intent::ApplicationRulesDefaultTarget,
+        &format!("{ctx}:{profile_idx}"),
+        "",
+    );
+    app.present_slint(&data, &mut models);
+    assert!(data.get_application_rules_dirty());
+    assert!(data.get_application_rules_default_show_missing());
+    assert!(data.get_modal_can_accept());
+
+    // Toggling default reject_missing updates UI state.
+    let _ = app.ui_intent(Intent::ApplicationRulesDefaultMissing, "false", "");
+    app.present_slint(&data, &mut models);
+    assert!(!data.get_application_rules_default_reject_missing());
+
+    // Reverting restores the document's original Follow default target and toggle.
+    let _ = app.ui_intent(Intent::ApplicationRulesRevert, "", "");
+    let _ = app.update(Message::ApplicationRulesLoaded(2, Ok(Some(doc.clone()))));
+    app.present_slint(&data, &mut models);
+    assert!(!data.get_application_rules_dirty());
+    assert!(!data.get_application_rules_default_show_missing());
+    assert!(data.get_application_rules_default_reject_missing());
+
+    // Re-select, save, and confirm receipt clears dirty and updates applied revision.
+    let ctx2 = data.get_application_rules_target_context().to_string();
+    let _ = app.ui_intent(
+        Intent::ApplicationRulesDefaultTarget,
+        &format!("{ctx2}:{profile_idx}"),
+        "",
+    );
+    let _ = app.ui_intent(Intent::ApplicationRulesDefaultMissing, "false", "");
+    let _ = app.ui_intent(Intent::Confirm, "", "");
+    let generation = app.application_rules.generation;
+    let mut saved_doc = doc.clone();
+    saved_doc.status = Status::Applied;
+    saved_doc.rules_revision = "r2".into();
+    saved_doc.applied_rules_revision = Some("r2".into());
+    saved_doc.default_target = doc.targets[profile_idx].clone();
+    saved_doc.default_reject_missing = false;
+    let receipt = Receipt {
+        profile: saved_doc.profile.clone(),
+        source_digest: saved_doc.source_digest.clone(),
+        rules_revision: saved_doc.rules_revision.clone(),
+        rules: saved_doc.rules.clone(),
+        default_target: saved_doc.default_target.clone(),
+        default_reject_missing: saved_doc.default_reject_missing,
+    };
+    let _ = app.update(Message::ApplicationRulesSaved(
+        generation,
+        Ok((Some(receipt), Some(saved_doc))),
+    ));
+    app.present_slint(&data, &mut models);
+    assert!(!data.get_application_rules_dirty());
+    assert!(data.get_application_rules_default_show_missing());
+    assert!(!data.get_application_rules_default_reject_missing());
+    assert_eq!(data.get_application_rules_applied(), "r2");
 }
 
 fn capture_state(
@@ -8970,4 +9066,203 @@ fn auto_group_exposes_diagnostics_button_and_auto_quality_dialog() {
     assert!(data.get_health_group_strategy().contains("HK-01"));
     assert!(data.get_health_failover_summary().contains("故障熔断切换"));
     assert_eq!(data.get_health_members().row_count(), 2);
+}
+
+#[test]
+fn application_proxy_page_supports_global_scope_running_picker_and_named_groups() {
+    use clash_client_core::desktop_application_rules::GLOBAL_PROFILE_ID;
+    use clash_of_rust::control::DesktopApplicationRulesStatus as Status;
+    use clash_of_rust::engine::RunningProcess;
+
+    ui_testing::initialize(950, 700);
+    let window = AppWindow::new().unwrap();
+    let data = window.global::<UiData>();
+    let mut models = ViewModels::default();
+    let mut app = fixture(Page::Home);
+    app.snapshot.tun = true;
+    app.snapshot.mode = "rule".into();
+
+    // Navigate directly to standalone Page::ApplicationProxy (index 10)
+    let _ = app.ui_intent(Intent::Navigate, "10", "");
+    assert_eq!(app.page, Page::ApplicationProxy);
+    let mut doc = desktop_application_document(Status::NoRules);
+    doc.rules.clear();
+    let _ = app.update(Message::ApplicationRulesLoaded(1, Ok(Some(doc.clone()))));
+    app.present_slint(&data, &mut models);
+
+    // Standalone page is NOT a modal (modal == 0) and lists Global scope first
+    assert_eq!(data.get_modal(), 0);
+    assert_eq!(
+        data.get_application_rules_profile_ids()
+            .row_data(0)
+            .as_deref(),
+        Some(GLOBAL_PROFILE_ID)
+    );
+
+    // Switch to global scope
+    let _ = app.ui_intent(Intent::ApplicationRulesProfile, GLOBAL_PROFILE_ID, "");
+    let mut global_doc = doc.clone();
+    global_doc.profile = GLOBAL_PROFILE_ID.into();
+    let _ = app.update(Message::ApplicationRulesLoaded(
+        2,
+        Ok(Some(global_doc.clone())),
+    ));
+    app.present_slint(&data, &mut models);
+    assert_eq!(data.get_application_rules_profile(), GLOBAL_PROFILE_ID);
+
+    // Open running processes picker and add a versioned app + a plain app
+    let _ = app.ui_intent(Intent::ApplicationRulesPickerToggle, "", "");
+    let _ = app.update(Message::RunningProcessesLoaded(
+        1,
+        Ok(vec![
+            RunningProcess {
+                name: "Discord.exe".into(),
+                path: r"C:\Apps\Discord\app-1.0.9163\Discord.exe".into(),
+                suggested_match_dir: Some(r"C:\Apps\Discord".into()),
+            },
+            RunningProcess {
+                name: "Code.exe".into(),
+                path: r"C:\Apps\VSCode\Code.exe".into(),
+                suggested_match_dir: None,
+            },
+        ]),
+    ));
+    app.present_slint(&data, &mut models);
+    assert!(data.get_application_rules_picker_open());
+    assert_eq!(
+        data.get_application_rules_running_processes().row_count(),
+        2
+    );
+
+    let _ = app.ui_intent(
+        Intent::ApplicationRulesPickerAdd,
+        r"C:\Apps\Discord\app-1.0.9163\Discord.exe",
+        "",
+    );
+    let _ = app.ui_intent(
+        Intent::ApplicationRulesPickerAdd,
+        r"C:\Apps\VSCode\Code.exe",
+        "",
+    );
+    app.present_slint(&data, &mut models);
+    assert_eq!(data.get_application_rules_rows().row_count(), 2);
+    let discord = data.get_application_rules_rows().row_data(0).unwrap();
+    // Auto-selected DirectoryImage with suggested_match_dir
+    assert_eq!(discord.match_mode, 1);
+    assert_eq!(discord.match_directory.as_str(), r"C:\Apps\Discord");
+
+    // Assign both rules to named group "AI 工具" and verify target sync across group
+    let _ = app.ui_intent(Intent::ApplicationRulesGroupName, "AI 工具", "");
+    let _ = app.ui_intent(
+        Intent::ApplicationRulesGroupAssign,
+        r"C:\Apps\Discord\app-1.0.9163\Discord.exe",
+        "AI 工具",
+    );
+    let _ = app.ui_intent(
+        Intent::ApplicationRulesGroupAssign,
+        r"C:\Apps\VSCode\Code.exe",
+        "AI 工具",
+    );
+    let ctx = data.get_application_rules_target_context().to_string();
+    // Index 1 is Direct in targets
+    let _ = app.ui_intent(
+        Intent::ApplicationRulesTarget,
+        r"C:\Apps\Discord\app-1.0.9163\Discord.exe",
+        &format!("{ctx}:1"),
+    );
+    app.present_slint(&data, &mut models);
+    let r0 = data.get_application_rules_rows().row_data(0).unwrap();
+    let r1 = data.get_application_rules_rows().row_data(1).unwrap();
+    assert_eq!(r0.group_name.as_str(), "AI 工具");
+    assert_eq!(r1.group_name.as_str(), "AI 工具");
+    assert_eq!(r0.target_label, r1.target_label);
+    assert!(data.get_application_rules_dirty());
+    assert!(data.get_application_rules_can_save());
+}
+
+#[test]
+fn connection_route_app_navigates_to_application_proxy_and_adds_process_rule() {
+    use clash_of_rust::control::DesktopApplicationRulesStatus as Status;
+
+    ui_testing::initialize(950, 700);
+    let window = AppWindow::new().unwrap();
+    let data = window.global::<UiData>();
+    let mut models = ViewModels::default();
+    let mut app = fixture(Page::Connections);
+    app.snapshot.tun = true;
+    app.snapshot.mode = "rule".into();
+
+    let _ = app.ui_intent(Intent::ConnectionRouteApp, "curl.exe", "");
+    assert_eq!(app.page, Page::ApplicationProxy);
+    let mut doc = desktop_application_document(Status::NoRules);
+    doc.rules.clear();
+    let _ = app.update(Message::ApplicationRulesLoaded(1, Ok(Some(doc))));
+    app.present_slint(&data, &mut models);
+
+    assert_eq!(data.get_application_rules_rows().row_count(), 1);
+    let added = data.get_application_rules_rows().row_data(0).unwrap();
+    assert_eq!(added.name.as_str(), "curl.exe");
+    assert_eq!(added.match_mode, 2); // ProcessName
+}
+
+#[test]
+fn proxies_page_maps_synthesized_sub_prefix_and_filters_by_subscription() {
+    use clash_of_rust::api::{Proxies, Proxy};
+    use sha2::{Digest, Sha256};
+
+    ui_testing::initialize(950, 700);
+    let window = AppWindow::new().unwrap();
+    let data = window.global::<UiData>();
+    let mut models = ViewModels::default();
+    let mut app = fixture(Page::Proxies);
+    let sec_id = "sub-backup-id".to_owned();
+    app.profiles.push(clash_of_rust::config::Profile {
+        id: sec_id.clone(),
+        name: "备用机场".into(),
+        source: "https://backup.example/sub".into(),
+        updated: 0,
+        usage: None,
+        builtin: false,
+        age_secret_key: None,
+    });
+    let hash = clash_client_core::file_hash::hex(Sha256::digest(sec_id.as_bytes()));
+    let synth_group = format!("cor-sub-{}-Proxy", &hash[..8]);
+    app.snapshot.proxies = Proxies {
+        proxies: BTreeMap::from([
+            (
+                "MainProxy".into(),
+                Proxy {
+                    kind: "Selector".into(),
+                    now: "HK-1".into(),
+                    all: vec!["HK-1".into()],
+                    ..Default::default()
+                },
+            ),
+            (
+                synth_group.clone().into(),
+                Proxy {
+                    kind: "Selector".into(),
+                    now: "JP-1".into(),
+                    all: vec!["JP-1".into()],
+                    ..Default::default()
+                },
+            ),
+        ]),
+    };
+
+    app.present_slint(&data, &mut models);
+    assert!(data.get_proxy_sub_filter_options().row_count() >= 3);
+    let (_, all_groups) = app.proxy_rows();
+    assert_eq!(all_groups.len(), 2);
+    let synth_row = all_groups
+        .iter()
+        .find(|(g, _)| g.id.as_str() == synth_group)
+        .unwrap();
+    assert_eq!(synth_row.0.title.as_str(), "[备用机场] Proxy");
+
+    // Filter to only secondary subscription
+    let _ = app.ui_intent(Intent::ProxySubFilter, &sec_id, "");
+    let (_, filtered) = app.proxy_rows();
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0].0.id.as_str(), synth_group);
 }

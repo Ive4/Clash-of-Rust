@@ -90,7 +90,7 @@ impl<T: Clone> List<T> {
 }
 include!(concat!(env!("OUT_DIR"), "/contract.rs"));
 
-pub const PROTOCOL: u32 = 37;
+pub const PROTOCOL: u32 = 39;
 pub const LIMIT: usize = 8 * 1024 * 1024;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct Size {
@@ -379,6 +379,11 @@ mod tests {
             can_reset_dir: false,
             target_label: "组 · 线路".into(),
             reject_missing: true,
+            group_id: "grp-1".into(),
+            group_name: "AI 工具".into(),
+            target_missing: false,
+            passthrough: false,
+            show_missing: true,
         };
         data.set_application_rules_rows(vec![application.clone()].into());
         data.set_application_rules_match_modes(
@@ -386,6 +391,9 @@ mod tests {
         );
         data.set_application_rules_dirty(true);
         data.set_application_rules_target_context("37".into());
+        data.set_application_rules_default_target_label("订阅 · 备用".into());
+        data.set_application_rules_default_reject_missing(false);
+        data.set_application_rules_default_show_missing(true);
         data.set_application_rules_applied("confirmed-revision".into());
         data.set_focus_target("profile-name".into());
         data.set_focus_revision(7);
@@ -478,6 +486,12 @@ mod tests {
         }
         assert!(decoded.application_rules_dirty);
         assert_eq!(decoded.application_rules_target_context, "37");
+        assert_eq!(
+            decoded.application_rules_default_target_label,
+            "订阅 · 备用"
+        );
+        assert!(!decoded.application_rules_default_reject_missing);
+        assert!(decoded.application_rules_default_show_missing);
         assert_eq!(decoded.application_rules_applied, "confirmed-revision");
         assert_eq!(decoded.focus_target, "profile-name");
         assert_eq!(decoded.focus_revision, 7);

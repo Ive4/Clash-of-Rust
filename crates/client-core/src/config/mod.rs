@@ -17,6 +17,7 @@ pub mod load_balance_groups;
 mod locale;
 mod mobile;
 pub use mobile::mobile_safe_config;
+pub mod multi_subscription;
 pub mod overrides;
 mod rule_set_catalog;
 pub mod rule_sets;
@@ -283,11 +284,17 @@ pub struct Settings {
     >,
     pub application_rules:
         std::collections::BTreeMap<String, std::sync::Arc<Vec<crate::application_rules::Rule>>>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub application_default_outbound:
+        std::collections::BTreeMap<String, crate::application_rules::DefaultOutbound>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub desktop_application_rules: std::collections::BTreeMap<
         String,
         std::sync::Arc<Vec<crate::desktop_application_rules::Rule>>,
     >,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub desktop_application_default_outbound:
+        std::collections::BTreeMap<String, crate::desktop_application_rules::DefaultOutbound>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub load_balance_groups:
         std::collections::BTreeMap<String, Vec<load_balance_groups::CrossSubLoadBalanceGroup>>,
@@ -344,7 +351,9 @@ impl Default for Settings {
             rule_profiles: Default::default(),
             profile_extensions: Default::default(),
             application_rules: Default::default(),
+            application_default_outbound: Default::default(),
             desktop_application_rules: Default::default(),
+            desktop_application_default_outbound: Default::default(),
             load_balance_groups: Default::default(),
         }
     }
@@ -605,12 +614,28 @@ impl Settings {
             rules.validate()?;
         }
         for (id, rules) in &self.application_rules {
-            uuid::Uuid::parse_str(id).context("应用规则所属的订阅 ID 无效")?;
+            if id != crate::desktop_application_rules::GLOBAL_PROFILE_ID {
+                uuid::Uuid::parse_str(id).context("应用规则所属的订阅 ID 无效")?;
+            }
             crate::application_rules::validate(rules)?;
         }
+        for (id, default_outbound) in &self.application_default_outbound {
+            if id != crate::desktop_application_rules::GLOBAL_PROFILE_ID {
+                uuid::Uuid::parse_str(id).context("默认应用出口所属的订阅 ID 无效")?;
+            }
+            crate::application_rules::validate_default_outbound(default_outbound)?;
+        }
         for (id, rules) in &self.desktop_application_rules {
-            uuid::Uuid::parse_str(id).context("应用规则所属的订阅 ID 无效")?;
+            if id != crate::desktop_application_rules::GLOBAL_PROFILE_ID {
+                uuid::Uuid::parse_str(id).context("应用规则所属的订阅 ID 无效")?;
+            }
             crate::desktop_application_rules::validate(rules)?;
+        }
+        for (id, default_outbound) in &self.desktop_application_default_outbound {
+            if id != crate::desktop_application_rules::GLOBAL_PROFILE_ID {
+                uuid::Uuid::parse_str(id).context("默认应用出口所属的订阅 ID 无效")?;
+            }
+            crate::desktop_application_rules::validate_default_outbound(default_outbound)?;
         }
         for (id, groups) in &self.load_balance_groups {
             uuid::Uuid::parse_str(id).context("负载均衡组所属的订阅 ID 无效")?;

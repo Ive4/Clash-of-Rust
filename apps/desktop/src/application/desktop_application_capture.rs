@@ -393,7 +393,10 @@ impl App {
     }
 
     pub(super) fn application_capture_event(&mut self, event: Event) -> Task<Message> {
-        if self.exiting || self.page != Page::Settings || self.confirmation.is_some() {
+        if self.exiting
+            || !matches!(self.page, Page::Settings | Page::ApplicationProxy)
+            || self.confirmation.is_some()
+        {
             return Task::none();
         }
         let Some(editor) = &self.application_capture.editor else {

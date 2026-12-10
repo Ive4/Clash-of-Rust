@@ -25,6 +25,7 @@ import { ProxiesPage } from "pages/proxies.slint";
 import { SubscriptionsPage } from "pages/subscriptions.slint";
 import { ConnectionsPage } from "pages/connections.slint";
 import { RulesPage } from "pages/rules.slint";
+import { ApplicationProxyPage } from "pages/application-proxy.slint";
 import { LogsPage } from "pages/logs.slint";
 import { NetworkPage } from "pages/network.slint";
 import { IpCheckPage } from "pages/ip-check.slint";
@@ -98,10 +99,10 @@ export component AppWindow inherits Window {
         else { root.maximized = !root.maximized; }
     }
     changed accent => { Theme.accent-index = root.accent; }
-    property <[string]> titles: [@tr("首页"), @tr("代理"), @tr("订阅"), @tr("连接"), @tr("规则"), @tr("日志"), @tr("网络诊断"), @tr("IP 检测"), @tr("A÷检测"), @tr("设置")];
+    property <[string]> titles: [@tr("首页"), @tr("代理"), @tr("订阅"), @tr("连接"), @tr("规则"), @tr("日志"), @tr("网络诊断"), @tr("IP 检测"), @tr("A÷检测"), @tr("设置"), @tr("应用代理")];
     out property <string> page-title: root.titles[UiData.page];
-    property <[int]> sidebar-pages: [0, 1, 2, 3, 4, 5, 6, 7, 8];
-    property <[image]> icons: [@image-url("icons/home.svg"), @image-url("icons/proxies.svg"), @image-url("icons/subscriptions.svg"), @image-url("icons/connections.svg"), @image-url("icons/rules.svg"), @image-url("icons/logs.svg"), @image-url("icons/network.svg"), @image-url("icons/ip.svg"), @image-url("icons/ai.svg"), @image-url("icons/settings.svg")];
+    property <[int]> sidebar-pages: [0, 1, 2, 4, 10, 3, 5, 6, 7, 8];
+    property <[image]> icons: [@image-url("icons/home.svg"), @image-url("icons/proxies.svg"), @image-url("icons/subscriptions.svg"), @image-url("icons/connections.svg"), @image-url("icons/rules.svg"), @image-url("icons/logs.svg"), @image-url("icons/network.svg"), @image-url("icons/ip.svg"), @image-url("icons/ai.svg"), @image-url("icons/settings.svg"), @image-url("icons/split.svg")];
     forward-focus: keys;
     keys := FocusScope {
         width: parent.width; height: parent.height;
@@ -287,6 +288,7 @@ export component AppWindow inherits Window {
                 if UiData.page == 2 && YamlDocument.mode == 0: SubscriptionsPage { }
                 if UiData.page == 3: ConnectionsPage { }
                 if UiData.page == 4 && YamlDocument.mode == 0: RulesPage { }
+                if UiData.page == 10: ApplicationProxyPage { }
                 if YamlDocument.mode > 0: YamlDocumentPanel { }
                 if UiData.page == 5: LogsPage { }
                 if UiData.page == 6: NetworkPage { }

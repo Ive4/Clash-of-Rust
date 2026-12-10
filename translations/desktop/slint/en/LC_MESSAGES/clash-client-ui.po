@@ -1848,3 +1848,99 @@ msgstr "No matching member candidates in this group."
 
 msgid "内核启动后可查看组成员健康状态。"
 msgstr "Start the core to view group member health."
+
+msgid "未指定应用的默认出口"
+msgstr "Default outbound for other apps"
+
+msgid "应用代理"
+msgstr "App Proxy"
+
+msgid "打开应用代理"
+msgstr "Open App Proxy"
+
+msgid "生效范围"
+msgstr "Scope"
+
+msgid "已生效"
+msgstr "Active"
+
+msgid "已暂停"
+msgstr "Paused"
+
+msgid "未生效"
+msgstr "Inactive"
+
+msgid "切换到 TUN"
+msgstr "Switch to TUN"
+
+msgid "切回规则模式"
+msgstr "Switch to Rule Mode"
+
+msgid "有未保存更改"
+msgstr "Unsaved changes"
+
+msgid "保存并应用"
+msgstr "Save & Apply"
+
+msgid "系统应用接管"
+msgstr "System Application Capture"
+
+msgid "管理接管列表"
+msgstr "Manage Capture List"
+
+msgid "排除接管会绕过 TUN 与 DNS 接管，适合彻底不经代理的应用；内核直连（DIRECT）仍经由内核规则评估后再直连。"
+msgstr "Excluded apps bypass TUN and DNS capture completely; DIRECT rules still evaluate through the core before connecting directly."
+
+msgid "搜索应用名、路径、规则组或出口"
+msgstr "Search app name, path, group, or outbound"
+
+msgid "代理与订阅"
+msgstr "Proxy & Subs"
+
+msgid "失效预警"
+msgstr "Unavailable"
+
+msgid "从运行中应用添加"
+msgstr "Add from Running Apps"
+
+msgid "收起运行中应用"
+msgstr "Hide Running Apps"
+
+msgid "新建规则组名称"
+msgstr "New rule group name"
+
+msgid "筛选运行中进程名称或路径"
+msgstr "Filter running process name or path"
+
+msgid "刷新进程"
+msgstr "Refresh Processes"
+
+msgid "正在扫描运行中的应用…"
+msgstr "Scanning running apps…"
+
+msgid "没有匹配的运行中应用"
+msgstr "No matching running apps"
+
+msgid "自动目录匹配"
+msgstr "Auto Directory Match"
+
+msgid "已添加"
+msgstr "Added"
+
+msgid "当前筛选条件下没有匹配的应用规则"
+msgstr "No application rules match the current filter"
+
+msgid "暂无应用规则，可从运行中应用或本地可执行文件添加。"
+msgstr "No application rules yet. Add from running apps or choose a local executable."
+
+msgid "目标失效"
+msgstr "Target Unavailable"
+
+msgid "穿透回默认订阅"
+msgstr "Fallback to Default Sub"
+
+msgid "无分组"
+msgstr "No Group"
+
+msgid "为此应用分流"
+msgstr "Route App"

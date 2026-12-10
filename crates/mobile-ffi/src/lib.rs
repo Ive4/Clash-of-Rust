@@ -1320,6 +1320,7 @@ impl Session {
         let mut settings = self.settings.clone();
         settings.rule_profiles.remove(id);
         settings.application_rules.remove(id);
+        settings.application_default_outbound.remove(id);
         settings.profile_extensions.remove(id);
         if active {
             let default = self

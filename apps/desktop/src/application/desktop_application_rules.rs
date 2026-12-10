@@ -1,13 +1,17 @@
 use super::*;
 use clash_client_core::{
-    application_rules::{LIMIT, Target, TargetKind},
-    desktop_application_rules::{MatchMode, Rule, parent_directory, validate},
+    application_rules::{LIMIT, Target, TargetKind, groups::Label as GroupLabel},
+    desktop_application_rules::{
+        DefaultOutbound, GLOBAL_PROFILE_ID, MatchMode, Rule, absolute_image_path, parent_directory,
+        validate, validate_default_outbound,
+    },
 };
-use clash_desktop_protocol::{ApplicationRuleItem, UiData};
+use clash_desktop_protocol::{ApplicationRuleItem, RunningProcessItem, UiData};
 use clash_of_rust::control::{
     DesktopApplicationRulesChange as Change, DesktopApplicationRulesDocument as Document,
     DesktopApplicationRulesReceipt as Receipt, DesktopApplicationRulesStatus as Status,
 };
+use clash_of_rust::engine::RunningProcess;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone)]
@@ -15,7 +19,12 @@ pub(super) enum Event {
     Open,
     Profile(String),
     Search(String),
+    Filter(String),
     Pick,
+    PickerToggle,
+    PickerSearch(String),
+    PickerRefresh,
+    PickerAdd(String),
     MatchMode {
         path: String,
         mode: MatchMode,
@@ -30,6 +39,25 @@ pub(super) enum Event {
         index: usize,
     },
     Missing(String, bool),
+    DefaultTarget {
+        context: u64,
+        index: usize,
+    },
+    DefaultMissing(bool),
+    GroupName(String),
+    GroupAssign {
+        path: String,
+        group_name: String,
+    },
+    GroupTarget {
+        group_id: String,
+        context: u64,
+        index: usize,
+    },
+    GroupMissing {
+        group_id: String,
+        reject: bool,
+    },
     Remove(String),
     Revert,
     Refresh,
@@ -82,6 +110,8 @@ pub(super) struct State {
     pub(super) generation: u64,
     pub(super) poll_unconfirmed: bool,
     request: u64,
+    picker_request: u64,
+    pending_add_process: Option<String>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -105,13 +135,21 @@ impl State {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(super) struct Editor {
     profile: String,
     document: Option<Document>,
     latest: Option<Document>,
     draft: Vec<Rule>,
+    default_target: Target,
+    default_reject_missing: bool,
     query: String,
+    filter: String,
+    picker_open: bool,
+    picker_loading: Option<u64>,
+    picker_query: String,
+    running_processes: Vec<RunningProcess>,
+    new_group_name: String,
     loading: Option<u64>,
     saving: bool,
     refresh_after_save: bool,
@@ -119,11 +157,38 @@ pub(super) struct Editor {
     issue: Option<Issue>,
 }
 
+impl Default for Editor {
+    fn default() -> Self {
+        Self {
+            profile: String::new(),
+            document: None,
+            latest: None,
+            draft: Vec::new(),
+            default_target: Target::default(),
+            default_reject_missing: true,
+            query: String::new(),
+            filter: "all".into(),
+            picker_open: false,
+            picker_loading: None,
+            picker_query: String::new(),
+            running_processes: Vec::new(),
+            new_group_name: String::new(),
+            loading: None,
+            saving: false,
+            refresh_after_save: false,
+            confirmed: false,
+            issue: None,
+        }
+    }
+}
+
 impl Editor {
     fn dirty(&self) -> bool {
-        self.document
-            .as_ref()
-            .is_some_and(|doc| doc.rules != self.draft)
+        self.document.as_ref().is_some_and(|doc| {
+            doc.rules != self.draft
+                || doc.default_target != self.default_target
+                || doc.default_reject_missing != self.default_reject_missing
+        })
     }
 
     fn busy(&self) -> bool {
@@ -132,6 +197,8 @@ impl Editor {
 
     fn replace_document(&mut self, doc: Document) {
         self.draft.clone_from(&doc.rules);
+        self.default_target.clone_from(&doc.default_target);
+        self.default_reject_missing = doc.default_reject_missing;
         self.document = Some(doc);
         self.latest = None;
         self.confirmed = true;
@@ -176,7 +243,14 @@ impl Editor {
     }
 
     fn can_save(&self) -> bool {
-        self.dirty() && self.writable() && validate(&self.draft).is_ok()
+        let default_outbound = DefaultOutbound {
+            target: self.default_target.clone(),
+            reject_missing: self.default_reject_missing,
+        };
+        self.dirty()
+            && self.writable()
+            && validate(&self.draft).is_ok()
+            && validate_default_outbound(&default_outbound).is_ok()
     }
 
     fn draft_issue(&self) -> Option<Issue> {
@@ -205,6 +279,8 @@ impl Editor {
             expected_source_digest: doc.source_digest.clone(),
             expected_rules_revision: doc.rules_revision.clone(),
             rules: self.draft.clone(),
+            default_target: self.default_target.clone(),
+            default_reject_missing: self.default_reject_missing,
         })
     }
 
@@ -273,13 +349,171 @@ impl App {
         };
         editor.loading = None;
         match result {
-            Ok(Some(doc)) if doc.profile == editor.profile => editor.read(doc),
+            Ok(Some(doc)) if doc.profile == editor.profile => {
+                editor.read(doc);
+                self.apply_pending_process_add();
+            }
             _ if matches!(
                 editor.issue,
                 Some(Issue::Save | Issue::Conflict | Issue::Unconfirmed)
             ) => {}
             Ok(None) => editor.issue = Some(Issue::Legacy),
             _ => editor.issue = Some(Issue::Load),
+        }
+    }
+
+    pub(super) fn refresh_running_processes(&mut self) -> Task<Message> {
+        let Some(editor) = &mut self.application_rules.editor else {
+            return Task::none();
+        };
+        if self.exiting {
+            return Task::none();
+        }
+        self.application_rules.picker_request =
+            self.application_rules.picker_request.wrapping_add(1);
+        let request = self.application_rules.picker_request;
+        editor.picker_loading = Some(request);
+        let engine = self.engine.clone();
+        Task::perform(
+            async move {
+                if let Some(engine) = engine {
+                    let engine = engine.lock().await;
+                    engine
+                        .list_running_processes()
+                        .await
+                        .map_err(|error| error.to_string())
+                } else {
+                    tokio::task::spawn_blocking(
+                        clash_of_rust::engine::running_processes::list_running_processes,
+                    )
+                    .await
+                    .map_err(|error| error.to_string())
+                }
+            },
+            move |result| Message::RunningProcessesLoaded(request, result),
+        )
+    }
+
+    pub(super) fn finish_running_processes_read(
+        &mut self,
+        request: u64,
+        result: Result<Vec<RunningProcess>, String>,
+    ) {
+        let Some(editor) = self
+            .application_rules
+            .editor
+            .as_mut()
+            .filter(|editor| editor.picker_loading == Some(request))
+        else {
+            return;
+        };
+        editor.picker_loading = None;
+        if let Ok(processes) = result {
+            editor.running_processes = processes;
+        }
+    }
+
+    fn default_application_rules_profile(&self) -> String {
+        let has_global = self
+            .settings
+            .desktop_application_rules
+            .contains_key(GLOBAL_PROFILE_ID)
+            || self
+                .settings
+                .desktop_application_default_outbound
+                .contains_key(GLOBAL_PROFILE_ID);
+        let active = self.settings.active_profile.as_deref();
+        let has_active_rules = active.is_some_and(|id| {
+            self.settings.desktop_application_rules.contains_key(id)
+                || self
+                    .settings
+                    .desktop_application_default_outbound
+                    .contains_key(id)
+        });
+        if has_global && !has_active_rules {
+            return GLOBAL_PROFILE_ID.to_owned();
+        }
+        self.settings
+            .active_profile
+            .clone()
+            .or_else(|| self.profiles.first().map(|profile| profile.id.clone()))
+            .unwrap_or_else(|| GLOBAL_PROFILE_ID.to_owned())
+    }
+
+    pub(super) fn open_application_rules_page(&mut self) -> Task<Message> {
+        if self.application_rules.editor.is_some() {
+            return self.refresh_application_rules();
+        }
+        let profile = self.default_application_rules_profile();
+        self.open_application_rules(profile)
+    }
+
+    pub(super) fn route_connection_app(&mut self, process: String) -> Task<Message> {
+        let trimmed = process.trim().to_owned();
+        if trimmed.is_empty() || self.exiting {
+            return Task::none();
+        }
+        self.application_rules.pending_add_process = Some(trimmed);
+        if self.page == Page::ApplicationProxy && self.application_rules.editor.is_some() {
+            self.apply_pending_process_add();
+            return Task::none();
+        }
+        self.update(Message::Navigate(Page::ApplicationProxy))
+    }
+
+    fn apply_pending_process_add(&mut self) {
+        let Some(process) = self.application_rules.pending_add_process.take() else {
+            return;
+        };
+        let Some(editor) = self.application_rules.editor.as_ref() else {
+            return;
+        };
+        if !self.application_rules_writable(editor) {
+            return;
+        }
+        let editor = self.application_rules.editor.as_mut().unwrap();
+        let target_name = image_name(&process).to_lowercase();
+        if editor.draft.iter().any(|rule| {
+            rule.image_path.eq_ignore_ascii_case(&process)
+                || image_name(&rule.image_path).to_lowercase() == target_name
+        }) {
+            editor.filter = "all".into();
+            editor.query = image_name(&process).to_owned();
+            return;
+        }
+        if editor.draft.len() >= LIMIT {
+            return;
+        }
+        let rule = if absolute_image_path(&process) {
+            if let Some(dir) =
+                clash_of_rust::engine::running_processes::detect_suggested_match_dir(&process)
+            {
+                Rule {
+                    image_path: process.clone(),
+                    match_mode: MatchMode::DirectoryImage,
+                    match_directory: Some(dir),
+                    target: Target::default(),
+                    reject_missing: true,
+                    group: None,
+                }
+            } else {
+                Rule::exact(process.clone(), Target::default(), true)
+            }
+        } else {
+            Rule {
+                image_path: process.clone(),
+                match_mode: MatchMode::ProcessName,
+                match_directory: None,
+                target: Target::default(),
+                reject_missing: true,
+                group: None,
+            }
+        };
+        if validate(std::slice::from_ref(&rule)).is_ok() {
+            editor.draft.push(rule);
+            editor.filter = "all".into();
+            editor.query.clear();
+            editor.issue = None;
         }
     }
 
@@ -332,43 +566,171 @@ impl App {
             && !self.working
             && !self.exiting
             && !self.updates.busy()
-            && self
-                .profiles
-                .iter()
-                .any(|profile| profile.id == editor.profile)
+            && (editor.profile == GLOBAL_PROFILE_ID
+                || self
+                    .profiles
+                    .iter()
+                    .any(|profile| profile.id == editor.profile))
     }
 
     pub(super) fn application_rules_event(&mut self, event: Event) -> Task<Message> {
-        if self.exiting || self.page != Page::Settings || self.confirmation.is_some() {
+        if self.exiting
+            || !matches!(self.page, Page::ApplicationProxy | Page::Settings)
+            || self.confirmation.is_some()
+        {
             return Task::none();
         }
         let Some(editor) = &self.application_rules.editor else {
             if matches!(event, Event::Open) {
-                let profile = self
-                    .settings
-                    .active_profile
-                    .clone()
-                    .or_else(|| self.profiles.first().map(|profile| profile.id.clone()))
-                    .unwrap_or_default();
+                self.page = Page::ApplicationProxy;
+                let profile = self.default_application_rules_profile();
                 return self.open_application_rules(profile);
             }
             return Task::none();
         };
+        if matches!(event, Event::Open) {
+            self.page = Page::ApplicationProxy;
+            return Task::none();
+        }
         let writable = self.application_rules_writable(editor);
         let editor = self.application_rules.editor.as_mut().unwrap();
         match event {
             Event::Profile(id)
-                if id != editor.profile && self.profiles.iter().any(|p| p.id == id) =>
+                if id != editor.profile
+                    && (id == GLOBAL_PROFILE_ID || self.profiles.iter().any(|p| p.id == id)) =>
             {
                 return self.leave_application_rules(Leave::Profile(id));
             }
             Event::Search(query) => editor.query = query,
+            Event::Filter(filter) => {
+                if matches!(
+                    filter.as_str(),
+                    "all" | "proxy" | "direct" | "reject" | "missing"
+                ) {
+                    editor.filter = filter;
+                }
+            }
             Event::Refresh => return self.refresh_application_rules(),
+            Event::PickerToggle => {
+                editor.picker_open = !editor.picker_open;
+                if editor.picker_open && editor.running_processes.is_empty() {
+                    return self.refresh_running_processes();
+                }
+            }
+            Event::PickerSearch(query) => editor.picker_query = query,
+            Event::PickerRefresh => return self.refresh_running_processes(),
+            Event::PickerAdd(path) if writable && editor.draft.len() < LIMIT => {
+                if editor
+                    .draft
+                    .iter()
+                    .any(|rule| rule.image_path.eq_ignore_ascii_case(&path))
+                {
+                    editor.query.clear();
+                    editor.filter = "all".into();
+                    return Task::none();
+                }
+                let suggested = editor
+                    .running_processes
+                    .iter()
+                    .find(|p| p.path == path)
+                    .and_then(|p| p.suggested_match_dir.clone())
+                    .or_else(|| {
+                        clash_of_rust::engine::running_processes::detect_suggested_match_dir(&path)
+                    });
+                let rule = if let Some(dir) = suggested {
+                    Rule {
+                        image_path: path.clone(),
+                        match_mode: MatchMode::DirectoryImage,
+                        match_directory: Some(dir),
+                        target: Target::default(),
+                        reject_missing: true,
+                        group: None,
+                    }
+                } else {
+                    Rule::exact(path.clone(), Target::default(), true)
+                };
+                if validate(std::slice::from_ref(&rule)).is_ok() {
+                    editor.draft.push(rule);
+                    editor.query.clear();
+                    editor.filter = "all".into();
+                    editor.issue = None;
+                } else {
+                    editor.issue = Some(Issue::InvalidPath);
+                }
+            }
+            Event::GroupName(name) => {
+                editor.new_group_name = name;
+            }
+            Event::GroupAssign { path, group_name } if writable => {
+                let trimmed = group_name.trim();
+                let no_group = messages::application_rules_no_group(self.presentation_language);
+                if trimmed.is_empty() || trimmed == no_group {
+                    if let Some(rule) = editor.rule_mut(&path) {
+                        rule.group = None;
+                        editor.issue = None;
+                    }
+                } else {
+                    let existing = editor.draft.iter().find_map(|r| {
+                        r.group.as_ref().and_then(|g| {
+                            g.name
+                                .eq_ignore_ascii_case(trimmed)
+                                .then(|| (g.clone(), r.target.clone(), r.reject_missing))
+                        })
+                    });
+                    if let Some(rule) = editor.rule_mut(&path) {
+                        if let Some((label, target, reject_missing)) = existing {
+                            rule.group = Some(label);
+                            rule.target = target;
+                            rule.reject_missing = reject_missing;
+                        } else {
+                            let label = GroupLabel {
+                                id: uuid::Uuid::new_v4().to_string(),
+                                name: trimmed.to_owned(),
+                            };
+                            if clash_client_core::application_rules::groups::validate_label(&label)
+                                .is_ok()
+                            {
+                                rule.group = Some(label);
+                            }
+                        }
+                        editor.issue = None;
+                    }
+                }
+            }
+            Event::GroupTarget {
+                group_id,
+                context,
+                index,
+            } if writable && context == self.application_rules.request => {
+                if let Some(target) = editor
+                    .document
+                    .as_ref()
+                    .and_then(|doc| doc.targets.get(index))
+                    .cloned()
+                {
+                    for rule in &mut editor.draft {
+                        if rule.group.as_ref().is_some_and(|g| g.id == group_id) {
+                            rule.target = target.clone();
+                        }
+                    }
+                    editor.issue = None;
+                }
+            }
+            Event::GroupMissing { group_id, reject } if writable => {
+                for rule in &mut editor.draft {
+                    if rule.group.as_ref().is_some_and(|g| g.id == group_id) {
+                        rule.reject_missing = reject;
+                    }
+                }
+                editor.issue = None;
+            }
             Event::Revert if !editor.busy() => {
                 if let Some(doc) = editor.latest.take() {
                     editor.replace_document(doc);
                 } else if let Some(doc) = &editor.document {
                     editor.draft.clone_from(&doc.rules);
+                    editor.default_target.clone_from(&doc.default_target);
+                    editor.default_reject_missing = doc.default_reject_missing;
                     editor.issue = None;
                 }
                 return self.refresh_application_rules();
@@ -418,17 +780,60 @@ impl App {
                     .as_ref()
                     .and_then(|doc| doc.targets.get(index))
                     .cloned()
-                    && let Some(rule) = editor.rule_mut(&path)
                 {
-                    rule.target = target;
+                    let group_id = editor
+                        .draft
+                        .iter()
+                        .find(|r| r.image_path == path)
+                        .and_then(|r| r.group.as_ref().map(|g| g.id.clone()));
+                    if let Some(group_id) = group_id {
+                        for rule in &mut editor.draft {
+                            if rule.group.as_ref().is_some_and(|g| g.id == group_id) {
+                                rule.target = target.clone();
+                            }
+                        }
+                    } else if let Some(rule) = editor.rule_mut(&path) {
+                        rule.target = target;
+                    }
                     editor.issue = None;
                 }
             }
             Event::Missing(path, reject) if writable => {
-                if let Some(rule) = editor.rule_mut(&path) {
+                let group_id = editor
+                    .draft
+                    .iter()
+                    .find(|r| r.image_path == path)
+                    .and_then(|r| r.group.as_ref().map(|g| g.id.clone()));
+                if let Some(group_id) = group_id {
+                    for rule in &mut editor.draft {
+                        if rule.group.as_ref().is_some_and(|g| g.id == group_id) {
+                            rule.reject_missing = reject;
+                        }
+                    }
+                } else if let Some(rule) = editor.rule_mut(&path) {
                     rule.reject_missing = reject;
+                }
+                editor.issue = None;
+            }
+            Event::DefaultTarget { context, index }
+                if writable && context == self.application_rules.request =>
+            {
+                if let Some(target) = editor
+                    .document
+                    .as_ref()
+                    .and_then(|doc| doc.targets.get(index))
+                    .cloned()
+                {
+                    editor.default_target = target;
+                    if editor.default_target.kind == TargetKind::Follow {
+                        editor.default_reject_missing = true;
+                    }
                     editor.issue = None;
                 }
+            }
+            Event::DefaultMissing(reject) if writable => {
+                editor.default_reject_missing = reject;
+                editor.issue = None;
             }
             Event::Remove(path) if writable => {
                 editor.draft.retain(|rule| rule.image_path != path);
@@ -545,7 +950,9 @@ impl App {
                 }) && receipt.profile == doc.profile
                     && receipt.source_digest == doc.source_digest
                     && receipt.rules_revision == doc.rules_revision
-                    && receipt.rules == doc.rules =>
+                    && receipt.rules == doc.rules
+                    && receipt.default_target == doc.default_target
+                    && receipt.default_reject_missing == doc.default_reject_missing =>
             {
                 if editor
                     .document
@@ -598,33 +1005,146 @@ impl App {
         } else {
             &[]
         };
-        let label = editor
-            .and_then(|editor| profiles.iter().find(|profile| profile.id == editor.profile))
-            .map_or_else(
-                || messages::application_rules_choose_profile(lang),
-                |profile| profile.display_name(lang),
-            );
-        data.set_application_rules_profile_label(if editor.is_some() { label } else { "" }.into());
+        let label = editor.map_or("", |editor| {
+            if editor.profile == GLOBAL_PROFILE_ID {
+                messages::application_rules_global_scope(lang)
+            } else {
+                profiles
+                    .iter()
+                    .find(|profile| profile.id == editor.profile)
+                    .map_or_else(
+                        || messages::application_rules_choose_profile(lang),
+                        |profile| profile.display_name(lang),
+                    )
+            }
+        });
+        data.set_application_rules_profile_label(label.into());
+        let mut profile_ids: Vec<clash_desktop_protocol::Text> = Vec::new();
+        let mut profile_options: Vec<clash_desktop_protocol::Text> = Vec::new();
+        if editor.is_some() {
+            profile_ids.push(GLOBAL_PROFILE_ID.into());
+            profile_options.push(messages::application_rules_global_scope(lang).into());
+            for profile in profiles {
+                profile_ids.push(profile.id.as_str().into());
+                profile_options.push(profile.display_name(lang).into());
+            }
+        }
         data.set_application_rules_profile_ids(presentation::model(
             data.get_application_rules_profile_ids(),
-            profiles
-                .iter()
-                .map(|profile| profile.id.as_str().into())
-                .collect(),
+            profile_ids,
         ));
         data.set_application_rules_profile_options(presentation::model(
             data.get_application_rules_profile_options(),
-            profiles
-                .iter()
-                .map(|profile| profile.display_name(lang).into())
-                .collect(),
+            profile_options,
         ));
         data.set_application_rules_targets(presentation::model(
             data.get_application_rules_targets(),
             targets
                 .iter()
-                .map(|target| target_label(target, lang).into())
+                .map(|target| target_label(target, profiles, lang).into())
                 .collect(),
+        ));
+        let default_target = editor.map_or_else(Target::default, |e| e.default_target.clone());
+        let default_label = target_label(&default_target, profiles, lang);
+        let default_present = editor.is_none()
+            || targets.is_empty()
+            || targets
+                .iter()
+                .any(|candidate| default_target.matches(candidate));
+        let default_show_missing = editor.is_some()
+            && !matches!(
+                default_target.kind,
+                TargetKind::Follow | TargetKind::Direct | TargetKind::Reject
+            );
+        data.set_application_rules_default_target_label(
+            if editor.is_some() {
+                if default_present {
+                    default_label.clone()
+                } else {
+                    messages::application_rules_target_missing(lang, &default_label)
+                }
+            } else {
+                String::new()
+            }
+            .into(),
+        );
+        let default_reject_missing = editor.map_or(true, |e| e.default_reject_missing);
+        data.set_application_rules_default_reject_missing(default_reject_missing);
+        data.set_application_rules_default_show_missing(default_show_missing);
+        let default_chain = if editor.is_none() {
+            String::new()
+        } else if default_target.kind == TargetKind::Follow {
+            messages::application_rules_chain_follow(lang).into()
+        } else if default_show_missing {
+            let fallback = if default_reject_missing {
+                messages::application_rules_fallback_reject(lang)
+            } else {
+                messages::application_rules_fallback_pass(lang)
+            };
+            messages::application_rules_chain_outbound(lang, fallback, &default_label)
+        } else {
+            messages::application_rules_chain_direct(lang, &default_label)
+        };
+        data.set_application_rules_default_chain(default_chain.into());
+        data.set_application_rules_filter(editor.map_or("all", |e| e.filter.as_str()).into());
+        data.set_application_rules_picker_open(editor.is_some_and(|e| e.picker_open));
+        data.set_application_rules_picker_busy(editor.is_some_and(|e| e.picker_loading.is_some()));
+        data.set_application_rules_picker_query(
+            editor.map_or("", |e| e.picker_query.as_str()).into(),
+        );
+        let running_items = editor
+            .filter(|e| e.picker_open)
+            .map_or_else(Vec::new, |editor| {
+                let pq = editor.picker_query.trim().to_lowercase();
+                editor
+                    .running_processes
+                    .iter()
+                    .filter(|proc| {
+                        pq.is_empty()
+                            || contains_query(&proc.name, &pq)
+                            || contains_query(&proc.path, &pq)
+                    })
+                    .take(80)
+                    .map(|proc| {
+                        let added = editor
+                            .draft
+                            .iter()
+                            .any(|r| r.image_path.eq_ignore_ascii_case(&proc.path));
+                        RunningProcessItem {
+                            name: proc.name.as_str().into(),
+                            path: proc.path.as_str().into(),
+                            suggested_dir: proc.suggested_match_dir.as_deref().unwrap_or("").into(),
+                            added,
+                        }
+                    })
+                    .collect()
+            });
+        data.set_application_rules_running_processes(presentation::model(
+            data.get_application_rules_running_processes(),
+            running_items,
+        ));
+        data.set_application_rules_new_group_name(
+            editor.map_or("", |e| e.new_group_name.as_str()).into(),
+        );
+        let mut group_options: Vec<clash_desktop_protocol::Text> = Vec::new();
+        if let Some(editor) = editor {
+            group_options.push(messages::application_rules_no_group(lang).into());
+            let mut seen_groups = std::collections::BTreeSet::new();
+            for rule in &editor.draft {
+                if let Some(group) = &rule.group
+                    && seen_groups.insert(group.name.to_lowercase())
+                {
+                    group_options.push(group.name.as_str().into());
+                }
+            }
+            let pending_name = editor.new_group_name.trim();
+            if !pending_name.is_empty() && seen_groups.insert(pending_name.to_lowercase()) {
+                group_options.push(pending_name.into());
+            }
+        }
+        data.set_application_rules_group_options(presentation::model(
+            data.get_application_rules_group_options(),
+            group_options,
         ));
         data.set_application_rules_match_modes(presentation::model(
             data.get_application_rules_match_modes(),
@@ -640,21 +1160,53 @@ impl App {
 
         let rows = editor.map_or_else(Vec::new, |editor| {
             let query = editor.query.trim().to_lowercase();
+            let filter = editor.filter.as_str();
             editor
                 .draft
                 .iter()
-                .filter(|rule| {
-                    contains_query(&rule.image_path, &query)
+                .filter_map(|rule| {
+                    let label = target_label(&rule.target, profiles, lang);
+                    let target_present = targets.is_empty()
+                        || targets
+                            .iter()
+                            .any(|candidate| rule.target.matches(candidate));
+                    let target_missing = !target_present;
+                    let matches_filter = match filter {
+                        "proxy" => matches!(
+                            rule.target.kind,
+                            TargetKind::Profile
+                                | TargetKind::LoadBalanceGroup
+                                | TargetKind::Group
+                                | TargetKind::Node
+                        ),
+                        "direct" => rule.target.kind == TargetKind::Direct,
+                        "reject" => rule.target.kind == TargetKind::Reject,
+                        "missing" => target_missing,
+                        _ => true,
+                    };
+                    if !matches_filter {
+                        return None;
+                    }
+                    let group_name = rule.group.as_ref().map_or("", |g| g.name.as_str());
+                    let matches_query = query.is_empty()
+                        || contains_query(&rule.image_path, &query)
                         || rule
                             .match_directory
                             .as_deref()
                             .is_some_and(|dir| contains_query(dir, &query))
-                })
-                .map(|rule| {
-                    let label = target_label(&rule.target, lang);
+                        || contains_query(group_name, &query)
+                        || contains_query(&label, &query);
+                    if !matches_query {
+                        return None;
+                    }
                     let default_dir = parent_directory(&rule.image_path);
                     let active_dir = rule.match_directory.as_deref().unwrap_or("");
-                    ApplicationRuleItem {
+                    let show_missing = !matches!(
+                        rule.target.kind,
+                        TargetKind::Follow | TargetKind::Direct | TargetKind::Reject
+                    );
+                    let passthrough = show_missing && !rule.reject_missing;
+                    Some(ApplicationRuleItem {
                         path: rule.image_path.as_str().into(),
                         name: image_name(&rule.image_path).into(),
                         match_scope: match_scope_label(rule, lang).into(),
@@ -666,14 +1218,19 @@ impl App {
                         can_reset_dir: rule.match_mode == MatchMode::DirectoryImage
                             && default_dir.is_some()
                             && rule.match_directory != default_dir,
-                        target_label: if targets.contains(&rule.target) {
+                        target_label: if target_present {
                             label
                         } else {
                             messages::application_rules_target_missing(lang, &label)
                         }
                         .into(),
                         reject_missing: rule.reject_missing,
-                    }
+                        group_id: rule.group.as_ref().map_or("", |g| g.id.as_str()).into(),
+                        group_name: group_name.into(),
+                        target_missing,
+                        passthrough,
+                        show_missing,
+                    })
                 })
                 .collect()
         });
@@ -681,12 +1238,31 @@ impl App {
             data.get_application_rules_rows(),
             rows,
         ));
-        data.set_application_rules_applied("".into());
+        if let Some(editor) = editor {
+            let (status, applied, tone, paused_action) =
+                self.application_rules_status_detail(editor);
+            let issue = editor.issue.or_else(|| editor.draft_issue());
+            let error_text = issue.map_or("", |issue| issue.text(lang));
+            let can_save = self.application_rules_writable(editor) && editor.can_save();
+            data.set_application_rules_status_text(status.into());
+            data.set_application_rules_status_tone(tone);
+            data.set_application_rules_paused_action(paused_action.into());
+            data.set_application_rules_error(error_text.into());
+            data.set_application_rules_can_save(can_save);
+            data.set_application_rules_applied(applied.into());
+        } else {
+            data.set_application_rules_status_text("".into());
+            data.set_application_rules_status_tone(4);
+            data.set_application_rules_paused_action("".into());
+            data.set_application_rules_error("".into());
+            data.set_application_rules_can_save(false);
+            data.set_application_rules_applied("".into());
+        }
     }
 
     pub(super) fn present_application_rules_dialog(&self, data: &UiData, editor: &Editor) {
         let lang = self.presentation_language;
-        let (status, applied) = self.application_rules_status(editor);
+        let (status, applied, _, _) = self.application_rules_status_detail(editor);
         let issue = editor.issue.or_else(|| editor.draft_issue());
         data.set_modal_title(messages::application_rules_title(lang).into());
         data.set_modal_description(status.into());
@@ -696,37 +1272,58 @@ impl App {
         data.set_modal_can_accept(self.application_rules_writable(editor) && editor.can_save());
     }
 
-    fn application_rules_status<'a>(&self, editor: &'a Editor) -> (&'static str, &'a str) {
+    fn application_rules_status_detail<'a>(
+        &self,
+        editor: &'a Editor,
+    ) -> (&'static str, &'a str, i32, &'static str) {
         let lang = self.presentation_language;
         if self.settings.claude_protection.is_some() || self.claude.protection_pending.is_some() {
-            return (messages::application_rules_protected(lang), "");
+            return (messages::application_rules_protected(lang), "", 2, "");
         }
         if editor.profile.is_empty() {
-            return (messages::application_rules_no_profile(lang), "");
+            return (messages::application_rules_no_profile(lang), "", 4, "");
         }
         let Some(doc) = &editor.document else {
             return if editor.loading.is_some() {
-                (messages::application_rules_loading(lang), "")
+                (messages::application_rules_loading(lang), "", 4, "")
             } else {
-                (messages::application_rules_read_only(lang), "")
+                (messages::application_rules_read_only(lang), "", 4, "")
             };
         };
-        let status = match doc.status {
-            Status::Unqualified => messages::application_rules_unqualified(lang),
-            Status::Protected => messages::application_rules_protected(lang),
-            Status::Stopped => messages::application_rules_stopped(lang),
-            Status::InactiveProfile => messages::application_rules_inactive(lang),
-            Status::TunRequired => messages::application_rules_tun_required(lang),
-            Status::RuleModeRequired => messages::application_rules_rule_mode(lang),
-            Status::NoRules => messages::application_rules_no_rules(lang),
-            Status::RuntimeUnconfirmed => messages::application_rules_runtime_unconfirmed(lang),
-            Status::Applied if !self.snapshot.running => messages::application_rules_stopped(lang),
-            Status::Applied if self.settings.active_profile.as_deref() != Some(&editor.profile) => {
-                messages::application_rules_inactive(lang)
+        let is_global = editor.profile == GLOBAL_PROFILE_ID;
+        match doc.status {
+            Status::Unqualified => (messages::application_rules_unqualified(lang), "", 2, ""),
+            Status::Protected => (messages::application_rules_protected(lang), "", 2, ""),
+            Status::Stopped => (messages::application_rules_stopped(lang), "", 2, ""),
+            Status::InactiveProfile => (messages::application_rules_inactive(lang), "", 2, ""),
+            Status::TunRequired => (messages::application_rules_tun_required(lang), "", 2, "tun"),
+            Status::RuleModeRequired => {
+                (messages::application_rules_rule_mode(lang), "", 2, "rule")
             }
-            Status::Applied if !self.snapshot.tun => messages::application_rules_tun_required(lang),
+            Status::NoRules => (messages::application_rules_no_rules(lang), "", 4, ""),
+            Status::RuntimeUnconfirmed => (
+                messages::application_rules_runtime_unconfirmed(lang),
+                "",
+                2,
+                "",
+            ),
+            Status::Applied if !self.snapshot.running => {
+                (messages::application_rules_stopped(lang), "", 2, "")
+            }
+            Status::Applied
+                if !is_global
+                    && self.settings.active_profile.as_deref() != Some(&editor.profile) =>
+            {
+                (messages::application_rules_inactive(lang), "", 2, "")
+            }
+            Status::Applied if is_global && self.settings.active_profile.is_none() => {
+                (messages::application_rules_inactive(lang), "", 2, "")
+            }
+            Status::Applied if !self.snapshot.tun => {
+                (messages::application_rules_tun_required(lang), "", 2, "tun")
+            }
             Status::Applied if !self.snapshot.mode.eq_ignore_ascii_case("rule") => {
-                messages::application_rules_rule_mode(lang)
+                (messages::application_rules_rule_mode(lang), "", 2, "rule")
             }
             Status::Applied => {
                 if editor.confirmed
@@ -734,22 +1331,61 @@ impl App {
                     && !editor.saving
                     && doc.applied_rules_revision.as_ref() == Some(&doc.rules_revision)
                 {
-                    return (messages::application_rules_live(lang), &doc.rules_revision);
+                    return (
+                        messages::application_rules_live(lang),
+                        &doc.rules_revision,
+                        1,
+                        "",
+                    );
                 }
-                messages::application_rules_runtime_unconfirmed(lang)
+                (
+                    messages::application_rules_runtime_unconfirmed(lang),
+                    "",
+                    2,
+                    "",
+                )
             }
-        };
-        (status, "")
+        }
     }
 }
 
-fn target_label(target: &Target, lang: Language) -> String {
+fn target_label(target: &Target, profiles: &[Profile], lang: Language) -> String {
+    let profile_display = (!target.profile_id.is_empty()).then(|| {
+        profiles
+            .iter()
+            .find(|p| p.id == target.profile_id)
+            .map(|p| p.display_name(lang))
+            .or_else(|| {
+                (!target.name.is_empty() && target.kind == TargetKind::Profile)
+                    .then_some(target.name.as_str())
+            })
+            .unwrap_or(target.profile_id.as_str())
+    });
     match target.kind {
         TargetKind::Follow => messages::application_rules_follow(lang).into(),
         TargetKind::Direct => messages::application_rules_direct(lang).into(),
         TargetKind::Reject => messages::application_rules_reject(lang).into(),
-        TargetKind::Group => messages::application_rules_group(lang, &target.name),
-        TargetKind::Node => messages::application_rules_node(lang, &target.name),
+        TargetKind::Profile => {
+            let name = profile_display.unwrap_or(target.name.as_str());
+            messages::application_rules_profile(lang, name)
+        }
+        TargetKind::LoadBalanceGroup => {
+            messages::application_rules_load_balance_group(lang, &target.name)
+        }
+        TargetKind::Group => {
+            let base = messages::application_rules_group(lang, &target.name);
+            match profile_display {
+                Some(profile) => messages::application_rules_profile_scoped(lang, profile, &base),
+                None => base,
+            }
+        }
+        TargetKind::Node => {
+            let base = messages::application_rules_node(lang, &target.name);
+            match profile_display {
+                Some(profile) => messages::application_rules_profile_scoped(lang, profile, &base),
+                None => base,
+            }
+        }
     }
 }
 

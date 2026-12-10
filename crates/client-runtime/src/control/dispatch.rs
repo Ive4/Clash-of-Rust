@@ -396,6 +396,7 @@ pub(super) async fn execute(
                 for snapshot in [&mut current, &mut expected] {
                     if let Some(fields) = snapshot.as_object_mut() {
                         fields.remove("desktop_application_rules");
+                        fields.remove("desktop_application_default_outbound");
                     }
                 }
                 anyhow::ensure!(current == expected, "设置已被另一客户端修改，请刷新后重试");
@@ -407,6 +408,9 @@ pub(super) async fn execute(
         }
         Command::DesktopApplicationRules { change } => {
             return json_payload(engine.save_desktop_application_rules(change).await?);
+        }
+        Command::ListRunningProcesses => {
+            return json_payload(engine.list_running_processes().await?);
         }
         Command::ApplicationCapture { change } => {
             return json_payload(engine.apply_application_capture(change).await?);

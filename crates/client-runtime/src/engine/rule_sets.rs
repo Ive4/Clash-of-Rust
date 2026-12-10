@@ -54,7 +54,9 @@ fn compile_catalog_payload(
         overrides.as_ref(),
         catalog,
     )?;
-    super::ProfilePayload::compile(&source, ordinary, settings, profile_id, ingress)
+    super::ProfilePayload::compile(
+        store, None, &source, ordinary, settings, profile_id, ingress,
+    )
 }
 
 fn retire_snapshot_with(

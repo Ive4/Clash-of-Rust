@@ -138,7 +138,7 @@ export component ConnectionsPage inherits PageSurface {
     property <bool> dns: UiData.connection-view == 3;
     property <bool> available-for-diagnostics: UiData.ready && UiData.connection-diagnostics-available;
     property <bool> recording-or-unconfirmed: UiData.connection-recording || UiData.connection-recording-unconfirmed;
-    property <length> available: root.width - 24px - 48px - 72px;
+    property <length> available: root.width - 24px - 48px - 156px;
     property <length> host-column: root.available * 0.35;
     property <length> rule-column: root.available * 0.31;
     property <length> speed-column: root.available * 0.17;
@@ -215,7 +215,7 @@ export component ConnectionsPage inherits PageSurface {
                         VerticalLayout { width: root.rule-column; SortHeading { label: @tr("代理链"); field: "chain"; active: root.sort-field == "chain"; descending: root.sort-descending; } SortHeading { label: @tr("匹配规则"); field: "rule"; active: root.sort-field == "rule"; descending: root.sort-descending; } }
                         VerticalLayout { width: root.speed-column; SortHeading { label: @tr("下载"); field: "download-rate"; active: root.sort-field == "download-rate"; descending: root.sort-descending; } SortHeading { label: @tr("累计"); field: "download-total"; active: root.sort-field == "download-total"; descending: root.sort-descending; } }
                         VerticalLayout { width: root.speed-column; SortHeading { label: @tr("上传"); field: "upload-rate"; active: root.sort-field == "upload-rate"; descending: root.sort-descending; } SortHeading { label: @tr("累计"); field: "upload-total"; active: root.sort-field == "upload-total"; descending: root.sort-descending; } }
-                        Rectangle { width: 72px; }
+                        Rectangle { width: 156px; }
                     }
                 }
                 if !root.live: Rectangle {
@@ -241,9 +241,24 @@ export component ConnectionsPage inherits PageSurface {
                             VerticalLayout { width: root.rule-column; spacing: 4px; Caption { text: connection.route; } Caption { text: connection.rule; color: Theme.muted; } }
                             VerticalLayout { width: root.speed-column; spacing: 4px; Label { text: connection.down; font-size: Theme.detail-size; } Caption { text: connection.download; color: Theme.muted; } }
                             VerticalLayout { width: root.speed-column; spacing: 4px; Label { text: connection.up; font-size: Theme.detail-size; } Caption { text: connection.upload; color: Theme.muted; } }
-                            ConnectionCloseSlot {
-                                current-id: connection.id;
-                                page-offset: UiData.page-offset;
+                            HorizontalLayout {
+                                width: 156px;
+                                horizontal-stretch: 0;
+                                spacing: 4px;
+                                cross-axis-alignment: center;
+                                alignment: end;
+                                if connection.process != "": ActionButton {
+                                    geometry-key: "connection-route-app:" + connection.id;
+                                    text: @tr("为此应用分流");
+                                    compact: true;
+                                    quiet: true;
+                                    enabled: !UiData.exiting;
+                                    clicked => { UiActions.dispatch(Intent.connection-route-app, connection.process, ""); }
+                                }
+                                ConnectionCloseSlot {
+                                    current-id: connection.id;
+                                    page-offset: UiData.page-offset;
+                                }
                             }
                         }
                     }

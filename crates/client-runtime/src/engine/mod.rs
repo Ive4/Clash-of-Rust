@@ -8,7 +8,9 @@ mod control;
 mod core_recovery;
 mod desktop_application;
 mod load_balance_groups;
+pub mod running_processes;
 use desktop_application::{ProfilePayload, RuleIngress, RuntimeReceipt, live_yaml};
+pub use running_processes::RunningProcess;
 pub(crate) mod downloads;
 mod pac;
 pub(crate) mod pac_subscription;
@@ -1313,7 +1315,7 @@ impl Engine {
             inline_lb_providers,
             profiles,
         )?;
-        ProfilePayload::compile(&source, ordinary, settings, id, ingress)
+        ProfilePayload::compile(store, profiles, &source, ordinary, settings, id, ingress)
     }
 
     fn profile_payload_with_catalog(
@@ -1836,6 +1838,9 @@ impl Engine {
         settings
             .desktop_application_rules
             .clone_from(&self.settings.desktop_application_rules);
+        settings
+            .desktop_application_default_outbound
+            .clone_from(&self.settings.desktop_application_default_outbound);
         settings.normalize();
         settings.direct_download_port = self.settings.direct_download_port;
         // Extension references may change only through their owner-issued preview.
@@ -3120,6 +3125,7 @@ impl Engine {
         settings.application_rules.remove(id);
         settings.profile_extensions.remove(id);
         settings.desktop_application_rules.remove(id);
+        settings.desktop_application_default_outbound.remove(id);
         settings.load_balance_groups.remove(id);
         let payload = if active {
             let default = self

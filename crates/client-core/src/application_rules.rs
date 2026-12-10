@@ -1,3 +1,5 @@
+use crate::config::load_balance_groups::CrossSubLoadBalanceGroup;
+use crate::config::multi_subscription::{self, SecondaryProfile};
 use crate::config::{Settings, parse_profile};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -17,6 +19,8 @@ pub enum TargetKind {
     Reject,
     Group,
     Node,
+    Profile,
+    LoadBalanceGroup,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,24 +30,58 @@ pub struct Target {
     pub name: String,
     pub provider: String,
     pub fingerprint: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub profile_id: String,
 }
 
 impl Target {
     pub fn matches(&self, candidate: &Self) -> bool {
-        self.kind == candidate.kind
-            && self.name == candidate.name
-            && self.provider == candidate.provider
-            && (self.fingerprint.is_empty() || self.fingerprint == candidate.fingerprint)
+        if self.kind != candidate.kind {
+            return false;
+        }
+        match self.kind {
+            TargetKind::Profile => self.profile_id == candidate.profile_id,
+            _ => {
+                self.name == candidate.name
+                    && self.provider == candidate.provider
+                    && self.profile_id == candidate.profile_id
+                    && (self.fingerprint.is_empty() || self.fingerprint == candidate.fingerprint)
+            }
+        }
     }
 
     pub fn label(&self) -> String {
+        self.label_with_profile(None)
+    }
+
+    pub fn label_with_profile(&self, profile_name: Option<&str>) -> String {
+        let sub_prefix = profile_name
+            .filter(|name| !name.is_empty())
+            .or_else(|| (!self.profile_id.is_empty()).then_some(self.profile_id.as_str()));
         match self.kind {
             TargetKind::Follow => "跟随配置".into(),
             TargetKind::Direct => "直连".into(),
             TargetKind::Reject => "拦截".into(),
-            TargetKind::Group => format!("策略组 · {}", self.name),
-            TargetKind::Node if self.provider.is_empty() => format!("节点 · {}", self.name),
-            TargetKind::Node => format!("节点 · {} · {}", self.name, self.provider),
+            TargetKind::Profile => {
+                let display = profile_name
+                    .filter(|name| !name.is_empty())
+                    .or_else(|| (!self.name.is_empty()).then_some(self.name.as_str()))
+                    .unwrap_or(self.profile_id.as_str());
+                format!("订阅 · {display}")
+            }
+            TargetKind::LoadBalanceGroup => format!("负载均衡 · {}", self.name),
+            TargetKind::Group => match sub_prefix {
+                Some(sub) => format!("{sub} · 策略组 · {}", self.name),
+                None => format!("策略组 · {}", self.name),
+            },
+            TargetKind::Node if self.provider.is_empty() => match sub_prefix {
+                Some(sub) => format!("{sub} · 节点 · {}", self.name),
+                None => format!("节点 · {}", self.name),
+            },
+            TargetKind::Node => match sub_prefix {
+                Some(sub) => format!("{sub} · 节点 · {} · {}", self.name, self.provider),
+                None => format!("节点 · {} · {}", self.name, self.provider),
+            },
         }
     }
 }
@@ -56,6 +94,63 @@ pub struct Rule {
     pub reject_missing: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<groups::Label>,
+}
+
+fn reject_when_missing() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DefaultOutbound {
+    pub target: Target,
+    #[serde(default = "reject_when_missing")]
+    pub reject_missing: bool,
+}
+
+impl Default for DefaultOutbound {
+    fn default() -> Self {
+        Self {
+            target: Target::default(),
+            reject_missing: true,
+        }
+    }
+}
+
+impl DefaultOutbound {
+    pub fn is_default(&self) -> bool {
+        self.target.kind == TargetKind::Follow && self.reject_missing
+    }
+
+    pub fn is_follow(&self) -> bool {
+        self.target.kind == TargetKind::Follow
+    }
+}
+
+pub fn validate_default_outbound(default_outbound: &DefaultOutbound) -> Result<()> {
+    validate_target(&default_outbound.target)
+}
+
+pub fn referenced_secondary_profiles(
+    rules: &[Rule],
+    default_outbound: Option<&DefaultOutbound>,
+    current_profile: &str,
+) -> BTreeSet<String> {
+    let mut ids = BTreeSet::new();
+    let mut record = |target: &Target| {
+        if !target.profile_id.is_empty() && target.profile_id != current_profile {
+            ids.insert(target.profile_id.clone());
+        }
+    };
+    for rule in rules {
+        record(&rule.target);
+    }
+    if let Some(default) = default_outbound
+        && !default.is_follow()
+    {
+        record(&default.target);
+    }
+    ids
 }
 
 pub fn validate(rules: &[Rule]) -> Result<()> {
@@ -98,14 +193,25 @@ pub(crate) fn validate_target(target: &Target) -> Result<()> {
     ensure!(
         target.name.len() <= 512
             && target.provider.len() <= 512
+            && target.profile_id.len() <= 128
             && !target.name.chars().any(char::is_control)
-            && !target.provider.chars().any(char::is_control),
+            && !target.provider.chars().any(char::is_control)
+            && !target.profile_id.chars().any(char::is_control),
         "应用规则目标无效"
     );
-    ensure!(
-        !matches!(target.kind, TargetKind::Group | TargetKind::Node) || !target.name.is_empty(),
-        "请选择策略组或节点"
-    );
+    match target.kind {
+        TargetKind::Follow | TargetKind::Direct | TargetKind::Reject => {}
+        TargetKind::Profile => {
+            ensure!(!target.profile_id.is_empty(), "请选择目标订阅");
+        }
+        TargetKind::LoadBalanceGroup => {
+            ensure!(!target.name.is_empty(), "请选择负载均衡组");
+            ensure!(target.profile_id.is_empty(), "负载均衡组属于当前订阅");
+        }
+        TargetKind::Group | TargetKind::Node => {
+            ensure!(!target.name.is_empty(), "请选择策略组或节点");
+        }
+    }
     ensure!(
         target.fingerprint.is_empty()
             || (target.fingerprint.len() == 64
@@ -128,9 +234,86 @@ pub(crate) fn fingerprint(value: &Value) -> Result<String> {
     )?)))
 }
 
+fn selectable_name(name: &str) -> bool {
+    !name.trim().is_empty() && !multi_subscription::is_builtin_target(name)
+}
+
 pub fn targets(raw: &str) -> Result<Vec<Target>> {
+    targets_with_context(raw, &[], &[])
+}
+
+pub fn targets_with_context(
+    raw: &str,
+    lb_groups: &[CrossSubLoadBalanceGroup],
+    secondary_profiles: &[SecondaryProfile<'_>],
+) -> Result<Vec<Target>> {
     let map = parse_profile(raw)?;
-    targets_from_profile(&map)
+    let mut result = targets_from_profile(&map)?;
+    for group in lb_groups {
+        let name = group.name.trim();
+        if selectable_name(name) {
+            let target = Target {
+                kind: TargetKind::LoadBalanceGroup,
+                name: name.into(),
+                ..Default::default()
+            };
+            if validate_target(&target).is_ok() {
+                result.push(target);
+            }
+        }
+    }
+    for sec in secondary_profiles {
+        if sec.id.trim().is_empty() {
+            continue;
+        }
+        let profile_target = Target {
+            kind: TargetKind::Profile,
+            name: sec.name.into(),
+            profile_id: sec.id.into(),
+            ..Default::default()
+        };
+        if validate_target(&profile_target).is_ok() {
+            result.push(profile_target);
+        }
+        if let Ok(sec_map) = parse_profile(sec.raw) {
+            let _ = push_profile_outbounds(&sec_map, sec.id, &mut result);
+        }
+    }
+    Ok(result)
+}
+
+fn push_profile_outbounds(map: &Mapping, profile_id: &str, result: &mut Vec<Target>) -> Result<()> {
+    for (key, kind) in [
+        ("proxy-groups", TargetKind::Group),
+        ("proxies", TargetKind::Node),
+    ] {
+        for item in map
+            .get(Value::from(key))
+            .and_then(Value::as_sequence)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(name) = item.get("name").and_then(Value::as_str) {
+                let target = Target {
+                    kind: kind.clone(),
+                    name: name.into(),
+                    fingerprint: if kind == TargetKind::Node {
+                        fingerprint(item)?
+                    } else {
+                        String::new()
+                    },
+                    profile_id: profile_id.into(),
+                    ..Default::default()
+                };
+                if profile_id.is_empty()
+                    || (selectable_name(name) && validate_target(&target).is_ok())
+                {
+                    result.push(target);
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn targets_from_profile(map: &Mapping) -> Result<Vec<Target>> {
@@ -145,30 +328,7 @@ fn targets_from_profile(map: &Mapping) -> Result<Vec<Target>> {
             ..Default::default()
         },
     ];
-    for (key, kind) in [
-        ("proxy-groups", TargetKind::Group),
-        ("proxies", TargetKind::Node),
-    ] {
-        for item in map
-            .get(Value::from(key))
-            .and_then(Value::as_sequence)
-            .into_iter()
-            .flatten()
-        {
-            if let Some(name) = item.get("name").and_then(Value::as_str) {
-                result.push(Target {
-                    kind: kind.clone(),
-                    name: name.into(),
-                    fingerprint: if kind == TargetKind::Node {
-                        fingerprint(item)?
-                    } else {
-                        String::new()
-                    },
-                    ..Default::default()
-                });
-            }
-        }
-    }
+    push_profile_outbounds(map, "", &mut result)?;
     Ok(result)
 }
 
@@ -188,6 +348,60 @@ fn target_in_profile(map: &Mapping, candidates: &[Target], target: &Target) -> b
     candidates.iter().any(|candidate| target.matches(candidate))
 }
 
+fn proxy_group_exists(map: &Mapping, name: &str) -> bool {
+    map.get(Value::from("proxy-groups"))
+        .and_then(Value::as_sequence)
+        .into_iter()
+        .flatten()
+        .any(|group| group.get("name").and_then(Value::as_str) == Some(name))
+}
+
+fn ensure_hidden_selector(
+    config: &mut Mapping,
+    generated: &mut BTreeSet<String>,
+    target: &Target,
+    reject_missing: bool,
+    udp: bool,
+    member_name: &str,
+    provider: &str,
+) -> Result<String> {
+    let name = format!(
+        "cor-application-{}",
+        &crate::file_hash::hex(Sha256::digest(serde_json::to_vec(&(
+            target,
+            reject_missing,
+        ))?))[..16]
+    );
+    let groups = config
+        .entry(Value::from("proxy-groups"))
+        .or_insert_with(|| Value::Sequence(Vec::new()))
+        .as_sequence_mut()
+        .context("策略组配置无效")?;
+    if generated.contains(&name) {
+        return Ok(name);
+    }
+    ensure!(
+        !groups
+            .iter()
+            .any(|group| group.get("name").and_then(Value::as_str) == Some(name.as_str())),
+        "应用内部策略组名称冲突"
+    );
+    let mut selector = serde_json::json!({
+        "name": name, "type": "select", "hidden": true,
+        "disable-udp": !udp,
+        "empty-fallback": if reject_missing { "REJECT" } else { "PASS" }
+    });
+    if provider.is_empty() {
+        selector["proxies"] = serde_json::json!([member_name]);
+    } else {
+        selector["use"] = serde_json::json!([provider]);
+        selector["filter"] = serde_json::json!(format!("^{}$", regex::escape(member_name)));
+    }
+    groups.push(yaml_serde::to_value(selector)?);
+    generated.insert(name.clone());
+    Ok(name)
+}
+
 pub fn runtime(
     source: &str,
     raw: &str,
@@ -195,91 +409,183 @@ pub fn runtime(
     profile: &str,
     supported: bool,
 ) -> Result<String> {
-    let Some(rules) = settings
+    let lb_groups = settings
+        .load_balance_groups
+        .get(profile)
+        .map_or(&[][..], Vec::as_slice);
+    runtime_with_context(source, raw, settings, profile, supported, lb_groups, &[])
+}
+
+pub fn runtime_with_context(
+    source: &str,
+    raw: &str,
+    settings: &Settings,
+    profile: &str,
+    supported: bool,
+    lb_groups: &[CrossSubLoadBalanceGroup],
+    secondary_profiles: &[SecondaryProfile<'_>],
+) -> Result<String> {
+    let rules = settings
         .application_rules
         .get(profile)
-        .filter(|rules| !rules.is_empty())
-    else {
-        return Ok(raw.into());
-    };
-    if !supported || settings.claude_protection.is_some() || settings.run_mode != "rule" {
+        .map_or(&[][..], |rules| rules.as_slice());
+    let default_outbound = settings
+        .application_default_outbound
+        .get(profile)
+        .filter(|d| {
+            !d.is_follow()
+                && !(d.target.kind == TargetKind::Profile && d.target.profile_id == profile)
+        });
+    if (rules.is_empty() && default_outbound.is_none())
+        || !supported
+        || settings.claude_protection.is_some()
+        || settings.run_mode != "rule"
+    {
         return Ok(raw.into());
     }
     validate(rules)?;
+    if let Some(default_outbound) = default_outbound {
+        validate_default_outbound(default_outbound)?;
+    }
     let managed = raw.starts_with(crate::config::rule_sets::MANAGED_HEADER);
-    let present: Vec<_> = {
-        let source = crate::config::parse_profile_yaml(source, managed)?;
-        let candidates = targets_from_profile(&source)?;
-        rules
-            .iter()
-            .map(|rule| target_in_profile(&source, &candidates, &rule.target))
-            .collect()
-    };
-    let mut value = Value::Mapping(crate::config::parse_profile_yaml(raw, managed)?);
+    let source_map = crate::config::parse_profile_yaml(source, managed)?;
+    let source_candidates = targets_from_profile(&source_map)?;
+    let mut config_map = crate::config::parse_profile_yaml(raw, managed)?;
+
+    let referenced = referenced_secondary_profiles(rules, default_outbound, profile);
+    let mut occupied = BTreeSet::new();
+    let synthesized = multi_subscription::synthesize(
+        &mut config_map,
+        &referenced,
+        secondary_profiles,
+        &mut occupied,
+    )?;
+    let lb_group_names: BTreeSet<&str> = lb_groups
+        .iter()
+        .map(|group| group.name.trim())
+        .filter(|name| selectable_name(name))
+        .collect();
+
     let mut routes = Vec::new();
     let mut predicates = Vec::new();
     let mut generated = BTreeSet::new();
-    for (rule, present) in rules.iter().zip(present) {
-        if rule.target.kind == TargetKind::Follow {
-            continue;
-        }
-        let target = if !present {
-            if rule.reject_missing {
-                "REJECT".into()
-            } else {
-                String::new()
-            }
-        } else {
-            match rule.target.kind {
-                TargetKind::Direct => "DIRECT".into(),
-                TargetKind::Reject => "REJECT".into(),
-                TargetKind::Follow => String::new(),
-                TargetKind::Node | TargetKind::Group => {
-                    let name = format!(
-                        "cor-application-{}",
-                        &crate::file_hash::hex(Sha256::digest(serde_json::to_vec(&(
-                            &rule.target,
-                            rule.reject_missing,
-                        ))?))[..16]
-                    );
-                    let groups = value
-                        .as_mapping_mut()
-                        .context("配置无效")?
-                        .entry(Value::from("proxy-groups"))
-                        .or_insert_with(|| Value::Sequence(Vec::new()))
-                        .as_sequence_mut()
-                        .context("策略组配置无效")?;
-                    if generated.contains(&name) {
-                        name
-                    } else {
-                        ensure!(
-                            !groups
-                                .iter()
-                                .any(|group| group.get("name").and_then(Value::as_str)
-                                    == Some(name.as_str())),
-                            "应用内部策略组名称冲突"
-                        );
-                        let mut selector = serde_json::json!({
-                            "name": name, "type":"select", "hidden":true,
-                            "disable-udp": !settings.udp,
-                            "empty-fallback":if rule.reject_missing { "REJECT" } else { "PASS" }
-                        });
-                        if rule.target.provider.is_empty() {
-                            selector["proxies"] = serde_json::json!([rule.target.name]);
+
+    let mut resolve_target =
+        |config: &mut Mapping, target: &Target, reject_missing: bool| -> Result<(String, bool)> {
+            match target.kind {
+                TargetKind::Follow => Ok((String::new(), false)),
+                TargetKind::Direct => Ok(("DIRECT".into(), false)),
+                TargetKind::Reject => Ok(("REJECT".into(), false)),
+                TargetKind::Profile => match synthesized.get(&target.profile_id) {
+                    Some(sub) => Ok((sub.entry_proxy.clone(), false)),
+                    None => Ok((
+                        if reject_missing {
+                            "REJECT".into()
                         } else {
-                            selector["use"] = serde_json::json!([rule.target.provider]);
-                            selector["filter"] = serde_json::json!(format!(
-                                "^{}$",
-                                regex::escape(&rule.target.name)
-                            ));
+                            String::new()
+                        },
+                        true,
+                    )),
+                },
+                TargetKind::LoadBalanceGroup => {
+                    let name = target.name.as_str();
+                    if lb_group_names.contains(name) && proxy_group_exists(config, name) {
+                        let selector = ensure_hidden_selector(
+                            config,
+                            &mut generated,
+                            target,
+                            reject_missing,
+                            settings.udp,
+                            name,
+                            "",
+                        )?;
+                        Ok((selector, false))
+                    } else {
+                        Ok((
+                            if reject_missing {
+                                "REJECT".into()
+                            } else {
+                                String::new()
+                            },
+                            true,
+                        ))
+                    }
+                }
+                TargetKind::Node | TargetKind::Group => {
+                    if target.profile_id.is_empty() || target.profile_id == profile {
+                        let local_target = if target.profile_id.is_empty() {
+                            std::borrow::Cow::Borrowed(target)
+                        } else {
+                            let mut cloned = target.clone();
+                            cloned.profile_id.clear();
+                            std::borrow::Cow::Owned(cloned)
+                        };
+                        if target_in_profile(&source_map, &source_candidates, &local_target) {
+                            let selector = ensure_hidden_selector(
+                                config,
+                                &mut generated,
+                                target,
+                                reject_missing,
+                                settings.udp,
+                                &target.name,
+                                &target.provider,
+                            )?;
+                            Ok((selector, false))
+                        } else {
+                            Ok((
+                                if reject_missing {
+                                    "REJECT".into()
+                                } else {
+                                    String::new()
+                                },
+                                true,
+                            ))
                         }
-                        groups.push(yaml_serde::to_value(selector)?);
-                        generated.insert(name.clone());
-                        name
+                    } else if let Some(namespaced) = synthesized
+                        .get(&target.profile_id)
+                        .and_then(|sub| sub.namespaced_target(target))
+                    {
+                        let selector = ensure_hidden_selector(
+                            config,
+                            &mut generated,
+                            target,
+                            reject_missing,
+                            settings.udp,
+                            &namespaced,
+                            "",
+                        )?;
+                        Ok((selector, false))
+                    } else {
+                        Ok((
+                            if reject_missing {
+                                "REJECT".into()
+                            } else {
+                                String::new()
+                            },
+                            true,
+                        ))
                     }
                 }
             }
         };
+
+    for rule in rules {
+        if rule.target.kind == TargetKind::Follow
+            || (rule.target.kind == TargetKind::Profile && rule.target.profile_id == profile)
+        {
+            if default_outbound.is_some() {
+                predicates.push(Value::from(format!("PROCESS-NAME,{},PASS", rule.package)));
+                routes.push(serde_json::json!({
+                    "package": rule.package,
+                    "target": "PASS",
+                    "reject_missing": rule.reject_missing,
+                    "missing_target": false,
+                }));
+            }
+            continue;
+        }
+        let (target, missing_target) =
+            resolve_target(&mut config_map, &rule.target, rule.reject_missing)?;
         if !target.is_empty() {
             predicates.push(Value::from(format!(
                 "PROCESS-NAME,{},{target}",
@@ -291,25 +597,41 @@ pub fn runtime(
             "PROCESS-NAME,cor-reject:{},REJECT",
             rule.package
         )));
-        routes.push(serde_json::json!({"package":rule.package,"target":target,"reject_missing":rule.reject_missing,"missing_target":!present}));
+        routes.push(serde_json::json!({
+            "package": rule.package,
+            "target": target,
+            "reject_missing": rule.reject_missing,
+            "missing_target": missing_target,
+        }));
     }
-    if let Some(Value::Sequence(original)) = value
-        .as_mapping_mut()
-        .context("配置无效")?
-        .remove(Value::from("rules"))
-    {
+
+    if let Some(default_outbound) = default_outbound {
+        let (target, _missing) = resolve_target(
+            &mut config_map,
+            &default_outbound.target,
+            default_outbound.reject_missing,
+        )?;
+        if !target.is_empty() {
+            predicates.push(Value::from(format!("MATCH,{target}")));
+            if default_outbound.reject_missing && !matches!(target.as_str(), "DIRECT" | "REJECT") {
+                predicates.push(Value::from("MATCH,REJECT"));
+            }
+        }
+    }
+
+    if let Some(Value::Sequence(original)) = config_map.remove(Value::from("rules")) {
         predicates.extend(original);
     }
-    value["rules"] = Value::Sequence(predicates);
-    value["find-process-mode"] = "strict".into();
-    value["cor-application-rules"] =
-        yaml_serde::to_value(serde_json::json!({"schema":1,"routes":routes}))?;
+    config_map.insert(Value::from("rules"), Value::Sequence(predicates));
+    config_map.insert(Value::from("find-process-mode"), Value::from("strict"));
+    config_map.insert(
+        Value::from("cor-application-rules"),
+        yaml_serde::to_value(serde_json::json!({"schema": 1, "routes": routes}))?,
+    );
     if managed {
-        crate::config::rule_sets::emit_managed_payload(
-            value.as_mapping().context("Invalid runtime mapping")?,
-        )
+        crate::config::rule_sets::emit_managed_payload(&config_map)
     } else {
-        Ok(yaml_serde::to_string(&value)?)
+        Ok(yaml_serde::to_string(&config_map)?)
     }
 }
 
@@ -532,5 +854,217 @@ mod tests {
         }
         appearance.application_rules.clear();
         assert!(before.require_settings_change(&appearance).is_err());
+    }
+
+    #[test]
+    fn runtime_with_context_supports_multi_sub_lb_group_default_outbound_and_follow_pass() {
+        let sec_id = "22222222-2222-4222-8222-222222222222";
+        let primary_raw = r#"
+proxies:
+  - {name: MainNode, type: socks5, server: main.example, port: 1080}
+proxy-groups:
+  - {name: MainGroup, type: select, proxies: [MainNode]}
+  - {name: CrossLB, type: load-balance, proxies: [MainNode]}
+rules:
+  - DOMAIN,main.example,MainGroup
+  - MATCH,DIRECT
+"#;
+        let secondary_raw = r#"
+proxies:
+  - {name: SecNode, type: socks5, server: sec.example, port: 1080}
+proxy-groups:
+  - {name: SecGroup, type: select, proxies: [SecNode]}
+rules:
+  - DOMAIN,sec.example,SecGroup
+  - MATCH,DIRECT
+"#;
+        let lb_group = CrossSubLoadBalanceGroup {
+            name: "CrossLB".into(),
+            sources: vec![PROFILE.into()],
+            ..Default::default()
+        };
+        let sec = [SecondaryProfile {
+            id: sec_id,
+            name: "WorkSub",
+            raw: secondary_raw,
+        }];
+
+        let catalog =
+            targets_with_context(primary_raw, std::slice::from_ref(&lb_group), &sec).unwrap();
+        assert!(
+            catalog
+                .iter()
+                .any(|t| t.kind == TargetKind::LoadBalanceGroup && t.name == "CrossLB")
+        );
+        assert!(
+            catalog
+                .iter()
+                .any(|t| t.kind == TargetKind::Profile && t.profile_id == sec_id)
+        );
+        assert!(catalog.iter().any(|t| t.kind == TargetKind::Group
+            && t.profile_id == sec_id
+            && t.name == "SecGroup"));
+
+        let mut settings = Settings::default();
+        settings.application_rules.insert(
+            PROFILE.into(),
+            std::sync::Arc::new(vec![
+                Rule {
+                    package: "org.example.sub".into(),
+                    target: Target {
+                        kind: TargetKind::Profile,
+                        name: "WorkSub".into(),
+                        profile_id: sec_id.into(),
+                        ..Default::default()
+                    },
+                    reject_missing: true,
+                    group: None,
+                },
+                Rule {
+                    package: "org.example.lb".into(),
+                    target: Target {
+                        kind: TargetKind::LoadBalanceGroup,
+                        name: "CrossLB".into(),
+                        ..Default::default()
+                    },
+                    reject_missing: true,
+                    group: None,
+                },
+                Rule {
+                    package: "org.example.crossgroup".into(),
+                    target: Target {
+                        kind: TargetKind::Group,
+                        name: "SecGroup".into(),
+                        profile_id: sec_id.into(),
+                        ..Default::default()
+                    },
+                    reject_missing: true,
+                    group: None,
+                },
+                Rule {
+                    package: "org.example.follow".into(),
+                    target: Target {
+                        kind: TargetKind::Follow,
+                        ..Default::default()
+                    },
+                    reject_missing: true,
+                    group: None,
+                },
+            ]),
+        );
+        settings.application_default_outbound.insert(
+            PROFILE.into(),
+            DefaultOutbound {
+                target: Target {
+                    kind: TargetKind::Profile,
+                    name: "WorkSub".into(),
+                    profile_id: sec_id.into(),
+                    ..Default::default()
+                },
+                reject_missing: true,
+            },
+        );
+        settings.validate().unwrap();
+
+        let rendered = runtime_with_context(
+            primary_raw,
+            primary_raw,
+            &settings,
+            PROFILE,
+            true,
+            std::slice::from_ref(&lb_group),
+            &sec,
+        )
+        .unwrap();
+        let doc: Value = yaml_serde::from_str(&rendered).unwrap();
+
+        // Synthesized rematch entry proxy exists with reject-missing: true.
+        let rematch = doc["proxies"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .find(|p| p["type"].as_str() == Some("rematch"))
+            .expect("rematch entry proxy must be synthesized");
+        let entry_name = rematch["name"].as_str().unwrap().to_owned();
+        assert!(entry_name.starts_with("cor-sub-") && entry_name.ends_with("-entry"));
+        assert_eq!(rematch["reject-missing"].as_bool(), Some(true));
+        let prefix = entry_name.strip_suffix("-entry").unwrap();
+
+        let rules_list: Vec<&str> = doc["rules"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+
+        // 1. TargetKind::Profile routes directly to rematch entry proxy.
+        let sub_pos = rules_list
+            .iter()
+            .position(|r| *r == format!("PROCESS-NAME,org.example.sub,{entry_name}"))
+            .expect("Profile app rule must target rematch entry");
+        // 2. TargetKind::LoadBalanceGroup routes via hidden selector wrapping CrossLB.
+        let lb_selector = doc["proxy-groups"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .find(|g| {
+                g["name"]
+                    .as_str()
+                    .is_some_and(|n| n.starts_with("cor-application-"))
+                    && g["proxies"][0].as_str() == Some("CrossLB")
+            })
+            .expect("LB group hidden selector must exist")["name"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let lb_pos = rules_list
+            .iter()
+            .position(|r| *r == format!("PROCESS-NAME,org.example.lb,{lb_selector}"))
+            .expect("LB app rule must target hidden selector");
+        // 3. Cross-sub Group routes via hidden selector wrapping `{prefix}-SecGroup`.
+        let cross_group_name = format!("{prefix}-SecGroup");
+        let cross_selector = doc["proxy-groups"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .find(|g| {
+                g["name"]
+                    .as_str()
+                    .is_some_and(|n| n.starts_with("cor-application-"))
+                    && g["proxies"][0].as_str() == Some(cross_group_name.as_str())
+            })
+            .expect("Cross-sub group hidden selector must exist")["name"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let cross_pos = rules_list
+            .iter()
+            .position(|r| *r == format!("PROCESS-NAME,org.example.crossgroup,{cross_selector}"))
+            .expect("Cross-sub group app rule must target hidden selector");
+        // 4. Explicit Follow emits PROCESS-NAME,<pkg>,PASS when non-Follow default outbound is active.
+        let follow_pos = rules_list
+            .iter()
+            .position(|r| *r == "PROCESS-NAME,org.example.follow,PASS")
+            .expect("Explicit Follow must emit PASS when default outbound is active");
+        assert!(
+            !rules_list
+                .iter()
+                .any(|r| *r == "PROCESS-NAME,org.example.follow,REJECT"),
+            "PASS rule must not be immediately followed by REJECT"
+        );
+        // 5. Default outbound MATCH is placed AFTER all per-app rules and BEFORE ordinary subscription rules.
+        let default_pos = rules_list
+            .iter()
+            .position(|r| *r == format!("MATCH,{entry_name}"))
+            .expect("Default outbound MATCH must be emitted");
+        let orig_rule_pos = rules_list
+            .iter()
+            .position(|r| *r == "DOMAIN,main.example,MainGroup")
+            .expect("Original subscription rule must remain");
+        assert!(sub_pos < default_pos);
+        assert!(lb_pos < default_pos);
+        assert!(cross_pos < default_pos);
+        assert!(follow_pos < default_pos);
+        assert!(default_pos < orig_rule_pos);
     }
 }

@@ -257,10 +257,11 @@ enum Page {
     Websites,
     Claude,
     Settings,
+    ApplicationProxy,
 }
 
 impl Page {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Home,
         Self::Proxies,
         Self::Profiles,
@@ -271,6 +272,7 @@ impl Page {
         Self::Websites,
         Self::Claude,
         Self::Settings,
+        Self::ApplicationProxy,
     ];
     fn scope(self) -> Scope {
         match self {
@@ -346,6 +348,12 @@ enum Message {
     FilePickStarted(desktop_view::Picker, FilePickSession),
     ApplicationRules(application_rules_view::Event),
     ApplicationRulesLoaded(u64, application_rules_view::ReadResult),
+    RunningProcessesLoaded(
+        u64,
+        Result<Vec<clash_of_rust::engine::RunningProcess>, String>,
+    ),
+    ConnectionRouteApp(String),
+    ProxySubFilter(String),
     ApplicationRulesSaved(u64, application_rules_view::SaveResult),
     ApplicationCapture(application_capture_view::Event),
     ApplicationCaptureLoaded(u64, application_capture_view::ReadResult),
@@ -520,6 +528,7 @@ struct App {
     backup_busy: bool,
     backup_receipt: Option<backup::RemoteReceipt>,
     application_rules: application_rules_view::State,
+    proxy_sub_filter: String,
     application_capture: application_capture_view::State,
     theme_pack_revision: i32,
     system_dark: bool,
@@ -787,6 +796,7 @@ impl App {
             backup_busy: false,
             backup_receipt: None,
             application_rules: application_rules_view::State::default(),
+            proxy_sub_filter: String::new(),
             application_capture: application_capture_view::State::with_latest(application_capture),
             theme_pack_revision: 0,
             system_dark: settings.dark,
@@ -1257,6 +1267,15 @@ impl App {
             Message::ApplicationRulesLoaded(request, result) => {
                 self.finish_application_rules_read(request, result)
             }
+            Message::RunningProcessesLoaded(request, result) => {
+                self.finish_running_processes_read(request, result)
+            }
+            Message::ConnectionRouteApp(process) => return self.route_connection_app(process),
+            Message::ProxySubFilter(filter) => {
+                self.proxy_sub_filter = filter;
+                self.list_offset = 0;
+                self.proxy_order.get_mut().clear();
+            }
             Message::ApplicationRulesSaved(generation, result) => {
                 return self.finish_application_rules_save(generation, result);
             }
@@ -1664,11 +1683,17 @@ impl App {
                 }
             }
             Message::Navigate(page) => {
-                if page != Page::Settings && self.application_rules.editor.is_some() {
+                if page != Page::ApplicationProxy
+                    && self.page != page
+                    && self.application_rules.editor.is_some()
+                {
                     return self
                         .leave_application_rules(application_rules_view::Leave::Navigate(page));
                 }
-                if page != Page::Settings && self.application_capture.editor.is_some() {
+                if page != Page::Settings
+                    && page != Page::ApplicationProxy
+                    && self.application_capture.editor.is_some()
+                {
                     return self.leave_application_capture(
                         application_capture_view::Leave::Navigate(page),
                     );
@@ -1727,6 +1752,13 @@ impl App {
                     }
                 }
                 let refresh = self.dispatch(Action::Refresh);
+                if page == Page::ApplicationProxy {
+                    return Task::batch([
+                        close_extension,
+                        refresh,
+                        self.open_application_rules_page(),
+                    ]);
+                }
                 if page == Page::Tests && self.pac_settings.open {
                     return Task::batch([
                         close_extension,
