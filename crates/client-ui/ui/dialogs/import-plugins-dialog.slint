@@ -1,0 +1,109 @@
+import { Theme } from "../theme/palette.slint";
+import { UiData, UiActions, Intent } from "../state.slint";
+import { Label, Caption, Paragraph, ContentPanel, ActionButton, Badge, Field } from "../components/controls.slint";
+
+export component ImportPluginsDialog inherits VerticalLayout {
+    spacing: Theme.page-gap;
+
+    VerticalLayout {
+        spacing: 6px;
+        Caption { text: @tr("从 GitHub 仓库（如 ive4/Clash-Plugins、ive4/Clash-Plugins/子目录@分支）或本地插件目录安装"); wrap: word-wrap; }
+        HorizontalLayout {
+            spacing: Theme.content-gap;
+            cross-axis-alignment: center;
+            Field {
+                modal-control: true;
+                horizontal-stretch: 1;
+                focus-id: "import-plugin-source";
+                placeholder: @tr("例如：ive4/Clash-Plugins 或本地目录路径");
+                enabled: !UiData.import-plugin-busy && !UiData.exiting;
+                text <=> UiData.import-plugin-source;
+                edited(value) => { UiActions.dispatch(Intent.import-plugin-action, "source", value); }
+                accepted => {
+                    if !UiData.import-plugin-busy && UiData.import-plugin-source != "" {
+                        UiActions.dispatch(Intent.import-plugin-action, "install", "");
+                    }
+                }
+            }
+            ActionButton {
+                modal-control: true;
+                primary: true;
+                geometry-key: "import-plugin-install";
+                text: UiData.import-plugin-busy ? @tr("安装中…") : @tr("新增插件");
+                enabled: !UiData.import-plugin-busy && !UiData.exiting && UiData.import-plugin-source != "";
+                clicked => { UiActions.dispatch(Intent.import-plugin-action, "install", ""); }
+            }
+        }
+    }
+
+    if UiData.import-plugins.length == 0: ContentPanel {
+        Caption {
+            text: @tr("暂未安装导入插件。输入 GitHub 仓库或本地目录并点击「新增插件」即可开始使用。");
+            wrap: word-wrap;
+        }
+    }
+
+    for item in UiData.import-plugins: ContentPanel {
+        border-color: item.active ? Theme.accent : Theme.line;
+        HorizontalLayout {
+            spacing: Theme.content-gap;
+            cross-axis-alignment: center;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 4px;
+                HorizontalLayout {
+                    spacing: 6px;
+                    cross-axis-alignment: center;
+                    Label {
+                        text: item.name;
+                        font-weight: 600;
+                        color: item.active ? Theme.ink : Theme.secondary;
+                    }
+                    Caption { text: "v" + item.version; }
+                    Badge {
+                        text: item.status-label;
+                        tone: item.active ? 1 : 4;
+                    }
+                    if item.before-activate: Badge {
+                        text: @tr("启用前刷新");
+                        tone: 0;
+                    }
+                }
+                if item.detail != "": Caption {
+                    text: item.detail;
+                    wrap: word-wrap;
+                }
+                if item.description != "": Paragraph {
+                    text: item.description;
+                    font-size: 12px * Theme.text-scale;
+                    color: Theme.secondary;
+                }
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                horizontal-stretch: 0;
+                cross-axis-alignment: center;
+                ActionButton {
+                    modal-control: true;
+                    compact: true;
+                    primary: !item.active;
+                    quiet: item.active;
+                    geometry-key: "import-plugin-toggle:" + item.id;
+                    text: item.active ? @tr("禁用") : @tr("启用");
+                    enabled: !UiData.import-plugin-busy && !UiData.exiting;
+                    clicked => { UiActions.dispatch(Intent.import-plugin-action, "toggle", item.id); }
+                }
+                ActionButton {
+                    modal-control: true;
+                    compact: true;
+                    quiet: true;
+                    danger: true;
+                    geometry-key: "import-plugin-remove:" + item.id;
+                    text: @tr("删除");
+                    enabled: !UiData.import-plugin-busy && !UiData.exiting;
+                    clicked => { UiActions.dispatch(Intent.import-plugin-action, "remove", item.id); }
+                }
+            }
+        }
+    }
+}

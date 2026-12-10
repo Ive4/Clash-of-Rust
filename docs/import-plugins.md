@@ -302,11 +302,14 @@ function resolve(ctx) {
 1. **存储路径**：
    - 插件包与审批记录：`<data_dir>/import-plugins/installed/<plugin_id>/`（含 `manifest.json`、`entry.js`、`approval.json`）。
    - 订阅绑定与隔离会话：`<data_dir>/import-plugins/bindings/<profile_id>.json`（含 `plugin_id`、公开字段、隔离 `secret_fields` 与 `session`；删除订阅时自动清理）。
-2. **CLI 管理与联调命令**：
-   - `cor plugin install <DIR>`：安装本地插件目录并输出 `manifest` / `entry` SHA-256 及声明的网络权限。
-   - `cor plugin list`：列出已安装插件、审批状态、匹配规则与生命周期配置。
-   - `cor plugin approve <PLUGIN_ID>`：批准当前已安装插件的 SHA-256 摘要。
-   - `cor plugin remove <PLUGIN_ID>`：移除已安装插件。
-   - `cor plugin test <DIR> [--input TEXT] [--fields-json JSON] [--event import|refresh|before_activate]`：直接对本地开发目录执行干跑（无需安装审批），打印脱敏后的请求轨迹、YAML 校验结果、`warnings` 与会话键名，方便外部项目快速开发联调。
-   - `cor plugin import <PLUGIN_ID> [--name NAME] [--input TEXT] [--fields-json JSON]`：使用已批准插件导入订阅并交由 `Clash-of-Rust` 接管。
-   - 若粘贴的来源匹配到唯一已批准插件的 `match.schemes` 或 `match.url_prefixes`，直接使用 `cor profile add <SOURCE>`（或桌面导入入口）也会自动触发该插件完成导入。
+2. **桌面插件管理与 CLI 命令**：
+   - **桌面 GUI**：在「订阅」页点击顶栏的「插件管理」，支持直接输入 GitHub 仓库（如 `ive4/Clash-Plugins`、`ive4/Clash-Plugins/子目录@分支`、`https://github.com/ive4/Clash-Plugins`）或本地目录路径新增插件，并在列表内一键启用、禁用或删除。
+   - **CLI 管理与联调命令**：
+     - `cor plugin install <SOURCE>`：从 GitHub 仓库（如 `ive4/Clash-Plugins`）或本地目录安装插件并输出 `manifest` / `entry` SHA-256 及声明的网络权限。
+     - `cor plugin list`：列出已安装插件、启用与审批状态、匹配规则与生命周期配置。
+     - `cor plugin enable <PLUGIN_ID>` / `cor plugin approve <PLUGIN_ID>`：核对当前 SHA-256 摘要并启用插件。
+     - `cor plugin disable <PLUGIN_ID>`：禁用插件（保留本地文件，不再自动匹配或参与启用前刷新）。
+     - `cor plugin remove <PLUGIN_ID>`：移除已安装插件。
+     - `cor plugin test <DIR> [--input TEXT] [--fields-json JSON] [--event import|refresh|before_activate]`：直接对本地开发目录执行干跑（无需安装审批），打印脱敏后的请求轨迹、YAML 校验结果、`warnings` 与会话键名，方便外部项目快速开发联调。
+     - `cor plugin import <PLUGIN_ID> [--name NAME] [--input TEXT] [--fields-json JSON]`：使用已启用插件导入订阅并交由 `Clash-of-Rust` 接管。
+     - 若粘贴的来源匹配到唯一已启用插件的 `match.schemes` 或 `match.url_prefixes`，直接使用 `cor profile add <SOURCE>`（或桌面导入入口）也会自动触发该插件完成导入。

@@ -31,6 +31,73 @@ if (Get-Command python -ErrorAction SilentlyContinue) {
 }
 
 $scriptsDir = Join-Path $repoRoot 'scripts'
+if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) {
+    $ninjaCandidates = [System.Collections.Generic.List[string]]::new()
+    if (-not [string]::IsNullOrWhiteSpace(${env:ProgramFiles(x86)})) {
+        $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+        if (Test-Path $vswhere -PathType Leaf) {
+            foreach ($installPath in @(& $vswhere -all -products * -property installationPath)) {
+                if (-not [string]::IsNullOrWhiteSpace($installPath)) {
+                    $ninjaCandidates.Add((Join-Path $installPath 'Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe'))
+                }
+            }
+        }
+    }
+    foreach ($programRoot in @(${env:ProgramFiles(x86)}, $env:ProgramFiles)) {
+        if (-not [string]::IsNullOrWhiteSpace($programRoot)) {
+            $pattern = Join-Path $programRoot 'Microsoft Visual Studio\*\*\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe'
+            foreach ($match in @(Get-Item -Path $pattern -ErrorAction SilentlyContinue)) {
+                $ninjaCandidates.Add($match.FullName)
+            }
+        }
+    }
+    $ninjaExe = $ninjaCandidates | Where-Object { Test-Path $_ -PathType Leaf } | Select-Object -First 1
+    if ($ninjaExe) {
+        $env:PATH = (Split-Path -Parent $ninjaExe) + [System.IO.Path]::PathSeparator + $env:PATH
+    }
+}
+
+$defaultLibclang = if (-not [string]::IsNullOrWhiteSpace($env:ProgramFiles)) {
+    Join-Path $env:ProgramFiles 'LLVM\bin\libclang.dll'
+} else {
+    ''
+}
+if ([string]::IsNullOrWhiteSpace($env:LIBCLANG_PATH) -and (-not $defaultLibclang -or -not (Test-Path $defaultLibclang -PathType Leaf))) {
+    $localAppRoots = [System.Collections.Generic.List[string]]::new()
+    if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+        $localAppRoots.Add($env:LOCALAPPDATA)
+    }
+    if (-not [string]::IsNullOrWhiteSpace($env:USERNAME)) {
+        foreach ($drive in [System.IO.DriveInfo]::GetDrives()) {
+            if ($drive.DriveType -eq [System.IO.DriveType]::Fixed -and $drive.IsReady) {
+                $candidate = Join-Path $drive.RootDirectory.FullName "Users\$($env:USERNAME)\AppData\Local"
+                if (-not ($localAppRoots -contains $candidate)) {
+                    $localAppRoots.Add($candidate)
+                }
+            }
+        }
+    }
+    $libclangExe = $null
+    foreach ($appRoot in $localAppRoots) {
+        $toolsDir = Join-Path $appRoot 'rust-build-tools'
+        if (Test-Path $toolsDir -PathType Container) {
+            foreach ($pattern in @('libclang*\libclang.dll', 'libclang*\bin\libclang.dll')) {
+                $found = @(Get-Item -Path (Join-Path $toolsDir $pattern) -ErrorAction SilentlyContinue | Sort-Object FullName -Descending)
+                if ($found.Length -gt 0) {
+                    $libclangExe = $found[0].FullName
+                    break
+                }
+            }
+            if ($libclangExe) {
+                break
+            }
+        }
+    }
+    if ($libclangExe) {
+        $env:LIBCLANG_PATH = Split-Path -Parent $libclangExe
+    }
+}
+
 if (-not $DryRun -and -not $NoInstallToolchain) {
     $null = Get-Command rustup -ErrorAction Stop
     $rustVersion = (& $pythonExe @pythonPrefix -X utf8 -c "import sys; sys.path.insert(0, sys.argv[1]); import build_inputs; print(build_inputs.tool_versions()['rust'])" $scriptsDir).Trim()

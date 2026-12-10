@@ -105,6 +105,14 @@ export component Preview inherits AppWindow {
     in-out property <length> preview-sites-scroll <=> UiData.scroll-sites;
     in-out property <length> preview-claude-scroll <=> UiData.scroll-claude;
     in-out property <length> preview-settings-scroll <=> UiData.scroll-settings;
+    in-out property <bool> preview-apps-picker <=> UiData.application-rules-picker-open;
+    in-out property <bool> preview-apps-dirty <=> UiData.application-rules-dirty;
+    in-out property <bool> preview-apps-empty;
+    changed preview-apps-empty => {
+        if root.preview-apps-empty {
+            UiData.application-rules-rows = [];
+        }
+    }
     in-out property <bool> raw-rule <=> UiData.rule-text-mode;
     changed dialog => {
         UiData.modal = root.dialog == 1 || root.dialog == 2 ? 1 : root.dialog == 3 ? 7 : root.dialog == 5 ? 2 : root.dialog == 6 ? 11 : root.dialog == 10 ? 12 : root.dialog == 11 ? 10 : root.dialog == 14 ? 3 : root.dialog;
@@ -248,5 +256,31 @@ export component Preview inherits AppWindow {
         UiData.window-width = "950"; UiData.window-height = "700"; UiData.interval = "0"; UiData.subscription-interval = "360"; UiData.update-interval = "360";
         UiData.geo-status = "数据版本：2026-10-15\n本机上次更新：2026-10-16 12:30:00"; UiData.update-status = "已是最新版本";
         UiData.edit-name = "我的订阅"; UiData.edit-source = "https://example.com/subscription";
+        UiData.application-rules-profile = "global";
+        UiData.application-rules-profile-label = "全局（所有订阅共用）";
+        UiData.application-rules-profile-ids = ["global", "main", "backup"];
+        UiData.application-rules-profile-options = ["全局（所有订阅共用）", "我的订阅", "备用订阅"];
+        UiData.application-rules-targets = ["跟随规则与默认出站", "DIRECT（直连）", "REJECT（拦截）", "策略组：Proxy", "策略组：AI 工具"];
+        UiData.application-rules-target-context = "preview";
+        UiData.application-rules-default-target-label = "跟随规则与默认出站";
+        UiData.application-rules-default-chain = "当前未匹配的应用将按路由规则与默认代理链路处理。";
+        UiData.application-rules-match-modes = ["精确路径", "目录内同名", "仅进程名"];
+        UiData.application-rules-group-options = ["无分组", "AI 工具", "游戏直连"];
+        UiData.application-rules-status-tone = 1;
+        UiData.application-rules-status-text = "已应用 3 条应用规则（TUN 与规则模式运行中）";
+        UiData.application-rules-writable = true;
+        UiData.application-rules-can-add = true;
+        UiData.application-rules-can-save = true;
+        UiData.application-capture-summary = "已接管全部应用";
+        UiData.application-rules-running-processes = [
+            {name: "Discord.exe", path: "C:\\Users\\Demo\\AppData\\Local\\Discord\\app-1.0.9163\\Discord.exe", suggested-dir: "C:\\Users\\Demo\\AppData\\Local\\Discord", added: true},
+            {name: "Code.exe", path: "C:\\Program Files\\Microsoft VS Code\\Code.exe", suggested-dir: "", added: true},
+            {name: "Obsidian.exe", path: "C:\\Users\\Demo\\AppData\\Local\\Programs\\Obsidian\\Obsidian.exe", suggested-dir: "C:\\Users\\Demo\\AppData\\Local\\Programs\\Obsidian", added: false}
+        ];
+        UiData.application-rules-rows = [
+            {path: "C:\\Users\\Demo\\AppData\\Local\\Discord\\app-1.0.9163\\Discord.exe", name: "Discord.exe", match-scope: "C:\\Users\\Demo\\AppData\\Local\\Discord\\**\\Discord.exe", match-mode: 1, match-mode-label: "目录内同名", match-directory: "C:\\Users\\Demo\\AppData\\Local\\Discord", can-parent-dir: true, can-reset-dir: false, target-label: "策略组：Proxy", reject-missing: true, group-id: "g1", group-name: "AI 工具", target-missing: false, passthrough: false, show-missing: true},
+            {path: "C:\\Program Files\\Microsoft VS Code\\Code.exe", name: "Code.exe", match-scope: "C:\\Program Files\\Microsoft VS Code\\Code.exe", match-mode: 0, match-mode-label: "精确路径", match-directory: "", can-parent-dir: false, can-reset-dir: false, target-label: "策略组：AI 工具", reject-missing: false, group-id: "g1", group-name: "AI 工具", target-missing: false, passthrough: true, show-missing: true},
+            {path: "C:\\Games\\Launcher\\GameClient.exe", name: "GameClient.exe", match-scope: "仅按进程名：GameClient.exe", match-mode: 2, match-mode-label: "仅进程名", match-directory: "", can-parent-dir: false, can-reset-dir: false, target-label: "DIRECT（直连）", reject-missing: true, group-id: "", group-name: "", target-missing: false, passthrough: false, show-missing: false}
+        ];
     }
 }

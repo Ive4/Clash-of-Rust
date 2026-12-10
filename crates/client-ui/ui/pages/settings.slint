@@ -129,10 +129,10 @@ export component SettingsPage inherits PageSurface {
                 network-section := SettingsSection {
                     title: @tr("网络");
                     ListPanel {
-                        FormRow { title: @tr("应用代理");
+                        FormRow { title: @tr("nav" => "应用");
                             ActionButton {
                                 geometry-key: "desktop-application-rules-open";
-                                text: @tr("打开应用代理"); compact: true;
+                                text: @tr("打开应用"); compact: true;
                                 enabled: UiData.ready && !UiData.exiting;
                                 clicked => { UiActions.dispatch(Intent.application-rules-open, "", ""); }
                             }

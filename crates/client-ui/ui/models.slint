@@ -7,6 +7,7 @@ export struct LbGroupListItem { id: string, name: string, strategy: string, summ
 export struct LbSourceCheckItem { id: string, label: string, selected: bool, matched: string, excluded: string, preview-names: string, error: string }
 export struct LbMemberHealthItem { source: string, source-label: string, name: string, kind: string, udp: bool, status: string, delay: string, counters: string, error: string, checked-at: string, tone: int }
 export struct ProfileItem { id: string, name: string, source: string, detail: string, active: bool, local: bool, builtin: bool }
+export struct ImportPluginItem { id: string, name: string, version: string, description: string, detail: string, active: bool, before-activate: bool, status-label: string }
 export struct ConnectionItem { id: string, host: string, detail: string, rule: string, route: string, up: string, down: string, upload: string, download: string, process: string }
 export struct RuleItem { id: string, position: string, kind: string, value: string, policy: string, source: string, selected: bool, enabled: bool, raw: string }
 export struct ApplicationRuleItem { path: string, name: string, match-scope: string, match-mode: int, match-mode-label: string, match-directory: string, can-parent-dir: bool, can-reset-dir: bool, target-label: string, reject-missing: bool, group-id: string, group-name: string, target-missing: bool, passthrough: bool, show-missing: bool }

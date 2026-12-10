@@ -10,6 +10,7 @@ mod bindings;
 mod bootstrap;
 mod claude;
 mod format;
+mod import_plugins;
 mod intents;
 mod interaction;
 mod load_balance;
@@ -477,6 +478,7 @@ enum Message {
     Window((desktop_runtime::window::Id, desktop_runtime::window::Event)),
     ExitWindowState(Option<(desktop_runtime::Size, bool, Option<bool>)>),
     ExitFinished(Result<(), String>),
+    ImportPluginInstalled(Result<clash_client_core::import_plugins::InstalledPlugin, String>),
 }
 
 enum NetworkResult {
@@ -514,6 +516,7 @@ struct App {
     profile_extension: Option<profile_extension::Editor>,
     lb_editor: Option<load_balance::LbEditor>,
     group_health: Option<load_balance::GroupHealthViewer>,
+    import_plugins: Option<import_plugins::ImportPluginManager>,
     import_open: bool,
     accent_open: bool,
     connection_detail: Option<String>,
@@ -784,6 +787,7 @@ impl App {
             profile_extension: None,
             lb_editor: None,
             group_health: None,
+            import_plugins: None,
             import_open: false,
             accent_open: false,
             connection_detail: None,
@@ -3198,6 +3202,9 @@ impl App {
                     },
                     Message::ExitFinished,
                 );
+            }
+            Message::ImportPluginInstalled(result) => {
+                self.finish_import_plugin_install(result);
             }
             Message::ExitFinished(result) => match result {
                 Ok(()) => {

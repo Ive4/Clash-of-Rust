@@ -1,8 +1,14 @@
 //! Sandboxed import plugins that translate custom protocols/sessions into standard Clash YAML.
 
+pub mod github;
 pub mod manifest;
 pub mod runtime;
 pub mod store;
+
+pub use github::{
+    GitHubPluginSpec, install_import_plugin_from_github, install_import_plugin_from_source,
+    parse_github_spec,
+};
 
 pub use manifest::{
     DEFAULT_MAX_REQUESTS, FieldSpec, FieldType, LifecycleSpec, MAX_PLUGIN_BYTES,

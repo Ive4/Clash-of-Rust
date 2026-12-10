@@ -1852,11 +1852,33 @@ msgstr "Start the core to view group member health."
 msgid "未指定应用的默认出口"
 msgstr "Default outbound for other apps"
 
-msgid "应用代理"
-msgstr "App Proxy"
+msgctxt "nav"
+msgid "应用"
+msgstr "Apps"
 
-msgid "打开应用代理"
-msgstr "Open App Proxy"
+msgid "打开应用"
+msgstr "Open Apps"
+
+msgid "默认与接管"
+msgstr "Defaults & Capture"
+
+msgid "收起设置"
+msgstr "Hide Settings"
+
+msgid "搜索应用或出口"
+msgstr "Search apps or outbounds"
+
+msgid "从运行中添加"
+msgstr "Running Apps"
+
+msgid "分组"
+msgstr "Group"
+
+msgid "可调整搜索关键词或切换上方筛选分类。"
+msgstr "Adjust your search or switch filters above."
+
+msgid "未匹配到的应用将按默认出口处理；可从上方「从运行中添加」或「选择文件」添加。"
+msgstr "Unmatched apps follow the default outbound. Use “Running Apps” or “Choose file” above to add rules."
 
 msgid "生效范围"
 msgstr "Scope"

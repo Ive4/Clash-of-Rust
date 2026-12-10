@@ -302,6 +302,12 @@ export component SubscriptionsPage inherits PageSurface {
             Field { placeholder: @tr("搜索名称或来源"); focus-id: "page-search"; text <=> UiData.query; edited(value) => { UiActions.dispatch(Intent.query, value, ""); } }
             if YamlDocument.available: ActionButton { text: @tr("全局覆写"); geometry-key: "global-override"; clicked => { YamlDocument.open(1, ""); } }
             ActionButton {
+                text: @tr("插件管理");
+                geometry-key: "profile-import-plugins";
+                enabled: UiData.ready && !UiData.working && !UiData.exiting;
+                clicked => { UiActions.dispatch(Intent.import-plugin-open, "", ""); }
+            }
+            ActionButton {
                 text: @tr("跨订阅均衡");
                 geometry-key: "profile-lb-active";
                 enabled: UiData.ready && !UiData.working && !UiData.protected && !UiData.protection-pending;

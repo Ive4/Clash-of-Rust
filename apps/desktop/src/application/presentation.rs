@@ -2244,6 +2244,9 @@ impl App {
                 )
                 .into()
             });
+        } else if self.import_plugins.is_some() {
+            kind = 22;
+            self.present_import_plugins(data, language);
         } else if self.accent_open {
             kind = 12;
             data.set_modal_title(messages::accent_color_title(language).into());

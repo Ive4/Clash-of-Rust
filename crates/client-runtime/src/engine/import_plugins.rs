@@ -38,8 +38,8 @@ impl Engine {
 
         let plugin = self.store.load_import_plugin(&plugin_id)?;
         ensure!(
-            plugin.approved,
-            "导入插件 {} 尚未批准，请先核对摘要并批准后再使用",
+            plugin.is_active(),
+            "导入插件 {} 未启用或尚未批准，请先在插件管理中启用后再使用",
             plugin.manifest.id
         );
 
@@ -177,8 +177,8 @@ impl Engine {
             return Ok(None);
         }
         ensure!(
-            plugin.approved,
-            "订阅绑定的导入插件 {} 尚未批准或内容已变更，已中止操作以防使用过期配置",
+            plugin.is_active(),
+            "订阅绑定的导入插件 {} 已禁用或内容已变更，已中止操作以防使用过期配置",
             plugin.manifest.id
         );
 

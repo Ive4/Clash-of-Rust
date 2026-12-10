@@ -237,7 +237,7 @@ pub static COMMANDS: &[Spec] = &[
     command!(
         "plugin install",
         help_describe_plugin_install,
-        "plugin install DIR",
+        "plugin install SOURCE",
         1,
         1,
         ""
@@ -246,6 +246,22 @@ pub static COMMANDS: &[Spec] = &[
         "plugin approve",
         help_describe_plugin_approve,
         "plugin approve PLUGIN_ID",
+        1,
+        1,
+        ""
+    ),
+    command!(
+        "plugin enable",
+        help_describe_plugin_enable,
+        "plugin enable PLUGIN_ID",
+        1,
+        1,
+        ""
+    ),
+    command!(
+        "plugin disable",
+        help_describe_plugin_disable,
+        "plugin disable PLUGIN_ID",
         1,
         1,
         ""

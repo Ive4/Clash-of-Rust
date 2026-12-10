@@ -1,6 +1,7 @@
 use super::*;
 use clash_client_core::import_plugins::{
-    PluginEvent, PluginOutcome, PluginRunInput, SessionUpdate, load_plugin_from_dir, run_plugin,
+    PluginEvent, PluginOutcome, PluginRunInput, SessionUpdate, install_import_plugin_from_source,
+    load_plugin_from_dir, run_plugin,
 };
 use std::{collections::BTreeMap, path::Path};
 
@@ -17,13 +18,19 @@ pub(super) async fn execute(args: &Args) -> Result<()> {
         }
         "plugin install" => {
             let store = backend::store(args)?;
-            let installed = store.install_import_plugin(Path::new(&args.positional[0]))?;
+            let installed =
+                install_import_plugin_from_source(&store, &args.positional[0], &[]).await?;
             output::emit(args, serde_json::to_value(installed.summary())?)
         }
-        "plugin approve" => {
+        "plugin approve" | "plugin enable" => {
             let store = backend::store(args)?;
-            let approved = store.approve_import_plugin(&args.positional[0])?;
-            output::emit(args, serde_json::to_value(approved.summary())?)
+            let enabled = store.set_import_plugin_enabled(&args.positional[0], true)?;
+            output::emit(args, serde_json::to_value(enabled.summary())?)
+        }
+        "plugin disable" => {
+            let store = backend::store(args)?;
+            let disabled = store.set_import_plugin_enabled(&args.positional[0], false)?;
+            output::emit(args, serde_json::to_value(disabled.summary())?)
         }
         "plugin remove" => {
             let store = backend::store(args)?;

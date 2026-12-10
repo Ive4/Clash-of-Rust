@@ -24,6 +24,12 @@ pub struct PluginApproval {
     pub manifest_sha256: String,
     pub entry_sha256: String,
     pub approved_at: u64,
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
+}
+
+fn default_enabled() -> bool {
+    true
 }
 
 #[derive(Clone, Debug)]
@@ -32,6 +38,7 @@ pub struct InstalledPlugin {
     pub entry_source: String,
     pub digest: PluginDigest,
     pub approved: bool,
+    pub enabled: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,9 +53,14 @@ pub struct PluginSummary {
     pub manifest_sha256: String,
     pub entry_sha256: String,
     pub approved: bool,
+    pub enabled: bool,
 }
 
 impl InstalledPlugin {
+    pub fn is_active(&self) -> bool {
+        self.approved && self.enabled
+    }
+
     pub fn summary(&self) -> PluginSummary {
         PluginSummary {
             id: self.manifest.id.clone(),
@@ -61,6 +73,7 @@ impl InstalledPlugin {
             manifest_sha256: self.digest.manifest_sha256.clone(),
             entry_sha256: self.digest.entry_sha256.clone(),
             approved: self.approved,
+            enabled: self.enabled,
         }
     }
 }
@@ -212,6 +225,35 @@ impl Store {
 
     pub fn install_import_plugin(&self, source_dir: &Path) -> Result<InstalledPlugin> {
         let (manifest, entry_source, manifest_bytes, digest) = load_plugin_from_dir(source_dir)?;
+        self.write_installed_plugin(manifest, entry_source, &manifest_bytes, digest)
+    }
+
+    pub fn install_import_plugin_bytes(
+        &self,
+        manifest_bytes: &[u8],
+        entry_bytes: &[u8],
+    ) -> Result<InstalledPlugin> {
+        let manifest = PluginManifest::parse_json(manifest_bytes)?;
+        ensure!(
+            manifest_bytes.len().saturating_add(entry_bytes.len()) <= MAX_PLUGIN_BYTES,
+            "插件 manifest.json 与入口脚本总大小超过 1 MiB 限制"
+        );
+        let entry_source =
+            String::from_utf8(entry_bytes.to_vec()).context("插件入口脚本必须是合法的 UTF-8")?;
+        let digest = PluginDigest {
+            manifest_sha256: crate::file_hash::hex(Sha256::digest(manifest_bytes)),
+            entry_sha256: crate::file_hash::hex(Sha256::digest(entry_source.as_bytes())),
+        };
+        self.write_installed_plugin(manifest, entry_source, manifest_bytes, digest)
+    }
+
+    fn write_installed_plugin(
+        &self,
+        manifest: PluginManifest,
+        entry_source: String,
+        manifest_bytes: &[u8],
+        digest: PluginDigest,
+    ) -> Result<InstalledPlugin> {
         let installed_root = self.import_plugins_installed_dir()?;
         let plugin_dir = installed_root.join(&manifest.id);
         if plugin_dir.exists() {
@@ -219,13 +261,14 @@ impl Store {
         }
         fs::create_dir_all(&plugin_dir)?;
         restrict_dir_permissions(&plugin_dir)?;
-        write_atomic(&plugin_dir.join("manifest.json"), &manifest_bytes)?;
+        write_atomic(&plugin_dir.join("manifest.json"), manifest_bytes)?;
         write_atomic(&plugin_dir.join(&manifest.entry), entry_source.as_bytes())?;
         Ok(InstalledPlugin {
             manifest,
             entry_source,
             digest,
             approved: false,
+            enabled: false,
         })
     }
 
@@ -241,30 +284,41 @@ impl Store {
             "插件目录 ID 与 manifest.json 不一致"
         );
         let approval_path = plugin_dir.join("approval.json");
-        let approved = if approval_path.is_file() {
+        let (approved, enabled) = if approval_path.is_file() {
             match fs::read(&approval_path)
                 .ok()
                 .and_then(|bytes| serde_json::from_slice::<PluginApproval>(&bytes).ok())
             {
-                Some(approval) => {
-                    approval.plugin_id == plugin_id
+                Some(approval)
+                    if approval.plugin_id == plugin_id
                         && approval.manifest_sha256 == digest.manifest_sha256
-                        && approval.entry_sha256 == digest.entry_sha256
+                        && approval.entry_sha256 == digest.entry_sha256 =>
+                {
+                    (true, approval.enabled)
                 }
-                None => false,
+                _ => (false, false),
             }
         } else {
-            false
+            (false, false)
         };
         Ok(InstalledPlugin {
             manifest,
             entry_source,
             digest,
             approved,
+            enabled,
         })
     }
 
     pub fn approve_import_plugin(&self, plugin_id: &str) -> Result<InstalledPlugin> {
+        self.set_import_plugin_enabled(plugin_id, true)
+    }
+
+    pub fn set_import_plugin_enabled(
+        &self,
+        plugin_id: &str,
+        enabled: bool,
+    ) -> Result<InstalledPlugin> {
         let mut plugin = self.load_import_plugin(plugin_id)?;
         let plugin_dir = self.import_plugins_installed_dir()?.join(plugin_id);
         let approval = PluginApproval {
@@ -272,12 +326,14 @@ impl Store {
             manifest_sha256: plugin.digest.manifest_sha256.clone(),
             entry_sha256: plugin.digest.entry_sha256.clone(),
             approved_at: super::now_unix(),
+            enabled,
         };
         write_atomic(
             &plugin_dir.join("approval.json"),
             &serde_json::to_vec_pretty(&approval)?,
         )?;
         plugin.approved = true;
+        plugin.enabled = enabled;
         Ok(plugin)
     }
 
@@ -315,7 +371,7 @@ impl Store {
         Ok(self
             .list_import_plugins()?
             .into_iter()
-            .filter(|plugin| plugin.approved && plugin.manifest.matches_input(input))
+            .filter(|plugin| plugin.is_active() && plugin.manifest.matches_input(input))
             .collect())
     }
 
@@ -409,7 +465,7 @@ mod tests {
         );
 
         let approved = store.approve_import_plugin("example.nextin").unwrap();
-        assert!(approved.approved);
+        assert!(approved.is_active());
         assert_eq!(
             store
                 .match_approved_import_plugins("nextin://install?url=https://a.invalid")
@@ -417,6 +473,24 @@ mod tests {
                 .len(),
             1
         );
+
+        let disabled = store
+            .set_import_plugin_enabled("example.nextin", false)
+            .unwrap();
+        assert!(disabled.approved);
+        assert!(!disabled.enabled);
+        assert!(!disabled.is_active());
+        assert!(
+            store
+                .match_approved_import_plugins("nextin://install?url=https://a.invalid")
+                .unwrap()
+                .is_empty()
+        );
+
+        let reenabled = store
+            .set_import_plugin_enabled("example.nextin", true)
+            .unwrap();
+        assert!(reenabled.is_active());
 
         // Tampering with entry.js must immediately invalidate approval.
         fs::write(

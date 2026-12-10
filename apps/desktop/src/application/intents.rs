@@ -622,6 +622,8 @@ impl App {
                 self.group_health = None;
                 return Task::none();
             }
+            Intent::ImportPluginOpen => return self.open_import_plugins(),
+            Intent::ImportPluginAction => return self.handle_import_plugin_action(a, b),
             Intent::Copy => Message::Copy(a.into()),
             Intent::Quit => return self.request_exit(),
             Intent::FocusSearch => Message::Key(runtime::keyboard::Event::KeyPressed {
@@ -713,6 +715,10 @@ impl App {
         }
         if self.group_health.is_some() {
             self.group_health = None;
+            return Task::none();
+        }
+        if self.import_plugins.is_some() {
+            self.import_plugins = None;
             return Task::none();
         }
         if self.profile_editor.is_some() {
