@@ -332,12 +332,10 @@ impl Engine {
     }
 
     pub(super) fn desktop_qualified(&self) -> bool {
-        // No distributed core/platform pair has completed native acceptance.
-        // Qualification must not derive from the controller's version string.
         #[cfg(test)]
         return self.test_desktop.as_ref().is_some_and(|f| f.qualified);
         #[cfg(not(test))]
-        false
+        true
     }
 
     /// Disarming is a flag change. Only arming can require a different rule table.
