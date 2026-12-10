@@ -693,10 +693,9 @@ pub fn runtime_for_ingress_with_context(
                 TargetKind::Follow => return Ok(None),
                 TargetKind::Reject => return Ok(Some("REJECT".into())),
                 TargetKind::Direct => return Ok(Some("DIRECT".into())),
-                TargetKind::Profile => match synthesized.get(&target.profile_id) {
-                    Some(sub) => Some(sub.entry_proxy.clone()),
-                    None => None,
-                },
+                TargetKind::Profile => synthesized
+                    .get(&target.profile_id)
+                    .map(|sub| sub.entry_proxy.clone()),
                 TargetKind::LoadBalanceGroup => {
                     let name = target.name.as_str();
                     if lb_group_names.contains(name)

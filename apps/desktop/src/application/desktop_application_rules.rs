@@ -1068,7 +1068,7 @@ impl App {
             }
             .into(),
         );
-        let default_reject_missing = editor.map_or(true, |e| e.default_reject_missing);
+        let default_reject_missing = editor.is_none_or(|e| e.default_reject_missing);
         data.set_application_rules_default_reject_missing(default_reject_missing);
         data.set_application_rules_default_show_missing(default_show_missing);
         let default_chain = if editor.is_none() {

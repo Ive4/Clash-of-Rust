@@ -22,7 +22,7 @@ use winit::{
 };
 
 enum HostEvent {
-    Message(Message),
+    Message(Box<Message>),
     Native(native::Call),
     Ui(window::Id, UiEvent),
     Yaml(
@@ -59,7 +59,7 @@ impl HostEventQueue {
         }
         if self.pending_tick {
             self.pending_tick = false;
-            return Some(HostEvent::Message(Message::Tick));
+            return Some(HostEvent::Message(Box::new(Message::Tick)));
         }
         None
     }
@@ -92,16 +92,17 @@ fn host_channel() -> (HostProxy, HostEventReceiver) {
 }
 #[cfg(not(target_os = "macos"))]
 fn is_critical_host_event(event: &HostEvent) -> bool {
-    matches!(
-        event,
-        HostEvent::Ui(_, UiEvent::Close(_))
-            | HostEvent::Message(
-                Message::ExitWindowState(_)
-                    | Message::ExitFinished(_)
-                    | Message::WindowStateSaved(_)
-                    | Message::Tray(tray::Command::Exit)
-            )
-    )
+    match event {
+        HostEvent::Ui(_, UiEvent::Close(_)) => true,
+        HostEvent::Message(message) => matches!(
+            message.as_ref(),
+            Message::ExitWindowState(_)
+                | Message::ExitFinished(_)
+                | Message::WindowStateSaved(_)
+                | Message::Tray(tray::Command::Exit)
+        ),
+        _ => false,
+    }
 }
 #[cfg(not(target_os = "macos"))]
 impl HostProxy {
@@ -111,7 +112,7 @@ impl HostProxy {
             return Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe));
         }
         match event {
-            HostEvent::Message(Message::Tick) => {
+            HostEvent::Message(message) if matches!(message.as_ref(), Message::Tick) => {
                 queue.pending_tick = true;
             }
             HostEvent::Ui(id, event @ UiEvent::Geometry { .. }) => {
@@ -525,7 +526,9 @@ pub(super) fn run(
         loop {
             interval.tick().await;
             if !tick_pending.swap(true, Ordering::AcqRel)
-                && proxy.send_event(HostEvent::Message(Message::Tick)).is_err()
+                && proxy
+                    .send_event(HostEvent::Message(Box::new(Message::Tick)))
+                    .is_err()
             {
                 break;
             }
@@ -588,7 +591,10 @@ impl DesktopHost {
         self.worker.spawn(async move {
             let mut stream = task.0;
             while let Some(message) = stream.next().await {
-                if proxy.send_event(HostEvent::Message(message)).is_err() {
+                if proxy
+                    .send_event(HostEvent::Message(Box::new(message)))
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -648,7 +654,7 @@ impl DesktopHost {
             self.worker.spawn(async move {
                 while let Some(command) = tray::next().await {
                     if proxy
-                        .send_event(HostEvent::Message(Message::Tray(command)))
+                        .send_event(HostEvent::Message(Box::new(Message::Tray(command))))
                         .is_err()
                     {
                         break;
@@ -720,7 +726,9 @@ impl DesktopHost {
         let proxy = self.proxy.clone();
         self.worker.spawn(async move {
             let result = state.save().await.map_err(|error| format!("{error:#}"));
-            let _ = proxy.send_event(HostEvent::Message(Message::WindowStateSaved(result)));
+            let _ = proxy.send_event(HostEvent::Message(Box::new(Message::WindowStateSaved(
+                result,
+            ))));
         });
     }
     fn sync(&mut self) {
@@ -773,7 +781,9 @@ impl DesktopHost {
             let proxy = self.proxy.clone();
             self.worker.spawn(async move {
                 let result = state.save().await.map_err(|error| format!("{error:#}"));
-                let _ = proxy.send_event(HostEvent::Message(Message::WindowStateSaved(result)));
+                let _ = proxy.send_event(HostEvent::Message(Box::new(Message::WindowStateSaved(
+                    result,
+                ))));
             });
         }
         window.cancel_yaml();
@@ -1106,7 +1116,7 @@ impl DesktopHost {
     }
     fn event(&mut self, event: HostEvent) {
         match event {
-            HostEvent::Message(message) => self.message(message),
+            HostEvent::Message(message) => self.message(*message),
             HostEvent::Native(call) => {
                 call(self);
                 self.sync();
@@ -1720,7 +1730,9 @@ mod tests {
                     },
                 ))
                 .unwrap();
-            proxy.send_event(HostEvent::Message(Message::Tick)).unwrap();
+            proxy
+                .send_event(HostEvent::Message(Box::new(Message::Tick)))
+                .unwrap();
         }
         for rev in 1..=(HOST_EVENT_LIMIT as u64 + 5) {
             proxy
@@ -1758,7 +1770,7 @@ mod tests {
         ));
         assert!(matches!(
             &drained[HOST_EVENT_LIMIT + 1],
-            HostEvent::Message(Message::Tick)
+            HostEvent::Message(message) if matches!(message.as_ref(), Message::Tick)
         ));
     }
 }
