@@ -3209,7 +3209,7 @@ impl App {
             Message::ExitFinished(result) => match result {
                 Ok(()) => {
                     #[cfg(target_os = "macos")]
-                    if let Some(session) = &self.updates.installing
+                    if let Some(session) = self.updates.installing.clone()
                         && let Err(error) = session.commit()
                     {
                         self.exiting = false;
