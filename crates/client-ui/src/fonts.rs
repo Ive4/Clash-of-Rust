@@ -1,6 +1,7 @@
 use slint::fontique_012::{fontique, shared_collection};
 use std::sync::Arc;
 
+#[allow(dead_code)]
 pub fn preferred_ui_font() -> slint::SharedString {
     let mut collection = shared_collection();
     #[cfg(windows)]

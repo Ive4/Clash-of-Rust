@@ -920,6 +920,7 @@ enum Update {
     ),
     Log(String, String),
     Geo(u64, std::result::Result<tempfile::TempDir, String>),
+    #[allow(clippy::type_complexity)]
     FakeIpPreset(
         u64,
         config::FakeIpFilterPreset,

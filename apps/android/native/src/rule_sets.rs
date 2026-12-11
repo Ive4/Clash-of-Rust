@@ -114,7 +114,8 @@ pub(super) async fn fetch_dustinwin_release_assets(
     let mut assets = None;
     let mut last_err = anyhow::anyhow!("Release metadata unavailable");
     for route in routes {
-        match fetch_release_assets(DUSTINWIN_RULESET_RELEASE_API, &[route.clone()]).await {
+        match fetch_release_assets(DUSTINWIN_RULESET_RELEASE_API, std::slice::from_ref(route)).await
+        {
             Ok(list) => {
                 assets = Some(list);
                 break;
@@ -154,7 +155,7 @@ pub(super) async fn fetch_fake_ip_preset_if_changed(
     }
     let mut downloaded = Err(anyhow::anyhow!("No download route"));
     for route in routes {
-        downloaded = download_verified_asset(asset, &[route.clone()], false).await;
+        downloaded = download_verified_asset(asset, std::slice::from_ref(route), false).await;
         if downloaded.is_ok() {
             break;
         }
@@ -345,6 +346,7 @@ fn parse_preset_format(raw: &str, language: config::Language) -> Result<Format> 
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spawn_preset_batch(
     state: &mut State,
     generation: u64,
@@ -407,7 +409,9 @@ fn spawn_preset_batch(
                     }
                     let mut downloaded = Err(anyhow::anyhow!("No download route"));
                     for route in &routes {
-                        downloaded = download_verified_asset(asset, &[route.clone()], false).await;
+                        downloaded =
+                            download_verified_asset(asset, std::slice::from_ref(route), false)
+                                .await;
                         if downloaded.is_ok() {
                             break;
                         }
@@ -511,9 +515,12 @@ fn spawn_refresh_all(
                                 Ok(_) => {
                                     let mut downloaded = Err(anyhow::anyhow!("No download route"));
                                     for route in &routes {
-                                        downloaded =
-                                            download_verified_asset(asset, &[route.clone()], false)
-                                                .await;
+                                        downloaded = download_verified_asset(
+                                            asset,
+                                            std::slice::from_ref(route),
+                                            false,
+                                        )
+                                        .await;
                                         if downloaded.is_ok() {
                                             break;
                                         }
