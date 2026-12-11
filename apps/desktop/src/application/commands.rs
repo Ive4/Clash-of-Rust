@@ -56,7 +56,6 @@ pub(super) enum Action {
     ProxyMode(ProxyMode),
     ToggleProxy(ProxyMethod),
     Select(String, String),
-    Delay(String),
     Close(String),
     CloseAll,
     RequestDiagnostics { enabled: bool, revision: u64 },
@@ -83,7 +82,6 @@ impl Action {
                 | Self::LoadRules(_)
                 | Self::RefreshTray
                 | Self::OpenProfiles
-                | Self::Delay(_)
                 | Self::ClearLogs
                 | Self::ExportLogs
                 | Self::ClaudeProtection(false)
@@ -119,6 +117,7 @@ pub(super) struct Reply {
     pub(super) profile_edit: bool,
     pub(super) profile_import: bool,
     pub(super) profile_updated: bool,
+    pub(super) selected_node: Option<String>,
     pub(super) scope: Scope,
     pub(super) start_requested: bool,
     pub(super) settings: Settings,
@@ -185,6 +184,10 @@ pub(super) async fn execute(
         _ => None,
     };
     let updating_profile = updated_profile_id.is_some();
+    let selected_node = match &action {
+        Action::Select(_, node) => Some(node.clone()),
+        _ => None,
+    };
     let refresh_tray = matches!(
         action,
         Action::RefreshTray
@@ -685,14 +688,6 @@ pub(super) async fn execute(
                 engine.select_node(&group, &node).await?;
                 Ok(messages::action_node_selected(language, node))
             }
-            Action::Delay(node) => {
-                let delay = engine.api.delay(&node).await?;
-                Ok(if delay == 0 {
-                    messages::action_node_delay_failed(language, node)
-                } else {
-                    messages::action_node_delay(language, delay, node)
-                })
-            }
             Action::Close(id) => {
                 engine.api.close_connection(&id).await?;
                 Ok(messages::action_connection_closed(language).into())
@@ -818,6 +813,7 @@ pub(super) async fn execute(
         profile_edit,
         profile_import,
         profile_updated,
+        selected_node: notice.is_ok().then_some(selected_node).flatten(),
         tray_nodes,
         scope,
         start_requested,
@@ -857,7 +853,6 @@ mod synchronization_tests {
             Action::Start,
             Action::LoadRules("fixture".into()),
             Action::OpenProfiles,
-            Action::Delay("node".into()),
             Action::ExportLogs,
             Action::ClearLogs,
             Action::ClaudeProtection(false),

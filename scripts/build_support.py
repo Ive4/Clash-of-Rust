@@ -18,7 +18,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
 FORK_REVISION_FILE = 'crates/client-core/fork-revision.txt'
-MEOW_VERSION = re.compile(r'\d+\.\d+\.\d+(?:-f[1-9]\d*)?')
+MEOW_VERSION = re.compile(r'\d+\.\d+\.\d+(?:-f(?:0|[1-9]\d*))?')
 RESOURCE_NAMES = ('default.yaml', 'settings-defaults.json')
 GEO_NAMES = ('GeoIP.dat', 'GeoSite.dat', 'Country.mmdb', 'ASN.mmdb')
 
@@ -60,8 +60,8 @@ def manifest_version(text, revision=None):
     if revision is None:
         return base
     revision = revision.strip()
-    if not re.fullmatch(r'[1-9][0-9]*', revision):
-        raise ValueError('fork-revision.txt must contain a positive decimal revision without leading zeros')
+    if not re.fullmatch(r'0|[1-9][0-9]*', revision):
+        raise ValueError('fork-revision.txt must contain a non-negative decimal revision without leading zeros')
     if '-' in base or '+' in base:
         raise ValueError('Cargo workspace version must be a bare base version')
     return validate_version(f'{base}-f{revision}')
@@ -168,7 +168,7 @@ def numeric_version(version):
 
 
 def maintenance_revision(version):
-    match = re.fullmatch(r'f([1-9][0-9]*)', version.partition('-')[2])
+    match = re.fullmatch(r'f(0|[1-9][0-9]*)', version.partition('-')[2])
     return match[1] if match else None
 
 

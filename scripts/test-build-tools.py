@@ -8978,13 +8978,13 @@ runpy.run_path(str(script), run_name='__main__')
             (root/'Cargo.toml').write_text('[workspace.package]\nversion = "0.7.5"\n')
             revision = root/'crates/client-core/fork-revision.txt'
             revision.parent.mkdir(parents=True)
-            for number in ('1', '10'):
+            for number in ('0', '1', '10'):
                 revision.write_text(number+'\n')
                 version = f'0.7.5-f{number}'
                 self.assertEqual(build.package_version(root), version)
                 self.assertEqual(build.deb_version(version), f'0.7.5+f{number}')
                 self.assertEqual(linux_native_package.native_version(version, 'pre.'), f'0.7.5.{number}')
-            for invalid in ('0', '01', '2.1', 'f2'):
+            for invalid in ('00', '01', '2.1', 'f2'):
                 revision.write_text(invalid)
                 with self.assertRaises(ValueError):
                     build.package_version(root)

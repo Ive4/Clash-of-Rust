@@ -7,10 +7,11 @@ pub fn resolve() -> String {
 
     let revision = include_str!("fork-revision.txt").trim();
     assert!(
-        !revision.is_empty()
-            && !revision.starts_with('0')
-            && revision.bytes().all(|byte| byte.is_ascii_digit()),
-        "fork-revision.txt must contain a positive decimal revision without leading zeros"
+        revision == "0"
+            || (!revision.is_empty()
+                && !revision.starts_with('0')
+                && revision.bytes().all(|byte| byte.is_ascii_digit())),
+        "fork-revision.txt must contain a non-negative decimal revision without leading zeros"
     );
     let base = std::env::var("CARGO_PKG_VERSION").expect("cargo sets CARGO_PKG_VERSION");
     assert!(

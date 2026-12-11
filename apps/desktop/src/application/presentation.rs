@@ -316,9 +316,11 @@ impl App {
         ));
     }
 
-    pub(super) fn proxy_rows(&self) -> (usize, Vec<(GroupItem, Vec<NodePair>)>) {
-        let language = self.presentation_language;
-        let query = self.query.to_lowercase();
+    fn filtered_proxy_groups(
+        &self,
+        query: &str,
+        language: Language,
+    ) -> Vec<(&clash_of_rust::api::Text, &clash_of_rust::api::Proxy)> {
         let sub_filter = self.proxy_sub_filter.as_str();
         let mut groups: Vec<_> = self
             .snapshot
@@ -333,9 +335,9 @@ impl App {
                 if !sub_filter.is_empty() && bucket != sub_filter {
                     return false;
                 }
-                contains_query(group, &query)
-                    || title.as_deref().is_some_and(|t| contains_query(t, &query))
-                    || proxy.all.iter().any(|node| contains_query(node, &query))
+                contains_query(group, query)
+                    || title.as_deref().is_some_and(|t| contains_query(t, query))
+                    || proxy.all.iter().any(|node| contains_query(node, query))
             })
             .collect();
         clash_client_core::active_route::arrange_groups(
@@ -346,6 +348,51 @@ impl App {
             self.snapshot.route_group.as_deref(),
             &self.snapshot.proxies,
         );
+        groups
+    }
+
+    pub(super) fn proxy_group_expanded(&self, group_name: &str) -> bool {
+        let language = self.presentation_language;
+        let query = self.query.to_lowercase();
+        let active_chain = clash_client_core::active_route::active_chain_groups(
+            self.snapshot.active_group.as_deref(),
+            &self.snapshot.proxies,
+        );
+        let index = if query.is_empty() {
+            usize::MAX
+        } else {
+            let groups = self.filtered_proxy_groups(&query, language);
+            let total = groups.len();
+            let offset = if self.settings.proxy_groups_paginated {
+                self.list_offset
+                    .min(total.saturating_sub(1) / GROUP_PAGE_SIZE * GROUP_PAGE_SIZE)
+            } else {
+                0
+            };
+            let end = if self.settings.proxy_groups_paginated {
+                (offset + GROUP_PAGE_SIZE).min(total)
+            } else {
+                total
+            };
+            groups[offset..end]
+                .iter()
+                .position(|(name, _)| name.as_str() == group_name)
+                .unwrap_or(usize::MAX)
+        };
+        clash_client_core::active_route::group_expanded(
+            group_name,
+            &active_chain,
+            &query,
+            index,
+            GROUP_SEARCH_EXPANSION_LIMIT,
+            &self.group_expansion,
+        )
+    }
+
+    pub(super) fn proxy_rows(&self) -> (usize, Vec<(GroupItem, Vec<NodePair>)>) {
+        let language = self.presentation_language;
+        let query = self.query.to_lowercase();
+        let groups = self.filtered_proxy_groups(&query, language);
         let active_chain = clash_client_core::active_route::active_chain_groups(
             self.snapshot.active_group.as_deref(),
             &self.snapshot.proxies,
@@ -367,8 +414,14 @@ impl App {
         orders.retain(|name, _| {
             visible.iter().enumerate().any(|(index, (group, _))| {
                 *group == name
-                    && (self.expanded.contains(name.as_str())
-                        || (!query.is_empty() && index < GROUP_SEARCH_EXPANSION_LIMIT))
+                    && clash_client_core::active_route::group_expanded(
+                        name.as_str(),
+                        &active_chain,
+                        &query,
+                        index,
+                        GROUP_SEARCH_EXPANSION_LIMIT,
+                        &self.group_expansion,
+                    )
             })
         });
         let mut rows = Vec::with_capacity(visible.len());
@@ -376,8 +429,14 @@ impl App {
         let unknown_kind = SharedString::from("");
         for (index, &(group, proxy)) in visible.iter().enumerate() {
             let group_name = SharedString::from(group.shared());
-            let expanded = self.expanded.contains(group.as_str())
-                || (!query.is_empty() && index < GROUP_SEARCH_EXPANSION_LIMIT);
+            let expanded = clash_client_core::active_route::group_expanded(
+                group.as_str(),
+                &active_chain,
+                &query,
+                index,
+                GROUP_SEARCH_EXPANSION_LIMIT,
+                &self.group_expansion,
+            );
             let mut pairs = Vec::new();
             let mut count = 0;
             let mut start = 0;
@@ -401,17 +460,22 @@ impl App {
                 let mut node = |index: usize| {
                     let source_name = &proxy.all[index];
                     let name = source_name.as_str();
-                    let delay = self.node_delay(name);
+                    let testing = self.node_testing(name);
+                    let delay = if testing { None } else { self.node_delay(name) };
                     let kind = self
                         .snapshot
                         .proxies
                         .proxies
                         .get(name)
                         .map_or_else(|| unknown_kind.clone(), |node| node.kind.shared().into());
-                    let delay_label = delay_labels
-                        .entry(delay)
-                        .or_insert_with(|| proxy_order::delay_label_in(delay, language).into())
-                        .clone();
+                    let delay_label = if testing {
+                        SharedString::from("")
+                    } else {
+                        delay_labels
+                            .entry(delay)
+                            .or_insert_with(|| proxy_order::delay_label_in(delay, language).into())
+                            .clone()
+                    };
                     NodeItem {
                         group: group_name.clone(),
                         name: source_name.shared().into(),
@@ -420,6 +484,7 @@ impl App {
                         kind,
                         delay: delay_label,
                         tone: proxy_order::delay_tone(delay),
+                        testing,
                         details: proxy_order::node_chain(name, &self.snapshot.proxies).into(),
                     }
                 };
@@ -441,7 +506,7 @@ impl App {
                     detail: messages::proxy_group_detail(language, proxy.all.len(), &proxy.kind)
                         .into(),
                     expanded,
-                    testing: self.testing_groups.contains(group.as_str()),
+                    testing: self.testing_groups.contains_key(group.as_str()),
                     health_available: matches!(proxy.kind.as_str(), "LoadBalance" | "Auto"),
                     auto_managed: proxy.kind != "Selector",
                     active_route: active_chain.iter().any(|name| *name == group.as_str()),

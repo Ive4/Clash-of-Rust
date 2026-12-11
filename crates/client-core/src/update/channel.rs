@@ -8,9 +8,10 @@ pub const PRERELEASE_WAIT: std::time::Duration = std::time::Duration::from_secs(
 
 pub fn maintenance_revision(version: &Version) -> Option<&str> {
     let revision = version.pre.as_str().strip_prefix('f')?;
-    (!revision.is_empty()
-        && !revision.starts_with('0')
-        && revision.bytes().all(|byte| byte.is_ascii_digit()))
+    (revision == "0"
+        || (!revision.is_empty()
+            && !revision.starts_with('0')
+            && revision.bytes().all(|byte| byte.is_ascii_digit())))
     .then_some(revision)
 }
 

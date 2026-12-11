@@ -48,11 +48,11 @@ flock --shared --nonblock --conflict-exit-code 75 9 || exit "$?"
 
 ## 版本管理
 
-维护者的修复与新功能在 `main` 开发。应用沿用 Meow-rs 的维护版命名。根 [Cargo.toml](../Cargo.toml) 的 `[workspace.package].version` 保存基础版本，[fork-revision.txt](../crates/client-core/fork-revision.txt) 保存从 `1` 开始的正整数维护号。程序和安装包把两者组合为 `0.7.5-f1`，对应发布标签 `v0.7.5-f1`。
+维护者的修复与新功能在 `main` 开发。应用沿用 Meow-rs 的维护版命名。根 [Cargo.toml](../Cargo.toml) 的 `[workspace.package].version` 保存基础版本，[fork-revision.txt](../crates/client-core/fork-revision.txt) 保存从 `0` 开始的非负整数维护号。程序和安装包把两者组合为 `0.7.6-f0`，对应发布标签 `v0.7.6-f0`。
 
-同一基础版本发布维护包时递增维护号。切换到新基础版本时同步 workspace 和 `Cargo.lock`，维护号从 `1` 开始。历史版本仍使用其原来的版本标识。准备发布或调整版本前确认维护者的授权，并重新生成同提交的构建产物与 CI 回执。
+同一基础版本发布维护包时递增维护号。切换到新基础版本时同步 workspace 和 `Cargo.lock`，维护号从 `0` 开始。历史版本仍使用其原来的版本标识。准备发布或调整版本前确认维护者的授权，并重新生成同提交的构建产物与 CI 回执。
 
-维护号按数字比较，同一基础版本按 `0.7.5 < 0.7.5-f1 < 0.7.5-f9 < 0.7.5-f10` 排序。正式与预发布发布方式由 [发布工作流](workflows/release.md) 控制。
+维护号按数字比较，同一基础版本按 `0.7.6 < 0.7.6-f0 < 0.7.6-f1 < 0.7.6-f9 < 0.7.6-f10` 排序。正式与预发布发布方式由 [发布工作流](workflows/release.md) 控制。
 
 安装包版本核验及高版本本地包的更新行为见[版本与更新通道](workflows/versions.md#版本与更新通道)。
 

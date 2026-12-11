@@ -815,6 +815,7 @@ mod tests {
             remote: false,
             profile_import: false,
             profile_updated: false,
+            selected_node: None,
             profile_edit: false,
             scope: Scope::Claude,
             start_requested: false,

@@ -7,7 +7,7 @@ val baseVersion = providers.fileContents(checkout.file("Cargo.toml")).asText.map
         .find(workspace)?.groupValues?.get(1) ?: error("Missing Cargo workspace base version")
 }
 val forkRevision = providers.fileContents(checkout.file("crates/client-core/fork-revision.txt")).asText.map { text ->
-    text.trim().also { require(it.matches(Regex("[1-9][0-9]*"))) { "Invalid fork revision" } }
+    text.trim().also { require(it.matches(Regex("0|[1-9][0-9]*"))) { "Invalid fork revision" } }
 }
 val appVersion = providers.gradleProperty("appVersion")
     .orElse(baseVersion.zip(forkRevision) { base, revision -> "$base-f$revision" })
