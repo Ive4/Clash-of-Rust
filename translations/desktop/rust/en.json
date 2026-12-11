@@ -144,7 +144,10 @@
   "action_subscription_deleted": "Subscription removed. If it was active, the app switched to the default direct connection.",
   "action_subscription_directory_opened": "Subscription directory opened",
   "action_subscription_edited": "Subscription saved. Select Update to reload a changed source.",
+  "action_subscription_group_conflict_saved": "Subscription group conflict policy saved",
   "action_subscription_interval_saved": "Subscription update interval saved",
+  "subscription_conflict_description": "Updating \"{name}\" found conflicting proxy group names: {groups}.\n\nChoose \"Prefer local\" to keep your local groups while applying non-conflicting updates, or \"Overwrite (prefer updated)\" to use the updated subscription's groups.",
+  "subscription_conflict_title": "Proxy group conflict",
   "action_subscription_updated": "Subscription updated",
   "action_subscription_view_saved": "Subscription display saved",
   "action_system_proxy_disabled": "System proxy disabled",
@@ -340,5 +343,7 @@
   "auto_health_delay_cost": "Cost {cost} ms",
   "auto_health_metric_jitter": "Jitter {jitter} ms",
   "auto_health_metric_fail_rate": "Fail {rate}%",
-  "auto_health_member_active": "Active"
+  "auto_health_member_active": "Active",
+  "action_fake_ip_filter_preset_saved": "Fake-IP filter preset saved",
+  "action_geo_source_switched": "Geo data source switched and updated"
 }

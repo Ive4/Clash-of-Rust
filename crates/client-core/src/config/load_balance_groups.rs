@@ -1,5 +1,5 @@
 //! Cross-subscription load-balance group definitions, regex preview, and safe YAML injection.
-use super::{Profile, Settings, parse_profile};
+use super::{Profile, Settings, SubscriptionGroupConflictPolicy, parse_profile};
 use anyhow::{Context, Result, bail, ensure};
 use fancy_regex::Regex;
 use reqwest::Url;
@@ -467,10 +467,19 @@ pub fn preview_group(
     snapshots: &BTreeMap<String, SourceSnapshot>,
     target_map: Option<&Mapping>,
 ) -> GroupPreview {
+    preview_group_with_policy(group, snapshots, target_map, None)
+}
+
+pub fn preview_group_with_policy(
+    group: &CrossSubLoadBalanceGroup,
+    snapshots: &BTreeMap<String, SourceSnapshot>,
+    target_map: Option<&Mapping>,
+    conflict_policy: Option<SubscriptionGroupConflictPolicy>,
+) -> GroupPreview {
     let mut error = group.validate_structure().err().map(|e| e.to_string());
     if error.is_none()
         && let Some(target_map) = target_map
-        && let Err(conflict) = check_target_conflicts(group, target_map)
+        && let Err(conflict) = check_target_conflicts_with_policy(group, target_map, conflict_policy)
     {
         error = Some(conflict.to_string());
     }
@@ -543,19 +552,29 @@ pub fn preview_group(
     }
 }
 
-fn check_target_conflicts(group: &CrossSubLoadBalanceGroup, target_map: &Mapping) -> Result<()> {
-    let existing_proxies = target_map
-        .get("proxies")
-        .and_then(Value::as_sequence)
-        .into_iter()
-        .flatten()
-        .filter_map(|entry| entry.get("name").and_then(Value::as_str));
-    for name in existing_proxies {
-        ensure!(
-            name != group.name,
-            "策略组名称「{}」与目标配置中的节点名称冲突",
-            group.name
-        );
+fn check_target_conflicts_with_policy(
+    group: &CrossSubLoadBalanceGroup,
+    target_map: &Mapping,
+    conflict_policy: Option<SubscriptionGroupConflictPolicy>,
+) -> Result<()> {
+    let allow_local_override = matches!(
+        conflict_policy,
+        Some(SubscriptionGroupConflictPolicy::PreferLocal)
+    );
+    if !allow_local_override {
+        let existing_proxies = target_map
+            .get("proxies")
+            .and_then(Value::as_sequence)
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| entry.get("name").and_then(Value::as_str));
+        for name in existing_proxies {
+            ensure!(
+                name != group.name,
+                "策略组名称「{}」与目标配置中的节点名称冲突",
+                group.name
+            );
+        }
     }
 
     let mut select_groups = BTreeSet::new();
@@ -571,11 +590,15 @@ fn check_target_conflicts(group: &CrossSubLoadBalanceGroup, target_map: &Mapping
             }
         }
     }
-    ensure!(
-        !all_groups.contains(group.name.as_str()),
-        "策略组名称「{}」与目标配置中已有策略组冲突",
-        group.name
-    );
+    if !allow_local_override {
+        ensure!(
+            !all_groups.contains(group.name.as_str()),
+            "策略组名称「{}」与目标配置中已有策略组冲突",
+            group.name
+        );
+    } else {
+        select_groups.remove(group.name.as_str());
+    }
     for attach in &group.attach_to_groups {
         ensure!(
             select_groups.contains(attach.as_str()),
@@ -604,15 +627,83 @@ pub fn inject_load_balance_groups(
     inline_providers: bool,
     require_non_empty: bool,
 ) -> Result<()> {
+    inject_load_balance_groups_with_policy(
+        map,
+        groups,
+        snapshots,
+        inline_providers,
+        require_non_empty,
+        SubscriptionGroupConflictPolicy::PreferLocal,
+    )
+}
+
+pub fn inject_load_balance_groups_with_policy(
+    map: &mut Mapping,
+    groups: &[CrossSubLoadBalanceGroup],
+    snapshots: &BTreeMap<String, SourceSnapshot>,
+    inline_providers: bool,
+    require_non_empty: bool,
+    conflict_policy: SubscriptionGroupConflictPolicy,
+) -> Result<()> {
     if groups.is_empty() {
         return Ok(());
     }
     validate_profile_groups(groups)?;
 
+    let existing_proxy_names: BTreeSet<String> = map
+        .get("proxies")
+        .and_then(Value::as_sequence)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.get("name").and_then(Value::as_str))
+        .map(str::to_owned)
+        .collect();
+    let mut existing_group_names = BTreeSet::new();
+    let mut select_groups = BTreeSet::new();
+    if let Some(existing_groups) = map.get("proxy-groups").and_then(Value::as_sequence) {
+        for entry in existing_groups {
+            let Some(name) = entry.get("name").and_then(Value::as_str) else {
+                continue;
+            };
+            existing_group_names.insert(name.to_owned());
+            if entry.get("type").and_then(Value::as_str) == Some("select") {
+                select_groups.insert(name.to_owned());
+            }
+        }
+    }
+
+    let mut active_groups = Vec::with_capacity(groups.len());
+    let mut conflicting_proxy_names = BTreeSet::new();
     for group in groups {
-        check_target_conflicts(group, map)?;
-        if require_non_empty {
-            let preview = preview_group(group, snapshots, Some(map));
+        let conflicts_group = existing_group_names.contains(group.name.as_str());
+        let conflicts_proxy = existing_proxy_names.contains(group.name.as_str());
+        match conflict_policy {
+            SubscriptionGroupConflictPolicy::PreferUpdated => {
+                if conflicts_group || conflicts_proxy {
+                    continue;
+                }
+            }
+            SubscriptionGroupConflictPolicy::PreferLocal => {
+                if conflicts_group {
+                    select_groups.remove(group.name.as_str());
+                }
+                if conflicts_proxy {
+                    conflicting_proxy_names.insert(group.name.clone());
+                }
+            }
+        }
+        active_groups.push(group);
+    }
+
+    if active_groups.is_empty() {
+        return Ok(());
+    }
+
+    if require_non_empty {
+        for group in &active_groups {
+            check_target_conflicts_with_policy(group, map, Some(conflict_policy))?;
+            let preview =
+                preview_group_with_policy(group, snapshots, Some(map), Some(conflict_policy));
             if let Some(error) = preview.error {
                 bail!("跨订阅负载均衡组「{}」：{error}", group.name);
             }
@@ -622,6 +713,17 @@ pub fn inject_load_balance_groups(
                 group.name
             );
         }
+    }
+
+    if !conflicting_proxy_names.is_empty()
+        && let Some(proxies) = map.get_mut("proxies").and_then(Value::as_sequence_mut)
+    {
+        proxies.retain(|entry| {
+            entry
+                .get("name")
+                .and_then(Value::as_str)
+                .is_none_or(|name| !conflicting_proxy_names.contains(name))
+        });
     }
 
     let providers_entry = map
@@ -634,10 +736,10 @@ pub fn inject_load_balance_groups(
         .as_mapping_mut()
         .context("目标配置的 proxy-providers 必须是映射对象")?;
 
-    let mut injected_groups = Vec::with_capacity(groups.len());
+    let mut injected_groups = Vec::with_capacity(active_groups.len());
     let mut attachments: BTreeMap<String, Vec<String>> = BTreeMap::new();
 
-    for group in groups {
+    for group in active_groups {
         let mut use_providers = Vec::with_capacity(group.sources.len());
         for source_id in &group.sources {
             let snapshot = snapshots
@@ -738,13 +840,15 @@ pub fn inject_load_balance_groups(
         );
         group_map.insert("lazy".into(), Value::from(group.health_policy.lazy));
         group_map.insert("health-policy".into(), Value::Mapping(health_policy));
-        injected_groups.push(Value::Mapping(group_map));
+        injected_groups.push((group.name.clone(), Value::Mapping(group_map)));
 
         for select_name in &group.attach_to_groups {
-            attachments
-                .entry(select_name.clone())
-                .or_default()
-                .push(group.name.clone());
+            if select_groups.contains(select_name.as_str()) {
+                attachments
+                    .entry(select_name.clone())
+                    .or_default()
+                    .push(group.name.clone());
+            }
         }
     }
 
@@ -758,15 +862,30 @@ pub fn inject_load_balance_groups(
         .as_sequence_mut()
         .context("目标配置的 proxy-groups 必须是列表")?;
 
+    let mut replaced_by_name: BTreeMap<String, Value> = BTreeMap::new();
+    let mut appended_groups = Vec::with_capacity(injected_groups.len());
+    for (name, value) in injected_groups {
+        if existing_group_names.contains(&name) {
+            replaced_by_name.insert(name, value);
+        } else {
+            appended_groups.push(value);
+        }
+    }
+
     for item in group_seq.iter_mut() {
-        let Some(mapping) = item.as_mapping_mut() else {
-            continue;
-        };
-        let Some(name) = mapping
-            .get("name")
+        let Some(name) = item
+            .as_mapping()
+            .and_then(|mapping| mapping.get("name"))
             .and_then(Value::as_str)
             .map(str::to_owned)
         else {
+            continue;
+        };
+        if let Some(replacement) = replaced_by_name.remove(&name) {
+            *item = replacement;
+            continue;
+        }
+        let Some(mapping) = item.as_mapping_mut() else {
             continue;
         };
         if let Some(extra) = attachments.get(&name) {
@@ -786,7 +905,7 @@ pub fn inject_load_balance_groups(
             }
         }
     }
-    group_seq.extend(injected_groups);
+    group_seq.extend(appended_groups);
     Ok(())
 }
 
@@ -986,5 +1105,134 @@ mod tests {
         let payload = provider["payload"].as_sequence().unwrap();
         assert_eq!(payload.len(), 1);
         assert_eq!(payload[0]["name"], "香港 01");
+    }
+
+    #[test]
+    fn conflict_policy_prefer_local_replaces_conflicting_group_and_keeps_others() {
+        let p_a = sample_profile(&Uuid::from_u128(1).to_string(), "Airport A");
+        let snap_a =
+            extract_source_snapshot(&p_a, Some("proxies:\n  - {name: HK-01, type: direct}\n"));
+        let snapshots = BTreeMap::from([(p_a.id.clone(), snap_a)]);
+        let conflicting = CrossSubLoadBalanceGroup {
+            id: Uuid::from_u128(31),
+            name: "Proxy".into(),
+            sources: vec![p_a.id.clone()],
+            ..Default::default()
+        };
+        let unique = CrossSubLoadBalanceGroup {
+            id: Uuid::from_u128(32),
+            name: "HK-LB".into(),
+            sources: vec![p_a.id.clone()],
+            attach_to_groups: vec!["Manual".into(), "MissingSelect".into()],
+            ..Default::default()
+        };
+        let mut target: Mapping = yaml_serde::from_str(
+            "proxies:\n  - {name: Main, type: direct}\nproxy-groups:\n  - {name: Proxy, type: select, proxies: [Main]}\n  - {name: Manual, type: select, proxies: [Main]}\nrules: ['MATCH,Proxy']\n",
+        )
+        .unwrap();
+        inject_load_balance_groups_with_policy(
+            &mut target,
+            &[conflicting, unique],
+            &snapshots,
+            false,
+            false,
+            SubscriptionGroupConflictPolicy::PreferLocal,
+        )
+        .unwrap();
+        let groups = target["proxy-groups"].as_sequence().unwrap();
+        assert_eq!(groups.len(), 3);
+        // Conflicting group is replaced in-place by the local load-balance group.
+        assert_eq!(groups[0]["name"], "Proxy");
+        assert_eq!(groups[0]["type"], "load-balance");
+        // Non-conflicting group from updated subscription is preserved and receives valid attachment.
+        assert_eq!(groups[1]["name"], "Manual");
+        assert_eq!(groups[1]["type"], "select");
+        let manual_proxies = groups[1]["proxies"].as_sequence().unwrap();
+        assert!(manual_proxies.iter().any(|v| v.as_str() == Some("HK-LB")));
+        // Non-conflicting local LB group is appended.
+        assert_eq!(groups[2]["name"], "HK-LB");
+        assert_eq!(groups[2]["type"], "load-balance");
+    }
+
+    #[test]
+    fn conflict_policy_prefer_updated_skips_conflicting_local_group_and_keeps_non_conflicting() {
+        let p_a = sample_profile(&Uuid::from_u128(1).to_string(), "Airport A");
+        let snap_a =
+            extract_source_snapshot(&p_a, Some("proxies:\n  - {name: HK-01, type: direct}\n"));
+        let snapshots = BTreeMap::from([(p_a.id.clone(), snap_a)]);
+        let conflicting = CrossSubLoadBalanceGroup {
+            id: Uuid::from_u128(41),
+            name: "Proxy".into(),
+            sources: vec![p_a.id.clone()],
+            ..Default::default()
+        };
+        let unique = CrossSubLoadBalanceGroup {
+            id: Uuid::from_u128(42),
+            name: "HK-LB".into(),
+            sources: vec![p_a.id.clone()],
+            ..Default::default()
+        };
+        let mut target: Mapping = yaml_serde::from_str(
+            "proxies:\n  - {name: Main, type: direct}\nproxy-groups:\n  - {name: Proxy, type: select, proxies: [Main]}\nrules: ['MATCH,Proxy']\n",
+        )
+        .unwrap();
+        inject_load_balance_groups_with_policy(
+            &mut target,
+            &[conflicting, unique],
+            &snapshots,
+            false,
+            false,
+            SubscriptionGroupConflictPolicy::PreferUpdated,
+        )
+        .unwrap();
+        let groups = target["proxy-groups"].as_sequence().unwrap();
+        assert_eq!(groups.len(), 2);
+        // Updated subscription's Proxy group wins.
+        assert_eq!(groups[0]["name"], "Proxy");
+        assert_eq!(groups[0]["type"], "select");
+        // Non-conflicting local LB group is still injected.
+        assert_eq!(groups[1]["name"], "HK-LB");
+        assert_eq!(groups[1]["type"], "load-balance");
+        // Only the non-conflicting group gets a scoped provider.
+        let providers = target["proxy-providers"].as_mapping().unwrap();
+        assert_eq!(providers.len(), 1);
+    }
+
+    #[test]
+    fn detect_subscription_group_conflicts_reports_lb_and_standard_extension_conflicts() {
+        let mut settings = Settings::default();
+        let profile_id = "sub-1";
+        settings.load_balance_groups.insert(
+            profile_id.into(),
+            vec![
+                CrossSubLoadBalanceGroup {
+                    id: Uuid::from_u128(51),
+                    name: "Proxy".into(),
+                    sources: vec!["src-a".into()],
+                    ..Default::default()
+                },
+                CrossSubLoadBalanceGroup {
+                    id: Uuid::from_u128(52),
+                    name: "Unique-LB".into(),
+                    sources: vec!["src-a".into()],
+                    ..Default::default()
+                },
+            ],
+        );
+        let updated_yaml = "\
+proxies:
+  - {name: HK-01, type: direct}
+proxy-groups:
+  - {name: Proxy, type: select, proxies: [HK-01]}
+rules:
+  - MATCH,Proxy
+";
+        let conflicts = super::super::detect_subscription_group_conflicts(
+            updated_yaml,
+            &settings,
+            profile_id,
+        )
+        .unwrap();
+        assert_eq!(conflicts, vec!["Proxy".to_string()]);
     }
 }

@@ -55,6 +55,9 @@ pub(super) fn setting_title(key: &str, language: Language) -> &str {
         "subscription_update_interval_minutes" => {
             messages::tui_setting_title_subscription_update_interval(language)
         }
+        "subscription_group_conflict_policy" => {
+            messages::tui_setting_title_subscription_group_conflict(language)
+        }
         "active_profile" => messages::tui_setting_title_active_profile(language),
         "run_mode" => messages::tui_setting_title_run_mode(language),
         "proxy_mode" => messages::tui_setting_title_proxy_mode(language),
@@ -349,6 +352,8 @@ pub(super) fn setting_value(
         "secret" => json!(messages::tui_setting_hidden_secret(language)),
         "dark" => json!(settings.dark),
         "theme_mode" => json!(settings.theme_mode),
+        "geo_source" => json!(settings.geo_source),
+        "fake_ip_filter_preset" => json!(settings.fake_ip_filter_preset),
         "accent_color" => json!(settings.accent_color),
         "text_scale" => json!(settings.text_scale),
         "tray_speed" => json!(settings.tray_speed),
@@ -364,6 +369,9 @@ pub(super) fn setting_value(
         "delay_interval_minutes" => json!(settings.delay_interval_minutes),
         "subscription_update_interval_minutes" => {
             json!(settings.subscription_update_interval_minutes)
+        }
+        "subscription_group_conflict_policy" => {
+            json!(settings.subscription_group_conflict_policy)
         }
         "active_profile" => json!(settings.active_profile),
         "run_mode" => json!(settings.run_mode),

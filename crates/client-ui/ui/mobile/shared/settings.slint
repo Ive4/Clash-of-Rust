@@ -126,6 +126,17 @@ export component ScheduleSettings inherits VerticalLayout {
             MButton { text: @tr("保存"); enabled: !MobileData.working && !MobileData.protected && !MobileData.protection-pending; clicked => { MobileActions.request(MobileIntent.subscription-interval, MobileData.subscription-interval, ""); } }
         }
         MDivider { }
+        MText { text: @tr("订阅策略组冲突"); }
+        MSmall { text: @tr("更新订阅时同名策略组的处理方式"); wrap: word-wrap; }
+        MSelect {
+            geometry-key: "subscription-group-conflict";
+            keyed-options: MobileData.subscription-group-conflict-options;
+            value: MobileData.subscription-group-conflict;
+            value-label: MobileData.subscription-group-conflict-label;
+            enabled: !MobileData.working && !MobileData.protected && !MobileData.protection-pending;
+            selected(index, value) => { MobileActions.request(MobileIntent.subscription-group-conflict, value, ""); }
+        }
+        MDivider { }
         MText { text: @tr("定时测速"); }
         MSmall { text: @tr("分钟 · 0 关闭"); wrap: word-wrap; }
         HorizontalLayout { cross-axis-alignment: center; spacing: MobileTypography.gap;
@@ -142,6 +153,15 @@ export component CurrentVersion inherits VerticalLayout {
 export component GeoSettingsContents inherits VerticalLayout {
     alignment: start; spacing: MobileTypography.gap;
     MText { text: @tr("Geo 数据"); }
+    MSmall { text: @tr("Geo 数据源"); }
+    MSelect {
+        geometry-key: "geo-source";
+        keyed-options: MobileData.geo-source-options;
+        value: MobileData.geo-source;
+        value-label: MobileData.geo-source-label;
+        enabled: !MobileData.working && !MobileData.geo-updating && !MobileData.protected && !MobileData.protection-pending;
+        selected(index, value) => { MobileActions.request(MobileIntent.geo-source, value, ""); }
+    }
     MParagraph { text: MobileData.geo-status; color: Theme.secondary; font-size: MobileTypography.font-size(14); }
     MButton { text: @tr("更新所有 Geo 数据"); busy: MobileData.geo-updating; enabled: !MobileData.working && !MobileData.geo-updating && !MobileData.protected && !MobileData.protection-pending; clicked => { MobileActions.request(MobileIntent.update-geo, "", ""); } }
 }

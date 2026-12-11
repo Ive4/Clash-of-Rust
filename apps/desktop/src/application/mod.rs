@@ -423,8 +423,12 @@ enum Message {
     TestUrl(String),
     Action(Action),
     Finished(Box<Reply>),
+    SubscriptionFinished(Box<SubscriptionReply>),
+    ResolveSubscriptionConflict(clash_client_core::config::SubscriptionGroupConflictPolicy),
     UpdateGeo,
     GeoFinished(Result<(), String>),
+    SetGeoSource(clash_client_core::geodata::GeoSource),
+    GeoSourceFinished(Result<(), String>),
     CheckUpdate,
     UpdateChecked(u64, Result<update::Check<update::Available>, String>),
     InstallUpdateConfirmed(String),
@@ -510,6 +514,18 @@ impl NetworkResult {
     }
 }
 
+#[derive(Debug, Clone)]
+struct SubscriptionReply {
+    import: bool,
+    updated: bool,
+    updated_active: bool,
+    view_revision: u64,
+    settings: Settings,
+    profiles: Vec<Profile>,
+    notice: Result<String, String>,
+    conflict: Option<clash_client_runtime::engine::PendingSubscriptionConflict>,
+}
+
 struct App {
     confirmation: Option<desktop_view::Confirmation>,
     profile_editor: Option<desktop_view::ProfileEditor>,
@@ -517,6 +533,7 @@ struct App {
     lb_editor: Option<load_balance::LbEditor>,
     group_health: Option<load_balance::GroupHealthViewer>,
     import_plugins: Option<import_plugins::ImportPluginManager>,
+    subscription_conflict: Option<clash_client_runtime::engine::PendingSubscriptionConflict>,
     import_open: bool,
     accent_open: bool,
     connection_detail: Option<String>,
@@ -549,6 +566,7 @@ struct App {
     network_watch: network_watch::Watch,
     busy: bool,
     working: bool,
+    subscription_busy: bool,
     pending_refresh: bool,
     queued_actions: VecDeque<Action>,
     probing: bool,
@@ -790,6 +808,7 @@ impl App {
             lb_editor: None,
             group_health: None,
             import_plugins: None,
+            subscription_conflict: None,
             import_open: false,
             accent_open: false,
             connection_detail: None,
@@ -806,7 +825,10 @@ impl App {
             application_capture: application_capture_view::State::with_latest(application_capture),
             theme_pack_revision: 0,
             system_dark: settings.dark,
-            rule_state: rules_view::State::default(),
+            rule_state: rules_view::State {
+                geo_source: settings.geo_source,
+                ..Default::default()
+            },
             rule_library: rule_library::State::default(),
             claude: claude_view::State::default(),
             node_sort: settings.node_sort,
@@ -866,6 +888,7 @@ impl App {
             network_watch: network_watch::Watch::default(),
             busy: false,
             working: false,
+            subscription_busy: false,
             pending_refresh: false,
             queued_actions: VecDeque::new(),
             probing: false,
@@ -972,6 +995,88 @@ impl App {
                     .map_err(|error| error.to_string())
             },
             move |result| Message::UpdateChecked(id, result),
+        )
+    }
+
+    fn dispatch_subscription(&mut self, action: Action) -> Task<Message> {
+        if self.exiting
+            || self.subscription_busy
+            || self.settings.claude_protection.is_some()
+            || self.claude.protection_pending.is_some()
+            || self.updates.install_pending
+            || self.updates.installing.is_some()
+        {
+            return Task::none();
+        }
+        let Some(engine) = self.engine.clone() else {
+            return Task::none();
+        };
+        let language = self.presentation_language;
+        self.subscription_busy = true;
+        Task::perform(
+            async move {
+                let (import, updated, updated_id, conflict, outcome) = match action {
+                    Action::Import(name, source, age_key) => (
+                        true,
+                        false,
+                        None,
+                        None,
+                        Engine::import_shared(&engine, name, source, None, age_key)
+                            .await
+                            .map(|()| messages::action_config_imported(language).into()),
+                    ),
+                    Action::UpdateProfile(id) => {
+                        let profile = engine
+                            .lock()
+                            .await
+                            .profiles
+                            .iter()
+                            .find(|profile| profile.id == id)
+                            .cloned();
+                        let (conflict, result) = match profile {
+                            Some(profile) => match Engine::update_profile_interactive(
+                                &engine,
+                                profile.name,
+                                profile.source,
+                                profile.id,
+                            )
+                            .await
+                            {
+                                Ok(clash_client_runtime::engine::SubscriptionUpdateOutcome::Updated) => {
+                                    (None, Ok(messages::action_subscription_updated(language).into()))
+                                }
+                                Ok(clash_client_runtime::engine::SubscriptionUpdateOutcome::Conflict(
+                                    pending,
+                                )) => (Some(pending), Ok(String::new())),
+                                Err(error) => (None, Err(error)),
+                            },
+                            None => (None, Err(anyhow::anyhow!("配置不存在"))),
+                        };
+                        (false, conflict.is_none(), Some(id), conflict, result)
+                    }
+                    _ => {
+                        unreachable!("dispatch_subscription handles only Import and UpdateProfile")
+                    }
+                };
+                let notice = outcome.map_err(|e| format!("{e:#}"));
+                let engine = engine.lock().await;
+                if let Err(error) = &notice {
+                    engine.record_failure(error);
+                }
+                let updated_active =
+                    updated && updated_id.as_deref() == engine.settings.active_profile.as_deref();
+                SubscriptionReply {
+                    import,
+                    updated: updated && notice.is_ok(),
+                    updated_active: updated_active && notice.is_ok(),
+                    view_revision: engine.view_revision(),
+                    settings: engine.settings.clone(),
+                    profiles: engine.profiles.clone(),
+                    notice,
+                    conflict,
+                }
+            },
+            |reply| Message::SubscriptionFinished(Box::new(reply)),
         )
     }
 
@@ -1470,7 +1575,12 @@ impl App {
                             }
                             self.refresh_network_result();
                             if !self.rule_state.dirty() && !self.rule_state.has_editor() {
-                                self.rule_state = rules_view::State::default();
+                                self.rule_state = rules_view::State {
+                                    geo_source: self.settings.geo_source,
+                                    ..Default::default()
+                                };
+                            } else {
+                                self.rule_state.set_geo_source(self.settings.geo_source);
                             }
                             self.profiles = engine.profiles.clone();
                             self.geo_status = engine.geo_manifest.display_status();
@@ -2120,6 +2230,55 @@ impl App {
                 }
                 return self.dispatch(Action::Refresh);
             }
+            Message::SetGeoSource(source) => {
+                if self.settings.claude_protection.is_some()
+                    || self.claude.protection_pending.is_some()
+                {
+                    return Task::none();
+                }
+                if self.geo_updating
+                    || self.busy
+                    || self.exiting
+                    || self.updates.install_pending
+                    || self.updates.installing.is_some()
+                    || self.settings.geo_source == source
+                {
+                    return Task::none();
+                }
+                let Some(engine) = self.engine.clone() else {
+                    return Task::none();
+                };
+                self.geo_updating = true;
+                return Task::perform(
+                    async move {
+                        let result = Engine::update_geo_source_shared(&engine, source)
+                            .await
+                            .map_err(|error| format!("{error:#}"));
+                        if let Err(error) = &result {
+                            engine.lock().await.record_failure(error);
+                        }
+                        result
+                    },
+                    Message::GeoSourceFinished,
+                );
+            }
+            Message::GeoSourceFinished(result) => {
+                self.geo_updating = false;
+                if self.exiting {
+                    return Task::none();
+                }
+                match result {
+                    Ok(()) => {
+                        self.reset_network_results();
+                        self.show_notice(
+                            messages::action_geo_source_switched(self.presentation_language).into(),
+                            false,
+                        );
+                    }
+                    Err(error) => self.show_notice(format!("Geo 更新失败：{error}"), true),
+                }
+                return self.dispatch(Action::Refresh);
+            }
             Message::Action(action) => {
                 if let Action::Delay(node) = &action
                     && self
@@ -2132,6 +2291,9 @@ impl App {
                         })
                 {
                     return self.update(Message::GroupDelay(node.clone()));
+                }
+                if matches!(action, Action::Import(..) | Action::UpdateProfile(_)) {
+                    return self.dispatch_subscription(action);
                 }
                 if !matches!(action, Action::UpdateProfile(_)) {
                     self.proxy_order.get_mut().clear();
@@ -2621,6 +2783,95 @@ impl App {
                 }
                 return overview;
             }
+            Message::ResolveSubscriptionConflict(policy) => {
+                if self.exiting
+                    || self.subscription_busy
+                    || self.settings.claude_protection.is_some()
+                    || self.claude.protection_pending.is_some()
+                {
+                    return Task::none();
+                }
+                let Some(conflict) = self.subscription_conflict.take() else {
+                    return Task::none();
+                };
+                let Some(engine) = self.engine.clone() else {
+                    return Task::none();
+                };
+                let language = self.presentation_language;
+                let updated_id = conflict.profile_id.clone();
+                self.subscription_busy = true;
+                return Task::perform(
+                    async move {
+                        let outcome =
+                            Engine::resolve_subscription_conflict_shared(&engine, conflict, policy)
+                                .await
+                                .map(|()| messages::action_subscription_updated(language).into());
+                        let notice = outcome.map_err(|e| format!("{e:#}"));
+                        let engine = engine.lock().await;
+                        if let Err(error) = &notice {
+                            engine.record_failure(error);
+                        }
+                        let updated_active =
+                            engine.settings.active_profile.as_deref() == Some(updated_id.as_str());
+                        SubscriptionReply {
+                            import: false,
+                            updated: notice.is_ok(),
+                            updated_active: updated_active && notice.is_ok(),
+                            view_revision: engine.view_revision(),
+                            settings: engine.settings.clone(),
+                            profiles: engine.profiles.clone(),
+                            notice,
+                            conflict: None,
+                        }
+                    },
+                    |reply| Message::SubscriptionFinished(Box::new(reply)),
+                );
+            }
+            Message::SubscriptionFinished(reply) => {
+                let SubscriptionReply {
+                    import,
+                    updated,
+                    updated_active,
+                    view_revision,
+                    settings,
+                    profiles,
+                    notice,
+                    conflict,
+                } = *reply;
+                self.subscription_busy = false;
+                if conflict.is_some() {
+                    self.subscription_conflict = conflict;
+                }
+                let profiles_changed = profiles != self.profiles;
+                if updated || profiles_changed {
+                    self.reset_network_results();
+                }
+                if self.view_revision != view_revision {
+                    self.node_delays.clear();
+                    self.proxy_order.get_mut().clear();
+                }
+                self.view_revision = view_revision;
+                if import && notice.is_ok() {
+                    self.import_open = false;
+                    self.profile_name.clear();
+                    self.profile_source.clear();
+                    self.reset_import_age_key();
+                }
+                self.settings = settings;
+                for queued in &self.queued_actions {
+                    queued.preview_appearance(&mut self.settings);
+                }
+                self.sync_appearance();
+                self.profiles = profiles;
+                match notice {
+                    Ok(message) if !message.is_empty() => self.show_notice(message, false),
+                    Ok(_) => {}
+                    Err(error) => self.show_notice(error, true),
+                }
+                if updated_active {
+                    return self.dispatch(Action::Refresh);
+                }
+            }
             Message::Finished(reply) => {
                 let application_rules_context = self.application_rules_context();
                 let application_capture_context = self.application_capture_context();
@@ -2738,6 +2989,7 @@ impl App {
                     {
                         self.rule_library.target.clear();
                     }
+                    self.rule_state.set_geo_source(reply.settings.geo_source);
                     if reply.rules_applied
                         || (!self.rule_state.dirty() && !self.rule_state.has_editor())
                     {
@@ -2778,6 +3030,7 @@ impl App {
                     self.settings.update_prereleases != reply.settings.update_prereleases;
                 let language_changed = self.settings.language != reply.settings.language;
                 self.settings = reply.settings;
+                self.rule_state.set_geo_source(self.settings.geo_source);
                 if language_changed {
                     self.presentation_language = self.settings.language.resolve_desktop();
                     self.refresh_network_result();
@@ -2828,7 +3081,10 @@ impl App {
                                 true,
                             );
                         } else {
-                            self.rule_state = rules_view::State::default();
+                            self.rule_state = rules_view::State {
+                                geo_source: self.settings.geo_source,
+                                ..Default::default()
+                            };
                         }
                     }
                 }
@@ -4658,5 +4914,86 @@ mod dev2_tests {
                 serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
             assert_eq!(decoded.node_sort, mode);
         }
+    }
+
+    #[test]
+    fn subscription_import_does_not_block_global_ui_busy_state() {
+        let root = tempfile::tempdir().unwrap();
+        let resources = root.path().join("resources");
+        std::fs::create_dir(&resources).unwrap();
+        std::fs::write(
+            resources.join(if cfg!(windows) { "meow.exe" } else { "meow" }),
+            b"fixture",
+        )
+        .unwrap();
+        std::fs::write(
+            resources.join("default.yaml"),
+            b"proxies: []\nrules: [MATCH,DIRECT]\n",
+        )
+        .unwrap();
+        let files = clash_of_rust::assets::GEO_FILES
+            .iter()
+            .map(|name| {
+                let path = resources.join(name);
+                std::fs::write(&path, b"fixture").unwrap();
+                let (sha256, size) = clash_of_rust::assets::hash_file(&path).unwrap();
+                clash_of_rust::assets::GeoFile {
+                    name: (*name).into(),
+                    source: String::new(),
+                    sha256,
+                    size,
+                }
+            })
+            .collect();
+        let manifest = clash_of_rust::assets::GeoManifest {
+            version: "fixture".into(),
+            updated: 0,
+            installed_at: None,
+            source: Default::default(),
+            files,
+        };
+        std::fs::write(
+            resources.join(clash_of_rust::assets::MANIFEST),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        let store = clash_of_rust::config::Store::at(root.path().join("data")).unwrap();
+        let engine = Engine::with_resources(store, resources).unwrap();
+        let mut app = App::initial_state(Ok(engine), None);
+        app.import_open = true;
+        app.profile_name = "Test".into();
+        app.profile_source = "https://example.test/sub".into();
+
+        let _ = app.update(Message::ImportProfile);
+        assert!(app.subscription_busy);
+        assert!(!app.busy, "subscription import must not set global busy");
+        assert!(
+            !app.working,
+            "subscription import must not set global working"
+        );
+
+        let profile = Profile {
+            age_secret_key: None,
+            builtin: false,
+            id: "sub-1".into(),
+            name: "Test".into(),
+            source: "https://example.test/sub".into(),
+            usage: None,
+            updated: 1,
+        };
+        let _ = app.update(Message::SubscriptionFinished(Box::new(SubscriptionReply {
+            import: true,
+            updated: false,
+            updated_active: false,
+            view_revision: 1,
+            settings: app.settings.clone(),
+            profiles: vec![profile.clone()],
+            notice: Ok("配置已导入".into()),
+            conflict: None,
+        })));
+        assert!(!app.subscription_busy);
+        assert!(!app.import_open);
+        assert_eq!(app.profiles.len(), 1);
+        assert_eq!(app.profiles[0].id, profile.id);
     }
 }

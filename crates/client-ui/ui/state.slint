@@ -17,6 +17,9 @@ export enum Intent {
     rule-set-local, rule-set-format, rule-set-behavior, rule-set-import, rule-set-refresh,
     rule-set-preview, rule-set-target, rule-set-bind, rule-set-unbind, rule-set-remove,
     rule-set-replacement,
+    rule-set-import-mode, rule-set-preset, rule-set-preset-import,
+    rule-set-scheme, rule-set-scheme-proxy, rule-set-scheme-direct, rule-set-scheme-reject, rule-set-scheme-apply,
+    rule-set-refresh-all,
     rule-toggle, rule-filter, rule-select, rule-add, rule-edit, rule-delete,
     rule-enable, rule-move, rule-move-open, rule-move-input, rule-move-to,
     rule-move-edge, rule-restore, rule-discard, rule-apply, rule-close-editor,
@@ -30,9 +33,9 @@ export enum Intent {
     claude-filter, claude-page, claude-guide, claude-browser, claude-copy-script,
     claude-import, claude-export,
     appearance, theme-choice, text-scale, accent-picker, accent-color, tray-speed, language, dns-override, fake-ip,
-    fake-ip-editor, fake-ip-input, fake-ip-add, fake-ip-remove, fake-ip-restore-defaults, ipv6, udp,
+    fake-ip-editor, fake-ip-input, fake-ip-add, fake-ip-remove, fake-ip-restore-defaults, fake-ip-filter-preset, ipv6, udp,
     autostart, mixed-port, save-ports, window-width, window-height,
-    reset-window, interval-input, save-interval, subscription-interval-input, save-subscription-interval, update-geo,
+    reset-window, interval-input, save-interval, subscription-interval-input, save-subscription-interval, subscription-group-conflict, subscription-conflict-resolve, update-geo, geo-source,
     update-interval-input, save-update-interval,
     check-update, install-update, cancel-update, open-release, update-prereleases, open-guide,
     backup-scope, backup-export, backup-preview,
@@ -294,6 +297,17 @@ export global UiData {
     in-out property <string> rule-set-preview-bytes;
     in-out property <string> rule-set-preview-count;
     in-out property <string> rule-set-preview-text;
+    in-out property <string> rule-set-import-mode;
+    in-out property <[string]> rule-set-preset-options;
+    in-out property <string> rule-set-preset-choice;
+    in-out property <string> rule-set-preset-description;
+    in-out property <[string]> rule-set-scheme-options;
+    in-out property <string> rule-set-scheme-choice;
+    in-out property <string> rule-set-scheme-description;
+    in-out property <string> rule-set-scheme-proxy;
+    in-out property <string> rule-set-scheme-direct;
+    in-out property <string> rule-set-scheme-reject;
+    in-out property <string> rule-set-notice;
     in-out property <bool> protected;
     in-out property <bool> global-override-enabled;
     in-out property <bool> claude-busy;
@@ -356,6 +370,8 @@ export global UiData {
     in-out property <string> fake-ip-error;
     in-out property <[FakeIpExclusionItem]> fake-ip-exclusions;
     in-out property <int> fake-ip-removed-defaults;
+    in-out property <[string]> fake-ip-filter-preset-options;
+    in-out property <string> fake-ip-filter-preset;
     in-out property <bool> ipv6;
     in-out property <bool> udp;
     in-out property <string> mixed-port;
@@ -364,8 +380,12 @@ export global UiData {
     in-out property <string> window-height;
     in-out property <string> interval;
     in-out property <string> subscription-interval;
+    in-out property <[string]> subscription-group-conflict-options;
+    in-out property <string> subscription-group-conflict;
     in-out property <string> update-interval;
     in-out property <string> geo-status;
+    in-out property <[string]> geo-source-options;
+    in-out property <string> geo-source;
     in-out property <string> update-status;
     in-out property <bool> update-checking;
     in-out property <bool> update-available;
@@ -385,8 +405,12 @@ export global UiData {
     in-out property <bool> modal-danger;
     in-out property <bool> modal-can-accept;
     in-out property <bool> import-open;
+    in-out property <string> edit-id;
     in-out property <string> edit-name;
     in-out property <string> edit-source;
+    in-out property <string> edit-detail;
+    in-out property <bool> edit-local;
+    in-out property <bool> edit-active;
     in-out property <int> edit-age-key-reset;
     in-out property <bool> clear-age-key;
     in-out property <bool> rule-text-mode;

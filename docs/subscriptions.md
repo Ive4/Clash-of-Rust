@@ -104,7 +104,9 @@ append-rules:
 
 ## 规则集库
 
-桌面和 Android「规则」页的「规则集库」支持从 HTTPS 地址或本地文件导入、刷新、预览和移除快照。先在规则页选择订阅，再选择规则集和目标策略进行绑定。引用列表包含未激活订阅。要移除仍被引用的规则集，先逐一解除绑定。终端可使用[规则集命令](cli/profiles-and-rules.md#规则集库)。
+桌面和 Android「规则」页的「规则集库」支持从 HTTPS 地址、内置 [DustinWin/ruleset_geodata](https://github.com/DustinWin/ruleset_geodata)（`ruleset-mihomo`）预设或本地文件导入、刷新、预览和移除快照。先在规则页选择订阅，再选择规则集和目标策略进行绑定。引用列表包含未激活订阅。要移除仍被引用的规则集，先逐一解除绑定。终端可使用[规则集命令](cli/profiles-and-rules.md#规则集库)。
+
+内置预设包含 31 个可直接参与规则集分流的 DustinWin `.mrs` / `.list`（`text`）规则集（不含仅用于 Fake-IP 排除的 `fakeip-filter*` 及通用进程列表 `applications.list`），并提供 5 套一键分流方案：`dustinwin-full`、`dustinwin-full-noads`、`dustinwin-lite`、`dustinwin-blacklist` 与 `dustinwin-light`。导入预设或应用方案时通过 GitHub Release API 核对资产 SHA256 摘要，本地快照摘要一致时直接复用，不重复下载。点击「全部刷新」会按同样机制刷新所有远端规则集及当前启用的 Fake-IP 过滤预设。规则页的第 1 项「拦截广告」快捷规则会随当前 [Geo 数据源](network-paths.md#多源-geo-数据与-fake-ip-过滤预设) 切换为 `GEOSITE,category-ads-all,REJECT`（`metacubex`）或 `GEOSITE,ads,REJECT`（`dustinwin-all` / `dustinwin-lite`）。
 
 支持 YAML、文本和 MRS，每份快照最多 8 MiB。导入时显式选择 `domain`、`ipcidr` 或 `classical` 行为，MRS 仅支持前两种。文本预览显示前 2048 个字符，MRS 显示字节数，正在运行的内核可提供匹配的规则数时一并显示。
 
@@ -139,6 +141,8 @@ append-rules:
 ## 自动更新
 
 桌面 GUI、`cor` 后台与 Android 共用 `subscription_update_interval_minutes`，默认 360 分钟，范围 0–10080；0 关闭。桌面和 Android 设置页可修改，CLI 使用 `cor config set subscription_update_interval_minutes 360`。该间隔与节点定时测速独立。
+
+更新订阅时若新订阅中的策略组与本地跨订阅负载均衡组或标准订阅扩展策略组同名，手动更新会弹出冲突解决弹窗列出冲突策略组，让用户直接选择「以本地为主」「覆盖（以更新为主）」或「取消」完成更新；定时自动更新与终端沿用可移植设置 `subscription_group_conflict_policy`，默认 `prefer-local`（以本地为主），可切换为 `prefer-updated`（覆盖，以更新为主）。选择「以本地为主」时，冲突的同名策略组保留本地定义，非冲突部分沿用更新后的订阅；选择「覆盖（以更新为主）」时，冲突的同名策略组按更新后的订阅生效，跳过冲突的本地策略组并保留未冲突的本地策略组。弹窗中作出的选择会同步保存为当前策略，桌面与 Android 设置页及 `cor config set subscription_group_conflict_policy prefer-local|prefer-updated` 均可调整，切换后即时重新生成活动订阅的运行配置。
 
 桌面调度由当前数据目录的后台所有者执行，GUI 重开或 CLI 附加不会启动第二份任务。Android 调度属于 Activity 创建的移动会话：界面隐藏而会话仍在时可继续检查，Activity 销毁时取消会话并等待其运行时与写入任务退出，再允许新 Activity 打开同一配置。VPN 由独立服务维持，不随界面会话停止；重新打开界面后恢复定时检查，不提供无 Activity 时的独立订阅调度。
 

@@ -144,7 +144,10 @@
   "action_subscription_deleted": "订阅已删除；使用中的订阅会先切换到默认直连",
   "action_subscription_directory_opened": "已打开订阅配置目录",
   "action_subscription_edited": "订阅信息已保存；更改来源后，点击更新可重新载入配置。",
+  "action_subscription_group_conflict_saved": "订阅策略组冲突策略已保存",
   "action_subscription_interval_saved": "订阅自动更新间隔已保存",
+  "subscription_conflict_description": "更新订阅「{name}」时检测到以下同名策略组冲突：{groups}。\n\n选择「以本地为主」将保留本地策略组，其余部分采用更新后的订阅；选择「覆盖（以更新为主）」将采用更新后的订阅策略组。",
+  "subscription_conflict_title": "发现策略组冲突",
   "action_subscription_updated": "订阅已更新",
   "action_subscription_view_saved": "订阅显示方式已保存",
   "action_system_proxy_disabled": "系统代理已关闭",
@@ -340,5 +343,7 @@
   "auto_health_delay_cost": "综合 {cost} ms",
   "auto_health_metric_jitter": "抖动 {jitter} ms",
   "auto_health_metric_fail_rate": "失败率 {rate}%",
-  "auto_health_member_active": "当前使用"
+  "auto_health_member_active": "当前使用",
+  "action_fake_ip_filter_preset_saved": "Fake-IP 过滤预设已保存",
+  "action_geo_source_switched": "Geo 数据源已切换并更新"
 }

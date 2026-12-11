@@ -774,6 +774,22 @@ impl App {
             set_fake_ip_removed_defaults,
             self.settings.fake_ip_disabled_defaults.len() as i32
         );
+        set!(
+            get_fake_ip_filter_preset_options,
+            set_fake_ip_filter_preset_options,
+            strings(
+                data.get_fake_ip_filter_preset_options(),
+                clash_client_core::config::FakeIpFilterPreset::ALL
+                    .iter()
+                    .map(|preset| preset.label(language).to_owned())
+                    .collect::<Vec<_>>()
+            )
+        );
+        text!(
+            get_fake_ip_filter_preset,
+            set_fake_ip_filter_preset,
+            self.settings.fake_ip_filter_preset.label(language)
+        );
         set!(get_ipv6, set_ipv6, self.settings.ipv6);
         set!(get_udp, set_udp, self.settings.udp);
         set!(
@@ -1017,6 +1033,40 @@ impl App {
             set_geo_status,
             clash_client_core::geodata::localize_status(&self.geo_status, language)
         );
+        set!(
+            get_subscription_group_conflict_options,
+            set_subscription_group_conflict_options,
+            strings(
+                data.get_subscription_group_conflict_options(),
+                clash_client_core::config::SubscriptionGroupConflictPolicy::ALL
+                    .iter()
+                    .map(|policy| policy.label(language).to_owned())
+                    .collect::<Vec<_>>()
+            )
+        );
+        text!(
+            get_subscription_group_conflict,
+            set_subscription_group_conflict,
+            self.settings
+                .subscription_group_conflict_policy
+                .label(language)
+        );
+        set!(
+            get_geo_source_options,
+            set_geo_source_options,
+            strings(
+                data.get_geo_source_options(),
+                clash_client_core::geodata::GeoSource::ALL
+                    .iter()
+                    .map(|source| source.label(language).to_owned())
+                    .collect::<Vec<_>>()
+            )
+        );
+        text!(
+            get_geo_source,
+            set_geo_source,
+            self.settings.geo_source.label(language)
+        );
         set!(get_node_sort, set_node_sort, self.node_sort.index() as i32);
         text!(
             get_connection_sort,
@@ -1161,16 +1211,7 @@ impl App {
                         active: self.settings.active_profile.as_deref() == Some(&profile.id),
                         local: profile.is_local(),
                         builtin: profile.is_default(),
-                        detail: if profile.is_local() {
-                            shared_messages::subscription_local_configuration(language).into()
-                        } else {
-                            clash_client_core::subscription::summary(
-                                profile.usage.as_deref(),
-                                profile.updated,
-                                language,
-                            )
-                            .into()
-                        },
+                        detail: profile_detail_summary(profile, language).into(),
                     })
                     .collect(),
             );
@@ -2036,9 +2077,19 @@ impl App {
             data.set_modal_can_accept(editable);
         } else if let Some(editor) = &self.profile_editor {
             kind = 2;
+            let current = self.profiles.iter().find(|p| p.id == editor.id);
             data.set_modal_title(messages::subscription_edit_title(language).into());
+            data.set_edit_id(editor.id.as_str().into());
             data.set_edit_name(editor.name.as_str().into());
             data.set_edit_source(editor.source.as_str().into());
+            data.set_edit_local(current.is_some_and(Profile::is_local));
+            data.set_edit_active(self.settings.active_profile.as_deref() == Some(&editor.id));
+            data.set_edit_detail(
+                current
+                    .map(|profile| profile_detail_summary(profile, language))
+                    .unwrap_or_default()
+                    .into(),
+            );
             data.set_modal_error(
                 clash_client_core::error_message::localize(&editor.error, language)
                     .as_ref()
@@ -2250,6 +2301,23 @@ impl App {
                 )
                 .into()
             });
+        } else if let Some(conflict) = &self.subscription_conflict {
+            kind = 23;
+            let groups = conflict.conflicts.join(if matches!(language, Language::SimplifiedChinese) {
+                "、"
+            } else {
+                ", "
+            });
+            data.set_modal_title(messages::subscription_conflict_title(language).into());
+            data.set_modal_description(
+                messages::subscription_conflict_description(language, &groups, &conflict.profile_name)
+                    .into(),
+            );
+            data.set_modal_can_accept(!self.subscription_busy && !self.working && !self.exiting);
+            data.set_modal_accept(
+                clash_client_core::messages::subscription_group_conflict_prefer_local(language)
+                    .into(),
+            );
         } else if self.import_plugins.is_some() {
             kind = 22;
             self.present_import_plugins(data, language);
@@ -2360,6 +2428,14 @@ fn present_lb_health(
         })
         .collect();
     data.set_health_members(model(data.get_health_members(), members));
+}
+
+fn profile_detail_summary(profile: &Profile, language: Language) -> String {
+    if profile.is_local() {
+        shared_messages::subscription_local_configuration(language).into()
+    } else {
+        clash_client_core::subscription::summary(profile.usage.as_deref(), profile.updated, language)
+    }
 }
 
 fn present_auto_health(

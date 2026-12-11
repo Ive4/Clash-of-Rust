@@ -452,6 +452,7 @@ struct State {
     network_tool: i32,
     geo: Option<String>,
     geo_updating: bool,
+    fake_ip_preset_updating: bool,
     node_pages: BTreeMap<String, usize>,
     node_delays: BTreeMap<String, u32>,
     delay_generation: u64,
@@ -474,11 +475,13 @@ struct State {
     update_path: PathBuf,
     update_generation: u64,
     update_confirmation: Option<core::update::channel::Consent>,
+    subscription_conflict: Option<mobile_ffi::PendingMobileSubscriptionConflict>,
     profile_picker: ProfilePicker,
     theme_picker: Option<i32>,
     rule_set_picker: Option<rule_sets::Pick>,
     rule_set_download: Option<(i32, tokio::task::JoinHandle<()>)>,
     rule_set_result: Option<rule_sets::ReadResult>,
+    rule_set_notice: String,
     backup: backup::Backup,
     theme_revision: i32,
     picked_profile_name: Option<String>,
@@ -870,6 +873,7 @@ enum DelayScope {
 }
 enum Update {
     RuleSetDownload(i32, rule_sets::Input, Result<Vec<u8>>),
+    RuleSetBatch(i32, rule_sets::BatchJob, Result<rule_sets::BatchOutcome>),
     Subscription(
         u64,
         core::subscription::schedule::PendingUpdate,
@@ -918,6 +922,11 @@ enum Update {
     ),
     Log(String, String),
     Geo(u64, std::result::Result<tempfile::TempDir, String>),
+    FakeIpPreset(
+        u64,
+        config::FakeIpFilterPreset,
+        std::result::Result<Option<(Vec<u8>, [u8; 32])>, String>,
+    ),
     Checked(
         u64,
         std::result::Result<core::update::Check<core::update::Package>, String>,
@@ -1335,6 +1344,7 @@ async fn run_loop(
         network_tool: 0,
         geo: None,
         geo_updating: false,
+        fake_ip_preset_updating: false,
         node_pages: BTreeMap::new(),
         node_delays: BTreeMap::new(),
         delay_generation: 0,
@@ -1357,11 +1367,13 @@ async fn run_loop(
         update_path: startup.update_path,
         update_generation: 0,
         update_confirmation: None,
+        subscription_conflict: None,
         profile_picker: ProfilePicker::default(),
         theme_picker: None,
         rule_set_picker: None,
         rule_set_download: None,
         rule_set_result: None,
+        rule_set_notice: String::new(),
         backup: backup::Backup::new(&startup.cache),
         theme_revision,
         picked_profile_name: None,
@@ -1401,6 +1413,8 @@ async fn run_loop(
     let mut log_job: Option<tokio::task::JoinHandle<()>> = None;
     let geo_gate = RequestGate::default();
     let mut geo_job: Option<tokio::task::JoinHandle<()>> = None;
+    let fake_ip_preset_gate = RequestGate::default();
+    let mut fake_ip_preset_job: Option<tokio::task::JoinHandle<()>> = None;
     let mut log_port = 0;
     let mut last_delay = std::time::Instant::now();
     let mut subscription_schedule = core::subscription::schedule::Schedule::default();
@@ -1674,20 +1688,136 @@ async fn run_loop(
                         }
                         }
                     }
-                } else if intent == MobileIntent::UpdateGeo {
-                    if !blocked_during_protection(&mut state) && let Some(ticket) = geo_gate.begin() {
-                        state.geo_updating=true;
-                        let runtime=state.session.store.runtime();
-                        let port=state.session.running.then_some(state.session.settings.download_ports());
-                        let send=updates.clone();
-                        geo_job=Some(tokio::spawn(async move {
-                            let result=async {
-                                let staged=tempfile::Builder::new().prefix(".geo-download-").tempdir_in(&runtime)?;
-                                core::geodata::download_geo(staged.path(),port).await?;
-                                Ok::<_,anyhow::Error>(staged)
-                            }.await.map_err(|e|format!("{e:#}"));
-                            let _=send.send(Update::Geo(ticket, result)).await;
-                        }));
+                } else if matches!(intent, MobileIntent::UpdateGeo | MobileIntent::GeoSource) {
+                    if !blocked_during_protection(&mut state) {
+                        let selected_source = if intent == MobileIntent::GeoSource {
+                            match parse_geo_source_input(&request.a, state.presentation_language) {
+                                Some(source) if source == state.session.settings.geo_source => None,
+                                Some(source) => Some(source),
+                                None => {
+                                    state.notice = state
+                                        .presentation_language
+                                        .text("无效 Geo 数据源", "Invalid Geo data source")
+                                        .into();
+                                    state.notice_error = true;
+                                    None
+                                }
+                            }
+                        } else {
+                            Some(state.session.settings.geo_source)
+                        };
+                        if let Some(source) = selected_source
+                            && let Some(ticket) = geo_gate.begin()
+                        {
+                            state.geo_updating = true;
+                            let runtime = state.session.store.runtime();
+                            let port = state
+                                .session
+                                .running
+                                .then_some(state.session.settings.download_ports());
+                            let send = updates.clone();
+                            geo_job = Some(tokio::spawn(async move {
+                                let result = async {
+                                    let staged = tempfile::Builder::new()
+                                        .prefix(".geo-download-")
+                                        .tempdir_in(&runtime)?;
+                                    let routes = core::network::download_routes(port, None);
+                                    core::geodata::download_geo_for(
+                                        source,
+                                        staged.path(),
+                                        &routes,
+                                    )
+                                    .await?;
+                                    Ok::<_, anyhow::Error>(staged)
+                                }
+                                .await
+                                .map_err(|e| format!("{e:#}"));
+                                let _ = send.send(Update::Geo(ticket, result)).await;
+                            }));
+                        }
+                    }
+                } else if intent == MobileIntent::FakeIpFilterPreset {
+                    if !blocked_during_protection(&mut state) {
+                        let language = state.presentation_language;
+                        match parse_fake_ip_filter_preset_input(&request.a, language) {
+                            None => {
+                                state.notice = language
+                                    .text("无效 Fake-IP 过滤预设", "Invalid Fake-IP filter preset")
+                                    .into();
+                                state.notice_error = true;
+                            }
+                            Some(preset) if preset == state.session.settings.fake_ip_filter_preset => {}
+                            Some(preset)
+                                if preset != config::FakeIpFilterPreset::None
+                                    && !state.session.settings.dns_override =>
+                            {
+                                state.notice = language
+                                    .text(
+                                        "请先开启 DNS 覆盖，再启用 Fake-IP 过滤预设",
+                                        "Enable DNS override before selecting a Fake-IP filter preset",
+                                    )
+                                    .into();
+                                state.notice_error = true;
+                            }
+                            Some(preset @ config::FakeIpFilterPreset::None) => {
+                                fake_ip_preset_gate.cancel();
+                                if let Some(job) = fake_ip_preset_job.take() {
+                                    job.abort();
+                                }
+                                state.fake_ip_preset_updating = false;
+                                match state.session.set_fake_ip_filter_preset(preset) {
+                                    Ok(()) => {
+                                        if let Some(job) = refresh_job.take() {
+                                            job.abort();
+                                        }
+                                        refresh_generation = refresh_generation.wrapping_add(1);
+                                        refresh_requested = true;
+                                        immediate = true;
+                                        state.notice = language
+                                            .text(
+                                                "已更新 Fake-IP 过滤预设",
+                                                "Fake-IP filter preset updated",
+                                            )
+                                            .into();
+                                    }
+                                    Err(error) => {
+                                        state.notice = format!("{error:#}");
+                                        state.notice_error = true;
+                                    }
+                                }
+                            }
+                            Some(preset) => {
+                                if let Some(ticket) = fake_ip_preset_gate.begin() {
+                                    state.fake_ip_preset_updating = true;
+                                    let runtime = state.session.store.runtime();
+                                    let port = state
+                                        .session
+                                        .running
+                                        .then_some(state.session.settings.download_ports());
+                                    let send = updates.clone();
+                                    fake_ip_preset_job = Some(tokio::spawn(async move {
+                                        let result = async {
+                                            let routes = core::network::download_routes(port, None);
+                                            let asset_map =
+                                                rule_sets::fetch_dustinwin_release_assets(&routes)
+                                                    .await?;
+                                            rule_sets::fetch_fake_ip_preset_if_changed(
+                                                &runtime,
+                                                preset,
+                                                &asset_map,
+                                                &routes,
+                                            )
+                                            .await
+                                        }
+                                        .await
+                                        .map_err(|e| format!("{e:#}"));
+                                        let _ = send
+                                            .send(Update::FakeIpPreset(ticket, preset, result))
+                                            .await;
+                                    }));
+                                }
+                            }
+                        }
                     }
                 } else if matches!(intent, MobileIntent::SiteStart | MobileIntent::SiteRetest | MobileIntent::SiteProbe) {
                     if let Some(job) = checks.take() { job.abort(); }
@@ -1730,6 +1860,7 @@ async fn run_loop(
                     if state.protection_change.is_none() && state.session.settings.claude_protection.is_none()
                         && !state.saved_protection_recovery.is_active() {
                         geo_gate.cancel();
+                        fake_ip_preset_gate.cancel();
                         if let Some(pick) = &mut state.rule_set_picker {
                             pick.cancel();
                         }
@@ -1745,6 +1876,8 @@ async fn run_loop(
                         state.update_status = UpdateStatus::ProtectionPaused;
                         if let Some(job) = geo_job.take() { job.abort(); let _ = job.await; }
                         state.geo_updating = false;
+                        if let Some(job) = fake_ip_preset_job.take() { job.abort(); let _ = job.await; }
+                        state.fake_ip_preset_updating = false;
                         subscription_generation = subscription_generation.wrapping_add(1);
                         if let Some(job) = subscription_job.take() { job.abort(); let _ = job.await; }
                         state.protection_disable_confirmation = None;
@@ -1905,6 +2038,17 @@ async fn run_loop(
                         if state.rule_set_download.as_ref().is_some_and(|(current, _)| *current == request) {
                             state.rule_set_download = None;
                             if let Err(error) = rule_sets::complete(&mut state, input, bytes) {
+                                state.notice = format!("{error:#}");
+                                state.notice_error = true;
+                                state.notice_critical = error.downcast_ref::<config::documents::Recovery>().is_some_and(|r| r.critical());
+                            }
+                        }
+                    }
+                    Some(Update::RuleSetBatch(request, job, outcome)) => {
+                        immediate = true;
+                        if state.rule_set_download.as_ref().is_some_and(|(current, _)| *current == request) {
+                            state.rule_set_download = None;
+                            if let Err(error) = rule_sets::complete_batch(&mut state, job, outcome) {
                                 state.notice = format!("{error:#}");
                                 state.notice_error = true;
                                 state.notice_critical = error.downcast_ref::<config::documents::Recovery>().is_some_and(|r| r.critical());
@@ -2183,8 +2327,58 @@ async fn run_loop(
                         refresh_generation += 1;
                         refresh_requested = true;
                         match result.and_then(|staged|state.session.install_geo(staged.path()).map_err(|e|format!("{e:#}"))) {
-                            Ok(manifest)=> {state.geo=Some(manifest.display_status());state.notice=state.presentation_language.text("Geo 数据已更新", "Geo data updated").into();},
+                            Ok(manifest)=> {state.geo=Some(manifest.display_status()); state.rule_rows = None; state.notice=state.presentation_language.text("Geo 数据已更新", "Geo data updated").into();},
                             Err(error)=>{state.notice=format!("Geo 更新失败：{error}");state.notice_error=true;},
+                        }
+                    }
+                    Some(Update::FakeIpPreset(ticket, preset, result))
+                        if fake_ip_preset_gate.finish(ticket) =>
+                    {
+                        state.fake_ip_preset_updating = false;
+                        fake_ip_preset_job = None;
+                        if state.protection_change.is_some()
+                            || state.session.settings.claude_protection.is_some()
+                            || state.saved_protection_recovery.is_active()
+                        {
+                            continue;
+                        }
+                        let language = state.presentation_language;
+                        let applied = match result {
+                            Ok(Some((bytes, digest))) => {
+                                rule_sets::write_fake_ip_preset_with_rollback(
+                                    &state.session.store.runtime(),
+                                    preset,
+                                    &bytes,
+                                    digest,
+                                    || state.session.set_fake_ip_filter_preset(preset),
+                                )
+                                .map_err(|e| format!("{e:#}"))
+                            }
+                            Ok(None) => state
+                                .session
+                                .set_fake_ip_filter_preset(preset)
+                                .map_err(|e| format!("{e:#}")),
+                            Err(error) => Err(error),
+                        };
+                        match applied {
+                            Ok(()) => {
+                                if let Some(job) = refresh_job.take() {
+                                    job.abort();
+                                }
+                                refresh_generation = refresh_generation.wrapping_add(1);
+                                refresh_requested = true;
+                                immediate = true;
+                                state.notice = language
+                                    .text(
+                                        "已更新 Fake-IP 过滤预设",
+                                        "Fake-IP filter preset updated",
+                                    )
+                                    .into();
+                            }
+                            Err(error) => {
+                                state.notice = error;
+                                state.notice_error = true;
+                            }
                         }
                     }
                     Some(Update::Subscription(generation, pending, result)) if generation == subscription_generation => {
@@ -2671,7 +2865,10 @@ async fn run_loop(
         }
         if state.page == 4 {
             if state.rule_rows.is_none() {
-                let (rows, warnings) = state.session.document().rows(&state.session.draft);
+                let (rows, warnings) = state
+                    .session
+                    .document()
+                    .rows_for(&state.session.draft, state.session.settings.geo_source);
                 state.rule_rows = Some(rows);
                 state.rule_warnings = warnings;
             }
@@ -3968,8 +4165,25 @@ async fn handle(state: &mut State, request: Request, updates: &mpsc::Sender<Upda
             .into();
         }
         MobileIntent::UpdateProfile => {
-            session.update_profile(&a).await?;
-            state.notice = language.text("订阅已更新", "Subscription updated").into();
+            match session.update_profile_interactive(&a).await? {
+                mobile_ffi::MobileSubscriptionUpdateOutcome::Updated => {
+                    state.notice = language.text("订阅已更新", "Subscription updated").into();
+                }
+                mobile_ffi::MobileSubscriptionUpdateOutcome::Conflict(pending) => {
+                    state.subscription_conflict = Some(pending);
+                }
+            }
+        }
+        MobileIntent::SubscriptionConflictResolve => {
+            if a == "cancel" {
+                state.subscription_conflict = None;
+            } else if let Some(conflict) = state.subscription_conflict.take() {
+                let Some(policy) = config::SubscriptionGroupConflictPolicy::parse(&a) else {
+                    bail!(language.text("无效的策略组冲突策略", "Invalid group conflict policy"));
+                };
+                session.resolve_subscription_conflict(conflict, policy)?;
+                state.notice = language.text("订阅已更新", "Subscription updated").into();
+            }
         }
         MobileIntent::CloseConnection => {
             session.api.close_connection(&a).await?;
@@ -4132,7 +4346,9 @@ async fn handle(state: &mut State, request: Request, updates: &mpsc::Sender<Upda
             }
         }
         MobileIntent::RuleEdit => {
-            let (rows, _) = session.document().rows(&session.draft);
+            let (rows, _) = session
+                .document()
+                .rows_for(&session.draft, session.settings.geo_source);
             let (index, row) = rows
                 .iter()
                 .enumerate()
@@ -4295,6 +4511,9 @@ async fn handle(state: &mut State, request: Request, updates: &mpsc::Sender<Upda
             }
             session.commit_settings(next)?;
         }
+        MobileIntent::GeoSource | MobileIntent::FakeIpFilterPreset => {
+            // Handled asynchronously in run_loop.
+        }
         MobileIntent::UpdatePrereleases => {
             ensure!(
                 !state.update_busy,
@@ -4385,6 +4604,29 @@ async fn handle(state: &mut State, request: Request, updates: &mpsc::Sender<Upda
                     "Subscription update interval saved",
                 )
                 .into();
+        }
+        MobileIntent::SubscriptionGroupConflict => {
+            let Some(policy) = config::SubscriptionGroupConflictPolicy::parse(&a).or_else(|| {
+                config::SubscriptionGroupConflictPolicy::ALL
+                    .into_iter()
+                    .find(|candidate| {
+                        candidate.label(language) == a
+                            || candidate.label(Language::SimplifiedChinese) == a
+                    })
+            }) else {
+                bail!(language.text("无效的策略组冲突策略", "Invalid group conflict policy"));
+            };
+            if policy != session.settings.subscription_group_conflict_policy {
+                let mut next = session.settings.clone();
+                next.subscription_group_conflict_policy = policy;
+                session.save_preferences(next)?;
+                state.notice = language
+                    .text(
+                        "订阅策略组冲突策略已保存",
+                        "Subscription group conflict policy saved",
+                    )
+                    .into();
+            }
         }
         MobileIntent::UpdateInterval => {
             let mut next = session.settings.clone();
@@ -4507,6 +4749,36 @@ fn blocked_during_protection(state: &mut State) -> bool {
     true
 }
 
+fn parse_geo_source_input(
+    value: &str,
+    language: config::Language,
+) -> Option<core::geodata::GeoSource> {
+    let trimmed = value.trim();
+    core::geodata::GeoSource::ALL
+        .iter()
+        .copied()
+        .find(|source| {
+            source.as_str() == trimmed
+                || source.label(language) == trimmed
+                || source.label(config::Language::SimplifiedChinese) == trimmed
+        })
+}
+
+fn parse_fake_ip_filter_preset_input(
+    value: &str,
+    language: config::Language,
+) -> Option<config::FakeIpFilterPreset> {
+    let trimmed = value.trim();
+    config::FakeIpFilterPreset::ALL
+        .iter()
+        .copied()
+        .find(|preset| {
+            preset.as_str() == trimmed
+                || preset.label(language) == trimmed
+                || preset.label(config::Language::SimplifiedChinese) == trimmed
+        })
+}
+
 fn rows<T: Clone + 'static>(values: Vec<T>) -> ModelRc<T> {
     Rc::new(VecModel::from(values)).into()
 }
@@ -4609,6 +4881,7 @@ struct Projection {
     rule_set_error: String,
     rule_set_pending: bool,
     rule_set_result: Option<rule_sets::ReadResult>,
+    rule_set_notice: String,
     backup: backup::View,
     logs: Vec<(String, String)>,
     connection_detail: Option<connection_detail::ui::Projection>,
@@ -4652,7 +4925,9 @@ struct Projection {
     update_preview: bool,
     update_version: String,
     update_confirm_wait: i32,
+    subscription_conflict_description: String,
     geo_updating: bool,
+    fake_ip_preset_updating: bool,
     delay_busy: bool,
     site_summary: String,
     claude_status: String,
@@ -5272,7 +5547,29 @@ fn project(state: &mut State, appearance: config::appearance::Appearance) -> Pro
             .update_confirmation
             .as_ref()
             .map_or(3, |consent| consent.remaining() as i32),
+        subscription_conflict_description: state
+            .subscription_conflict
+            .as_ref()
+            .map_or_else(String::new, |conflict| {
+                let groups = conflict.conflicts.join(if matches!(language, Language::SimplifiedChinese) {
+                    "、"
+                } else {
+                    ", "
+                });
+                if matches!(language, Language::SimplifiedChinese) {
+                    format!(
+                        "更新订阅「{}」时检测到以下同名策略组冲突：{groups}。\n\n选择「以本地为主」将保留本地策略组，其余部分采用更新后的订阅；选择「覆盖（以更新为主）」将采用更新后的订阅策略组。",
+                        conflict.profile_name
+                    )
+                } else {
+                    format!(
+                        "Updating \"{}\" found conflicting proxy group names: {groups}.\n\nChoose \"Prefer local\" to keep your local groups while applying non-conflicting updates, or \"Overwrite (prefer updated)\" to use the updated subscription's groups.",
+                        conflict.profile_name
+                    )
+                }
+            }),
         geo_updating: state.geo_updating,
+        fake_ip_preset_updating: state.fake_ip_preset_updating,
         delay_busy: state.delay_scope.is_some(),
         site_summary: report.totals.summary_in(language),
         claude_status: state.claude_status.render(language),
@@ -5297,6 +5594,7 @@ fn project(state: &mut State, appearance: config::appearance::Appearance) -> Pro
         rule_set_error,
         rule_set_pending: state.rule_set_download.is_some() || state.rule_set_picker.is_some(),
         rule_set_result: state.rule_set_result.take(),
+        rule_set_notice: state.rule_set_notice.clone(),
         backup: state.backup.view(language),
         logs: if state.page == 5 {
             list_presentation::logs(&state.logs, &state.log_level, &query, language)
@@ -5648,6 +5946,12 @@ fn apply(
     data.set_update_preview(p.update_preview);
     data.set_update_version(p.update_version.into());
     data.set_update_confirm_wait(p.update_confirm_wait);
+    data.set_subscription_conflict_description(p.subscription_conflict_description.clone().into());
+    if !p.subscription_conflict_description.is_empty() {
+        view.set_detail(21);
+    } else if view.get_detail() == 21 {
+        view.set_detail(0);
+    }
     android.set_authorization_status(if p.vpn {
         language.text("已连接", "Connected").into()
     } else {
@@ -5838,6 +6142,84 @@ fn apply(
     data.set_rule_set_details(stable(data.get_rule_set_details(), rows(details)));
     data.set_rule_set_options(stable(data.get_rule_set_options(), rows(choices)));
     data.set_rule_set_error(p.rule_set_error.into());
+    data.set_rule_set_notice(p.rule_set_notice.into());
+    data.set_rule_set_preset_options(stable(
+        data.get_rule_set_preset_options(),
+        rows(
+            rule_sets::preset_options(language)
+                .into_iter()
+                .map(|(id, label)| SelectOption {
+                    id: id.into(),
+                    label: label.into(),
+                })
+                .collect(),
+        ),
+    ));
+    data.set_rule_set_scheme_options(stable(
+        data.get_rule_set_scheme_options(),
+        rows(
+            rule_sets::scheme_options(language)
+                .into_iter()
+                .map(|(id, label)| SelectOption {
+                    id: id.into(),
+                    label: label.into(),
+                })
+                .collect(),
+        ),
+    ));
+    data.set_subscription_group_conflict(
+        p.settings
+            .subscription_group_conflict_policy
+            .as_str()
+            .into(),
+    );
+    data.set_subscription_group_conflict_label(
+        p.settings
+            .subscription_group_conflict_policy
+            .label(language)
+            .into(),
+    );
+    data.set_subscription_group_conflict_options(stable(
+        data.get_subscription_group_conflict_options(),
+        rows(
+            config::SubscriptionGroupConflictPolicy::ALL
+                .iter()
+                .map(|policy| SelectOption {
+                    id: policy.as_str().into(),
+                    label: policy.label(language).into(),
+                })
+                .collect(),
+        ),
+    ));
+    data.set_geo_source(p.settings.geo_source.as_str().into());
+    data.set_geo_source_label(p.settings.geo_source.label(language).into());
+    data.set_geo_source_options(stable(
+        data.get_geo_source_options(),
+        rows(
+            core::geodata::GeoSource::ALL
+                .iter()
+                .map(|source| SelectOption {
+                    id: source.as_str().into(),
+                    label: source.label(language).into(),
+                })
+                .collect(),
+        ),
+    ));
+    data.set_fake_ip_filter_preset(p.settings.fake_ip_filter_preset.as_str().into());
+    data.set_fake_ip_filter_preset_label(p.settings.fake_ip_filter_preset.label(language).into());
+    data.set_fake_ip_filter_preset_updating(p.fake_ip_preset_updating);
+    data.set_fake_ip_filter_preset_options(stable(
+        data.get_fake_ip_filter_preset_options(),
+        rows(
+            config::FakeIpFilterPreset::ALL
+                .iter()
+                .map(|preset| SelectOption {
+                    id: preset.as_str().into(),
+                    label: preset.label(language).into(),
+                })
+                .collect(),
+        ),
+    ));
     data.set_rule_set_pending(p.rule_set_pending);
     if let Some(result) = p.rule_set_result {
         data.set_rule_set_result_generation(result.generation.to_string().into());

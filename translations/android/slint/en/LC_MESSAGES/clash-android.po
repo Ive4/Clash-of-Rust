@@ -1711,3 +1711,42 @@ msgstr "Leave blank to keep the saved key"
 
 msgid "移除已保存的 age 私钥"
 msgstr "Remove saved age secret key"
+
+msgid "全部刷新"
+msgstr "Refresh all"
+
+msgid "DustinWin 预设规则集"
+msgstr "DustinWin rule set presets"
+
+msgid "导入预设"
+msgstr "Import preset"
+
+msgid "DustinWin 分流方案"
+msgstr "DustinWin routing schemes"
+
+msgid "应用方案"
+msgstr "Apply scheme"
+
+msgid "Geo 数据源"
+msgstr "Geo data source"
+
+msgid "Fake-IP 过滤预设"
+msgstr "Fake-IP filter preset"
+
+msgid "与内置默认项及下方自定义排除项叠加生效"
+msgstr "Stacked with built-in defaults and custom exclusions below"
+
+msgid "订阅策略组冲突"
+msgstr "Subscription group conflict"
+
+msgid "更新订阅时同名策略组的处理方式"
+msgstr "How to resolve proxy group name conflicts when updating subscriptions"
+
+msgid "发现策略组冲突"
+msgstr "Proxy group conflict"
+
+msgid "以本地为主"
+msgstr "Prefer local"
+
+msgid "覆盖（以更新为主）"
+msgstr "Overwrite (prefer updated)"

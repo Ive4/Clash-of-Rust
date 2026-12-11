@@ -1981,3 +1981,45 @@ msgstr "Selected"
 
 msgid "自动命中"
 msgstr "Auto Pick"
+
+msgid "全部刷新"
+msgstr "Refresh all"
+
+msgid "DustinWin 预设"
+msgstr "DustinWin presets"
+
+msgid "DustinWin 分流方案"
+msgstr "DustinWin routing schemes"
+
+msgid "导入预设规则集"
+msgstr "Import preset rule set"
+
+msgid "直连策略（默认 DIRECT）"
+msgstr "Direct policy (default DIRECT)"
+
+msgid "拦截策略（默认 REJECT）"
+msgstr "Reject policy (default REJECT)"
+
+msgid "应用分流方案"
+msgstr "Apply routing scheme"
+
+msgid "Geo 数据源"
+msgstr "Geo data source"
+
+msgid "切换数据源时将重新下载并校验完整 Geo 数据"
+msgstr "Switching source re-downloads and verifies complete Geo data"
+
+msgid "Fake-IP 过滤预设"
+msgstr "Fake-IP filter preset"
+
+msgid "与内置默认项及下方自定义排除项叠加生效"
+msgstr "Stacked with built-in defaults and custom exclusions below"
+
+msgid "订阅策略组冲突"
+msgstr "Subscription group conflict"
+
+msgid "更新订阅时同名策略组的处理方式"
+msgstr "How to resolve proxy group name conflicts when updating subscriptions"
+
+msgid "覆盖（以更新为主）"
+msgstr "Overwrite (prefer updated)"

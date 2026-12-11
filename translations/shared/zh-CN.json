@@ -192,6 +192,8 @@
   "subscription_unknown_date": "未知",
   "subscription_usage_download": "下载 {traffic}",
   "subscription_usage_total": "总量 {traffic}",
+  "subscription_group_conflict_prefer_local": "以本地为主",
+  "subscription_group_conflict_prefer_updated": "覆盖（以更新为主）",
   "subscription_usage_upload": "上传 {traffic}",
   "subscription_usage_used": "已用 {traffic}",
   "system_authorization_cancelled": "已取消系统授权，原设置未改变",

@@ -79,6 +79,22 @@ pub fn protection_request_id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
+#[derive(Clone, Debug)]
+pub struct PendingMobileSubscriptionConflict {
+    pub profile_id: String,
+    pub profile_name: String,
+    pub source: String,
+    pub conflicts: Vec<String>,
+    pub download: core::subscription::DownloadedSubscription,
+    pub age_secret_key: Option<AgeSecretKey>,
+}
+
+#[derive(Clone, Debug)]
+pub enum MobileSubscriptionUpdateOutcome {
+    Updated,
+    Conflict(PendingMobileSubscriptionConflict),
+}
+
 /// Controller I/O runs outside the presentation loop. A host can cancel an old
 /// snapshot when navigating or replacing the controller without losing UI events.
 pub struct Snapshot {
@@ -455,10 +471,34 @@ impl Session {
     }
     pub fn install_geo(&mut self, staged: &std::path::Path) -> Result<core::geodata::GeoManifest> {
         self.settings.require_mutable()?;
-        let raw = self.runtime(&self.settings)?;
+        let staged_manifest = core::geodata::verify_geo(staged).context("新下载的 Geo 数据无效")?;
+        let old_settings = self.settings.clone();
+        let next_settings = Settings {
+            geo_source: staged_manifest.source,
+            ..old_settings.clone()
+        };
+        let source_changed = next_settings.geo_source != old_settings.geo_source;
+        let old_raw = if source_changed && self.running {
+            Some(self.runtime(&old_settings)?)
+        } else {
+            None
+        };
+        let old_config = if source_changed {
+            std::fs::read(self.store.runtime().join("config.yaml")).ok()
+        } else {
+            None
+        };
+        let raw = self.runtime(&next_settings)?;
         let runtime = self.store.runtime();
         core::geodata::begin_install(staged, &runtime)?;
         let result = (|| {
+            if source_changed {
+                self.store.save_settings(&next_settings)?;
+                self.settings = next_settings.clone();
+                if self.running {
+                    atomic_write(&runtime.join("config.yaml"), raw.as_bytes())?;
+                }
+            }
             if self.running {
                 self.native.request(
                     json!({"op":"reload","config":raw,"ipv6":effective_ipv6(&self.settings)}),
@@ -472,9 +512,19 @@ impl Session {
             Ok(manifest) => manifest,
             Err(error) => {
                 core::geodata::recover(&runtime).context("Geo 更新失败，恢复旧文件也失败")?;
+                if source_changed {
+                    self.store
+                        .save_settings(&old_settings)
+                        .context("Geo 更新失败，恢复设置也失败")?;
+                    self.settings = old_settings;
+                    if let Some(config) = old_config {
+                        let _ = atomic_write(&runtime.join("config.yaml"), &config);
+                    }
+                }
+                let rollback_raw = old_raw.as_deref().unwrap_or(&raw);
                 if self.running {
                     self.native
-                        .request(json!({"op":"reload","config":raw,"ipv6":effective_ipv6(&self.settings)}))
+                        .request(json!({"op":"reload","config":rollback_raw,"ipv6":effective_ipv6(&self.settings)}))
                         .context("Geo 文件已恢复，但旧内核配置重载失败")?;
                 }
                 return Err(error.context("Geo 更新失败，已恢复旧数据"));
@@ -482,6 +532,35 @@ impl Session {
         };
         Ok(manifest)
     }
+
+    pub fn set_fake_ip_filter_preset(
+        &mut self,
+        preset: core::config::FakeIpFilterPreset,
+    ) -> Result<()> {
+        self.ensure_storage_ready()?;
+        self.settings.require_mutable()?;
+        if preset != core::config::FakeIpFilterPreset::None {
+            ensure!(
+                self.settings.dns_override,
+                "请先开启 DNS 覆盖，再启用 Fake-IP 过滤预设"
+            );
+        }
+        if self.settings.fake_ip_filter_preset == preset {
+            return Ok(());
+        }
+        let next = Settings {
+            fake_ip_filter_preset: preset,
+            ..self.settings.clone()
+        };
+        self.apply_settings(next, None)
+    }
+
+    pub fn reload_fake_ip_filter_preset(&mut self) -> Result<()> {
+        self.ensure_storage_ready()?;
+        self.settings.require_mutable()?;
+        self.apply_settings(self.settings.clone(), None)
+    }
+
     pub fn commit_settings(&mut self, mut settings: Settings) -> Result<()> {
         self.ensure_storage_ready()?;
         settings.profile_extensions = self.settings.profile_extensions.clone();
@@ -493,6 +572,14 @@ impl Session {
         ensure!(
             settings.global_override_enabled == self.settings.global_override_enabled,
             "请使用全局覆写编辑器"
+        );
+        ensure!(
+            settings.geo_source == self.settings.geo_source,
+            "请使用 Geo 数据源切换功能"
+        );
+        ensure!(
+            settings.fake_ip_filter_preset == self.settings.fake_ip_filter_preset,
+            "请使用 Fake-IP 过滤预设功能"
         );
         if self.settings.presentation_change_only(&settings) {
             settings.validate()?;
@@ -1125,6 +1212,20 @@ impl Session {
         usage: Option<String>,
         age_secret_key: Option<AgeSecretKey>,
     ) -> Result<()> {
+        self.save_profile_content_with_policy(id, name, source, raw, usage, age_secret_key, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn save_profile_content_with_policy(
+        &mut self,
+        id: Option<&str>,
+        name: &str,
+        source: &str,
+        raw: String,
+        usage: Option<String>,
+        age_secret_key: Option<AgeSecretKey>,
+        override_conflict_policy: Option<config::SubscriptionGroupConflictPolicy>,
+    ) -> Result<()> {
         self.ensure_storage_ready()?;
         self.settings.require_mutable()?;
         if let Some(id) = id {
@@ -1162,6 +1263,9 @@ impl Session {
             .then(|| core::config::read_runtime_config(&path))
             .transpose()?;
         let mut settings = self.settings.clone();
+        if let Some(policy) = override_conflict_policy {
+            settings.subscription_group_conflict_policy = policy;
+        }
         let extension = self.refreshed_profile_extension(&id, &raw)?;
         let refreshed = extension.is_some();
         if let Some(extension) = extension {
@@ -1267,6 +1371,64 @@ impl Session {
             download.raw,
             download.usage,
             profile.age_secret_key,
+        )
+    }
+
+    pub async fn update_profile_interactive(
+        &mut self,
+        id: &str,
+    ) -> Result<MobileSubscriptionUpdateOutcome> {
+        self.require_unprotected_profile(id)?;
+        let profile = self
+            .profiles
+            .iter()
+            .find(|p| p.id == id)
+            .context("订阅不存在")?
+            .clone();
+        ensure!(!profile.is_default(), "默认直连配置不能编辑");
+        ensure!(!profile.is_local(), "本地配置没有更新地址");
+        let download = self
+            .download_subscription(&profile.source, profile.age_secret_key.as_ref())
+            .await
+            .context("订阅更新失败，已保留原配置与运行状态")?;
+        let conflicts =
+            core::config::detect_subscription_group_conflicts(&download.raw, &self.settings, id)?;
+        if !conflicts.is_empty() {
+            return Ok(MobileSubscriptionUpdateOutcome::Conflict(
+                PendingMobileSubscriptionConflict {
+                    profile_id: profile.id,
+                    profile_name: profile.name,
+                    source: profile.source,
+                    conflicts,
+                    download,
+                    age_secret_key: profile.age_secret_key,
+                },
+            ));
+        }
+        self.save_profile_content(
+            Some(id),
+            &profile.name,
+            &profile.source,
+            download.raw,
+            download.usage,
+            profile.age_secret_key,
+        )?;
+        Ok(MobileSubscriptionUpdateOutcome::Updated)
+    }
+
+    pub fn resolve_subscription_conflict(
+        &mut self,
+        conflict: PendingMobileSubscriptionConflict,
+        policy: config::SubscriptionGroupConflictPolicy,
+    ) -> Result<()> {
+        self.save_profile_content_with_policy(
+            Some(&conflict.profile_id),
+            &conflict.profile_name,
+            &conflict.source,
+            conflict.download.raw,
+            conflict.download.usage,
+            conflict.age_secret_key,
+            Some(policy),
         )
     }
     pub fn activate(&mut self, id: &str) -> Result<()> {
@@ -2604,6 +2766,7 @@ mod tests {
             version: String::from_utf8(contents.to_vec()).unwrap(),
             updated: 1,
             installed_at: None,
+            source: Default::default(),
             files: Vec::new(),
         };
         for name in GEO_FILES {
@@ -4375,5 +4538,57 @@ mod tests {
             before
         );
         assert!(!core::profile_transaction::recover(&session.store.root).unwrap());
+    }
+
+    #[test]
+    fn install_geo_persists_geo_source_and_fake_ip_filter_preset_commits_atomically() {
+        let root = tempfile::tempdir().unwrap();
+        let mut session = Session::open(root.path().into(), Arc::new(Fake)).unwrap();
+        session.initialize().unwrap();
+        geo_fixture(&session.store.runtime(), b"old");
+        let staged = tempfile::tempdir().unwrap();
+        geo_fixture(staged.path(), b"dustinwin");
+        let mut manifest = core::geodata::read_manifest(staged.path()).unwrap();
+        manifest.source = core::geodata::GeoSource::DustinWinAll;
+        std::fs::write(
+            staged.path().join(core::geodata::MANIFEST),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+
+        let installed = session.install_geo(staged.path()).unwrap();
+        assert_eq!(installed.source, core::geodata::GeoSource::DustinWinAll);
+        assert_eq!(
+            session.settings.geo_source,
+            core::geodata::GeoSource::DustinWinAll
+        );
+        assert_eq!(
+            session.store.load_settings().unwrap().geo_source,
+            core::geodata::GeoSource::DustinWinAll
+        );
+
+        let mut bad = session.settings.clone();
+        bad.fake_ip_filter_preset = core::config::FakeIpFilterPreset::DustinWin;
+        assert!(session.commit_settings(bad).is_err());
+
+        session
+            .set_fake_ip_filter_preset(core::config::FakeIpFilterPreset::DustinWinLite)
+            .unwrap();
+        assert_eq!(
+            session.settings.fake_ip_filter_preset,
+            core::config::FakeIpFilterPreset::DustinWinLite
+        );
+        let runtime_yaml =
+            core::config::read_runtime_config(&session.store.runtime().join("config.yaml"))
+                .unwrap();
+        assert!(runtime_yaml.contains("./fakeip-presets/fakeip-filter-lite.mrs"));
+
+        session
+            .set_fake_ip_filter_preset(core::config::FakeIpFilterPreset::None)
+            .unwrap();
+        assert_eq!(
+            session.settings.fake_ip_filter_preset,
+            core::config::FakeIpFilterPreset::None
+        );
     }
 }

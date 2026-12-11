@@ -96,7 +96,19 @@ pub struct PortableSettings {
         deserialize_with = "deserialize_bounded_vec::<_, _, { DEFAULT_FAKE_IP_EXCLUSIONS.len() }>"
     )]
     pub fake_ip_disabled_defaults: Vec<String>,
+    #[serde(default, skip_serializing_if = "crate::geodata::GeoSource::is_default")]
+    pub geo_source: crate::geodata::GeoSource,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::config::FakeIpFilterPreset::is_default"
+    )]
+    pub fake_ip_filter_preset: crate::config::FakeIpFilterPreset,
     pub subscription_update_interval_minutes: u32,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::config::SubscriptionGroupConflictPolicy::is_default"
+    )]
+    pub subscription_group_conflict_policy: crate::config::SubscriptionGroupConflictPolicy,
 }
 
 impl PortableSnapshot {
@@ -170,7 +182,10 @@ impl From<&Settings> for PortableSettings {
             fake_ip: settings.fake_ip,
             fake_ip_exclusions: settings.fake_ip_exclusions.clone(),
             fake_ip_disabled_defaults: settings.fake_ip_disabled_defaults.clone(),
+            geo_source: settings.geo_source,
+            fake_ip_filter_preset: settings.fake_ip_filter_preset,
             subscription_update_interval_minutes: settings.subscription_update_interval_minutes,
+            subscription_group_conflict_policy: settings.subscription_group_conflict_policy,
         }
     }
 }
@@ -196,7 +211,10 @@ impl PortableSettings {
         settings
             .fake_ip_disabled_defaults
             .clone_from(&self.fake_ip_disabled_defaults);
+        settings.geo_source = self.geo_source;
+        settings.fake_ip_filter_preset = self.fake_ip_filter_preset;
         settings.subscription_update_interval_minutes = self.subscription_update_interval_minutes;
+        settings.subscription_group_conflict_policy = self.subscription_group_conflict_policy;
     }
 
     fn validate(&self) -> Result<()> {

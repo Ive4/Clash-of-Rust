@@ -218,6 +218,20 @@ export component SettingsPage inherits PageSurface {
                             if UiData.update-installable: ActionButton { text: @tr("下载安装"); compact: true; primary: true; enabled: !UiData.update-checking && !UiData.update-busy && !UiData.protected && !UiData.protection-pending; clicked => { UiActions.dispatch(Intent.install-update, "", ""); } }
                         }
                         Divider { }
+                        FormRow {
+                            title: @tr("Geo 数据源");
+                            hint: @tr("切换数据源时将重新下载并校验完整 Geo 数据");
+                            Select {
+                                geometry-key: "geo-source";
+                                width: 180px * Theme.text-scale;
+                                horizontal-stretch: 0;
+                                options: UiData.geo-source-options;
+                                value: UiData.geo-source;
+                                enabled: UiData.ready && !UiData.working && !UiData.geo-updating && !UiData.protected && !UiData.protection-pending;
+                                selected(index, value) => { UiActions.dispatch(Intent.geo-source, value, ""); }
+                            }
+                        }
+                        Divider { }
                         FormRow { title: @tr("Geo 数据"); hint: UiData.geo-status;
                             ActionButton { text: @tr("更新 Geo 数据"); compact: true; busy: UiData.geo-updating; enabled: UiData.ready && !UiData.working && !UiData.geo-updating && !UiData.protected && !UiData.protection-pending; clicked => { UiActions.dispatch(Intent.update-geo, "", ""); } }
                         }
@@ -236,6 +250,20 @@ export component SettingsPage inherits PageSurface {
                             Field { text <=> UiData.subscription-interval; width: 76px; horizontal-stretch: 0; enabled: !UiData.protected && !UiData.protection-pending; edited(value) => { UiActions.dispatch(Intent.subscription-interval-input, value, ""); } }
                             Caption { text: @tr("分钟"); horizontal-stretch: 0; }
                             ActionButton { text: @tr("保存"); compact: true; enabled: !UiData.working && !UiData.protected && !UiData.protection-pending; clicked => { UiActions.dispatch(Intent.save-subscription-interval, "", ""); } }
+                        }
+                        Divider { }
+                        FormRow {
+                            title: @tr("订阅策略组冲突");
+                            hint: @tr("更新订阅时同名策略组的处理方式");
+                            Select {
+                                geometry-key: "subscription-group-conflict";
+                                width: 180px * Theme.text-scale;
+                                horizontal-stretch: 0;
+                                options: UiData.subscription-group-conflict-options;
+                                value: UiData.subscription-group-conflict;
+                                enabled: UiData.ready && !UiData.working && !UiData.protected && !UiData.protection-pending;
+                                selected(index, value) => { UiActions.dispatch(Intent.subscription-group-conflict, value, ""); }
+                            }
                         }
                         Divider { }
                         FormRow { title: @tr("定时测速"); hint: @tr("0 表示关闭");

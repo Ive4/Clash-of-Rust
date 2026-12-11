@@ -14,7 +14,7 @@ pub use info::{SummaryPart, summary, summary_parts};
 const LIMIT: usize = 10 * 1024 * 1024;
 pub const UNNAMED_NAME: &str = "未命名订阅";
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct DownloadedSubscription {
     pub raw: String,
     pub usage: Option<String>,

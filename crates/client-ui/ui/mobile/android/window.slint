@@ -54,6 +54,7 @@ export component AndroidWindow inherits Window {
         else if YamlDocument.mode > 0 { surface.document-back(); }
         else if MobileView.modal {
             if MobileView.detail == 13 { MobileActions.request(MobileIntent.install-update, "", "cancel"); }
+            if MobileView.detail == 21 { MobileActions.request(MobileIntent.subscription-conflict-resolve, "cancel", ""); }
             MobileView.detail=MobileView.detail==12 ? MobileView.pending-detail : 0;
         }
         else if MobileView.detail>0 {surface.go-back();}

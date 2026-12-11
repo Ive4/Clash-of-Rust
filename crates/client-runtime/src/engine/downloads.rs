@@ -32,6 +32,22 @@ pub(crate) struct SubscriptionImport {
     pub age_key: Option<AgeSecretKey>,
 }
 
+#[derive(Clone, Debug)]
+pub struct PendingSubscriptionConflict {
+    pub profile_id: String,
+    pub profile_name: String,
+    pub source: String,
+    pub conflicts: Vec<String>,
+    pub download: DownloadedSubscription,
+    pub age_secret_key: Option<AgeSecretKey>,
+}
+
+#[derive(Clone, Debug)]
+pub enum SubscriptionUpdateOutcome {
+    Updated,
+    Conflict(PendingSubscriptionConflict),
+}
+
 impl UpdateGate {
     pub(crate) fn begin(&self, busy: &'static str) -> Result<UpdateJob> {
         let permit = self.slot.clone().try_acquire_owned().context(busy)?;
@@ -170,6 +186,135 @@ impl Engine {
         .map(|_| ())
     }
 
+    /// Update an existing remote subscription interactively. When the downloaded
+    /// subscription contains proxy group names that conflict with local groups
+    /// (cross-subscription load-balance groups or standard extension groups),
+    /// returns `SubscriptionUpdateOutcome::Conflict` so the caller can prompt
+    /// the user to resolve it directly.
+    pub async fn update_profile_interactive(
+        shared: &Arc<tokio::sync::Mutex<Self>>,
+        name: String,
+        source: String,
+        id: String,
+    ) -> Result<SubscriptionUpdateOutcome> {
+        let remote = shared.lock().await.remote.clone();
+        if remote.is_some() || !(source.starts_with("https://") || source.starts_with("http://")) {
+            Self::import_shared(shared, name, source, Some(id), None).await?;
+            return Ok(SubscriptionUpdateOutcome::Updated);
+        }
+        let url = reqwest::Url::parse(&source).context("订阅 URL 无效")?;
+        let (mut job, pending, port) = {
+            let engine = shared.lock().await;
+            engine.settings.require_mutable()?;
+            let job = engine.subscription_updates.begin("订阅正在更新，请稍候")?;
+            engine.require_unprotected_profile(&id)?;
+            let profile = engine
+                .profiles
+                .iter()
+                .find(|profile| profile.id == id)
+                .context("订阅不存在")?;
+            engine.require_current_import(&id, &name, &source)?;
+            let pending = clash_client_core::subscription::schedule::PendingUpdate::capture(
+                profile.clone(),
+                &engine.store,
+            )?;
+            (
+                job,
+                pending,
+                engine.running().then_some(engine.settings.download_ports()),
+            )
+        };
+        let age_key = pending.profile.age_secret_key.clone();
+        let mut disconnected = None;
+        let download = job
+            .download(
+                crate::subscription::download(&url, port, age_key.as_ref()),
+                &mut disconnected,
+            )
+            .await
+            .context("订阅更新失败，已保留原配置与运行状态")?;
+        let conflicts = {
+            let engine = shared.lock().await;
+            job.ensure_current(&disconnected)?;
+            ensure!(
+                pending.is_unchanged(&engine.settings, &engine.profiles, &engine.store)?,
+                "订阅在下载期间已改变，已保留现有配置"
+            );
+            clash_client_core::config::detect_subscription_group_conflicts(
+                &download.raw,
+                &engine.settings,
+                &id,
+            )?
+        };
+        if !conflicts.is_empty() {
+            return Ok(SubscriptionUpdateOutcome::Conflict(
+                PendingSubscriptionConflict {
+                    profile_id: id,
+                    profile_name: name,
+                    source,
+                    conflicts,
+                    download,
+                    age_secret_key: age_key,
+                },
+            ));
+        }
+        let prepared = {
+            let engine = shared.lock().await;
+            job.ensure_current(&disconnected)?;
+            ensure!(
+                pending.is_unchanged(&engine.settings, &engine.profiles, &engine.store)?,
+                "订阅在下载期间已改变，已保留现有配置"
+            );
+            engine.prepare_import_validation(Some(&id), &download.raw)?
+        };
+        let prevalidated = if let Some(prepared) = prepared {
+            Some(job.download(prepared.validate(), &mut disconnected).await?)
+        } else {
+            None
+        };
+        let mut engine = shared.lock().await;
+        job.ensure_current(&disconnected)?;
+        ensure!(
+            pending.is_unchanged(&engine.settings, &engine.profiles, &engine.store)?,
+            "订阅在下载期间已改变，已保留现有配置"
+        );
+        engine
+            .import_content_with_prevalidated(
+                name,
+                source,
+                Some(id),
+                download,
+                age_key,
+                prevalidated.as_ref(),
+            )
+            .await?;
+        Ok(SubscriptionUpdateOutcome::Updated)
+    }
+
+    /// Commit a previously staged subscription update using the user's chosen
+    /// conflict resolution policy.
+    pub async fn resolve_subscription_conflict_shared(
+        shared: &Arc<tokio::sync::Mutex<Self>>,
+        conflict: PendingSubscriptionConflict,
+        policy: clash_client_core::config::SubscriptionGroupConflictPolicy,
+    ) -> Result<()> {
+        let mut engine = shared.lock().await;
+        engine.settings.require_mutable()?;
+        engine.require_unprotected_profile(&conflict.profile_id)?;
+        engine
+            .import_content_with_policy(
+                conflict.profile_name,
+                conflict.source,
+                Some(conflict.profile_id),
+                conflict.download,
+                conflict.age_secret_key,
+                None,
+                Some(policy),
+            )
+            .await?;
+        Ok(())
+    }
+
     pub(crate) async fn import_cancellable(
         shared: &Arc<tokio::sync::Mutex<Self>>,
         request: SubscriptionImport,
@@ -205,14 +350,71 @@ impl Engine {
             return Ok(imported);
         }
         if !(request.source.starts_with("https://") || request.source.starts_with("http://")) {
-            let SubscriptionImport {
-                name,
-                source,
-                existing,
-                expect_current,
-                age_key,
-            } = request;
-            ensure!(age_key.is_none(), "age 私钥仅用于远程订阅");
+            return Self::import_local_cancellable(shared, request, disconnected).await;
+        }
+        Self::import_remote_with(shared, request, disconnected, |url, port, key| async move {
+            crate::subscription::download(&url, port, key.as_ref()).await
+        })
+        .await
+    }
+
+    async fn import_local_cancellable(
+        shared: &Arc<tokio::sync::Mutex<Self>>,
+        request: SubscriptionImport,
+        mut disconnected: Option<watch::Receiver<bool>>,
+    ) -> Result<Option<String>> {
+        let SubscriptionImport {
+            name,
+            source,
+            existing,
+            expect_current,
+            age_key,
+        } = request;
+        ensure!(age_key.is_none(), "age 私钥仅用于远程订阅");
+        let (mut job, pending, fallback_to_engine) = {
+            let engine = shared.lock().await;
+            engine.settings.require_mutable()?;
+            if source.trim().is_empty() {
+                bail!("请输入订阅 URL 或本地 YAML 路径");
+            }
+            let plugin_handled = if let Some(existing_id) = existing.as_deref() {
+                engine
+                    .store
+                    .load_profile_plugin_binding(existing_id)?
+                    .is_some()
+            } else {
+                !engine
+                    .store
+                    .match_approved_import_plugins(&source)?
+                    .is_empty()
+            };
+            if plugin_handled {
+                (None, None, true)
+            } else {
+                let job = engine.subscription_updates.begin("订阅正在更新，请稍候")?;
+                let pending = if let Some(id) = &existing {
+                    engine.require_unprotected_profile(id)?;
+                    let profile = engine
+                        .profiles
+                        .iter()
+                        .find(|profile| &profile.id == id)
+                        .context("订阅不存在")?;
+                    if expect_current {
+                        engine.require_current_import(id, &name, &source)?;
+                    }
+                    Some(
+                        clash_client_core::subscription::schedule::PendingUpdate::capture(
+                            profile.clone(),
+                            &engine.store,
+                        )?,
+                    )
+                } else {
+                    None
+                };
+                (Some(job), pending, false)
+            }
+        };
+        if fallback_to_engine {
             let mut engine = shared.lock().await;
             if expect_current {
                 let id = existing.as_deref().context("订阅不存在")?;
@@ -220,10 +422,59 @@ impl Engine {
             }
             return engine.import(name, source, existing).await.map(|()| None);
         }
-        Self::import_remote_with(shared, request, disconnected, |url, port, key| async move {
-            crate::subscription::download(&url, port, key.as_ref()).await
-        })
-        .await
+        let job = job
+            .as_mut()
+            .expect("non-plugin local import holds update job");
+        let source_path = PathBuf::from(&source);
+        let raw = job
+            .download(
+                async move {
+                    tokio::task::spawn_blocking(move || read_profile(&source_path))
+                        .await
+                        .context("读取本地配置文件失败")?
+                },
+                &mut disconnected,
+            )
+            .await?;
+        let download = DownloadedSubscription {
+            raw,
+            usage: None,
+            name: None,
+        };
+        let prepared = {
+            let engine = shared.lock().await;
+            job.ensure_current(&disconnected)?;
+            if let Some(pending) = &pending {
+                ensure!(
+                    pending.is_unchanged(&engine.settings, &engine.profiles, &engine.store)?,
+                    "订阅在导入期间已改变，已保留现有配置"
+                );
+            }
+            engine.prepare_import_validation(existing.as_deref(), &download.raw)?
+        };
+        let prevalidated = if let Some(prepared) = prepared {
+            Some(job.download(prepared.validate(), &mut disconnected).await?)
+        } else {
+            None
+        };
+        let mut engine = shared.lock().await;
+        job.ensure_current(&disconnected)?;
+        if let Some(pending) = pending {
+            ensure!(
+                pending.is_unchanged(&engine.settings, &engine.profiles, &engine.store)?,
+                "订阅在导入期间已改变，已保留现有配置"
+            );
+        }
+        engine
+            .import_content_with_prevalidated(
+                name,
+                source,
+                existing,
+                download,
+                None,
+                prevalidated.as_ref(),
+            )
+            .await
     }
 
     async fn import_remote_with<F, Fut>(
@@ -345,24 +596,72 @@ impl Engine {
         Self::update_geo_cancellable(shared, None).await
     }
 
+    pub async fn update_geo_source_shared(
+        shared: &Arc<tokio::sync::Mutex<Self>>,
+        source: assets::GeoSource,
+    ) -> Result<()> {
+        Self::update_geo_source_cancellable(shared, source, None).await
+    }
+
     pub(crate) async fn update_geo_cancellable(
         shared: &Arc<tokio::sync::Mutex<Self>>,
         disconnected: Option<watch::Receiver<bool>>,
     ) -> Result<()> {
-        let remote = shared.lock().await.remote.clone();
+        let (remote, source) = {
+            let engine = shared.lock().await;
+            (engine.remote.clone(), engine.settings.geo_source)
+        };
         if let Some(remote) = remote {
             let _: Value = remote.request(ControlCommand::GeoUpdate).await?;
             let mut engine = shared.lock().await;
             return engine.apply_meta(remote.request(ControlCommand::Meta).await?);
         }
-        Self::download_geo_with(shared, disconnected, |path, port| async move {
-            assets::download_geo(&path, port).await.map(|_| ())
+        Self::download_geo_for_with(shared, source, disconnected, |path, port| async move {
+            assets::download_geo_for(source, &path, port)
+                .await
+                .map(|_| ())
         })
         .await
     }
 
+    pub(crate) async fn update_geo_source_cancellable(
+        shared: &Arc<tokio::sync::Mutex<Self>>,
+        source: assets::GeoSource,
+        disconnected: Option<watch::Receiver<bool>>,
+    ) -> Result<()> {
+        let remote = shared.lock().await.remote.clone();
+        if let Some(remote) = remote {
+            let _: Value = remote
+                .request(ControlCommand::GeoUpdateSource { source })
+                .await?;
+            let mut engine = shared.lock().await;
+            return engine.apply_meta(remote.request(ControlCommand::Meta).await?);
+        }
+        Self::download_geo_for_with(shared, source, disconnected, |path, port| async move {
+            assets::download_geo_for(source, &path, port)
+                .await
+                .map(|_| ())
+        })
+        .await
+    }
+
+    #[cfg(test)]
     async fn download_geo_with<F, Fut>(
         shared: &Arc<tokio::sync::Mutex<Self>>,
+        disconnected: Option<watch::Receiver<bool>>,
+        download: F,
+    ) -> Result<()>
+    where
+        F: FnOnce(PathBuf, Option<crate::network::DownloadPorts>) -> Fut,
+        Fut: Future<Output = Result<()>>,
+    {
+        Self::download_geo_for_with(shared, assets::GeoSource::MetaCubeX, disconnected, download)
+            .await
+    }
+
+    pub(crate) async fn download_geo_for_with<F, Fut>(
+        shared: &Arc<tokio::sync::Mutex<Self>>,
+        source: assets::GeoSource,
         mut disconnected: Option<watch::Receiver<bool>>,
         download: F,
     ) -> Result<()>
@@ -388,7 +687,9 @@ impl Engine {
             .await?;
         let mut engine = shared.lock().await;
         job.ensure_current(&disconnected)?;
-        engine.install_geo_staged(staged.path()).await
+        engine
+            .install_geo_staged_for(staged.path(), Some(source))
+            .await
     }
 }
 
@@ -1020,5 +1321,156 @@ mod tests {
         let owner = shared.lock().await;
         assert_eq!(owner.profiles.len(), 1);
         assert_eq!(owner.profiles[0].name, "New Sub");
+    }
+
+    #[tokio::test]
+    async fn local_import_validation_runs_outside_engine_lock() {
+        let root = tempfile::tempdir().unwrap();
+        let source_file = root.path().join("local.yaml");
+        std::fs::write(&source_file, "proxies: []\nrules: ['MATCH,DIRECT']\n").unwrap();
+        let store = Store::at(root.path().to_owned()).unwrap();
+        let mut owner = fixture(store);
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let release_rx = Arc::new(std::sync::Mutex::new(release_rx));
+        owner.test_desktop = Some(crate::engine::test_support::DesktopController {
+            qualified: true,
+            running: Some(false),
+            #[cfg(target_os = "linux")]
+            start: None,
+            system_proxy: Default::default(),
+            validate: |_| Ok(()),
+            validate_hook: Some(Arc::new(move |_| {
+                let _ = started_tx.send(());
+                let _ = release_rx.lock().unwrap().recv();
+                Ok(())
+            })),
+        });
+        let shared = Arc::new(tokio::sync::Mutex::new(owner));
+        let running = shared.clone();
+        let path_str = source_file.to_string_lossy().into_owned();
+        let import_task = tokio::spawn(async move {
+            Engine::import_cancellable(
+                &running,
+                SubscriptionImport {
+                    name: "Local Sub".into(),
+                    source: path_str,
+                    existing: None,
+                    expect_current: false,
+                    age_key: None,
+                },
+                None,
+            )
+            .await
+        });
+
+        tokio::task::spawn_blocking(move || started_rx.recv_timeout(Duration::from_secs(3)))
+            .await
+            .unwrap()
+            .expect("local validation should start");
+        {
+            let owner = shared
+                .try_lock()
+                .expect("local import validation must not hold the shared engine lock");
+            assert!(owner.profiles.is_empty());
+        }
+        release_tx.send(()).unwrap();
+        import_task.await.unwrap().unwrap();
+        let owner = shared.lock().await;
+        assert_eq!(owner.profiles.len(), 1);
+        assert_eq!(owner.profiles[0].name, "Local Sub");
+    }
+
+    #[tokio::test]
+    async fn download_geo_for_switches_geo_source_and_rolls_back_on_validation_error() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::at(root.path().to_owned()).unwrap();
+        let mut owner = fixture(store.clone());
+        owner.test_desktop = Some(crate::engine::test_support::DesktopController {
+            qualified: true,
+            running: Some(false),
+            #[cfg(target_os = "linux")]
+            start: None,
+            system_proxy: Default::default(),
+            validate: |payload| {
+                ensure!(
+                    payload.contains("GEOSITE,ai,DIRECT"),
+                    "missing DustinWinAll probe rule"
+                );
+                Ok(())
+            },
+            validate_hook: None,
+        });
+        let shared = Arc::new(tokio::sync::Mutex::new(owner));
+
+        let build_staged = |path: &std::path::Path, source: assets::GeoSource| {
+            let mut files = Vec::new();
+            for name in assets::GEO_FILES {
+                let content = format!("{name}-{}", source.as_str());
+                std::fs::write(path.join(name), content.as_bytes()).unwrap();
+                let (sha256, size) = assets::hash_file(&path.join(name)).unwrap();
+                files.push(assets::GeoFile {
+                    name: name.into(),
+                    source: format!("https://github.com/example/{name}"),
+                    sha256,
+                    size,
+                });
+            }
+            let manifest = assets::GeoManifest {
+                version: "2026-12-10T00:00:00Z".into(),
+                updated: 1,
+                installed_at: None,
+                source,
+                files,
+            };
+            std::fs::write(
+                path.join(assets::MANIFEST),
+                serde_json::to_vec(&manifest).unwrap(),
+            )
+            .unwrap();
+        };
+
+        Engine::download_geo_for_with(
+            &shared,
+            assets::GeoSource::DustinWinAll,
+            None,
+            |path, _| async move {
+                build_staged(&path, assets::GeoSource::DustinWinAll);
+                Ok(())
+            },
+        )
+        .await
+        .unwrap();
+
+        {
+            let owner = shared.lock().await;
+            assert_eq!(owner.settings.geo_source, assets::GeoSource::DustinWinAll);
+            assert_eq!(owner.geo_manifest.source, assets::GeoSource::DustinWinAll);
+            assert_eq!(
+                store.read_settings().unwrap().geo_source,
+                assets::GeoSource::DustinWinAll
+            );
+        }
+
+        // Validation rejection leaves previous GeoSource and manifest intact.
+        {
+            let mut owner = shared.lock().await;
+            owner.test_desktop.as_mut().unwrap().validate = |_| bail!("invalid geo probe");
+        }
+        let err = Engine::download_geo_for_with(
+            &shared,
+            assets::GeoSource::DustinWinLite,
+            None,
+            |path, _| async move {
+                build_staged(&path, assets::GeoSource::DustinWinLite);
+                Ok(())
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("invalid geo probe"), "{err:#}");
+        let owner = shared.lock().await;
+        assert_eq!(owner.settings.geo_source, assets::GeoSource::DustinWinAll);
+        assert_eq!(owner.geo_manifest.source, assets::GeoSource::DustinWinAll);
     }
 }

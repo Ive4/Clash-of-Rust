@@ -1,5 +1,5 @@
 //! Pure per-profile edits. The saved subscription remains the source of truth.
-use super::{parse_profile, source_view};
+use super::{SubscriptionGroupConflictPolicy, parse_profile, source_view};
 use crate::rule_manager;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use regex::Regex;
@@ -108,8 +108,16 @@ pub struct ExtensionDiff {
 
 /// Apply the extension to an independent candidate before replacing the input map.
 pub fn apply_standard(map: &mut Mapping, extension: &StandardExtension) -> Result<()> {
+    apply_standard_with_policy(map, extension, SubscriptionGroupConflictPolicy::PreferLocal)
+}
+
+pub fn apply_standard_with_policy(
+    map: &mut Mapping,
+    extension: &StandardExtension,
+    conflict_policy: SubscriptionGroupConflictPolicy,
+) -> Result<()> {
     if !extension.is_empty() {
-        *map = standard_candidate(map, extension, false)?.0;
+        *map = standard_candidate(map, extension, false, conflict_policy)?.0;
     }
     Ok(())
 }
@@ -120,7 +128,13 @@ pub fn preview_extension(raw: &str, extension: &StandardExtension) -> Result<Ext
     if extension.is_empty() {
         return Ok(ExtensionDiff::default());
     }
-    Ok(standard_candidate(&map, extension, true)?.1)
+    Ok(standard_candidate(
+        &map,
+        extension,
+        true,
+        SubscriptionGroupConflictPolicy::PreferLocal,
+    )?
+    .1)
 }
 
 const BUILTIN_TARGETS: &[&str] = &[
@@ -139,6 +153,7 @@ fn standard_candidate(
     source: &Mapping,
     extension: &StandardExtension,
     preview: bool,
+    conflict_policy: SubscriptionGroupConflictPolicy,
 ) -> Result<(Mapping, ExtensionDiff)> {
     ensure!(
         !source.contains_key("<<"),
@@ -157,16 +172,23 @@ fn standard_candidate(
             "proxies 和 proxy-groups 的名称重复"
         );
     }
+    let mut seen_edit_names = BTreeSet::new();
     let mut edits = BTreeMap::new();
     for (index, edit) in extension.groups.iter().enumerate() {
         let path = format!("groups[{}]", index + 1);
         validate_name(&edit.name, &path)?;
-        let next = group_positions.len();
-        let position = *group_positions.entry(edit.name.as_str()).or_insert(next);
         ensure!(
-            edits.insert(position, (edit, path.clone())).is_none(),
+            seen_edit_names.insert(edit.name.as_str()),
             "{path} 的策略组名称重复"
         );
+        if conflict_policy == SubscriptionGroupConflictPolicy::PreferUpdated
+            && group_positions.contains_key(edit.name.as_str())
+        {
+            continue;
+        }
+        let next = group_positions.len();
+        let position = *group_positions.entry(edit.name.as_str()).or_insert(next);
+        edits.insert(position, (edit, path));
     }
     let mut targets: BTreeSet<_> = group_positions
         .keys()
@@ -1668,5 +1690,65 @@ rules:
         assert_eq!(groups[1]["name"], "AutoNew");
         assert_eq!(groups[1]["type"], "auto");
         assert_eq!(groups[1]["proxies"], names(["HK-*"]));
+    }
+
+    #[test]
+    fn standard_groups_respect_subscription_group_conflict_policy() {
+        let source = "\
+proxies:
+  - {name: HK-01, type: direct}
+proxy-groups:
+  - {name: Proxy, type: select, proxies: [HK-01]}
+rules:
+  - MATCH,Proxy
+";
+        let extension = StandardExtension {
+            groups: vec![
+                GroupEdit {
+                    name: "Proxy".into(),
+                    kind: GroupKind::Fallback,
+                    proxies: vec!["DIRECT".into()],
+                    providers: Vec::new(),
+                    health_check: Some(HealthCheck {
+                        url: "https://example.test/204".parse().unwrap(),
+                        interval_seconds: 120,
+                    }),
+                },
+                GroupEdit {
+                    name: "LocalOnly".into(),
+                    kind: GroupKind::Select,
+                    proxies: vec!["HK-01".into()],
+                    providers: Vec::new(),
+                    health_check: None,
+                },
+            ],
+            ..StandardExtension::default()
+        };
+
+        let mut local_wins = parse_profile(source).unwrap();
+        apply_standard_with_policy(
+            &mut local_wins,
+            &extension,
+            SubscriptionGroupConflictPolicy::PreferLocal,
+        )
+        .unwrap();
+        let groups = local_wins["proxy-groups"].as_sequence().unwrap();
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0]["name"], "Proxy");
+        assert_eq!(groups[0]["type"], "fallback");
+        assert_eq!(groups[1]["name"], "LocalOnly");
+
+        let mut updated_wins = parse_profile(source).unwrap();
+        apply_standard_with_policy(
+            &mut updated_wins,
+            &extension,
+            SubscriptionGroupConflictPolicy::PreferUpdated,
+        )
+        .unwrap();
+        let groups = updated_wins["proxy-groups"].as_sequence().unwrap();
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0]["name"], "Proxy");
+        assert_eq!(groups[0]["type"], "select");
+        assert_eq!(groups[1]["name"], "LocalOnly");
     }
 }

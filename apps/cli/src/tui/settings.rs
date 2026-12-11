@@ -3,7 +3,7 @@ use super::model::Page;
 use crate::messages;
 use anyhow::{Context, Result, ensure};
 use clash_client_core::{
-    config::{Language, LanguagePreference},
+    config::{Language, LanguagePreference, SubscriptionGroupConflictPolicy},
     proxy_order::NodeSort,
 };
 use clash_client_runtime::control::{Command, Poll};
@@ -26,6 +26,7 @@ pub(super) const KEYS: &[&str] = &[
     "update_check_interval_minutes",
     "delay_interval_minutes",
     "subscription_update_interval_minutes",
+    "subscription_group_conflict_policy",
 ];
 
 pub(super) const RULE_KEYS: &[&str] = &[
@@ -235,6 +236,10 @@ pub(super) fn display(poll: &Poll, key: &str, language: Language) -> String {
                 |profile| profile.display_name(language).into(),
             ),
         "tui_node_sort" => node_sort_label(poll.meta.settings.tui_node_sort, language).into(),
+        "subscription_group_conflict_policy" => {
+            group_conflict_label(poll.meta.settings.subscription_group_conflict_policy, language)
+                .into()
+        }
         "language" => language_display(poll.meta.settings.language, language).into(),
         "fake_ip" if !poll.meta.settings.dns_override => {
             messages::tui_settings_fake_ip_disabled(language).into()
@@ -266,6 +271,20 @@ pub(super) fn display(poll: &Poll, key: &str, language: Language) -> String {
             Value::String(value) => value,
             other => other.to_string(),
         },
+    }
+}
+
+fn group_conflict_label(
+    policy: SubscriptionGroupConflictPolicy,
+    language: Language,
+) -> &'static str {
+    match policy {
+        SubscriptionGroupConflictPolicy::PreferLocal => {
+            clash_client_core::messages::subscription_group_conflict_prefer_local(language)
+        }
+        SubscriptionGroupConflictPolicy::PreferUpdated => {
+            clash_client_core::messages::subscription_group_conflict_prefer_updated(language)
+        }
     }
 }
 
@@ -432,6 +451,20 @@ pub(super) fn open(poll: &Poll, key: &str, language: Language) -> Result<Form> {
                 }
             }
         }
+        "subscription_group_conflict_policy" => choices(
+            &mut form,
+            1,
+            &[
+                (
+                    SubscriptionGroupConflictPolicy::PreferLocal.as_str(),
+                    group_conflict_label(SubscriptionGroupConflictPolicy::PreferLocal, language),
+                ),
+                (
+                    SubscriptionGroupConflictPolicy::PreferUpdated.as_str(),
+                    group_conflict_label(SubscriptionGroupConflictPolicy::PreferUpdated, language),
+                ),
+            ],
+        ),
         "tui_node_sort" => choices(
             &mut form,
             1,

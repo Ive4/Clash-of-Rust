@@ -1,8 +1,12 @@
 use super::{
     CustomProfile, ExtensionDiff, ExtensionMode, NodeChanges, ScriptApproval, StandardExtension,
-    apply_standard, compile_custom, named_positions, rewrite_outbound_references, script, sequence,
+    apply_standard_with_policy, compile_custom, named_positions, rewrite_outbound_references,
+    script, sequence,
 };
-use crate::config::{PROFILE_LIMIT, Settings, Store, parse_profile, read_config_text};
+use crate::config::{
+    PROFILE_LIMIT, Settings, Store, SubscriptionGroupConflictPolicy, parse_profile,
+    read_config_text,
+};
 use anyhow::{Context, Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -74,6 +78,15 @@ impl ProfileExtension {
         base: &'a str,
         output: Option<&serde_json::Value>,
     ) -> Result<Cow<'a, str>> {
+        self.compose_with_policy(base, output, SubscriptionGroupConflictPolicy::PreferLocal)
+    }
+
+    pub fn compose_with_policy<'a>(
+        &self,
+        base: &'a str,
+        output: Option<&serde_json::Value>,
+        conflict_policy: SubscriptionGroupConflictPolicy,
+    ) -> Result<Cow<'a, str>> {
         let scripted = self.active_script()?.is_some();
         ensure!(
             scripted == output.is_some(),
@@ -101,7 +114,7 @@ impl ProfileExtension {
             }
         }
         if standard {
-            apply_standard(&mut candidate, &self.standard)?;
+            apply_standard_with_policy(&mut candidate, &self.standard, conflict_policy)?;
         }
         if scripted {
             check_script_references(&source, &mut candidate)?;
@@ -292,7 +305,11 @@ impl Store {
             return Ok(Cow::Borrowed(raw));
         };
         if !extension.draft.requires_snapshot() {
-            return extension.draft.compose(raw, None);
+            return extension.draft.compose_with_policy(
+                raw,
+                None,
+                settings.subscription_group_conflict_policy,
+            );
         }
         let snapshot = extension
             .snapshot

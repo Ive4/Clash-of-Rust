@@ -158,6 +158,10 @@ impl App {
                     | Intent::FakeIpAdd
                     | Intent::FakeIpRemove
                     | Intent::FakeIpRestoreDefaults
+                    | Intent::FakeIpFilterPreset
+                    | Intent::SubscriptionGroupConflict
+                    | Intent::SubscriptionConflictResolve
+                    | Intent::GeoSource
                     | Intent::Ipv6
                     | Intent::Udp
             ))
@@ -293,6 +297,15 @@ impl App {
             | Intent::RuleSetSource
             | Intent::RuleSetLocal
             | Intent::RuleSetReplacement
+            | Intent::RuleSetImportMode
+            | Intent::RuleSetPreset
+            | Intent::RuleSetPresetImport
+            | Intent::RuleSetScheme
+            | Intent::RuleSetSchemeProxy
+            | Intent::RuleSetSchemeDirect
+            | Intent::RuleSetSchemeReject
+            | Intent::RuleSetSchemeApply
+            | Intent::RuleSetRefreshAll
             | Intent::RuleSetFormat
             | Intent::RuleSetBehavior
             | Intent::RuleSetImport
@@ -590,6 +603,21 @@ impl App {
             Intent::FakeIpAdd => Message::FakeIpAdd,
             Intent::FakeIpRemove => Message::FakeIpRemove(a.into()),
             Intent::FakeIpRestoreDefaults => Message::FakeIpRestoreDefaults,
+            Intent::FakeIpFilterPreset => {
+                use clash_client_core::config::FakeIpFilterPreset;
+                let language = self.presentation_language;
+                let Some(preset) = FakeIpFilterPreset::ALL.into_iter().find(|candidate| {
+                    candidate.as_str() == a
+                        || candidate.label(language) == a
+                        || candidate.label(Language::SimplifiedChinese) == a
+                }) else {
+                    return Task::none();
+                };
+                if preset == self.settings.fake_ip_filter_preset {
+                    return Task::none();
+                }
+                Message::Action(Action::FakeIpFilterPreset(preset))
+            }
             Intent::Ipv6 => Message::Action(Action::Ipv6(boolean(a))),
             Intent::Udp => Message::Action(Action::Udp(boolean(a))),
             Intent::Autostart => Message::Action(Action::Autostart(boolean(a))),
@@ -602,9 +630,50 @@ impl App {
             Intent::SaveInterval => Message::SaveInterval,
             Intent::SubscriptionIntervalInput => Message::SubscriptionIntervalInput(a.into()),
             Intent::SaveSubscriptionInterval => Message::SaveSubscriptionInterval,
+            Intent::SubscriptionGroupConflict => {
+                use clash_client_core::config::SubscriptionGroupConflictPolicy;
+                let language = self.presentation_language;
+                let Some(policy) = SubscriptionGroupConflictPolicy::ALL
+                    .into_iter()
+                    .find(|candidate| {
+                        candidate.as_str() == a
+                            || candidate.label(language) == a
+                            || candidate.label(Language::SimplifiedChinese) == a
+                    })
+                    .or_else(|| SubscriptionGroupConflictPolicy::parse(a))
+                else {
+                    return Task::none();
+                };
+                if policy == self.settings.subscription_group_conflict_policy {
+                    return Task::none();
+                }
+                Message::Action(Action::SubscriptionGroupConflict(policy))
+            }
+            Intent::SubscriptionConflictResolve => {
+                use clash_client_core::config::SubscriptionGroupConflictPolicy;
+                let Some(policy) = SubscriptionGroupConflictPolicy::parse(a) else {
+                    return Task::none();
+                };
+                Message::ResolveSubscriptionConflict(policy)
+            }
             Intent::UpdateIntervalInput => Message::UpdateIntervalInput(a.into()),
             Intent::SaveUpdateInterval => Message::SaveUpdateInterval,
             Intent::UpdateGeo => Message::UpdateGeo,
+            Intent::GeoSource => {
+                use clash_client_core::geodata::GeoSource;
+                let language = self.presentation_language;
+                let Some(source) = GeoSource::ALL.into_iter().find(|candidate| {
+                    candidate.as_str() == a
+                        || candidate.label(language) == a
+                        || candidate.label(Language::SimplifiedChinese) == a
+                }) else {
+                    return Task::none();
+                };
+                if source == self.settings.geo_source {
+                    return Task::none();
+                }
+                Message::SetGeoSource(source)
+            }
             Intent::CheckUpdate => Message::CheckUpdate,
             Intent::UpdatePrereleases => Message::Action(Action::UpdatePrereleases(boolean(a))),
             Intent::InstallUpdate => Message::InstallUpdate,
@@ -705,6 +774,10 @@ impl App {
     fn cancel_dialog(&mut self) -> Task<Message> {
         if self.confirmation.is_some() {
             return self.update(Message::CancelConfirm);
+        }
+        if self.subscription_conflict.is_some() {
+            self.subscription_conflict = None;
+            return Task::none();
         }
         if self.profile_extension.is_some() {
             return self.close_profile_extension();

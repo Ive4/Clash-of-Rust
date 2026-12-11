@@ -14,6 +14,7 @@ pub mod running_processes;
 use desktop_application::{ProfilePayload, RuleIngress, RuntimeReceipt, live_yaml};
 pub use running_processes::RunningProcess;
 pub(crate) mod downloads;
+pub use downloads::{PendingSubscriptionConflict, SubscriptionUpdateOutcome};
 mod pac;
 pub(crate) mod pac_subscription;
 mod request_diagnostics;
@@ -1458,6 +1459,7 @@ impl Engine {
             snapshots: &lb_snapshots,
             inline_providers: inline_lb_providers,
             require_non_empty: false,
+            conflict_policy: settings.subscription_group_conflict_policy,
         });
         let payload = crate::config::runtime_config_with_extensions(
             raw,
@@ -1944,6 +1946,14 @@ impl Engine {
             settings.global_override_enabled == self.settings.global_override_enabled,
             "请使用全局覆写编辑器"
         );
+        ensure!(
+            settings.geo_source == self.settings.geo_source,
+            "请使用 Geo 数据源切换功能"
+        );
+        ensure!(
+            settings.fake_ip_filter_preset == self.settings.fake_ip_filter_preset,
+            "请使用 Fake-IP 过滤预设功能"
+        );
         if settings.controller_port == self.settings.controller_port
             && settings.mixed_port == self.settings.mixed_port
             && settings.secret == self.settings.secret
@@ -1953,7 +1963,9 @@ impl Engine {
                 || settings.fake_ip_exclusions != self.settings.fake_ip_exclusions
                 || settings.fake_ip_disabled_defaults != self.settings.fake_ip_disabled_defaults
                 || settings.ipv6 != self.settings.ipv6
-                || settings.udp != self.settings.udp)
+                || settings.udp != self.settings.udp
+                || settings.subscription_group_conflict_policy
+                    != self.settings.subscription_group_conflict_policy)
                 && let Some(id) = settings.active_profile.as_deref()
             {
                 let raw = read_profile(&self.store.profile_path(id)?)?;
@@ -2368,6 +2380,29 @@ impl Engine {
         age_secret_key: Option<AgeSecretKey>,
         prevalidated: Option<&PrevalidatedImport>,
     ) -> Result<Option<String>> {
+        self.import_content_with_policy(
+            name,
+            source,
+            existing,
+            download,
+            age_secret_key,
+            prevalidated,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn import_content_with_policy(
+        &mut self,
+        name: String,
+        source: String,
+        existing: Option<String>,
+        download: DownloadedSubscription,
+        age_secret_key: Option<AgeSecretKey>,
+        prevalidated: Option<&PrevalidatedImport>,
+        override_conflict_policy: Option<clash_client_core::config::SubscriptionGroupConflictPolicy>,
+    ) -> Result<Option<String>> {
         self.settings.require_mutable()?;
         let DownloadedSubscription {
             raw,
@@ -2388,6 +2423,9 @@ impl Engine {
         let id = existing.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         let path = self.store.profile_path(&id)?;
         let mut settings = self.settings.clone();
+        if let Some(policy) = override_conflict_policy {
+            settings.subscription_group_conflict_policy = policy;
+        }
         self.refresh_profile_extension(&id, &raw, &mut settings)
             .await?;
         let payload = self.profile_payload(&raw, &settings, &id)?;
@@ -3386,23 +3424,51 @@ impl Engine {
     }
 
     async fn install_geo_staged(&mut self, staged: &std::path::Path) -> Result<()> {
+        self.install_geo_staged_for(staged, None).await
+    }
+
+    pub(super) async fn install_geo_staged_for(
+        &mut self,
+        staged: &std::path::Path,
+        expected_source: Option<assets::GeoSource>,
+    ) -> Result<()> {
         self.settings.require_mutable()?;
         let runtime = self.store.runtime();
-        assets::verify_geo(staged).context("新下载的 Geo 数据无效")?;
+        let staged_manifest = assets::verify_geo(staged).context("新下载的 Geo 数据无效")?;
+        if let Some(expected) = expected_source {
+            ensure!(
+                staged_manifest.source == expected,
+                "新下载的 Geo 数据源与目标不一致"
+            );
+        }
+        let target_source = staged_manifest.source;
         let geo_settings = Settings {
+            geo_source: target_source,
+            fake_ip_filter_preset: crate::config::FakeIpFilterPreset::None,
             rule_overrides: RuleOverrides::default(),
             claude_protection: None,
             ..self.settings.clone()
         };
+        let probe_rules = match target_source {
+            assets::GeoSource::MetaCubeX => {
+                "  - GEOSITE,cn,DIRECT\n  - GEOIP,CN,DIRECT\n  - IP-ASN,13335,DIRECT\n  - MATCH,DIRECT\n"
+            }
+            assets::GeoSource::DustinWinLite => {
+                "  - GEOSITE,cn,DIRECT\n  - GEOSITE,ads,DIRECT\n  - GEOSITE,private,DIRECT\n  - GEOIP,CN,DIRECT\n  - GEOIP,private,DIRECT\n  - IP-ASN,13335,DIRECT\n  - MATCH,DIRECT\n"
+            }
+            assets::GeoSource::DustinWinAll => {
+                "  - GEOSITE,cn,DIRECT\n  - GEOSITE,ads,DIRECT\n  - GEOSITE,ai,DIRECT\n  - GEOSITE,private,DIRECT\n  - GEOIP,CN,DIRECT\n  - GEOIP,private,DIRECT\n  - IP-ASN,13335,DIRECT\n  - MATCH,DIRECT\n"
+            }
+        };
         // Ask the actual core to read DAT, MMDB and ASN data before replacing anything.
         for mode in [true, false] {
-            let raw = format!(
-                "proxies: []\ngeodata-mode: {mode}\nrules:\n  - GEOSITE,cn,DIRECT\n  - GEOIP,CN,DIRECT\n  - IP-ASN,13335,DIRECT\n  - MATCH,DIRECT\n"
-            );
+            let raw = format!("proxies: []\ngeodata-mode: {mode}\nrules:\n{probe_rules}");
             let payload = runtime_config(&raw, &geo_settings)?;
             self.validate_in(&payload, staged).await?;
         }
         let state = self.restart_state().await?;
+        let old_settings = self.settings.clone();
+        let source_changed = old_settings.geo_source != target_source;
         // MMDB uses mmap and Windows may deny replacing open database files.
         // Stop only after all downloads and validation, then restart with live state.
         if state.is_some() {
@@ -3410,6 +3476,12 @@ impl Engine {
         }
         let result = async {
             assets::begin_install(staged, &runtime)?;
+            if source_changed {
+                let mut updated = old_settings.clone();
+                updated.geo_source = target_source;
+                self.store.save_settings(&updated)?;
+                self.settings = updated;
+            }
             if let Some(state) = &state {
                 self.resume(state).await?;
             }
@@ -3428,6 +3500,10 @@ impl Engine {
                 }
                 for warning in assets::recover_with_warnings(&runtime)? {
                     append(&self.logs, format!("[客户端] {warning}"));
+                }
+                if source_changed {
+                    let _ = self.store.save_settings(&old_settings);
+                    self.settings = old_settings;
                 }
                 if let Some(state) = &state
                     && let Err(restart) = self.resume(state).await
@@ -4239,9 +4315,17 @@ impl Engine {
     }
     pub fn record_failure(&self, error: &str) {
         if let Some(remote) = &self.remote {
-            let _: Result<Value> = remote.call(ControlCommand::RecordFailure {
-                message: error.into(),
-            });
+            let remote = remote.with_timeout(Duration::from_secs(2));
+            let message = error.to_owned();
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    let _: Result<Value> = remote
+                        .request(ControlCommand::RecordFailure { message })
+                        .await;
+                });
+            } else {
+                let _: Result<Value> = remote.call(ControlCommand::RecordFailure { message });
+            }
             return;
         }
         append(
@@ -4951,6 +5035,7 @@ mod startup_tests {
             version: version.into(),
             updated: 0,
             installed_at: None,
+            source: Default::default(),
             files,
         };
         std::fs::write(

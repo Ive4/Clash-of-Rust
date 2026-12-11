@@ -33,12 +33,14 @@ pub(super) enum Action {
     FakeIpAdd(Vec<String>),
     FakeIpRemove(String),
     FakeIpRestoreDefaults,
+    FakeIpFilterPreset(clash_client_core::config::FakeIpFilterPreset),
     Ipv6(bool),
     Udp(bool),
     ClaudeProtection(bool),
     Autostart(bool),
     DelayInterval(u32),
     SubscriptionInterval(u32),
+    SubscriptionGroupConflict(clash_client_core::config::SubscriptionGroupConflictPolicy),
     UpdateInterval(u32),
     NodeSort(NodeSort),
     GroupPagination(bool),
@@ -232,27 +234,74 @@ pub(super) async fn execute(
         }
         _ => None,
     };
-    let library_command = matches!(action, Action::RuleLibrary(_));
-    let mut library_effect = if let Action::RuleLibrary(command) = &action
-        && matches!(
-            command.as_ref(),
-            Command::RuleSetImport { .. } | Command::RuleSetRefresh { .. }
-        ) {
-        let importing = matches!(
-            command.as_ref(),
-            Command::RuleSetImport { draft, .. } if draft.id.is_none()
-        );
+    let fake_ip_preset_result = if let Action::FakeIpFilterPreset(preset) = action {
         Some(
-            Engine::acquire_rule_set(&engine, command.as_ref().clone(), None)
+            Engine::set_fake_ip_filter_preset(&engine, preset, None)
                 .await
-                .map(|status| {
-                    if importing {
-                        Effect::Imported(status.id)
-                    } else {
-                        Effect::Refreshed(status.id)
-                    }
-                }),
+                .map(|()| messages::action_fake_ip_filter_preset_saved(language).into()),
         )
+    } else {
+        None
+    };
+    let library_command = matches!(action, Action::RuleLibrary(_));
+    let mut library_effect = if let Action::RuleLibrary(command) = &action {
+        match command.as_ref() {
+            Command::RuleSetImport { .. } | Command::RuleSetRefresh { .. } => {
+                let importing = matches!(
+                    command.as_ref(),
+                    Command::RuleSetImport { draft, .. } if draft.id.is_none()
+                );
+                Some(
+                    Engine::acquire_rule_set(&engine, command.as_ref().clone(), None)
+                        .await
+                        .map(|status| {
+                            if importing {
+                                Effect::Imported(status.id)
+                            } else {
+                                Effect::Refreshed(status.id)
+                            }
+                        }),
+                )
+            }
+            Command::RuleSetImportPresets {
+                keys,
+                format,
+                expected,
+            } => Some(
+                Engine::import_rule_set_presets(&engine, keys.clone(), *format, *expected, None)
+                    .await
+                    .map(Effect::BatchImported),
+            ),
+            Command::RuleSetApplyScheme {
+                scheme_id,
+                profile_id,
+                proxy_target,
+                direct_target,
+                reject_target,
+                format,
+                expected,
+            } => Some(
+                Engine::apply_rule_set_scheme(
+                    &engine,
+                    scheme_id.clone(),
+                    profile_id.clone(),
+                    proxy_target.clone(),
+                    direct_target.clone(),
+                    reject_target.clone(),
+                    *format,
+                    *expected,
+                    None,
+                )
+                .await
+                .map(Effect::BatchImported),
+            ),
+            Command::RuleSetRefreshAll => Some(
+                Engine::refresh_all_rule_sets(&engine, None)
+                    .await
+                    .map(Effect::RefreshedAll),
+            ),
+            _ => None,
+        }
     } else {
         None
     };
@@ -266,6 +315,7 @@ pub(super) async fn execute(
             | Action::FakeIpAdd(_)
             | Action::FakeIpRemove(_)
             | Action::FakeIpRestoreDefaults
+            | Action::FakeIpFilterPreset(_)
             | Action::Ipv6(_)
             | Action::Udp(_)
             | Action::ClaudeProtection(_)
@@ -337,7 +387,10 @@ pub(super) async fn execute(
                     }
                     Command::RuleSetList
                     | Command::RuleSetImport { .. }
-                    | Command::RuleSetRefresh { .. } => {}
+                    | Command::RuleSetRefresh { .. }
+                    | Command::RuleSetImportPresets { .. }
+                    | Command::RuleSetApplyScheme { .. }
+                    | Command::RuleSetRefreshAll => {}
                     _ => unreachable!("rule library action must use rule set commands"),
                 }
                 Ok(String::new())
@@ -469,6 +522,9 @@ pub(super) async fn execute(
                 engine.save_settings(settings).await?;
                 Ok(messages::action_dns_exclusions_restored(language).into())
             }
+            Action::FakeIpFilterPreset(_) => {
+                fake_ip_preset_result.expect("fake-ip preset action handled before locking")
+            }
             Action::Ipv6(ipv6) => {
                 let settings = Settings {
                     ipv6,
@@ -518,6 +574,14 @@ pub(super) async fn execute(
                 };
                 engine.save_settings(settings).await?;
                 Ok(messages::action_subscription_interval_saved(language).into())
+            }
+            Action::SubscriptionGroupConflict(policy) => {
+                let settings = Settings {
+                    subscription_group_conflict_policy: policy,
+                    ..engine.settings.clone()
+                };
+                engine.save_settings(settings).await?;
+                Ok(messages::action_subscription_group_conflict_saved(language).into())
             }
             Action::UpdateInterval(minutes) => {
                 let settings = Settings {

@@ -310,9 +310,10 @@ export component MobileModal inherits Rectangle {
                     content-key: "" + root.kind;
                     width: parent.width; height: parent.height;
                 content := VerticalLayout { alignment: start; spacing: MobileTypography.padding; padding: 24px;
-                    MHeading { text: root.kind == 20 ? YamlDocument.discard-title() : root.kind == 4 ? @tr("删除此订阅？") : root.kind == 8 ? @tr("开启 Claude 保护？") : root.kind == 12 ? @tr("放弃未保存的修改？") : root.kind == 13 ? @tr("安装预发布版 {}？", MobileData.update-version) : @tr("强调色"); }
+                    MHeading { text: root.kind == 20 ? YamlDocument.discard-title() : root.kind == 21 ? @tr("发现策略组冲突") : root.kind == 4 ? @tr("删除此订阅？") : root.kind == 8 ? @tr("开启 Claude 保护？") : root.kind == 12 ? @tr("放弃未保存的修改？") : root.kind == 13 ? @tr("安装预发布版 {}？", MobileData.update-version) : @tr("强调色"); }
                     if root.kind != 11: MParagraph {
-                        text: root.kind == 4 ? @tr("将删除“{}”及其配置文件。", MobileView.profile-name)
+                        text: root.kind == 21 ? MobileData.subscription-conflict-description
+                            : root.kind == 4 ? @tr("将删除“{}”及其配置文件。", MobileView.profile-name)
                                 + (MobileView.profile-active ? @tr("此订阅正在使用，将先切换到默认直连；新连接将不再通过此订阅。") : "")
                                 + @tr("此操作无法撤销。")
                             : root.kind == 8 ? @tr("将锁定当前节点及模式，启用 VPN、广泛规则、代理 DNS 和实时拦截，并关闭已有内核连接。全局 DIRECT 无法开启；直连模式将改为规则模式。可能影响其他应用，关闭后恢复。")
@@ -333,15 +334,19 @@ export component MobileModal inherits Rectangle {
                         }
                     }
                     if root.kind != 11: MButton {
-                        geometry-key: root.kind == 20 ? "yaml-discard-confirm" : root.kind == 12 ? "preview-discard" : "mobile-modal-confirm";
-                        modal-control: true; primary: root.kind == 8 || root.kind == 13; danger: root.kind == 4 || root.kind == 12 || root.kind == 20;
+                        geometry-key: root.kind == 20 ? "yaml-discard-confirm" : root.kind == 21 ? "subscription-conflict-prefer-local" : root.kind == 12 ? "preview-discard" : "mobile-modal-confirm";
+                        modal-control: true; primary: root.kind == 8 || root.kind == 13 || root.kind == 21; danger: root.kind == 4 || root.kind == 12 || root.kind == 20;
                         enabled: root.kind == 20 ? YamlDocument.confirm-close : !MobileData.profile-busy && !MobileData.protected && !MobileData.protection-pending && (root.kind != 8 || root.seconds == 0) && (root.kind != 13 || MobileData.update-confirm-wait == 0);
                         busy: root.kind == 4 && MobileData.profile-busy;
-                        text: root.kind == 4 ? (MobileData.profile-busy ? @tr("正在删除…") : @tr("删除订阅")) : root.kind == 12 || root.kind == 20 ? @tr("放弃修改")
+                        text: root.kind == 21 ? @tr("以本地为主") : root.kind == 4 ? (MobileData.profile-busy ? @tr("正在删除…") : @tr("删除订阅")) : root.kind == 12 || root.kind == 20 ? @tr("放弃修改")
                             : root.kind == 13 ? (MobileData.update-confirm-wait > 0 ? @tr("继续安装（{} 秒）", MobileData.update-confirm-wait) : @tr("继续安装"))
                             : root.seconds > 0 ? @tr("开启保护（{} 秒）", root.seconds) : @tr("开启保护");
                         clicked => {
                             if root.kind == 20 { YamlDocument.discard-and-leave(); }
+                            else if root.kind == 21 {
+                                MobileActions.request(MobileIntent.subscription-conflict-resolve, "prefer-local", "");
+                                MobileView.detail = 0;
+                            }
                             else if root.kind == 4 { MobileActions.request(MobileIntent.delete-profile, MobileView.selected-id, ""); }
                             else if root.kind == 8 {
                                 MobileActions.request(MobileIntent.claude-protection, "true", "");
@@ -359,11 +364,22 @@ export component MobileModal inherits Rectangle {
                             }
                         }
                     }
+                    if root.kind == 21: MButton {
+                        geometry-key: "subscription-conflict-prefer-updated";
+                        modal-control: true;
+                        enabled: !MobileData.profile-busy && !MobileData.protected && !MobileData.protection-pending;
+                        text: @tr("覆盖（以更新为主）");
+                        clicked => {
+                            MobileActions.request(MobileIntent.subscription-conflict-resolve, "prefer-updated", "");
+                            MobileView.detail = 0;
+                        }
+                    }
                     MButton { geometry-key: "mobile-modal-cancel"; modal-control: true; text: root.kind == 11 ? @tr("完成") : root.kind == 12 || root.kind == 20 ? @tr("继续编辑") : @tr("取消");
                         clicked => {
                             if root.kind == 20 { YamlDocument.continue-editing(); }
                             else {
                                 if root.kind == 13 { MobileActions.request(MobileIntent.install-update, "", "cancel"); }
+                                if root.kind == 21 { MobileActions.request(MobileIntent.subscription-conflict-resolve, "cancel", ""); }
                                 MobileView.detail = root.kind == 12 ? MobileView.pending-detail : 0;
                             }
                         }

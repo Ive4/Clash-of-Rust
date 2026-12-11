@@ -270,6 +270,9 @@ pub(super) fn label_in(key: &str, language: Language) -> &str {
         "subscription_update_interval_minutes" => {
             messages::output_label_subscription_update_interval_minutes(language)
         }
+        "subscription_group_conflict_policy" => {
+            messages::output_label_subscription_group_conflict_policy(language)
+        }
         "update_check_interval_minutes" => {
             messages::output_label_update_check_interval_minutes(language)
         }

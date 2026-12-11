@@ -10,7 +10,10 @@ use yaml_serde::{Mapping, Value};
 
 pub mod backup;
 mod dns;
-pub use dns::{DEFAULT_DNS_NAMESERVERS, DEFAULT_FAKE_IP_EXCLUSIONS, DNS_UPSTREAM_FIELDS};
+pub use dns::{
+    DEFAULT_DNS_NAMESERVERS, DEFAULT_FAKE_IP_EXCLUSIONS, DNS_UPSTREAM_FIELDS, FakeIpFilterPreset,
+    fake_ip_preset_dir, fake_ip_preset_path, fake_ip_preset_sha256_path,
+};
 pub mod documents;
 pub mod ingress;
 pub mod load_balance_groups;
@@ -20,6 +23,7 @@ pub use mobile::mobile_safe_config;
 pub mod multi_subscription;
 pub mod overrides;
 mod rule_set_catalog;
+pub mod rule_set_presets;
 pub mod rule_sets;
 pub mod source_view;
 
@@ -78,6 +82,22 @@ pub const SUBSCRIPTION_RULES: [&str; 5] = [
     "GEOIP,CN,DIRECT,no-resolve",
 ];
 
+pub fn subscription_rules_for(source: crate::geodata::GeoSource) -> [&'static str; 5] {
+    let ads = match source {
+        crate::geodata::GeoSource::MetaCubeX => "GEOSITE,category-ads-all,REJECT",
+        crate::geodata::GeoSource::DustinWinAll | crate::geodata::GeoSource::DustinWinLite => {
+            "GEOSITE,ads,REJECT"
+        }
+    };
+    [
+        ads,
+        SUBSCRIPTION_RULES[1],
+        SUBSCRIPTION_RULES[2],
+        SUBSCRIPTION_RULES[3],
+        SUBSCRIPTION_RULES[4],
+    ]
+}
+
 /// Settings exposed by `cor config get`, excluding the controller port that
 /// the runtime reserves itself.
 pub const READABLE_SETTINGS: &[&str] = &[
@@ -96,11 +116,14 @@ pub const READABLE_SETTINGS: &[&str] = &[
     "fake_ip",
     "fake_ip_exclusions",
     "fake_ip_disabled_defaults",
+    "geo_source",
+    "fake_ip_filter_preset",
     "ipv6",
     "udp",
     "claude_protection",
     "delay_interval_minutes",
     "subscription_update_interval_minutes",
+    "subscription_group_conflict_policy",
     "active_profile",
     "run_mode",
     "proxy_mode",
@@ -130,15 +153,62 @@ pub const MUTABLE_SETTINGS: &[&str] = &[
     "fake_ip",
     "fake_ip_exclusions",
     "fake_ip_disabled_defaults",
+    "geo_source",
+    "fake_ip_filter_preset",
     "ipv6",
     "udp",
     "delay_interval_minutes",
     "subscription_update_interval_minutes",
+    "subscription_group_conflict_policy",
     "node_sort",
     "proxy_groups_paginated",
     "profiles_paginated",
     "tui_node_sort",
 ];
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SubscriptionGroupConflictPolicy {
+    #[default]
+    PreferLocal,
+    PreferUpdated,
+}
+
+impl SubscriptionGroupConflictPolicy {
+    pub const ALL: [Self; 2] = [Self::PreferLocal, Self::PreferUpdated];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::PreferLocal => "prefer-local",
+            Self::PreferUpdated => "prefer-updated",
+        }
+    }
+
+    pub const fn is_default(&self) -> bool {
+        matches!(self, Self::PreferLocal)
+    }
+
+    pub fn label(self, language: Language) -> &'static str {
+        match self {
+            Self::PreferLocal => {
+                crate::messages::subscription_group_conflict_prefer_local(language)
+            }
+            Self::PreferUpdated => {
+                crate::messages::subscription_group_conflict_prefer_updated(language)
+            }
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "prefer-local" | "prefer_local" | "local" => Some(Self::PreferLocal),
+            "prefer-updated" | "prefer_updated" | "overwrite" | "remote" | "updated" => {
+                Some(Self::PreferUpdated)
+            }
+            _ => None,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -258,11 +328,17 @@ pub struct Settings {
     pub fake_ip: bool,
     pub fake_ip_exclusions: Vec<String>,
     pub fake_ip_disabled_defaults: Vec<String>,
+    #[serde(default)]
+    pub geo_source: crate::geodata::GeoSource,
+    #[serde(default)]
+    pub fake_ip_filter_preset: FakeIpFilterPreset,
     pub ipv6: bool,
     pub udp: bool,
     pub claude_protection: Option<std::sync::Arc<crate::claude_check::protection::Protection>>,
     pub delay_interval_minutes: u32,
     pub subscription_update_interval_minutes: u32,
+    #[serde(default)]
+    pub subscription_group_conflict_policy: SubscriptionGroupConflictPolicy,
     pub active_profile: Option<String>,
     pub run_mode: String,
     pub proxy_mode: crate::model::ProxyMode,
@@ -333,11 +409,14 @@ impl Default for Settings {
             fake_ip: true,
             fake_ip_exclusions: Vec::new(),
             fake_ip_disabled_defaults: Vec::new(),
+            geo_source: crate::geodata::GeoSource::default(),
+            fake_ip_filter_preset: FakeIpFilterPreset::default(),
             ipv6: true,
             udp: true,
             claude_protection: None,
             delay_interval_minutes: 5,
             subscription_update_interval_minutes: 360,
+            subscription_group_conflict_policy: SubscriptionGroupConflictPolicy::default(),
             active_profile: None,
             run_mode: "rule".into(),
             proxy_mode: crate::model::ProxyMode::Off,
@@ -939,6 +1018,7 @@ pub struct LoadBalanceView<'a> {
     pub snapshots: &'a std::collections::BTreeMap<String, load_balance_groups::SourceSnapshot>,
     pub inline_providers: bool,
     pub require_non_empty: bool,
+    pub conflict_policy: SubscriptionGroupConflictPolicy,
 }
 
 pub fn runtime_config_with_rule_sets(
@@ -950,6 +1030,62 @@ pub fn runtime_config_with_rule_sets(
     sets: Option<rule_sets::RuleSetView<'_>>,
 ) -> Result<String> {
     runtime_config_with_extensions(raw, settings, rules, builtin, global_override, sets, None)
+}
+
+/// Detect proxy group names in an updated subscription YAML that conflict with
+/// locally configured cross-subscription load-balance groups or standard
+/// profile extension groups for `profile_id`.
+pub fn detect_subscription_group_conflicts(
+    raw: &str,
+    settings: &Settings,
+    profile_id: &str,
+) -> Result<Vec<String>> {
+    let lb_groups = settings
+        .load_balance_groups
+        .get(profile_id)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let std_groups = settings
+        .profile_extensions
+        .get(profile_id)
+        .filter(|ext| {
+            !ext.draft.requires_snapshot()
+                && ext.draft.mode != profile_extensions::ExtensionMode::Script
+        })
+        .map(|ext| ext.draft.standard.groups.as_slice())
+        .unwrap_or(&[]);
+    if lb_groups.is_empty() && std_groups.is_empty() {
+        return Ok(Vec::new());
+    }
+    let map = parse_profile(raw)?;
+    let target_groups: std::collections::BTreeSet<&str> = map
+        .get("proxy-groups")
+        .and_then(Value::as_sequence)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.get("name").and_then(Value::as_str))
+        .collect();
+    let target_proxies: std::collections::BTreeSet<&str> = map
+        .get("proxies")
+        .and_then(Value::as_sequence)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.get("name").and_then(Value::as_str))
+        .collect();
+    let mut conflicts = std::collections::BTreeSet::new();
+    for group in lb_groups {
+        if target_groups.contains(group.name.as_str())
+            || target_proxies.contains(group.name.as_str())
+        {
+            conflicts.insert(group.name.clone());
+        }
+    }
+    for edit in std_groups {
+        if target_groups.contains(edit.name.as_str()) {
+            conflicts.insert(edit.name.clone());
+        }
+    }
+    Ok(conflicts.into_iter().collect())
 }
 
 pub fn runtime_config_with_extensions(
@@ -965,20 +1101,21 @@ pub fn runtime_config_with_extensions(
     let sets = sets.filter(|view| !view.bindings.is_empty());
     let mut map = parse_profile_yaml(raw, sets.is_some())?;
     if let Some(rules) = rules {
-        crate::rule_manager::apply(&mut map, rules, builtin)?;
+        crate::rule_manager::apply_for(&mut map, rules, builtin, settings.geo_source)?;
     } else if !builtin {
-        apply_rules(&mut map, &settings.rule_overrides)?;
+        apply_rules_for(&mut map, &settings.rule_overrides, settings.geo_source)?;
     }
     if !builtin && let Some(global_override) = global_override {
         global_override.apply(&mut map)?;
     }
     if let Some(lb) = load_balance.filter(|view| !view.groups.is_empty()) {
-        load_balance_groups::inject_load_balance_groups(
+        load_balance_groups::inject_load_balance_groups_with_policy(
             &mut map,
             lb.groups,
             lb.snapshots,
             lb.inline_providers,
             lb.require_non_empty,
+            lb.conflict_policy,
         )?;
     }
     if let Some(sets) = sets {
@@ -1108,6 +1245,9 @@ pub fn runtime_config_with_extensions(
         dns::fake_ip_exceptions(&mut map, &exclusions)?;
     }
     dns::compile_meow_nameservers(&mut map, settings.claude_protection.as_deref())?;
+    if settings.fake_ip_enabled() {
+        dns::apply_fake_ip_preset(&mut map, settings.fake_ip_filter_preset)?;
+    }
     dns::compile_meow_fake_ip_filters(&mut map)?;
     apply_udp(
         &mut map,
@@ -1224,7 +1364,11 @@ fn apply_udp(map: &mut Mapping, enabled: bool) -> Result<()> {
     Ok(())
 }
 
-fn apply_rules(map: &mut Mapping, overrides: &RuleOverrides) -> Result<()> {
+fn apply_rules_for(
+    map: &mut Mapping,
+    overrides: &RuleOverrides,
+    geo_source: crate::geodata::GeoSource,
+) -> Result<()> {
     if !overrides.enabled.iter().any(|enabled| *enabled) {
         return Ok(());
     }
@@ -1233,23 +1377,15 @@ fn apply_rules(map: &mut Mapping, overrides: &RuleOverrides) -> Result<()> {
         Some(Value::Sequence(rules)) => rules,
         _ => bail!("订阅 rules 必须是规则列表"),
     };
-    let same_rule = |a: &str, b: &str| {
-        let mut a = a.split(',').map(str::trim);
-        let mut b = b.split(',').map(str::trim);
-        loop {
-            match (a.next(), b.next()) {
-                (None, None) => break true,
-                (Some(a), Some(b)) if a.eq_ignore_ascii_case(b) => {}
-                _ => break false,
-            }
-        }
-    };
-    let mut rules = Vec::with_capacity(previous.len() + SUBSCRIPTION_RULES.len());
-    for (index, rule) in SUBSCRIPTION_RULES.iter().enumerate() {
+    let subscription_rules = subscription_rules_for(geo_source);
+    let mut rules = Vec::with_capacity(previous.len() + subscription_rules.len());
+    for (index, rule) in subscription_rules.iter().enumerate() {
         if overrides.enabled[index]
-            && !previous
-                .iter()
-                .any(|value| value.as_str().is_some_and(|line| same_rule(line, rule)))
+            && !previous.iter().any(|value| {
+                value
+                    .as_str()
+                    .is_some_and(|line| crate::rule_manager::same_shortcut(line, rule))
+            })
         {
             rules.push(Value::from(*rule));
         }

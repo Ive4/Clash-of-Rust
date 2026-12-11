@@ -5,7 +5,7 @@ use clash_client_core::api::{
 };
 use clash_client_core::config::load_balance_groups::{
     CrossSubLoadBalanceGroup, GroupPreview, LB_SOURCE_DIR, SourceSnapshot, extract_source_snapshot,
-    preview_group, referencing_groups, source_provider_key, source_snapshot_relpath,
+    preview_group_with_policy, referencing_groups, source_provider_key, source_snapshot_relpath,
     validate_profile_groups,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -158,7 +158,12 @@ impl Engine {
         let target_map = parse_profile(&target_source).ok();
         let group_slice = std::slice::from_ref(group);
         let snapshots = load_snapshots_from_store(&self.store, &self.profiles, group_slice);
-        Ok(preview_group(group, &snapshots, target_map.as_ref()))
+        Ok(preview_group_with_policy(
+            group,
+            &snapshots,
+            target_map.as_ref(),
+            Some(self.settings.subscription_group_conflict_policy),
+        ))
     }
 
     pub async fn save_profile_load_balance_groups(
@@ -193,7 +198,12 @@ impl Engine {
             .profile_extension_source(profile_id, &raw, &self.settings)?;
         let target_map = parse_profile(&extended)?;
         for group in &normalized {
-            let preview = preview_group(group, &snapshots, Some(&target_map));
+            let preview = preview_group_with_policy(
+                group,
+                &snapshots,
+                Some(&target_map),
+                Some(self.settings.subscription_group_conflict_policy),
+            );
             if let Some(error) = preview.error {
                 bail!("跨订阅负载均衡组「{}」：{error}", group.name);
             }
