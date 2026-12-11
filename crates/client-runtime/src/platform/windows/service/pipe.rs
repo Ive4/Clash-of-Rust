@@ -138,6 +138,7 @@ impl Pipe {
         let started = Instant::now();
         let deadline = started + Duration::from_secs(5);
         let mut offset = 0;
+        let mut sleep_ms = 1u64;
         while offset < bytes.len() {
             let mut written = 0;
             // SAFETY: LIMIT bounds the readable suffix below DWORD::MAX. The pipe
@@ -161,7 +162,8 @@ impl Pipe {
                     offset,
                     bytes.len()
                 );
-                std::thread::sleep(Duration::from_millis(10));
+                std::thread::sleep(Duration::from_millis(sleep_ms));
+                sleep_ms = (sleep_ms * 2).min(10);
                 continue;
             }
             offset += written as usize;
@@ -173,7 +175,10 @@ impl Pipe {
                 bytes.len()
             );
             if written == 0 {
-                std::thread::sleep(Duration::from_millis(10));
+                std::thread::sleep(Duration::from_millis(sleep_ms));
+                sleep_ms = (sleep_ms * 2).min(10);
+            } else {
+                sleep_ms = 1;
             }
         }
         Ok(())
@@ -181,6 +186,7 @@ impl Pipe {
     pub fn read<T: DeserializeOwned>(&mut self, timeout: Duration) -> Result<T> {
         let started = Instant::now();
         let deadline = started + timeout;
+        let mut sleep_ms = 1u64;
         loop {
             if let Some(end) = self.1.iter().position(|&b| b == b'\n') {
                 let result = serde_json::from_slice(&self.1[..end]).context("助手消息无效");
@@ -208,6 +214,7 @@ impl Pipe {
                 ensure!(code == ERROR_NO_DATA, "助手连接已关闭：{code}");
             } else if count > 0 {
                 self.1.extend_from_slice(&chunk[..count as usize]);
+                sleep_ms = 1;
                 continue;
             } else {
                 bail!("助手连接已关闭");
@@ -219,7 +226,8 @@ impl Pipe {
                 started.elapsed().as_millis(),
                 self.1.len()
             );
-            std::thread::sleep(Duration::from_millis(10));
+            std::thread::sleep(Duration::from_millis(sleep_ms));
+            sleep_ms = (sleep_ms * 2).min(10);
         }
     }
 }

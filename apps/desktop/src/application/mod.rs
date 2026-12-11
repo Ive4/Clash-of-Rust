@@ -559,6 +559,8 @@ struct App {
     copy_request: Option<desktop_view::CopyRequest>,
     copy_result: Option<(i32, bool)>,
     hidden_ticks: u8,
+    poll_backoff_ticks: u8,
+    consecutive_poll_failures: u8,
     expanded: BTreeSet<String>,
     focus_active_group: bool,
     group_offsets: BTreeMap<String, usize>,
@@ -874,6 +876,8 @@ impl App {
             copy_request: None,
             copy_result: None,
             hidden_ticks: 0,
+            poll_backoff_ticks: 0,
+            consecutive_poll_failures: 0,
             expanded: BTreeSet::new(),
             focus_active_group: false,
             group_offsets: BTreeMap::new(),
@@ -2604,6 +2608,10 @@ impl App {
                     overview = Task::batch([overview, self.pac_poll()]);
                 }
                 if self.engine.is_some() && !self.busy {
+                    if self.poll_backoff_ticks > 0 {
+                        self.poll_backoff_ticks -= 1;
+                        return overview;
+                    }
                     let scope = if !self.visible {
                         Scope::Other
                     } else {
@@ -2629,6 +2637,14 @@ impl App {
                     critical
                 });
                 let poll_unconfirmed = reply.running && reply.snapshot.is_none();
+                if poll_unconfirmed && !reply.profile_import && !reply.profile_edit {
+                    self.consecutive_poll_failures =
+                        self.consecutive_poll_failures.saturating_add(1).min(3);
+                    self.poll_backoff_ticks = (1u8 << self.consecutive_poll_failures).min(5);
+                } else if reply.snapshot.is_some() || !reply.running {
+                    self.consecutive_poll_failures = 0;
+                    self.poll_backoff_ticks = 0;
+                }
                 self.application_rules.poll_unconfirmed = poll_unconfirmed;
                 self.application_capture
                     .sync_reply(reply.application_capture.clone(), poll_unconfirmed);

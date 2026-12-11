@@ -699,7 +699,8 @@ impl Api {
             client: crate::network::client_builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
-                .pool_max_idle_per_host(0)
+                .pool_max_idle_per_host(4)
+                .pool_idle_timeout(Duration::from_secs(15))
                 .connect_timeout(CONTROLLER_CONNECT_TIMEOUT)
                 .timeout(CONTROLLER_REQUEST_TIMEOUT)
                 .build()?,
@@ -777,6 +778,16 @@ impl Api {
     pub async fn connection_stats(&self) -> Result<ConnectionStats> {
         let mut url = self.url(&["connections"])?;
         url.query_pairs_mut().append_pair("summary", "true");
+        let response = self
+            .read_response(url)
+            .await
+            .context("无法连接 Meow 控制接口")?;
+        decode_json(Self::checked(response).await?).await
+    }
+    pub async fn connection_preview(&self) -> Result<ConnectionPreview> {
+        let mut url = self.url(&["connections"])?;
+        url.query_pairs_mut()
+            .append_pair("limit", &CONNECTION_PREVIEW_LIMIT.to_string());
         let response = self
             .read_response(url)
             .await

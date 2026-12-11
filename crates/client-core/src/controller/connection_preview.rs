@@ -57,6 +57,8 @@ impl<'de> Deserialize<'de> for ConnectionPreview {
             upload: u64,
             #[serde(rename = "downloadTotal", default)]
             download: u64,
+            #[serde(rename = "connectionCount", default)]
+            connection_count: Option<usize>,
             #[serde(
                 rename = "connections",
                 default,
@@ -71,7 +73,7 @@ impl<'de> Deserialize<'de> for ConnectionPreview {
                 download_total: document.download,
                 connections: document.sample.1,
             },
-            count: document.sample.0,
+            count: document.connection_count.unwrap_or(document.sample.0),
         })
     }
 }
@@ -98,6 +100,24 @@ mod tests {
         assert_eq!(preview.connections.upload_total, 42);
         assert_eq!(preview.connections.download_total, 73);
         assert_eq!(preview.connections.connections[0].id.as_ref(), "0");
+    }
+
+    #[test]
+    fn preview_prefers_server_connection_count_when_limited() {
+        let preview: ConnectionPreview = serde_json::from_value(serde_json::json!({
+            "uploadTotal": 100,
+            "downloadTotal": 200,
+            "connectionCount": 95,
+            "connections": [
+                {"id": "0", "metadata": {"host": "a.test"}},
+                {"id": "1", "metadata": {"host": "b.test"}}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(preview.count, 95);
+        assert_eq!(preview.connections.connections.len(), 2);
+        assert_eq!(preview.connections.upload_total, 100);
+        assert_eq!(preview.connections.download_total, 200);
     }
 
     #[test]

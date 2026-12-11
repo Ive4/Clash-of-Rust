@@ -4489,7 +4489,9 @@ impl Engine {
                     trace.start("connections");
                     let started = Instant::now();
                     let result = if scope == Scope::Home {
-                        api.get("connections").await.map(PolledConnections::Preview)
+                        api.connection_preview()
+                            .await
+                            .map(PolledConnections::Preview)
                     } else if scope != Scope::Connections {
                         api.connection_stats().await.map(PolledConnections::Stats)
                     } else {
