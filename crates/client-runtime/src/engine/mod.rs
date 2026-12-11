@@ -1217,6 +1217,8 @@ impl Engine {
                 )
             })?;
             self.child = None;
+            self.reset_request_diagnostics();
+            self.private_rule_sets = None;
             Some(status)
         } else {
             None
@@ -3261,8 +3263,9 @@ impl Engine {
             for (group, node) in &state.selectors {
                 self.api.select(group, node).await?;
             }
-            self.mode(&state.mode).await?;
-            self.proxy_selection(state.proxy).await?;
+            self.api.patch(json!({"mode": state.mode})).await?;
+            self.healthy().await?;
+            crate::proxy::select_selection(&ProtectionBackend(self), state.proxy).await?;
         } else {
             // The outer transaction owns rollback to the explicit previous YAML.
             // The ordinary proxy transition could rearm TUN from self.settings.
@@ -4874,6 +4877,30 @@ struct PreparedPac {
     routes: platform::ProxyState,
     revision: String,
     server: Option<pac::Server>,
+}
+
+struct ProtectionBackend<'a>(&'a Engine);
+
+impl crate::proxy::Backend for ProtectionBackend<'_> {
+    async fn tun_enabled(&self) -> Result<bool> {
+        crate::proxy::Backend::tun_enabled(self.0).await
+    }
+
+    fn system_mode(&self) -> Result<ProxyMode> {
+        self.0.owned_system_proxy()
+    }
+
+    async fn set_tun(&self, enabled: bool) -> Result<()> {
+        self.0.apply_tun_state(enabled, false).await
+    }
+
+    async fn restore_tun(&self) -> Result<()> {
+        self.0.apply_tun_state(true, false).await
+    }
+
+    async fn set_system_mode(&self, mode: ProxyMode) -> Result<()> {
+        self.0.apply_system_proxy(mode).await
+    }
 }
 
 struct PreparedPacTransition<'a> {
