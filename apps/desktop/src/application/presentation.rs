@@ -713,7 +713,11 @@ impl App {
             }};
         }
         text!(get_version, set_version, clash_of_rust::VERSION);
-        text!(get_core_version, set_core_version, clash_of_rust::MEOW_VERSION);
+        text!(
+            get_core_version,
+            set_core_version,
+            clash_of_rust::MEOW_VERSION
+        );
         let (copy_revision, written) = self.copy_result.unwrap_or((0, true));
         set!(get_copy_failed, set_copy_failed, !written);
         set!(get_copy_revision, set_copy_revision, copy_revision);

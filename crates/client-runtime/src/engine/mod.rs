@@ -2405,7 +2405,9 @@ impl Engine {
         download: DownloadedSubscription,
         age_secret_key: Option<AgeSecretKey>,
         prevalidated: Option<&PrevalidatedImport>,
-        override_conflict_policy: Option<clash_client_core::config::SubscriptionGroupConflictPolicy>,
+        override_conflict_policy: Option<
+            clash_client_core::config::SubscriptionGroupConflictPolicy,
+        >,
     ) -> Result<Option<String>> {
         self.settings.require_mutable()?;
         let DownloadedSubscription {

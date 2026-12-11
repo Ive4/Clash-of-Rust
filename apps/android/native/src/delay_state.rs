@@ -25,7 +25,8 @@ impl DelayTracker {
         let scope = match scope {
             DelayScope::Node(name)
                 if proxies.proxies.get(name.as_str()).is_some_and(|proxy| {
-                    matches!(proxy.kind.as_str(), "URLTest" | "Auto" | "Fallback") && !proxy.all.is_empty()
+                    matches!(proxy.kind.as_str(), "URLTest" | "Auto" | "Fallback")
+                        && !proxy.all.is_empty()
                 }) =>
             {
                 DelayScope::Group(name)

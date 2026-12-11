@@ -303,10 +303,7 @@ pub(super) fn apply_window_corners(
 
 /// Applies Win11 dark-mode frame hint on the native window handle.
 #[cfg(windows)]
-pub(super) fn apply_window_dark_mode(
-    native: &slint::winit_030::winit::window::Window,
-    dark: bool,
-) {
+pub(super) fn apply_window_dark_mode(native: &slint::winit_030::winit::window::Window, dark: bool) {
     use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows_sys::Win32::Foundation::HWND;
     const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;

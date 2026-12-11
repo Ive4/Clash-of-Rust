@@ -685,10 +685,7 @@ pub(crate) fn inspect_proxy_journal(journal_path: &Path) -> ProxyJournalStatus {
         Ok(None) => return ProxyJournalStatus::Absent,
         Err(error) => {
             let detail = format!("{error:#}");
-            if error
-                .chain()
-                .any(|cause| cause.is::<serde_json::Error>())
-            {
+            if error.chain().any(|cause| cause.is::<serde_json::Error>()) {
                 return ProxyJournalStatus::Corrupted(detail);
             }
             return ProxyJournalStatus::Unreadable(detail);

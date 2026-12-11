@@ -4247,16 +4247,14 @@ async fn handle(state: &mut State, request: Request, updates: &mpsc::Sender<Upda
             }
             .into();
         }
-        MobileIntent::UpdateProfile => {
-            match session.update_profile_interactive(&a).await? {
-                mobile_ffi::MobileSubscriptionUpdateOutcome::Updated => {
-                    state.notice = language.text("订阅已更新", "Subscription updated").into();
-                }
-                mobile_ffi::MobileSubscriptionUpdateOutcome::Conflict(pending) => {
-                    state.subscription_conflict = Some(pending);
-                }
+        MobileIntent::UpdateProfile => match session.update_profile_interactive(&a).await? {
+            mobile_ffi::MobileSubscriptionUpdateOutcome::Updated => {
+                state.notice = language.text("订阅已更新", "Subscription updated").into();
             }
-        }
+            mobile_ffi::MobileSubscriptionUpdateOutcome::Conflict(pending) => {
+                state.subscription_conflict = Some(pending);
+            }
+        },
         MobileIntent::SubscriptionConflictResolve => {
             if a == "cancel" {
                 state.subscription_conflict = None;

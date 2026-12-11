@@ -479,7 +479,8 @@ pub fn preview_group_with_policy(
     let mut error = group.validate_structure().err().map(|e| e.to_string());
     if error.is_none()
         && let Some(target_map) = target_map
-        && let Err(conflict) = check_target_conflicts_with_policy(group, target_map, conflict_policy)
+        && let Err(conflict) =
+            check_target_conflicts_with_policy(group, target_map, conflict_policy)
     {
         error = Some(conflict.to_string());
     }
@@ -1227,12 +1228,9 @@ proxy-groups:
 rules:
   - MATCH,Proxy
 ";
-        let conflicts = super::super::detect_subscription_group_conflicts(
-            updated_yaml,
-            &settings,
-            profile_id,
-        )
-        .unwrap();
+        let conflicts =
+            super::super::detect_subscription_group_conflicts(updated_yaml, &settings, profile_id)
+                .unwrap();
         assert_eq!(conflicts, vec!["Proxy".to_string()]);
     }
 }

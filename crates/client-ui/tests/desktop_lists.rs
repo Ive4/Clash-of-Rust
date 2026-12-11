@@ -1968,7 +1968,12 @@ fn opening_desktop_dialogs_and_notices_does_not_retrigger_window_property_sync()
     data.set_ready(true);
     data.set_page(4);
     data.set_rule_profile_id("profile-1".into());
-    data.set_rule_types(Rc::new(slint::VecModel::from(vec![slint::SharedString::from("DOMAIN")])).into());
+    data.set_rule_types(
+        Rc::new(slint::VecModel::from(vec![slint::SharedString::from(
+            "DOMAIN",
+        )]))
+        .into(),
+    );
     data.set_shortcuts(
         Rc::new(slint::VecModel::from(vec![
             slint::SharedString::from("广告拦截"),
@@ -1991,7 +1996,11 @@ fn opening_desktop_dialogs_and_notices_does_not_retrigger_window_property_sync()
     for kind in [1, 3, 10] {
         data.set_modal_title("确认操作".into());
         data.set_modal_description("打开对话框不应触发原生窗口属性同步。".into());
-        data.set_modal_accept(if kind == 10 { "".into() } else { "确定".into() });
+        data.set_modal_accept(if kind == 10 {
+            "".into()
+        } else {
+            "确定".into()
+        });
         data.set_modal(kind);
         adapter.draw_frame(950, 700);
         advance(&clock, Duration::from_millis(50));

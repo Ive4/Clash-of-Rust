@@ -238,10 +238,11 @@ pub(super) fn display(poll: &Poll, key: &str, language: Language) -> String {
                 |profile| profile.display_name(language).into(),
             ),
         "tui_node_sort" => node_sort_label(poll.meta.settings.tui_node_sort, language).into(),
-        "subscription_group_conflict_policy" => {
-            group_conflict_label(poll.meta.settings.subscription_group_conflict_policy, language)
-                .into()
-        }
+        "subscription_group_conflict_policy" => group_conflict_label(
+            poll.meta.settings.subscription_group_conflict_policy,
+            language,
+        )
+        .into(),
         "language" => language_display(poll.meta.settings.language, language).into(),
         "fake_ip" if !poll.meta.settings.dns_override => {
             messages::tui_settings_fake_ip_disabled(language).into()

@@ -27,7 +27,10 @@ pub fn resolve_meow() -> String {
     println!("cargo:rerun-if-changed=../../.github/build-versions.json");
     if let Ok(version) = std::env::var("CLASH_OF_RUST_MEOW_VERSION") {
         let version = version.trim();
-        assert!(!version.is_empty(), "CLASH_OF_RUST_MEOW_VERSION must not be empty");
+        assert!(
+            !version.is_empty(),
+            "CLASH_OF_RUST_MEOW_VERSION must not be empty"
+        );
         return version.to_owned();
     }
 
@@ -38,6 +41,9 @@ pub fn resolve_meow() -> String {
         .as_str()
         .expect("build-versions.json must declare upstream.meow.version")
         .trim();
-    assert!(!version.is_empty(), "upstream.meow.version must not be empty");
+    assert!(
+        !version.is_empty(),
+        "upstream.meow.version must not be empty"
+    );
     version.to_owned()
 }
