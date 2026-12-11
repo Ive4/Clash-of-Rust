@@ -10,6 +10,18 @@ export component MobileFakeIp inherits VerticalLayout {
     if !MobileData.dns-override || MobileData.protected: MSmall {
         text: MobileData.protected ? @tr("关闭 Claude 保护后可编辑。") : @tr("开启 DNS 覆盖后可编辑。"); color: Theme.warning;
     }
+    MCard {
+        MText { text: @tr("Fake-IP 过滤预设"); }
+        MSmall { text: @tr("与内置默认项及下方自定义排除项叠加生效"); wrap: word-wrap; }
+        MSelect {
+            geometry-key: "fake-ip-filter-preset";
+            keyed-options: MobileData.fake-ip-filter-preset-options;
+            value: MobileData.fake-ip-filter-preset;
+            value-label: MobileData.fake-ip-filter-preset-label;
+            enabled: root.editable && !MobileData.fake-ip-filter-preset-updating;
+            selected(index, value) => { MobileActions.request(MobileIntent.fake-ip-filter-preset, value, ""); }
+        }
+    }
     HorizontalLayout { spacing: MobileTypography.small-gap;
         MField { text <=> MobileView.fake-ip-input; placeholder: @tr("example.com 或 +.example.com"); }
         MButton { text: @tr("添加"); width: 68px; horizontal-stretch: 0; enabled: root.editable;

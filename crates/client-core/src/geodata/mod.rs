@@ -23,6 +23,50 @@ const JOURNAL: &str = "geo-transaction.json";
 const COMMITTED_SUFFIX: &str = ".committed";
 const LIMIT: u64 = 128 * 1024 * 1024;
 const RELEASE: &str = "https://api.github.com/repos/MetaCubeX/meta-rules-dat/releases/latest";
+pub const DUSTINWIN_GEO_RELEASE: &str =
+    "https://api.github.com/repos/DustinWin/ruleset_geodata/releases/tags/mihomo-geodata";
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GeoSource {
+    #[default]
+    MetaCubeX,
+    DustinWinAll,
+    DustinWinLite,
+}
+
+impl GeoSource {
+    pub const ALL: [Self; 3] = [Self::MetaCubeX, Self::DustinWinAll, Self::DustinWinLite];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::MetaCubeX => "metacubex",
+            Self::DustinWinAll => "dustinwin-all",
+            Self::DustinWinLite => "dustinwin-lite",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "metacubex" => Some(Self::MetaCubeX),
+            "dustinwin-all" => Some(Self::DustinWinAll),
+            "dustinwin-lite" => Some(Self::DustinWinLite),
+            _ => None,
+        }
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::MetaCubeX
+    }
+
+    pub fn label(self, language: crate::config::Language) -> &'static str {
+        match self {
+            Self::MetaCubeX => "MetaCubeX",
+            Self::DustinWinAll => language.text("DustinWin 完整版", "DustinWin Full"),
+            Self::DustinWinLite => language.text("DustinWin 精简版", "DustinWin Lite"),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GeoFile {
@@ -37,6 +81,8 @@ pub struct GeoManifest {
     pub updated: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installed_at: Option<u64>,
+    #[serde(default)]
+    pub source: GeoSource,
     pub files: Vec<GeoFile>,
 }
 
@@ -80,7 +126,10 @@ impl GeoManifest {
                     .to_string()
             })
             .unwrap_or_else(|| "暂无记录".into());
-        format!("数据版本：{version}\n本机上次更新：{updated}")
+        let source_label = self
+            .source
+            .label(crate::config::Language::SimplifiedChinese);
+        format!("数据来源：{source_label}\n数据版本：{version}\n本机上次更新：{updated}")
     }
 }
 
@@ -88,7 +137,21 @@ pub fn localize_status(status: &str, language: crate::config::Language) -> Strin
     if language == crate::config::Language::SimplifiedChinese {
         return status.to_owned();
     }
-    let Some((version, updated)) = status
+    let (source_line, rest) = if let Some(after) = status.strip_prefix("数据来源：")
+        && let Some((source_zh, remainder)) = after.split_once('\n')
+    {
+        let source_en = GeoSource::ALL
+            .iter()
+            .find(|source| {
+                source.label(crate::config::Language::SimplifiedChinese) == source_zh
+                    || source.as_str() == source_zh
+            })
+            .map_or(source_zh, |source| source.label(language));
+        (Some(format!("Source: {source_en}\n")), remainder)
+    } else {
+        (None, status)
+    };
+    let Some((version, updated)) = rest
         .strip_prefix("数据版本：")
         .and_then(|value| value.rsplit_once("\n本机上次更新："))
     else {
@@ -99,7 +162,8 @@ pub fn localize_status(status: &str, language: crate::config::Language) -> Strin
     } else {
         updated
     };
-    format!("Data version: {version}\nLast updated locally: {updated}")
+    let prefix = source_line.unwrap_or_default();
+    format!("{prefix}Data version: {version}\nLast updated locally: {updated}")
 }
 
 pub fn verify_geo(directory: &Path) -> Result<GeoManifest> {
@@ -138,6 +202,9 @@ pub fn atomic_copy(source: &Path, destination: &Path) -> Result<()> {
 }
 
 fn newer_bundle(bundle: &GeoManifest, current: &GeoManifest) -> bool {
+    if bundle.source != current.source {
+        return false;
+    }
     let published = |manifest: &GeoManifest| {
         manifest
             .version
@@ -248,6 +315,8 @@ struct ReleaseAsset {
     size: u64,
     digest: Option<String>,
     browser_download_url: String,
+    #[serde(default)]
+    updated_at: Option<String>,
 }
 
 struct DownloadRoute {
@@ -284,44 +353,128 @@ pub async fn download_geo_via(
     destination: &Path,
     routes: &[crate::network::Route],
 ) -> Result<GeoManifest> {
-    let routes: Vec<_> = routes.iter().map(DownloadRoute::new).collect();
-    let release = fetch_release_via(&routes, RELEASE).await?;
-    let mut manifest = GeoManifest {
-        version: format!("{} · {}", release.tag_name, release.published_at),
-        updated: SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs(),
-        installed_at: None,
-        files: vec![],
-    };
-    for (remote, local) in RELEASE_ASSETS {
-        let asset = release
-            .assets
-            .iter()
-            .find(|a| a.name == remote)
-            .with_context(|| format!("Geo 发布缺少 {remote}"))?;
-        let digest = asset
-            .digest
-            .as_deref()
-            .and_then(|v| v.strip_prefix("sha256:"))
-            .context("Geo 发布缺少 SHA256 校验信息")?;
-        if digest.len() != 64
-            || !digest.chars().all(|c| c.is_ascii_hexdigit())
-            || asset.size == 0
-            || asset.size > LIMIT
-        {
-            bail!("Geo 数据校验信息无效");
-        }
-        let url = reqwest::Url::parse(&asset.browser_download_url)?;
-        if url.scheme() != "https" || url.host_str() != Some("github.com") {
-            bail!("Geo 下载源不是官方 HTTPS 发布");
-        }
-        download_asset(asset, &destination.join(local), &routes).await?;
-        manifest.files.push(GeoFile {
-            name: local.into(),
-            source: asset.browser_download_url.clone(),
-            sha256: digest.to_ascii_lowercase(),
-            size: asset.size,
-        });
+    download_geo_for(GeoSource::MetaCubeX, destination, routes).await
+}
+
+fn max_asset_updated_at(assets: &[&ReleaseAsset], fallback: &str) -> String {
+    assets
+        .iter()
+        .filter_map(|asset| asset.updated_at.as_deref())
+        .filter_map(|raw| {
+            chrono::DateTime::parse_from_rfc3339(raw)
+                .ok()
+                .map(|parsed| (parsed, raw))
+        })
+        .max_by_key(|(parsed, _)| *parsed)
+        .map_or_else(|| fallback.to_owned(), |(_, raw)| raw.to_owned())
+}
+
+async fn download_release_file(
+    release: &Release,
+    remote: &str,
+    local: &str,
+    destination: &Path,
+    routes: &[DownloadRoute],
+) -> Result<GeoFile> {
+    let asset = release
+        .assets
+        .iter()
+        .find(|a| a.name == remote)
+        .with_context(|| format!("Geo 发布缺少 {remote}"))?;
+    let digest = asset
+        .digest
+        .as_deref()
+        .and_then(|v| v.strip_prefix("sha256:"))
+        .context("Geo 发布缺少 SHA256 校验信息")?;
+    if digest.len() != 64
+        || !digest.chars().all(|c| c.is_ascii_hexdigit())
+        || asset.size == 0
+        || asset.size > LIMIT
+    {
+        bail!("Geo 数据校验信息无效");
     }
+    let url = reqwest::Url::parse(&asset.browser_download_url)?;
+    if url.scheme() != "https" || url.host_str() != Some("github.com") {
+        bail!("Geo 下载源不是官方 HTTPS 发布");
+    }
+    download_asset(asset, &destination.join(local), routes).await?;
+    Ok(GeoFile {
+        name: local.into(),
+        source: asset.browser_download_url.clone(),
+        sha256: digest.to_ascii_lowercase(),
+        size: asset.size,
+    })
+}
+
+pub async fn download_geo_for(
+    source: GeoSource,
+    destination: &Path,
+    routes: &[crate::network::Route],
+) -> Result<GeoManifest> {
+    let routes: Vec<_> = routes.iter().map(DownloadRoute::new).collect();
+    let updated = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    let mut files = Vec::with_capacity(GEO_FILES.len());
+    let version = match source {
+        GeoSource::MetaCubeX => {
+            let release = fetch_release_via(&routes, RELEASE).await?;
+            for (remote, local) in RELEASE_ASSETS {
+                files.push(
+                    download_release_file(&release, remote, local, destination, &routes).await?,
+                );
+            }
+            format!("{} · {}", release.tag_name, release.published_at)
+        }
+        GeoSource::DustinWinAll | GeoSource::DustinWinLite => {
+            let dustinwin = fetch_release_via(&routes, DUSTINWIN_GEO_RELEASE).await?;
+            let metacubex = fetch_release_via(&routes, RELEASE).await?;
+            let pairs = match source {
+                GeoSource::DustinWinAll => [
+                    ("geoip-all.dat", "GeoIP.dat"),
+                    ("geosite-all.dat", "GeoSite.dat"),
+                    ("Country-all.mmdb", "Country.mmdb"),
+                ],
+                GeoSource::DustinWinLite => [
+                    ("geoip-lite.dat", "GeoIP.dat"),
+                    ("geosite-lite.dat", "GeoSite.dat"),
+                    ("Country-lite.mmdb", "Country.mmdb"),
+                ],
+                GeoSource::MetaCubeX => unreachable!(),
+            };
+            let mut matched_assets = Vec::with_capacity(pairs.len());
+            for (remote, local) in pairs {
+                let asset = dustinwin
+                    .assets
+                    .iter()
+                    .find(|a| a.name == remote)
+                    .with_context(|| format!("Geo 发布缺少 {remote}"))?;
+                matched_assets.push(asset);
+                files.push(
+                    download_release_file(&dustinwin, remote, local, destination, &routes).await?,
+                );
+            }
+            // DustinWin does not publish standalone ASN data (Country-ASN.mmdb omits general ASNs),
+            // so ASN.mmdb always stays on MetaCubeX GeoLite2-ASN.mmdb.
+            files.push(
+                download_release_file(
+                    &metacubex,
+                    "GeoLite2-ASN.mmdb",
+                    "ASN.mmdb",
+                    destination,
+                    &routes,
+                )
+                .await?,
+            );
+            let effective = max_asset_updated_at(&matched_assets, &dustinwin.published_at);
+            format!("{} · {}", source.as_str(), effective)
+        }
+    };
+    let manifest = GeoManifest {
+        version,
+        updated,
+        installed_at: None,
+        source,
+        files,
+    };
     atomic_write(
         &destination.join(MANIFEST),
         &serde_json::to_vec_pretty(&manifest)?,
@@ -803,6 +956,11 @@ mod tests {
             localize_status(status, crate::config::Language::English),
             "Data version: v1 · example\nLast updated locally: No record"
         );
+        let sourced = "数据来源：DustinWin 完整版\n数据版本：dustinwin-all · 2026-04-01T00:00:00Z\n本机上次更新：暂无记录";
+        assert_eq!(
+            localize_status(sourced, crate::config::Language::English),
+            "Source: DustinWin Full\nData version: dustinwin-all · 2026-04-01T00:00:00Z\nLast updated locally: No record"
+        );
         assert_eq!(
             localize_status(status, crate::config::Language::SimplifiedChinese),
             status
@@ -810,6 +968,47 @@ mod tests {
         assert_eq!(
             localize_status("custom status", crate::config::Language::English),
             "custom status"
+        );
+    }
+
+    #[test]
+    fn newer_bundle_never_overwrites_across_different_geo_sources() {
+        let bundle = GeoManifest {
+            version: "latest · 2026-12-01T00:00:00Z".into(),
+            updated: 1,
+            installed_at: None,
+            source: GeoSource::MetaCubeX,
+            files: vec![],
+        };
+        let dustinwin = GeoManifest {
+            version: "dustinwin-all · 2025-12-01T00:00:00Z".into(),
+            updated: 1,
+            installed_at: None,
+            source: GeoSource::DustinWinAll,
+            files: vec![],
+        };
+        assert!(!newer_bundle(&bundle, &dustinwin));
+    }
+
+    #[test]
+    fn max_asset_updated_at_picks_latest_rf3339_timestamp() {
+        let older = ReleaseAsset {
+            name: "a".into(),
+            size: 1,
+            digest: None,
+            browser_download_url: String::new(),
+            updated_at: Some("2026-04-01T01:00:00Z".into()),
+        };
+        let newer = ReleaseAsset {
+            name: "b".into(),
+            size: 1,
+            digest: None,
+            browser_download_url: String::new(),
+            updated_at: Some("2026-04-02T03:04:05Z".into()),
+        };
+        assert_eq!(
+            max_asset_updated_at(&[&older, &newer], "2025-12-01T13:09:27Z"),
+            "2026-04-02T03:04:05Z"
         );
     }
 
@@ -878,6 +1077,7 @@ mod tests {
                 crate::file_hash::hex(Sha256::digest(b"geo!"))
             )),
             browser_download_url: format!("http://{address}/geo"),
+            updated_at: None,
         };
         let directory = tempfile::tempdir().unwrap();
         let routes = [DownloadRoute::new(&crate::network::Route {
@@ -947,6 +1147,7 @@ mod tests {
                 crate::file_hash::hex(Sha256::digest(&body))
             )),
             browser_download_url: format!("http://{address}/asset"),
+            updated_at: None,
         };
         let routes = [DownloadRoute::new(&crate::network::Route {
             label: "测试网络",
@@ -1013,6 +1214,7 @@ mod tests {
                 crate::file_hash::hex(Sha256::digest(&body))
             )),
             browser_download_url: format!("http://{address}/asset"),
+            updated_at: None,
         };
         let routes = [
             DownloadRoute::new(&crate::network::Route {
@@ -1082,6 +1284,7 @@ mod tests {
                 crate::file_hash::hex(Sha256::digest(&body))
             )),
             browser_download_url: url,
+            updated_at: None,
         };
         let proxy = crate::network::Route {
             label: "测试代理",
@@ -1121,6 +1324,7 @@ mod tests {
             version: "test".into(),
             updated: 1,
             installed_at: None,
+            source: GeoSource::MetaCubeX,
             files: vec![],
         };
         for name in GEO_FILES {

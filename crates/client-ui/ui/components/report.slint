@@ -34,9 +34,11 @@ component FindingRow inherits Rectangle {
     content := HorizontalLayout {
         padding: 16px; spacing: 12px; cross-axis-alignment: start;
         Rectangle {
-            width: 30px; height: 30px; border-radius: 8px; background: Theme.inset;
-            if root.item.flagged: Text { text: root.item.flag; width: parent.width; height: parent.height; font-size: 21px; horizontal-alignment: center; vertical-alignment: center; }
-            if !root.item.flagged: Image { source: @image-url("../icons/ai.svg"); x: 7px; y: 7px; width: 16px; height: 16px; colorize: Theme.secondary; }
+            width: 32px; height: 32px; border-radius: 10px;
+            background: Theme.glass-card;
+            border-width: 1px; border-color: Theme.subtle-line;
+            if root.item.flagged: Text { text: root.item.flag; width: parent.width; height: parent.height; font-size: 20px; horizontal-alignment: center; vertical-alignment: center; }
+            if !root.item.flagged: Image { source: @image-url("../icons/ai.svg"); x: 8px; y: 8px; width: 16px; height: 16px; colorize: Theme.secondary; }
         }
         VerticalLayout {
             spacing: 5px; min-width: 0px;
@@ -70,6 +72,7 @@ component FindingBlock inherits Panel {
     callback show-details();
     min-width: 0px; preferred-width: 0px; horizontal-stretch: 1; vertical-stretch: 0;
     height: block-content.preferred-height; clip: true;
+    border-radius: 16px;
     GeometryTarget { key: "claude-card:" + root.section.id; bounds: [root.absolute-position.x, root.absolute-position.y, root.width, root.height]; }
     if root.section.block-items > 0: TouchArea {
         mouse-cursor: pointer;

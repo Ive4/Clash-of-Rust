@@ -1079,7 +1079,7 @@ mod tests {
         for mode in ["rule", "global", "direct"] {
             let _ = app.dispatch(Action::Mode(mode.into()));
             assert!(app.queued_actions.is_empty());
-            assert!(app.notice.contains("锁定当前运行模式"));
+            assert!(!app.notice_visible);
             assert!(!app.notice_critical);
             assert_eq!(app.settings.claude_protection.as_ref(), Some(&saved));
         }

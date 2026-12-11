@@ -81,7 +81,7 @@ cor profile extension apply my-subscription extension.yaml
 
 规则命令均支持 `--profile`，默认操作当前订阅。`RULE` 可用稳定 ID 或当下列表序号；脚本建议用稳定 ID。订阅原规则只读，可调整顺序；快捷规则使用专用开关。新增、编辑或启用时，不能产生与现有启用规则重复的已启用自定义规则；禁用的副本可保留。原始 YAML 不会被重写，保存时先用 Meow 校验，再通过事务提交。并发 CLI 修改在后台锁内基于最新状态执行。
 
-快捷规则名称依次为 `ads`、`private-domain`、`private-ip`、`cn-domain`、`cn-ip`，对应现有五项规则，仅补充缺少的规则，不重复添加，默认全关闭。
+快捷规则名称依次为 `ads`、`private-domain`、`private-ip`、`cn-domain`、`cn-ip`，对应现有五项规则，仅补充缺少的规则，不重复添加，默认全关闭；其中 `ads` 会随当前 `geo_source` 使用 `GEOSITE,category-ads-all,REJECT`（`metacubex`）或 `GEOSITE,ads,REJECT`（`dustinwin-all` / `dustinwin-lite`）。
 
 ```sh
 cor rule add 'DOMAIN-SUFFIX,example.com,DIRECT' --position 1
@@ -108,12 +108,16 @@ cor rule move c:完整UUID 1
 | 命令 | 作用 |
 | --- | --- |
 | `rule-set list` | 列出规则集 UUID、格式、来源类型、引用订阅和更新状态 |
+| `rule-set presets` | 列出内置 DustinWin 预设规则集及 5 套一键分流方案（支持 `--json`） |
 | `rule-set import SOURCE --name NAME --format FORMAT --behavior BEHAVIOR` | 从 HTTPS 地址或本地文件导入快照 |
+| `rule-set import --preset KEY[,KEY...] [--format mrs\|text]` | 按官方 Release SHA256 校验导入一个或多个内置 DustinWin 预设规则集 |
+| `rule-set apply-scheme SCHEME --proxy TARGET [--profile PROFILE] [--direct TARGET] [--reject TARGET] [--format mrs\|text]` | 将指定 DustinWin 一键分流方案的预设规则集批量导入并按顺序绑定到订阅 |
 | `rule-set refresh ID [FILE]` | 重新下载 HTTPS 来源，或指定新的本地文件替换本地快照 |
+| `rule-set refresh --all` | 按 SHA256 去重刷新所有远端规则集及当前启用的 Fake-IP 过滤预设 |
 | `rule-set preview ID` | 查看快照大小、文本片段或可用的 MRS 规则数 |
 | `rule-set bind ID --profile PROFILE (--target TARGET \| --unbind)` | 为指定订阅绑定策略或解除绑定，包括未激活的订阅 |
 | `rule-set remove ID --yes` | 移除无引用的规则集 |
 
-`FORMAT` 为 `yaml`、`text` 或 `mrs`，`BEHAVIOR` 为 `domain`、`ipcidr` 或 `classical`。MRS 只支持前两种行为。使用 `rule-set list --json` 获取完整 ID 和引用订阅 ID。绑定接受订阅的 ID 或名称，目标策略必须存在于该订阅。绑定更新保留该规则集原有的顺序。删除前需解除所有订阅的绑定。
+`FORMAT` 为 `yaml`、`text` 或 `mrs`，`BEHAVIOR` 为 `domain`、`ipcidr` 或 `classical`。MRS 只支持前两种行为；使用 `--preset` 或 `apply-scheme` 时默认导入 `mrs`（可选 `text`），且 `--preset` 不可与 `--name` 同时传入。使用 `rule-set list --json` 获取完整 ID 和引用订阅 ID。绑定接受订阅的 ID 或名称，目标策略必须存在于该订阅。绑定更新保留该规则集原有的顺序。删除前需解除所有订阅的绑定。
 
-导入和刷新先校验再选择新快照。刷新失败可在列表查看上次成功的时间与最近错误。后台返回 `pending_activation: true` 时，变更已保存，重启内核后生效。缓存及规则插入位置见[规则集库与运行配置](../subscriptions.md#规则集库)。
+导入和刷新先校验再选择新快照；预设批量导入和 `rule-set refresh --all` 会先检查官方 Release 资产 SHA256 摘要并跳过未变更快照。刷新失败可在列表查看上次成功的时间与最近错误。后台返回 `pending_activation: true` 时，变更已保存，重启内核后生效。缓存及规则插入位置见[规则集库与运行配置](../subscriptions.md#规则集库)。

@@ -1427,7 +1427,7 @@ fn settings_navigation_tracks_scroll_and_preserves_drafts() {
 }
 
 #[test]
-fn subscriptions_density_toggle_switches_between_standard_and_compact_independently_of_list_view() {
+fn subscriptions_keep_uniform_card_heights_without_density_toggle() {
     let (adapter, clock) = headless(950, 640);
     let page = DesktopSubscriptionsProbe::new().unwrap();
     page.set_ready(true);
@@ -1435,8 +1435,8 @@ fn subscriptions_density_toggle_switches_between_standard_and_compact_independen
         ProfileItem {
             id: "main".into(),
             name: "我的订阅".into(),
-            source: "https://example.com/subscription".into(),
-            detail: "已用 2.4/100 GiB · 到期 2026-12-31 · 更新 10-15 10:30".into(),
+            source: "https://example.com/subscription/very/long/path/with/many/query/parameters?token=abcdef0123456789".into(),
+            detail: "已用 2.4/100 GiB · 到期 2026-12-31 · 更新 10-15 10:30 · 这是一段非常长的附加状态文本用于测试卡片高度一致性".into(),
             active: true,
             local: false,
             builtin: false,
@@ -1444,10 +1444,10 @@ fn subscriptions_density_toggle_switches_between_standard_and_compact_independen
         ProfileItem {
             id: "backup".into(),
             name: "备用订阅".into(),
-            source: "https://example.org/sub".into(),
-            detail: "已用 1/50 GiB · 不限期 · 更新 10-14 18:20".into(),
+            source: "".into(),
+            detail: "".into(),
             active: false,
-            local: false,
+            local: true,
             builtin: false,
         },
     ])));
@@ -1463,11 +1463,21 @@ fn subscriptions_density_toggle_switches_between_standard_and_compact_independen
     geometry.set_revision(geometry.get_revision().wrapping_add(1));
     let views = page.global::<PageViews>();
     views.set_profiles_list(false);
-    views.set_profiles_density(0);
     page.show().unwrap();
     frame(&adapter, 950, 640);
     advance(&clock, Duration::from_millis(50));
     frame(&adapter, 950, 640);
+
+    assert!(!targets.borrow().contains_key("profiles-density"));
+    assert!(!targets.borrow().contains_key("profile-detail:main"));
+    assert!(targets.borrow().contains_key("profile-more-menu"));
+    assert!(targets.borrow().contains_key("profile-more:main"));
+    let main_bounds = targets.borrow()["profile:main"].clone();
+    let backup_bounds = targets.borrow()["profile:backup"].clone();
+    assert!(
+        (main_bounds[3] - backup_bounds[3]).abs() < 1.0,
+        "cards must keep identical height regardless of content length: main={main_bounds:?} backup={backup_bounds:?}"
+    );
 
     let click_key = |key: &str| {
         let bounds = targets.borrow()[key].clone();
@@ -1490,62 +1500,8 @@ fn subscriptions_density_toggle_switches_between_standard_and_compact_independen
         frame(&adapter, 950, 640);
     };
 
-    let click_density = |index: usize| {
-        click_key("profiles-density");
-        let popup = targets.borrow()["popup:profiles-density"].clone();
-        let option = targets.borrow()[&format!("option:profiles-density/{index}")].clone();
-        let position = LogicalPosition::new(
-            popup[0].clamp(0.0, (950.0 - popup[2]).max(0.0)) + option[0] + option[2] / 2.0,
-            popup[1].clamp(0.0, (640.0 - popup[3]).max(0.0)) + option[1] + option[3] / 2.0,
-        );
-        for event in [
-            WindowEvent::PointerPressed {
-                position,
-                button: PointerEventButton::Left,
-            },
-            WindowEvent::PointerReleased {
-                position,
-                button: PointerEventButton::Left,
-            },
-        ] {
-            page.window().dispatch_event(event);
-        }
-        geometry.set_revision(geometry.get_revision().wrapping_add(1));
-        advance(&clock, Duration::from_millis(250));
-        frame(&adapter, 950, 640);
-    };
-
-    let standard_grid_bounds = targets.borrow()["profile:main"].clone();
-    click_density(1);
-    assert_eq!(views.get_profiles_density(), 1);
-    assert!(!views.get_profiles_list());
-    let medium_grid_bounds = targets.borrow()["profile:main"].clone();
-    assert!(medium_grid_bounds[3] < standard_grid_bounds[3]);
-    assert!(medium_grid_bounds[2] < standard_grid_bounds[2]);
-
-    click_density(2);
-    assert_eq!(views.get_profiles_density(), 2);
-    let compact_grid_bounds = targets.borrow()["profile:main"].clone();
-    assert!(compact_grid_bounds[3] < medium_grid_bounds[3]);
-    assert!(compact_grid_bounds[2] < medium_grid_bounds[2]);
-
-    click_density(3);
-    assert_eq!(views.get_profiles_density(), 3);
-    let micro_grid_bounds = targets.borrow()["profile:main"].clone();
-    assert!(micro_grid_bounds[3] < compact_grid_bounds[3]);
-    assert!(micro_grid_bounds[2] <= compact_grid_bounds[2]);
-
-    click_key("profile-detail:main");
-    let usage = targets.borrow()["profile-usage:main"].clone();
-    assert!(
-        usage[2] > 0. && usage[3] > 0.,
-        "compact detail usage: {usage:?}"
-    );
-    click_key("profile-drawer-close");
-
     click_key("profiles-view");
     assert!(views.get_profiles_list());
-    assert_eq!(views.get_profiles_density(), 3);
     let add_bounds = targets.borrow()["profile-add"].clone();
     assert!(
         add_bounds[2] >= 48. && add_bounds[3] >= 32.,
@@ -1562,17 +1518,6 @@ fn subscriptions_density_toggle_switches_between_standard_and_compact_independen
     assert_eq!(
         dispatched.borrow().last().map(|d| d.0),
         Some(Intent::AddProfile)
-    );
-
-    let micro_list_height = targets.borrow()["profile:main"][3];
-
-    click_density(0);
-    assert_eq!(views.get_profiles_density(), 0);
-    assert!(views.get_profiles_list());
-    let standard_list_height = targets.borrow()["profile:main"][3];
-    assert!(
-        micro_list_height < standard_list_height,
-        "micro list ({micro_list_height}) should be shorter than standard list ({standard_list_height})"
     );
     page.hide().unwrap();
 }
@@ -1675,7 +1620,11 @@ fn auto_managed_proxy_group_cards_block_select_node_while_preserving_delay() {
     click_at("node:sel-node", 0.15, 0.2);
     assert_eq!(
         events.borrow().as_slice(),
-        &[(desktop::Intent::SelectNode, "Proxy".into(), "sel-node".into())]
+        &[(
+            desktop::Intent::SelectNode,
+            "Proxy".into(),
+            "sel-node".into()
+        )]
     );
     events.borrow_mut().clear();
 

@@ -48,14 +48,15 @@ export component ConnectionPower inherits Rectangle {
     horizontal-stretch: 0; vertical-stretch: 0;
     border-radius: self.width / 2;
     background: Theme.seasonal ? (root.connected ? Theme.pack-palette.primary-bottom : Theme.accent-wash)
-        : root.connected ? Theme.primary : Theme.surface;
+        : root.connected ? @linear-gradient(145deg, Theme.primary.brighter(0.16) 0%, Theme.primary 100%)
+        : Theme.glass-card;
     border-width: Theme.seasonal ? 2px : 1px;
     border-color: Theme.seasonal ? (keys.has-focus ? Theme.ink : root.connected ? Theme.trim : Theme.muted)
-        : keys.has-focus ? Theme.ink : root.connected ? Theme.primary : Theme.line;
+        : keys.has-focus ? Theme.ink : root.connected ? Theme.primary-edge : Theme.line;
     opacity: root.enabled ? 1 : 0.45;
-    drop-shadow-blur: root.connected ? 16px : 4px;
-    drop-shadow-offset-y: 3px;
-    drop-shadow-color: root.connected ? Theme.primary.transparentize(0.75) : #00000010;
+    drop-shadow-blur: root.connected ? 20px : 8px;
+    drop-shadow-offset-y: root.connected ? 4px : 2px;
+    drop-shadow-color: root.connected ? Theme.primary.transparentize(0.62) : (Theme.dark ? #00000030 : #141c3012);
     animate background, opacity { duration: Motion.control; enabled: Motion.active; }
     accessible-role: button;
     accessible-label: root.label;

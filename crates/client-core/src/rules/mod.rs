@@ -218,7 +218,15 @@ impl Document {
     }
 
     pub fn rows(&self, draft: &ProfileRules) -> (Vec<Row>, Vec<String>) {
-        let (rows, mut warnings) = compose(&self.original, draft, self.builtin);
+        self.rows_for(draft, crate::geodata::GeoSource::MetaCubeX)
+    }
+
+    pub fn rows_for(
+        &self,
+        draft: &ProfileRules,
+        geo_source: crate::geodata::GeoSource,
+    ) -> (Vec<Row>, Vec<String>) {
+        let (rows, mut warnings) = compose_for(&self.original, draft, self.builtin, geo_source);
         let mut missing = BTreeSet::new();
         for custom in draft.custom.iter().filter(|r| r.enabled) {
             if let Ok(parts) = parts(&custom.rule)
@@ -390,7 +398,7 @@ fn original_rows(map: &Mapping) -> Result<Vec<Row>> {
         })
         .collect()
 }
-pub fn same_shortcut(a: &str, b: &str) -> bool {
+fn raw_parts_match(a: &str, b: &str) -> bool {
     let mut a = a.split(',').map(str::trim);
     let mut b = b.split(',').map(str::trim);
     loop {
@@ -400,6 +408,17 @@ pub fn same_shortcut(a: &str, b: &str) -> bool {
             _ => return false,
         }
     }
+}
+
+pub fn same_shortcut(a: &str, b: &str) -> bool {
+    if raw_parts_match(a, b) {
+        return true;
+    }
+    let is_ads = |rule: &str| {
+        raw_parts_match(rule, "GEOSITE,category-ads-all,REJECT")
+            || raw_parts_match(rule, "GEOSITE,ads,REJECT")
+    };
+    is_ads(a) && is_ads(b)
 }
 
 pub fn ensure_unique_enabled(rows: &[Row], raw: &str, selected: Option<&str>) -> Result<()> {
@@ -417,7 +436,12 @@ pub fn ensure_unique_enabled(rows: &[Row], raw: &str, selected: Option<&str>) ->
     Ok(())
 }
 
-fn compose(original: &[Row], draft: &ProfileRules, builtin: bool) -> (Vec<Row>, Vec<String>) {
+fn compose_for(
+    original: &[Row],
+    draft: &ProfileRules,
+    builtin: bool,
+    geo_source: crate::geodata::GeoSource,
+) -> (Vec<Row>, Vec<String>) {
     let mut rows: Vec<Row> = Vec::with_capacity(original.len() + draft.custom.len() + 5);
     let mut warnings = Vec::new();
     let mut duplicates = 0;
@@ -445,7 +469,8 @@ fn compose(original: &[Row], draft: &ProfileRules, builtin: bool) -> (Vec<Row>, 
             "有 {duplicates} 条自定义规则已包含在订阅或其他规则中，保留原规则，不重复加入。"
         ));
     }
-    for (i, raw) in SUBSCRIPTION_RULES.iter().enumerate() {
+    let subscription_rules = crate::config::subscription_rules_for(geo_source);
+    for (i, raw) in subscription_rules.iter().enumerate() {
         if !builtin
             && draft.enabled[i]
             && !original
@@ -553,9 +578,18 @@ fn compose(original: &[Row], draft: &ProfileRules, builtin: bool) -> (Vec<Row>, 
     (rows, warnings)
 }
 pub fn apply(map: &mut Mapping, draft: &ProfileRules, builtin: bool) -> Result<()> {
+    apply_for(map, draft, builtin, crate::geodata::GeoSource::MetaCubeX)
+}
+
+pub fn apply_for(
+    map: &mut Mapping,
+    draft: &ProfileRules,
+    builtin: bool,
+    geo_source: crate::geodata::GeoSource,
+) -> Result<()> {
     draft.validate()?;
     let original = original_rows(map)?;
-    let (rows, _) = compose(&original, draft, builtin);
+    let (rows, _) = compose_for(&original, draft, builtin, geo_source);
     map.insert(
         Value::from("rules"),
         Value::Sequence(

@@ -108,12 +108,23 @@ fn record_recovery(store: &crate::config::Store, identity: &[u8], offer: bool) -
     Ok(!seen && offer)
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn startup_preparation_for_pending() -> Preparation {
+    Preparation {
+        allowed: false,
+        offer_settings: false,
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn prepare_macos_startup(
     store: &crate::config::Store,
     permission: macos::Permission,
 ) -> Result<Preparation> {
     use std::os::unix::fs::MetadataExt;
+    if permission == macos::Permission::Pending {
+        return Ok(startup_preparation_for_pending());
+    }
     let marker = store.root.join("notification-permission.json");
     if permission == macos::Permission::Allowed {
         if marker.exists() {
@@ -157,10 +168,7 @@ fn prepare_macos_startup(
 pub async fn prepare_startup(store: &crate::config::Store) -> Result<Preparation> {
     #[cfg(target_os = "macos")]
     {
-        let permission =
-            tokio::time::timeout(std::time::Duration::from_secs(120), macos::permission())
-                .await
-                .context(AUTHORIZATION_TIMEOUT)??;
+        let permission = macos::permission_for_startup(std::time::Duration::from_secs(120)).await?;
         let store = store.clone();
         tokio::task::spawn_blocking(move || prepare_macos_startup(&store, permission))
             .await
@@ -321,5 +329,12 @@ mod tests {
         assert!(record_recovery(&store, b"same-version-reinstalled", true).unwrap());
         assert!(!record_recovery(&store, b"freshly-declined", false).unwrap());
         assert!(!record_recovery(&store, b"freshly-declined", true).unwrap());
+    }
+
+    #[test]
+    fn unanswered_startup_prompt_stays_quiet_without_offering_settings() {
+        let state = startup_preparation_for_pending();
+        assert!(!state.allowed);
+        assert!(!state.offer_settings);
     }
 }

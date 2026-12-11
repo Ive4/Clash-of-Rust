@@ -1643,7 +1643,8 @@ mod tests {
         app.dismiss_notice();
         app.show_notice("next notice".into(), false);
         app.present(&data, &mut models);
-        assert_eq!(data.snapshot().notice.as_str(), "next notice");
+        assert!(!app.notice_visible);
+        assert_eq!(data.snapshot().notice.as_str(), "");
     }
 
     #[tokio::test]

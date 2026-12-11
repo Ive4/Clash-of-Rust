@@ -896,6 +896,7 @@ fn rule_set_refresh_preserves_snapshot_and_bindings() {
         source: RuleSetSource::LocalSnapshot,
         format: Format::Yaml,
         behavior: Behavior::Domain,
+        preset: None,
     };
     let mut catalog = Catalog::default();
     let first = catalog

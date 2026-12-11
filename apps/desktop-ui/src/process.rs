@@ -509,6 +509,23 @@ fn geometry(output: &EventSender, window: &AppWindow) {
         },
     );
 }
+fn build_selector() -> slint::BackendSelector {
+    let selector = slint::BackendSelector::new()
+        .backend_name("winit".into())
+        .renderer_name("software".into());
+    #[cfg(target_os = "macos")]
+    let selector = {
+        use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
+        let mut builder: slint::winit_030::EventLoopBuilder =
+            winit::event_loop::EventLoop::with_user_event();
+        builder
+            .with_activation_policy(ActivationPolicy::Accessory)
+            .with_default_menu(false);
+        selector.with_winit_event_loop_builder(builder)
+    };
+    selector
+}
+
 fn appearance(frame: &wire::Frame, window: &AppWindow, root: Option<&std::path::Path>) {
     let theme = window.global::<Theme>();
     theme.set_appearance(frame.appearance);
@@ -525,6 +542,13 @@ fn appearance(frame: &wire::Frame, window: &AppWindow, root: Option<&std::path::
     );
     theme.set_seasonal_unlocked(frame.seasonal_unlocked);
     theme.set_seasonal_choice(frame.seasonal_choice);
+    #[cfg(windows)]
+    {
+        let dark = theme.get_dark();
+        let _ = window
+            .window()
+            .with_winit_window(|native| activation::apply_window_dark_mode(native, dark));
+    }
 }
 pub fn run() -> anyhow::Result<()> {
     anyhow::ensure!(
@@ -553,20 +577,7 @@ pub fn run() -> anyhow::Result<()> {
     );
     #[cfg(windows)]
     clash_desktop_shell::platform::notification::prepare_process()?;
-    let selector = slint::BackendSelector::new()
-        .backend_name("winit".into())
-        .renderer_name("software".into());
-    #[cfg(target_os = "macos")]
-    let selector = {
-        use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
-        let mut builder: slint::winit_030::EventLoopBuilder =
-            winit::event_loop::EventLoop::with_user_event();
-        builder
-            .with_activation_policy(ActivationPolicy::Accessory)
-            .with_default_menu(false);
-        selector.with_winit_event_loop_builder(builder)
-    };
-    selector.select().map_err(|error| {
+    build_selector().select().map_err(|error| {
         anyhow::anyhow!(
             "无法初始化桌面图形服务：{error}；纯命令行或 SSH 会话请使用 cor start，不要启动桌面主程序"
         )
@@ -590,6 +601,9 @@ pub fn run() -> anyhow::Result<()> {
         }
     });
     let window = AppWindow::new()?;
+    window
+        .global::<Theme>()
+        .set_ui_font(clash_client_ui::fonts::preferred_ui_font());
     bind_yaml(&window, &output);
     bind_remote_backup(&window, &output);
     let language = Language::from_tag(&language).unwrap_or(Language::English);
@@ -683,6 +697,14 @@ pub fn run() -> anyhow::Result<()> {
                 WindowEvent::RedrawRequested => {
                     if first_draw {
                         first_draw = false;
+                        #[cfg(windows)]
+                        {
+                            let dark = window.global::<Theme>().get_dark();
+                            let _ = native_window.with_winit_window(|native| {
+                                activation::apply_window_corners(native);
+                                activation::apply_window_dark_mode(native, dark);
+                            });
+                        }
                         if let Some(theme) =
                             native_window.with_winit_window(|w| w.theme()).flatten()
                         {
@@ -712,6 +734,8 @@ pub fn run() -> anyhow::Result<()> {
                     repaint_state.before_draw(native_window);
                 }
                 WindowEvent::Resized(size) => {
+                    #[cfg(windows)]
+                    let _ = native_window.with_winit_window(activation::apply_window_corners);
                     let s = size.to_logical::<f32>(f64::from(native_window.scale_factor()));
                     repaint::resized(native_window, s.width, s.height);
                     let weak = window.as_weak();
@@ -728,6 +752,8 @@ pub fn run() -> anyhow::Result<()> {
                 }
                 WindowEvent::Moved(_) | WindowEvent::ThemeChanged(_) => geometry(&native, &window),
                 WindowEvent::ScaleFactorChanged { .. } => {
+                    #[cfg(windows)]
+                    let _ = native_window.with_winit_window(activation::apply_window_corners);
                     geometry(&native, &window);
                     send(&native, UiEvent::Rescaled);
                 }

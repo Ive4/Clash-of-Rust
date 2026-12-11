@@ -107,3 +107,12 @@ The former local software-renderer override has been removed.
 The Android backend is based on its published 1.19.0 source; its original
 licenses remain in vendor/slint-android-activity. Local density, IME and
 window-transition changes are documented there in PATCHES.md.
+
+DustinWin/ruleset_geodata:
+https://github.com/DustinWin/ruleset_geodata
+Licensed under GPL-3.0; license text is compatible with the project GPLv3
+license in LICENSE. Optional built-in rule-set presets (ruleset-mihomo),
+optional Geodata downloads (mihomo-geodata), and optional Fake-IP filter
+presets (fakeip-filter.mrs, fakeip-filter-lite.mrs) are downloaded on demand
+from official GitHub Releases with SHA256 verification and are not bundled
+into release binaries. ASN.mmdb continues to use MetaCubeX GeoLite2-ASN.mmdb.

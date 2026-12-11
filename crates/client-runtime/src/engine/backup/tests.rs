@@ -252,6 +252,7 @@ async fn backup_restore_expires_when_an_inactive_local_provider_changes() {
         format: Format::Yaml,
         behavior: Behavior::Classical,
         revision: Some(Sha256::digest(original).into()),
+        preset: None,
     };
     let managed_path = store.runtime().join(managed.snapshot_path());
     managed

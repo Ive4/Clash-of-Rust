@@ -2,7 +2,7 @@ use super::{Api, Network, connection_preview::sample};
 use crate::runtime::logging::LOG_LIMIT;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, net::IpAddr, time::Duration};
+use std::{borrow::Cow, collections::BTreeMap, net::IpAddr, time::Duration};
 
 const SAMPLE_LIMIT: usize = 24;
 const CHAIN_LIMIT: usize = 8;
@@ -128,6 +128,46 @@ pub async fn connection_paths(api: Option<&Api>) -> Value {
     }
 }
 
+fn strip_ansi_csi(text: &str) -> Cow<'_, str> {
+    if !text.contains('\x1b') {
+        return Cow::Borrowed(text);
+    }
+    let mut chars = text.chars().peekable();
+    let mut output = String::with_capacity(text.len());
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' && chars.peek() == Some(&'[') {
+            chars.next();
+            for part in chars.by_ref() {
+                if ('@'..='~').contains(&part) {
+                    break;
+                }
+            }
+        } else {
+            output.push(ch);
+        }
+    }
+    Cow::Owned(output)
+}
+
+fn meow_dial_failure_network(line: &str) -> Option<Network> {
+    let cleaned = strip_ansi_csi(line);
+    let rest = cleaned
+        .split_once(" WARN ")
+        .or_else(|| cleaned.split_once(" ERROR "))
+        .map(|(_, rest)| rest.trim_start())?;
+    let (target, message) = rest.split_once(": ")?;
+    if !target.starts_with("meow_") || !message.contains(" dial error") {
+        return None;
+    }
+    if target.ends_with("::tcp") || target.contains("::tcp::") {
+        Some(Network::Tcp)
+    } else if target.ends_with("::udp") || target.contains("::udp::") {
+        Some(Network::Udp)
+    } else {
+        None
+    }
+}
+
 pub fn dial_attempts(lines: Option<&[String]>) -> Value {
     let Some(lines) = lines else {
         return json!({"state":"not_sampled"});
@@ -135,6 +175,14 @@ pub fn dial_attempts(lines: Option<&[String]>) -> Value {
     let mut tcp = 0;
     let mut udp = 0;
     for line in lines.iter().rev().take(LOG_LIMIT) {
+        if let Some(network) = meow_dial_failure_network(line) {
+            match network {
+                Network::Tcp => tcp += 1,
+                Network::Udp => udp += 1,
+                _ => {}
+            }
+            continue;
+        }
         let Some(payload) = line
             .strip_prefix("[warning] ")
             .or_else(|| line.strip_prefix("[warn] "))
@@ -245,5 +293,22 @@ mod tests {
             })
         );
         assert_eq!(dial_attempts(None)["state"], "not_sampled");
+    }
+
+    #[test]
+    fn dial_errors_count_meow_tracing_logs_with_ansi_escapes() {
+        let lines = vec![
+            "\u{1b}[2m2026-12-10T12:31:55.484092Z\u{1b}[0m \u{1b}[33m WARN\u{1b}[0m \u{1b}[2mmeow_tunnel::tcp\u{1b}[0m\u{1b}[2m:\u{1b}[0m HTTPS x.com:443 dial error using DIRECT: IO error: Connection refused (os error 61)".into(),
+            "\u{1b}[2m2026-12-10T12:33:47.385584Z\u{1b}[0m \u{1b}[33m WARN\u{1b}[0m \u{1b}[2mmeow_tunnel::tcp\u{1b}[0m\u{1b}[2m:\u{1b}[0m Tun chatgpt.com:443 dial error using DIRECT: IO error: timed out".into(),
+            "2026-12-10T12:33:48.000000Z  WARN meow_listener::tun::udp: UDP 1.1.1.1:443 dial error using DIRECT: IO error: timed out".into(),
+            "\u{1b}[2m2026-12-10T12:31:49.736458Z\u{1b}[0m \u{1b}[33m WARN\u{1b}[0m \u{1b}[2mmeow_config\u{1b}[0m\u{1b}[2m:\u{1b}[0m listeners[cor-download-direct].udp: ignored".into(),
+            "\u{1b}[2m2026-12-10T12:31:50.482206Z\u{1b}[0m \u{1b}[32m INFO\u{1b}[0m \u{1b}[2mmeow_tunnel::tcp\u{1b}[0m\u{1b}[2m:\u{1b}[0m 127.0.0.1:53856 --> www.google.com:443 match Match(DIRECT) using DIRECT".into(),
+        ];
+        assert_eq!(
+            dial_attempts(Some(&lines)),
+            json!({
+                "state":"collected","scope":"recent_core_log","tcp":2,"udp":1
+            })
+        );
     }
 }

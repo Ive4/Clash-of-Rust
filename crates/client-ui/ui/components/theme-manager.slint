@@ -25,6 +25,10 @@ component ThemeOption inherits ActionButton {
     min-width: 0px;
     height: content.preferred-height;
     horizontal-stretch: 1;
+    border-radius: 14px;
+    drop-shadow-blur: root.selected ? 14px : 0px;
+    drop-shadow-offset-y: root.selected ? 3px : 0px;
+    drop-shadow-color: root.selected ? Theme.accent.transparentize(0.82) : transparent;
     content := VerticalLayout {
         x: 0px; y: root.press-offset; width: root.width;
         padding: Theme.content-gap; spacing: 6px;

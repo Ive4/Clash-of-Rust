@@ -343,6 +343,7 @@ fn startup_resources(root: &std::path::Path) -> PathBuf {
         version: "fixture".into(),
         updated: 1,
         installed_at: None,
+        source: Default::default(),
         files,
     };
     std::fs::write(

@@ -107,12 +107,23 @@ export component NetworkToolEntry inherits Rectangle {
     property <bool> keyboard-focus;
     height: max(root.descriptions ? 64px : root.touch-input ? 48px : 42px, copy.preferred-height + 20px);
     min-width: 0px; horizontal-stretch: 1; vertical-stretch: 0;
-    border-radius: 9px;
+    border-radius: 10px;
     background: root.selected && !root.descriptions ? Theme.accent-wash
-        : root.enabled && (area.has-hover || area.pressed) ? Theme.inset : transparent;
-    border-width: root.keyboard-focus && keys.has-focus ? 1px : 0px;
-    border-color: Theme.accent;
-    animate background { duration: Motion.fast; enabled: Motion.active; }
+        : root.enabled && (area.has-hover || area.pressed) ? Theme.chrome-hover : transparent;
+    border-width: 1px;
+    border-color: root.keyboard-focus && keys.has-focus ? Theme.accent
+        : root.selected && !root.descriptions ? Theme.accent.with-alpha(0.32) : transparent;
+    animate background, border-color { duration: Motion.fast; enabled: Motion.active; }
+    if !root.descriptions: Rectangle {
+        x: 3px;
+        y: (parent.height - self.height) / 2;
+        width: 3px;
+        height: root.selected ? 16px : 0px;
+        border-radius: 1.5px;
+        background: Theme.accent;
+        opacity: root.selected ? 1 : 0;
+        animate height, opacity { duration: Motion.control; easing: ease-out; enabled: Motion.active; }
+    }
     accessible-role: button;
     accessible-label: root.descriptions ? @tr("{}，{}", NetworkTools.titles[root.tool], NetworkTools.summaries[root.tool]) : NetworkTools.titles[root.tool];
     accessible-action-default => { if root.enabled { root.chosen(); } }

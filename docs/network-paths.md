@@ -61,6 +61,12 @@ Windows、macOS、GNOME 和 KDE 可在首页、托盘、TUI 或通过 `cor proxy
 
 Linux 手动更新 Geo 时，后台等待托管内核退出后再替换或恢复数据文件。已回收的异常退出写入诊断日志，更新继续重启内核或回滚数据，并按恢复结果处理系统代理。等待超时会保留子进程和当前文件，已开始的事务仍保留恢复记录。手动停止内核仍报告异常退出。
 
+### 多源 Geo 数据与 Fake-IP 过滤预设
+
+设置中的 `geo_source` 默认保持随包提供的 `metacubex`，可在设置页或 `cor geo update --source` 显式切换为 `dustinwin-all` 或 `dustinwin-lite`（来自 `DustinWin/ruleset_geodata` 的 `mihomo-geodata` 发布）。无论选择哪个数据源，`ASN.mmdb` 仍固定使用 MetaCubeX 的 `GeoLite2-ASN.mmdb`。客户端在 `geodata.json` 中记录 `source` 与上游资产 `updated_at` 语义版本；冷启动比对随包升级包时只会在 `source` 同样为 `metacubex` 时执行覆盖更新，避免用户切换为 DustinWin 数据源后被冷启动还原。切换或更新 Geo 数据源时沿用暂存验证、持久化设置与原子回滚事务，仅通过专用操作入口切换，不可通过通用配置键值直接改写。
+
+开启「DNS 覆盖」后，可在桌面「Fake-IP 排除项」、Android DNS/Fake-IP 编辑器或 `cor fake-ip preset` 中选用 `DustinWin/ruleset_geodata` 提供的可选 Fake-IP 过滤预设（`none`、`dustinwin`、`dustinwin-lite`）。启用预设时客户端从官方 GitHub Release 下载经 SHA256 校验与 Meow 校验的 `.mrs` 快照保存至运行目录 `fakeip-presets/` 及配套 `.sha256` 校验文件，生成运行配置时通过 `rule-providers` 与 `dns.response-rules`（`!rule-set` 映射 `real-ip`）注入，并与客户端内置 `DEFAULT_FAKE_IP_EXCLUSIONS` 及用户自定义 `fake_ip_exclusions` 叠加生效。预设选项保存在设置及可移植备份的只读配置项中，通过专用预设入口切换并在保存前校验与按事务回滚。
+
 ## 测速与下载为何不能直接比较
 
 单节点测速通常访问 `https://www.gstatic.com/generate_204`，自动策略组可能采用订阅自定义目标；控制客户端总超时 8 秒、传给内核的探测超时 5 秒。`unified-delay` 的复用连接测量与新连接、安装包下载速率是不同指标。控制请求不读取系统代理，测试由内核指定的节点执行，不能拿下载器的 DIRECT 回退解释一次节点延迟。

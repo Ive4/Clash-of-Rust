@@ -18,17 +18,24 @@ component NodeCard inherits ContentPanel {
     in property <bool> group-active: false;
     callback detail-requested();
     preferred-width: 0px; min-width: 0px; horizontal-stretch: 1;
-    vertical-padding: root.list-view ? 4px : 10px;
-    horizontal-padding: root.list-view ? 10px : 16px;
-    gap: root.list-view ? 2px : 4px;
-    drop-shadow-blur: 0px;
-    drop-shadow-offset-y: 0px;
+    vertical-padding: root.list-view ? 5px : 11px;
+    horizontal-padding: root.list-view ? 12px : 15px;
+    gap: root.list-view ? 2px : 5px;
+    border-radius: 12px;
+    drop-shadow-blur: node.selected && root.group-active ? 12px : 0px;
+    drop-shadow-offset-y: node.selected && root.group-active ? 2px : 0px;
+    drop-shadow-color: node.selected && root.group-active ? Theme.accent.transparentize(0.82) : transparent;
     interactive: root.selectable && UiData.running && !UiData.working && !UiData.protected && !UiData.protection-pending;
     clicked => { if root.selectable { UiActions.dispatch(Intent.select-node, root.node.group, root.node.name); } }
-    border-width: node.selected && root.group-active ? 2px : 1px;
-    border-color: node.selected && root.group-active ? Theme.accent : Theme.line;
-    background: node.selected ? (root.group-active ? Theme.accent-wash : Theme.seasonal ? Theme.raised : Theme.inset) : Theme.seasonal ? Theme.raised : Theme.canvas;
+    border-width: node.selected && root.group-active ? 1.5px : 1px;
+    border-color: node.selected && root.group-active ? Theme.accent : node.selected ? Theme.accent.with-alpha(0.35) : Theme.line;
+    background: node.selected ? (root.group-active ? Theme.accent-wash : Theme.seasonal ? Theme.raised : Theme.inset) : Theme.seasonal ? Theme.raised : Theme.glass-card;
     if root.list-view: HorizontalLayout { spacing: Theme.content-gap; cross-axis-alignment: center;
+        Rectangle {
+            width: 6px; height: 6px; border-radius: 3px;
+            horizontal-stretch: 0; vertical-stretch: 0;
+            background: Theme.tone-color(root.node.tone);
+        }
         Label { text: root.node.name; preferred-width: 0px; font-size: 14px * Theme.text-scale; font-weight: root.node.selected ? 600 : 500; }
         if root.node.selected: Badge {
             text: root.group-active
@@ -44,6 +51,11 @@ component NodeCard inherits ContentPanel {
     }
     if !root.list-view: GridLayout { spacing: Theme.content-gap;
         HorizontalLayout { col: 0; row: 0; colspan: 3; cross-axis-alignment: center; spacing: Theme.content-gap;
+            Rectangle {
+                width: 6px; height: 6px; border-radius: 3px;
+                horizontal-stretch: 0; vertical-stretch: 0;
+                background: Theme.tone-color(root.node.tone);
+            }
             Label { text: root.node.name; preferred-width: 0px; font-size: 14px * Theme.text-scale; font-weight: root.node.selected ? 600 : 500; }
             if root.node.selected: Badge {
                 text: root.group-active
@@ -125,8 +137,9 @@ export component ProxiesPage inherits PageSurface {
                     // last model briefly; leaving the page releases it too.
                     UiActions.dispatch(Intent.toggle-group, group.id, "");
                 }
-                vertical-padding: 12px; gap: 10px;
-                border-color: group.active-route ? Theme.accent : Theme.line;
+                vertical-padding: 14px; gap: 12px;
+                border-radius: 16px;
+                border-color: group.active-route ? Theme.accent.with-alpha(0.55) : Theme.line;
                 HorizontalLayout { cross-axis-alignment: center; spacing: Theme.content-gap;
                     header := Rectangle {
                         GeometryTarget { key: "group:" + group.id; bounds: [header.absolute-position.x, header.absolute-position.y, header.width, header.height]; }

@@ -38,6 +38,8 @@ pub struct RuleSetImport {
     pub source: RuleSetSource,
     pub format: Format,
     pub behavior: Behavior,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,6 +113,25 @@ impl Catalog {
             .context("规则集不存在")
     }
 
+    pub fn find_by_preset(&self, preset_tag: &str) -> Option<&RuleSet> {
+        self.sets
+            .iter()
+            .find(|s| s.preset.as_deref() == Some(preset_tag))
+    }
+
+    pub fn record_unchanged(&mut self, id: RuleSetId, now: u64) {
+        let pending_activation = self.status.get(&id).is_some_and(|s| s.pending_activation);
+        self.status.insert(
+            id,
+            RuleSetStatus {
+                id,
+                last_success_unix: Some(now),
+                last_error: None,
+                pending_activation,
+            },
+        );
+    }
+
     pub fn references(&self, id: RuleSetId) -> Vec<&str> {
         self.bindings
             .iter()
@@ -135,6 +156,7 @@ impl Catalog {
             format: draft.format,
             behavior: draft.behavior,
             revision: Some(Sha256::digest(bytes).into()),
+            preset: draft.preset.clone(),
         };
         set.validate()?;
         ensure!(!set.label.is_empty(), "规则集名称不能为空");

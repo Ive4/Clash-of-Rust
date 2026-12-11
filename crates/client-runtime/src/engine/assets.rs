@@ -1,7 +1,7 @@
 //! Desktop bundle discovery and core executable validation.
 use anyhow::{Context, Result, bail};
 pub use clash_client_core::geodata::{
-    GEO_FILES, GeoFile, GeoManifest, MANIFEST, atomic_copy, begin_install, commit,
+    GEO_FILES, GeoFile, GeoManifest, GeoSource, MANIFEST, atomic_copy, begin_install, commit,
     commit_with_warnings, hash_file, record_install, recover, recover_with_warnings, verify_geo,
 };
 use std::path::{Path, PathBuf};
@@ -12,7 +12,16 @@ pub async fn download_geo(
     destination: &Path,
     port: Option<crate::network::DownloadPorts>,
 ) -> Result<GeoManifest> {
-    clash_client_core::geodata::download_geo_via(
+    download_geo_for(GeoSource::MetaCubeX, destination, port).await
+}
+
+pub async fn download_geo_for(
+    source: GeoSource,
+    destination: &Path,
+    port: Option<crate::network::DownloadPorts>,
+) -> Result<GeoManifest> {
+    clash_client_core::geodata::download_geo_for(
+        source,
         destination,
         &crate::network::available_routes(port, "https"),
     )

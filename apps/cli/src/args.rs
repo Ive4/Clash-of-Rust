@@ -35,11 +35,7 @@ impl Spec {
 
     pub fn required_options(&self) -> &'static [(&'static str, &'static str)] {
         match self.path {
-            "rule-set import" => &[
-                ("name", "NAME"),
-                ("format", "FORMAT"),
-                ("behavior", "BEHAVIOR"),
-            ],
+            "rule-set apply-scheme" => &[("proxy", "TARGET")],
             "rule-set bind" => &[("profile", "PROFILE")],
             "backup preview" | "backup restore" => &[("scope", "SCOPE")],
             "profile import" => &[("name", "NAME")],
@@ -443,20 +439,36 @@ pub static COMMANDS: &[Spec] = &[
         ""
     ),
     command!(
+        "rule-set presets",
+        help_describe_rule_set_presets,
+        "rule-set presets",
+        0,
+        0,
+        ""
+    ),
+    command!(
         "rule-set import",
         help_describe_rule_set_import,
-        "rule-set import SOURCE --name NAME --format yaml|text|mrs --behavior domain|ipcidr|classical",
+        "rule-set import (SOURCE --name NAME --format yaml|text|mrs --behavior domain|ipcidr|classical | --preset KEY[,KEY...] [--format mrs|text])",
+        0,
+        1,
+        "name format behavior preset"
+    ),
+    command!(
+        "rule-set apply-scheme",
+        help_describe_rule_set_apply_scheme,
+        "rule-set apply-scheme SCHEME --proxy TARGET [--profile PROFILE] [--direct TARGET] [--reject TARGET] [--format mrs|text]",
         1,
         1,
-        "name format behavior"
+        "profile proxy direct reject format"
     ),
     command!(
         "rule-set refresh",
         help_describe_rule_set_refresh,
-        "rule-set refresh ID [FILE]",
-        1,
+        "rule-set refresh (ID [FILE] | --all)",
+        0,
         2,
-        ""
+        "all"
     ),
     command!(
         "rule-set preview",
@@ -845,9 +857,17 @@ pub static COMMANDS: &[Spec] = &[
     command!(
         "geo update",
         help_describe_geo_update,
-        "geo update",
+        "geo update [--source metacubex|dustinwin-all|dustinwin-lite]",
         0,
         0,
+        "source"
+    ),
+    command!(
+        "fake-ip preset",
+        help_describe_fake_ip_preset,
+        "fake-ip preset [none|dustinwin|dustinwin-lite]",
+        0,
+        1,
         ""
     ),
     command!(
@@ -927,7 +947,7 @@ pub static COMMANDS: &[Spec] = &[
 
 const GLOBAL: &str =
     "help version json jsonl timeout data-dir resources user yes show-secrets quiet no-color lang";
-pub(crate) const VALUES: &str = "timeout data-dir resources user lang filter name source age-key-file output sort limit offset group profile position interval level shell url host category count interval-ms seconds max-bytes max-hops type method view revision state format behavior target scope input fields-json event";
+pub(crate) const VALUES: &str = "timeout data-dir resources user lang filter name source age-key-file output sort limit offset group profile position interval level shell url host category count interval-ms seconds max-bytes max-hops type method view revision state format behavior target scope input fields-json event preset proxy direct reject";
 
 #[derive(Debug)]
 pub struct Usage(pub String);
@@ -1179,6 +1199,16 @@ fn validate(args: &Args) -> Result<()> {
             );
         }
         "completion" => enum_value(&args.positional[0], &["bash", "zsh", "fish", "powershell"])?,
+        "geo update" => {
+            if let Some(source) = args.get("source") {
+                enum_value(source, &["metacubex", "dustinwin-all", "dustinwin-lite"])?;
+            }
+        }
+        "fake-ip preset" => {
+            if let Some(preset) = args.positional.first() {
+                enum_value(preset, &["none", "dustinwin", "dustinwin-lite"])?;
+            }
+        }
         _ => {}
     }
     if let Some(sort) = args.get("sort") {
@@ -1503,7 +1533,12 @@ fn option_help(key: &str, command: &str, language: Language) -> String {
         "revision" => messages::help_option_source_revision(language),
         "state" => messages::help_option_override_state(language),
         "name" if command == "rule-set import" => messages::help_option_rule_set_name(language),
+        "preset" => messages::help_option_rule_set_preset(language),
+        "proxy" => messages::help_option_rule_set_proxy(language),
+        "direct" => messages::help_option_rule_set_direct(language),
+        "reject" => messages::help_option_rule_set_reject(language),
         "name" => messages::help_option_name(language),
+        "source" if command == "geo update" => messages::help_option_geo_source(language),
         "source" => messages::help_option_source(language),
         "age-key-file" => messages::help_option_age_key_file(language),
         "input" => messages::help_option_input(language),
@@ -1681,6 +1716,7 @@ fn position_candidates(path: &str, positional: &[String]) -> Vec<String> {
         ("rule shortcut", 0) => &["ads", "private-domain", "private-ip", "cn-domain", "cn-ip"],
         ("rule shortcut", 1) => &["on", "off"],
         ("completion", 0) => &["bash", "zsh", "fish", "powershell"],
+        ("fake-ip preset", 0) => &["none", "dustinwin", "dustinwin-lite"],
         ("config get", 0) => clash_client_core::config::READABLE_SETTINGS,
         ("config set", 0) => clash_client_core::config::MUTABLE_SETTINGS,
         ("config set", 1) => {
@@ -1724,7 +1760,9 @@ fn attached_option(word: &str) -> Option<(&str, &str)> {
 pub(crate) fn option_values(path: &str, option: &str) -> &'static [&'static str] {
     match option {
         "scope" => BACKUP_SCOPES,
+        "source" if path == "geo update" => &["metacubex", "dustinwin-all", "dustinwin-lite"],
         "format" if path == "rule-set import" => &["yaml", "text", "mrs"],
+        "format" if path == "rule-set apply-scheme" => &["mrs", "text"],
         "behavior" if path == "rule-set import" => &["domain", "ipcidr", "classical"],
         "view" if path == "profile source" => &["original", "runtime"],
         "state" if path == "config override apply" => &["on", "off"],
@@ -2102,5 +2140,30 @@ fn rule_set_commands_require_target_and_profile() {
             "rule-set import http://example.test/file --name test --format text --behavior domain"
         )
         .is_err()
+    );
+    assert!(check("rule-set presets").is_ok());
+    assert!(check("rule-set import --preset ads,ai").is_ok());
+    assert!(check("rule-set import --preset ads --format text").is_ok());
+    assert!(check("rule-set import --preset fakeip-filter").is_err());
+    assert!(check("rule-set import --preset ads --name custom").is_err());
+    assert!(check("rule-set import https://example.test/rules").is_err());
+    assert!(check("rule-set apply-scheme dustinwin-lite --proxy Proxy").is_ok());
+    assert!(check("rule-set apply-scheme unknown --proxy Proxy").is_err());
+    assert!(check("rule-set apply-scheme dustinwin-lite").is_err());
+    assert!(check("rule-set refresh --all").is_ok());
+    assert!(check(&format!("rule-set refresh {id} --all")).is_err());
+    assert!(check("rule-set refresh").is_err());
+    assert!(check("geo update --source dustinwin-all").is_ok());
+    assert!(check("geo update --source unknown").is_err());
+    assert!(check("fake-ip preset").is_ok());
+    assert!(check("fake-ip preset dustinwin-lite").is_ok());
+    assert!(check("fake-ip preset invalid").is_err());
+    assert_eq!(
+        complete(&["geo".into(), "update".into(), "--source".into(), "".into()]),
+        "dustinwin-all\ndustinwin-lite\nmetacubex\n"
+    );
+    assert_eq!(
+        complete(&["fake-ip".into(), "preset".into(), "".into()]),
+        "dustinwin\ndustinwin-lite\nnone\n"
     );
 }

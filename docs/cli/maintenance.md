@@ -35,7 +35,7 @@ GUI、CLI 与 TUI 的网络工具、参数、平台限制和错误结果见[网�
 
 `subscription_update_interval_minutes` 为远程订阅自动更新间隔，默认 360，允许 0–10080，0 关闭；不会更新本地 YAML，失败保留原状态，细则见[订阅自动更新](../subscriptions.md)。
 
-关闭 `dns_override` 会同时关闭 `fake_ip`，运行配置改用 `redir-host`，其他订阅 DNS 字段保留。`fake_ip_exclusions` 是自定义排除项的 JSON 字符串数组，最多 64 项，例如 `cor config set fake_ip_exclusions '["+.example.com"]'`；DNS 覆盖内置兼容项不占自定义额度。`fake_ip_disabled_defaults` 记录被移除的内置项，只接受内置域名，例如 `cor config set fake_ip_disabled_defaults '["+.tailscale.com"]'`；设置为 `[]` 可还原全部内置项，自定义列表保留。这两个数组均保存到设置，重启后继续生效；禁用客户端内置项不会删除订阅自身的同名过滤规则。桌面提供来源标注与一键还原，见[界面说明](../../crates/client-ui/README.md)。
+关闭 `dns_override` 会同时关闭 `fake_ip`，运行配置改用 `redir-host`，其他订阅 DNS 字段保留。`fake_ip_exclusions` 是自定义排除项的 JSON 字符串数组，最多 64 项，例如 `cor config set fake_ip_exclusions '["+.example.com"]'`；DNS 覆盖内置兼容项不占自定义额度。`fake_ip_disabled_defaults` 记录被移除的内置项，只接受内置域名，例如 `cor config set fake_ip_disabled_defaults '["+.tailscale.com"]'`；设置为 `[]` 可还原全部内置项，自定义列表保留。这两个数组均保存到设置，重启后继续生效；禁用客户端内置项不会删除订阅自身的同名过滤规则。`geo_source`（默认 `metacubex`）与 `fake_ip_filter_preset`（默认 `none`）可在 `config get` 查看，须分别通过 `cor geo update --source` 与 `cor fake-ip preset` 切换，不可由 `config set` 直接改写。桌面提供来源标注与一键还原，见[界面说明](../../crates/client-ui/README.md)。
 
 共享运行配置在订阅未指定 `dns.ipv6-timeout` 时，在 A 查询结束后额外等待慢 AAAA 最多 1000 毫秒；显式值不覆盖，原订阅不变。该等待不保证 IPv6 网络或节点可达，排查和验证边界见[IPv6 节点域名解析](../agent-failures/network-recovery.md#ipv6-节点域名解析)。
 
@@ -73,7 +73,8 @@ WebDAV、GitHub Gist 和 Gitee 可在桌面「设置 → 远端备份」使用�
 
 | 命令 | 作用 |
 | --- | --- |
-| `geo status` / `geo update` | 查看或校验更新 Geo 数据 |
+| `geo status` / `geo update [--source metacubex\|dustinwin-all\|dustinwin-lite]` | 查看、更新或切换 Geo 数据源 |
+| `fake-ip preset [none\|dustinwin\|dustinwin-lite]` | 查看或切换可选的 DustinWin Fake-IP 过滤预设 |
 | `update check` | 按已保存的更新通道检查；默认仅正式版 |
 | `update download -o FILE` | 下载并校验当前平台安装包，不安装 |
 | `update install --yes` | 下载并校验后安装；Linux 无窗口时在当前终端授权、等待结果并恢复原后台与内核运行状态。有窗口及其他桌面平台沿用系统安装助手 |
@@ -84,7 +85,9 @@ WebDAV、GitHub Gist 和 Gitee 可在桌面「设置 → 远端备份」使用�
 | `notify [MESSAGE]` | 与 Claude 拦截共用系统通知接口，默认“喵!” |
 | `completion bash\|zsh\|fish\|powershell` | 输出上下文补全脚本；命令、选项、`config get/set` 键和常见枚举值由本地同步补全，不启动后台 |
 
-Geo 状态区分上游数据版本和本机上次成功手动更新的时间；没有本机记录时显示“暂无记录”。[应用升级后的 Geo 选择规则](../network-paths.md#应用升级后的-geo-数据)也适用于 CLI 启动的后台。
+Geo 状态区分当前数据源、上游数据版本和本机上次成功手动更新的时间；没有本机记录时显示“暂无记录”。传入 `--source` 可在保留 MetaCubeX `GeoLite2-ASN.mmdb`（`ASN.mmdb`）的同时将其余 Geo 数据库切换至 `dustinwin-all` 或 `dustinwin-lite`，切换及校验逻辑与[应用升级后的 Geo 数据及多源说明](../network-paths.md#应用升级后的-geo-数据)一致，也适用于 CLI 启动的后台。
+
+`fake-ip preset` 在不传参数时读取当前 `fake_ip_filter_preset`；传入 `dustinwin` 或 `dustinwin-lite` 时要求已开启 `dns_override`，会从官方 GitHub Release 下载经 SHA256 与 Meow 校验的 `.mrs` 快照保存至 `fakeip-presets/` 并叠加内置与自定义 Fake-IP 排除项；传入 `none` 可关闭预设并保留已有自定义/内置排除项。
 
 Geo 更新后后台因备份缺失无法启动时，启动恢复仅保留通过整组校验的当前数据，并保存原事务、清单及残余备份；不把此前更新记为成功。未通过校验时保留现场并报错，详见[Geo 恢复与启动](../agent-failures/downloads.md#geo-恢复与启动)。资源缺失报错会列出实际程序及资源查找目录，可核对完整安装位置或 `--resources PATH`，不要直接删除恢复记录。
 

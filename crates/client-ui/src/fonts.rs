@@ -1,6 +1,23 @@
 use slint::fontique_012::{fontique, shared_collection};
 use std::sync::Arc;
 
+pub fn preferred_ui_font() -> slint::SharedString {
+    let mut collection = shared_collection();
+    #[cfg(windows)]
+    let candidates = ["Microsoft YaHei UI", "Segoe UI"];
+    #[cfg(target_os = "macos")]
+    let candidates = ["PingFang SC", "Helvetica Neue"];
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let candidates: [&str; 0] = [];
+
+    for name in candidates {
+        if collection.family_id(name).is_some() {
+            return name.into();
+        }
+    }
+    "Source Han Sans CN".into()
+}
+
 pub fn editor_font() -> slint::SharedString {
     let mut collection = shared_collection();
     let family = collection

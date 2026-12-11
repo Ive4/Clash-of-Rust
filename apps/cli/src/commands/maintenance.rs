@@ -57,8 +57,31 @@ pub(super) async fn execute(args: &Args) -> Result<()> {
         "env" => environment(args).await,
         "geo status" => output::emit(args, serde_json::to_value(backend::meta(args).await?.geo)?),
         "geo update" => {
-            let _: Value = backend::request(args, Command::GeoUpdate).await?;
+            let command = if let Some(raw) = args.get("source") {
+                let source = clash_client_core::geodata::GeoSource::parse(raw).context(
+                    args.language()
+                        .text("无效的 Geo 数据源", "Invalid Geo data source"),
+                )?;
+                Command::GeoUpdateSource { source }
+            } else {
+                Command::GeoUpdate
+            };
+            let _: Value = backend::request(args, command).await?;
             output::emit(args, serde_json::to_value(backend::meta(args).await?.geo)?)
+        }
+        "fake-ip preset" => {
+            if let Some(raw) = args.positional.first() {
+                let preset = clash_client_core::config::FakeIpFilterPreset::parse(raw).context(
+                    args.language()
+                        .text("无效的 Fake-IP 过滤预设", "Invalid Fake-IP filter preset"),
+                )?;
+                let _: Value =
+                    backend::request(args, Command::FakeIpFilterPresetSet { preset }).await?;
+            }
+            output::emit(
+                args,
+                json!({"preset": backend::meta(args).await?.settings.fake_ip_filter_preset}),
+            )
         }
         "autostart" => {
             let enabled = args

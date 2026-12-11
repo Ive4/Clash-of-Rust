@@ -283,8 +283,6 @@ impl App {
             || self.working
             || self.exiting
             || self.confirmation.is_some()
-            || self.profile_editor.is_some()
-            || self.import_open
             || !self
                 .profiles
                 .iter()
@@ -292,6 +290,9 @@ impl App {
         {
             return Task::none();
         }
+        self.import_open = false;
+        self.reset_edit_age_key();
+        self.profile_editor = None;
         let Some(engine) = self.engine.clone() else {
             return Task::none();
         };

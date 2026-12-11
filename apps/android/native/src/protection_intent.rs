@@ -117,7 +117,17 @@ mod tests {
             for value in ["preview", "references"] {
                 assert!(check(value).is_ok());
             }
-            for value in ["https", "document", "refresh", "bind", "unbind", "remove"] {
+            for value in [
+                "https",
+                "document",
+                "refresh",
+                "refresh-all",
+                "import-preset",
+                "apply-scheme",
+                "bind",
+                "unbind",
+                "remove",
+            ] {
                 assert!(check(value).is_err());
             }
         }
@@ -138,6 +148,14 @@ mod tests {
             );
             assert!(check(MobileIntent::ConnectionDetail, "connection-id").is_ok());
             assert!(check(MobileIntent::Copy, "connection:connection-id").is_ok());
+            assert_eq!(
+                check(MobileIntent::GeoSource, "DustinWin Full").is_ok(),
+                !(configured || pending)
+            );
+            assert_eq!(
+                check(MobileIntent::FakeIpFilterPreset, "DustinWin Lite").is_ok(),
+                !(configured || pending)
+            );
         }
     }
 }

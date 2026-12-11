@@ -1,5 +1,9 @@
 use super::*;
 use crate::messages;
+use clash_client_core::config::Language;
+use clash_client_core::config::rule_set_presets::{
+    DUSTINWIN_PRESETS, DUSTINWIN_SCHEMES, PresetTargetRole, RuleSetScheme, find_preset, find_scheme,
+};
 use clash_client_core::config::rule_sets::{
     Behavior, Binding, Catalog, Format, RuleSetId, RuleSetImport, RuleSetSource,
 };
@@ -31,12 +35,13 @@ pub(super) async fn execute(args: &Args) -> Result<()> {
                         .text("未知快捷规则", "Unknown rule shortcut")
                 );
             }
+            let rules = clash_client_core::config::subscription_rules_for(meta.settings.geo_source);
             return output::emit(args,json!(SHORTCUTS.iter().enumerate().filter(|(_,name)|selected.is_none_or(|v|v==*name))
-                .map(|(i,name)|json!({"name":name,"enabled":draft.enabled[i],"already_in_subscription":status.included[i],"rule":clash_client_core::config::SUBSCRIPTION_RULES[i]})).collect::<Vec<_>>()));
+                .map(|(i,name)|json!({"name":name,"enabled":draft.enabled[i],"already_in_subscription":status.included[i],"rule":rules[i]})).collect::<Vec<_>>()));
         }
         let doc: Document = backend::request(args, command).await?;
         let draft = ProfileRules::for_profile(&meta.settings, &id, doc.builtin);
-        let (rows, warnings) = doc.rows(&draft);
+        let (rows, warnings) = doc.rows_for(&draft, meta.settings.geo_source);
         let has_warnings = !warnings.is_empty();
         for warning in warnings {
             if !args.flag("quiet") {
@@ -163,6 +168,7 @@ fn rule_set_draft(args: &Args) -> Result<RuleSetImport> {
         source,
         format,
         behavior,
+        preset: None,
     })
 }
 
@@ -199,15 +205,188 @@ fn rule_set_target(args: &Args) -> Result<Option<&str>> {
     Ok(target)
 }
 
+fn parse_dustinwin_format(args: &Args, path: &str) -> Result<Format> {
+    let language = args.language();
+    match args.get("format").unwrap_or("mrs") {
+        "mrs" => Ok(Format::Mrs),
+        "text" => Ok(Format::Text),
+        _ => anyhow::bail!(
+            "{}",
+            messages::argument_choices(language, "mrs / text", path)
+        ),
+    }
+}
+
+fn rule_set_presets_keys(args: &Args) -> Result<Vec<String>> {
+    let language = args.language();
+    let raw = args.get("preset").unwrap_or_default();
+    let mut keys = Vec::new();
+    for item in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let preset = find_preset(item).ok_or_else(|| {
+            anyhow::anyhow!(
+                "{}",
+                language.text(
+                    &format!("未知 DustinWin 预设规则集：{item}"),
+                    &format!("Unknown DustinWin rule set preset: {item}")
+                )
+            )
+        })?;
+        ensure!(
+            preset.routing_eligible,
+            "{}",
+            language.text(
+                &format!(
+                    "预设 {} 仅用于 DNS Fake-IP 过滤，请使用 fake-ip preset 命令",
+                    preset.slug
+                ),
+                &format!(
+                    "Preset {} is only for DNS Fake-IP filtering; use `fake-ip preset`",
+                    preset.slug
+                )
+            )
+        );
+        keys.push(preset.slug.to_owned());
+    }
+    ensure!(
+        !keys.is_empty(),
+        "{}",
+        language.text(
+            "请通过 --preset 指定至少一个预设规则集",
+            "Provide at least one preset with --preset"
+        )
+    );
+    Ok(keys)
+}
+
+fn validate_scheme_target(raw: &str, language: Language) -> Result<String> {
+    let trimmed = raw.trim();
+    ensure!(
+        !trimmed.is_empty() && !trimmed.contains([',', '\r', '\n', '\0']),
+        "{}",
+        language.text(
+            "规则集目标策略不能为空且不能包含逗号或换行符",
+            "Rule set target policy cannot be empty or contain commas or line breaks"
+        )
+    );
+    Ok(trimmed.to_owned())
+}
+
+struct RuleSetSchemeArgs {
+    scheme: &'static RuleSetScheme,
+    proxy: String,
+    direct: Option<String>,
+    reject: Option<String>,
+    format: Format,
+}
+
+fn rule_set_scheme_args(args: &Args) -> Result<RuleSetSchemeArgs> {
+    let language = args.language();
+    let raw_scheme = args
+        .positional
+        .first()
+        .map(String::as_str)
+        .unwrap_or_default();
+    let scheme = find_scheme(raw_scheme).ok_or_else(|| {
+        anyhow::anyhow!(
+            "{}",
+            language.text(
+                &format!("未知 DustinWin 分流方案：{raw_scheme}"),
+                &format!("Unknown DustinWin routing scheme: {raw_scheme}")
+            )
+        )
+    })?;
+    let proxy = validate_scheme_target(args.get("proxy").unwrap_or_default(), language)?;
+    let direct = args
+        .get("direct")
+        .map(|v| validate_scheme_target(v, language))
+        .transpose()?;
+    let reject = args
+        .get("reject")
+        .map(|v| validate_scheme_target(v, language))
+        .transpose()?;
+    let format = parse_dustinwin_format(args, "rule-set apply-scheme")?;
+    Ok(RuleSetSchemeArgs {
+        scheme,
+        proxy,
+        direct,
+        reject,
+        format,
+    })
+}
+
 pub(crate) fn validate_rule_set(args: &Args) -> Result<()> {
+    let language = args.language();
     match args.path.as_str() {
-        "rule-set list" => {}
+        "rule-set list" | "rule-set presets" => {}
         "rule-set import" => {
-            rule_set_draft(args)?;
+            if args.get("preset").is_some() {
+                ensure!(
+                    args.positional.is_empty(),
+                    "{}",
+                    language.text(
+                        "--preset 模式不接受位置参数 SOURCE",
+                        "--preset mode does not accept positional SOURCE"
+                    )
+                );
+                ensure!(
+                    args.get("name").is_none() && args.get("behavior").is_none(),
+                    "{}",
+                    language.text(
+                        "--preset 模式不需要 --name 或 --behavior",
+                        "--preset mode does not take --name or --behavior"
+                    )
+                );
+                let _ = parse_dustinwin_format(args, "rule-set import")?;
+                let _ = rule_set_presets_keys(args)?;
+            } else {
+                ensure!(
+                    args.positional.len() == 1,
+                    "{}",
+                    language.text(
+                        "请提供规则集来源 SOURCE 或使用 --preset",
+                        "Provide rule set SOURCE or pass --preset"
+                    )
+                );
+                for (key, placeholder) in [
+                    ("name", "NAME"),
+                    ("format", "FORMAT"),
+                    ("behavior", "BEHAVIOR"),
+                ] {
+                    ensure!(
+                        args.get(key).is_some(),
+                        messages::option_required(language, key, placeholder)
+                    );
+                }
+                rule_set_draft(args)?;
+            }
+        }
+        "rule-set apply-scheme" => {
+            let _ = rule_set_scheme_args(args)?;
         }
         "rule-set bind" => {
             rule_set_id(args)?;
             rule_set_target(args)?;
+        }
+        "rule-set refresh" => {
+            ensure!(
+                !(args.flag("all") && !args.positional.is_empty()),
+                "{}",
+                language.text(
+                    "--all 不能与规则集 ID 同时指定",
+                    "--all cannot be combined with a rule set ID"
+                )
+            );
+            if !args.flag("all") {
+                ensure!(
+                    !args.positional.is_empty(),
+                    "{}",
+                    language.text(
+                        "请提供规则集 ID 或指定 --all",
+                        "Provide a rule set ID or --all"
+                    )
+                );
+                rule_set_id(args)?;
+            }
         }
         _ => {
             rule_set_id(args)?;
@@ -217,6 +396,44 @@ pub(crate) fn validate_rule_set(args: &Args) -> Result<()> {
 }
 
 pub(super) async fn execute_rule_set(args: &Args) -> Result<()> {
+    let language = args.language();
+    if args.path == "rule-set presets" {
+        let presets: Vec<_> = DUSTINWIN_PRESETS
+            .iter()
+            .filter(|preset| preset.routing_eligible)
+            .map(|preset| {
+                json!({
+                    "key": preset.key,
+                    "slug": preset.slug,
+                    "name": preset.name(language),
+                    "description": preset.description(language),
+                    "category": preset.category.label(language),
+                    "behavior": match preset.behavior {
+                        Behavior::Domain => "domain",
+                        Behavior::IpCidr => "ipcidr",
+                        Behavior::Classical => "classical",
+                    },
+                    "default_target": match preset.default_role {
+                        PresetTargetRole::Direct => "DIRECT",
+                        PresetTargetRole::Reject => "REJECT",
+                        PresetTargetRole::Proxy => "PROXY",
+                    },
+                })
+            })
+            .collect();
+        let schemes: Vec<_> = DUSTINWIN_SCHEMES
+            .iter()
+            .map(|scheme| {
+                json!({
+                    "id": scheme.id,
+                    "name": scheme.name(language),
+                    "description": scheme.description(language),
+                    "keys": scheme.keys,
+                })
+            })
+            .collect();
+        return output::emit(args, json!({ "presets": presets, "schemes": schemes }));
+    }
     if args.path == "rule-set preview" {
         let preview: Value = backend::request(
             args,
@@ -227,6 +444,10 @@ pub(super) async fn execute_rule_set(args: &Args) -> Result<()> {
         )
         .await?;
         return output::emit(args, preview);
+    }
+    if args.path == "rule-set refresh" && args.flag("all") {
+        let summary: Value = backend::request(args, Command::RuleSetRefreshAll).await?;
+        return output::emit(args, summary);
     }
     if args.path == "rule-set refresh" && args.positional.len() == 1 {
         let status: Value = backend::request(
@@ -247,6 +468,7 @@ pub(super) async fn execute_rule_set(args: &Args) -> Result<()> {
                 json!({
                     "id": set.id, "name": set.label, "format": set.format.as_str(),
                     "behavior": set.behavior.as_str(),
+                    "preset": set.preset,
                     "source": match &set.source { RuleSetSource::Https(_) => "https", RuleSetSource::LocalSnapshot => "local" },
                     "references": catalog.references(set.id),
                     "last_success_unix": status.and_then(|s| s.last_success_unix),
@@ -256,6 +478,11 @@ pub(super) async fn execute_rule_set(args: &Args) -> Result<()> {
             }).collect();
             return output::emit(args, json!(sets));
         }
+        "rule-set import" if args.get("preset").is_some() => Command::RuleSetImportPresets {
+            keys: rule_set_presets_keys(args)?,
+            format: parse_dustinwin_format(args, "rule-set import")?,
+            expected,
+        },
         "rule-set import" => {
             let draft = rule_set_draft(args)?;
             let file = matches!(draft.source, RuleSetSource::LocalSnapshot)
@@ -264,6 +491,22 @@ pub(super) async fn execute_rule_set(args: &Args) -> Result<()> {
             Command::RuleSetImport {
                 draft,
                 file,
+                expected,
+            }
+        }
+        "rule-set apply-scheme" => {
+            let parsed = rule_set_scheme_args(args)?;
+            let meta = backend::meta(args).await?;
+            let profile_id = super::profile(&meta, args.get("profile"), language)?
+                .id
+                .clone();
+            Command::RuleSetApplyScheme {
+                scheme_id: parsed.scheme.id.to_owned(),
+                profile_id,
+                proxy_target: parsed.proxy,
+                direct_target: parsed.direct,
+                reject_target: parsed.reject,
+                format: parsed.format,
                 expected,
             }
         }
@@ -285,6 +528,7 @@ pub(super) async fn execute_rule_set(args: &Args) -> Result<()> {
                     source: set.source.clone(),
                     format: set.format,
                     behavior: set.behavior,
+                    preset: set.preset.clone(),
                 },
                 file: Some(backend::absolute(&args.positional[1])?),
                 expected,

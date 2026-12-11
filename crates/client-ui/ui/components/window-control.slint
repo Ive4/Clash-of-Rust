@@ -4,17 +4,18 @@ import { Theme } from "../theme/palette.slint";
 export component WindowControl inherits ActionButton {
     in property <int> action;
     in property <bool> restored;
-    width: 40px; height: 32px;
+    width: 38px; height: 30px;
+    border-radius: 8px;
     compact: true; quiet: true; chrome: true;
     modal-control: true; notice-control: true;
     text: "";
     accessible-label: root.action == 0 ? @tr("最小化") : root.action == 1 ? (root.restored ? @tr("还原窗口") : @tr("最大化")) : @tr("关闭窗口");
     geometry-key: root.action == 0 ? "window-minimize" : root.action == 1 ? "window-maximize" : "window-close";
     Path {
-        x: 13px; y: 9px; width: 14px; height: 14px;
+        x: 12px; y: 8px; width: 14px; height: 14px;
         viewbox-width: 16; viewbox-height: 16;
         stroke: Theme.chrome-detail;
-        stroke-width: 1.3px;
+        stroke-width: 1.4px;
         commands: root.action == 0 ? "M2 8H14"
             : root.action == 2 ? "M3 3L13 13 M13 3L3 13"
             : root.restored ? "M5 3V1H15V11H13 M1 5H11V15H1Z"

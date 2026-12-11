@@ -164,6 +164,7 @@ fn application_capture_windows() {
         version: "fixture".into(),
         updated: 0,
         installed_at: None,
+        source: Default::default(),
         files: files.to_vec(),
     };
     std::fs::write(

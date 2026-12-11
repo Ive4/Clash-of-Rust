@@ -28,6 +28,9 @@ impl App {
     }
 
     pub(super) fn open_import_plugins(&mut self) -> Task<Message> {
+        self.import_open = false;
+        self.reset_edit_age_key();
+        self.profile_editor = None;
         let mut manager = ImportPluginManager::default();
         match self.plugin_store().and_then(|store| {
             store

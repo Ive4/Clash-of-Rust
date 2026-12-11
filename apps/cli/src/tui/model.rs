@@ -1051,6 +1051,7 @@ pub(super) fn demo_poll() -> Poll {
                 version: "demo".into(),
                 updated: 0,
                 installed_at: None,
+                source: Default::default(),
                 files: Vec::new(),
             },
             running: true,

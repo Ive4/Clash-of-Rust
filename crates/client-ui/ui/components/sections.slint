@@ -1,3 +1,4 @@
+import { Motion } from "motion.slint";
 import { Theme, AccentPalette } from "../theme/palette.slint";
 import { Label, Caption, ActionButton } from "controls.slint";
 
@@ -6,19 +7,39 @@ export component ChoiceBar inherits Rectangle {
     in property <int> selected;
     in property <string> geometry-prefix;
     in property <bool> enabled: true;
+    in property <bool> modal-control: false;
     in property <length> available-width: 220px;
     callback chosen(int);
+    property <length> item-width: max(0px, (root.available-width - 6px - 3px * max(0, root.options.length - 1)) / max(1, root.options.length));
     width: root.available-width;
     height: Theme.control-height;
-    border-radius: 8px;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: Theme.subtle-line;
     background: Theme.inset;
+    if root.options.length > 0 && root.selected >= 0 && root.selected < root.options.length: Rectangle {
+        x: 3px + root.selected * (root.item-width + 3px);
+        y: 3px;
+        width: root.item-width;
+        height: parent.height - 6px;
+        border-radius: 7px;
+        background: Theme.raised;
+        border-width: 1px;
+        border-color: Theme.line;
+        drop-shadow-blur: 6px;
+        drop-shadow-offset-y: 1px;
+        drop-shadow-color: Theme.dark ? #00000038 : #141c3014;
+        animate x { duration: Motion.control; easing: cubic-bezier(0.2, 0.9, 0.2, 1.0); enabled: Motion.active; }
+    }
     HorizontalLayout {
-        padding: 3px; spacing: 2px;
+        padding: 3px; spacing: 3px;
         for option[index] in root.options: ActionButton {
-            width: max(0px, (root.available-width - 6px - 2px * max(0, root.options.length - 1)) / max(1, root.options.length));
+            width: root.item-width;
             height: parent.height - 6px;
-            text: option; quiet: true; compact: true;
-            selected: root.selected == index; enabled: root.enabled;
+            border-radius: 7px;
+            text: option; quiet: true; compact: true; modal-control: root.modal-control;
+            text-color: root.selected == index ? Theme.accent : Theme.secondary;
+            selected: false; enabled: root.enabled;
             geometry-key: root.geometry-prefix == "" ? "button:" + option : root.geometry-prefix + ":" + index;
             clicked => { root.chosen(index); }
         }
@@ -30,9 +51,10 @@ export component ToolHeading inherits HorizontalLayout {
     in property <image> icon;
     spacing: 12px; cross-axis-alignment: center;
     Rectangle {
-        width: 34px; height: 34px; border-radius: 10px;
-        background: Theme.inset;
-        Image { x: 8px; y: 8px; width: 18px; height: 18px; source: root.icon; colorize: Theme.secondary; }
+        width: 36px; height: 36px; border-radius: 10px;
+        background: Theme.glass-card;
+        border-width: 1px; border-color: Theme.line;
+        Image { x: 9px; y: 9px; width: 18px; height: 18px; source: root.icon; colorize: Theme.accent; }
     }
     Label { text: root.title; font-weight: 600; }
     @children
@@ -58,9 +80,12 @@ export component AccentSwatches inherits HorizontalLayout {
 
 export component InsetResult inherits Rectangle {
     height: content.preferred-height;
-    background: Theme.inset; border-radius: 8px;
+    background: Theme.inset.with-alpha(0.75);
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: Theme.subtle-line;
     content := VerticalLayout {
-        padding: 12px; spacing: 6px;
+        padding: 14px; spacing: 6px;
         @children
     }
 }
@@ -73,8 +98,10 @@ export component SummaryMetric inherits Rectangle {
     callback clicked();
     min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
     height: content.preferred-height;
-    background: root.selected ? Theme.accent-wash : area.has-hover ? Theme.inset : transparent;
-    border-radius: 8px;
+    background: root.selected ? Theme.accent-wash : area.has-hover ? Theme.glass-card-hover : Theme.glass-card;
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: root.selected ? Theme.accent.with-alpha(0.45) : Theme.subtle-line;
     accessible-role: button; accessible-label: root.title + " " + root.value;
     accessible-action-default => { root.clicked(); }
     content := VerticalLayout {

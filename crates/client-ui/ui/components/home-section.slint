@@ -1,17 +1,18 @@
+import { Motion } from "motion.slint";
 import { Theme } from "../theme/palette.slint";
 import { ConnectionItem } from "../models.slint";
 import { Label, Caption, Paragraph, Heading, ContentPanel, ActionButton, Divider } from "controls.slint";
 
 export component HomeSection inherits ContentPanel {
     min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
-    horizontal-padding: Theme.home-card-padding; vertical-padding: Theme.home-card-padding;
-    gap: Theme.content-gap; border-radius: 18px; drop-shadow-blur: 0px;
+    horizontal-padding: 14px; vertical-padding: 12px;
+    gap: 8px; border-radius: 14px;
 }
 
 export component HomeSectionHeader inherits HorizontalLayout {
     in property <string> title;
-    in property <length> title-size: Theme.heading-size;
-    in property <length> control-size: Theme.control-height;
+    in property <length> title-size: 14.5px * Theme.text-scale;
+    in property <length> control-size: max(28px, Theme.body-size * 1.4 + 6px);
     height: max(root.control-size, heading.preferred-height);
     vertical-stretch: 0; spacing: 8px; cross-axis-alignment: center;
     heading := Heading { text: root.title; font-size: root.title-size; }
@@ -23,11 +24,11 @@ export component HomeConnections inherits HomeSection {
     in property <string> count;
     in property <bool> running;
     in property <bool> enabled: true;
-    in property <int> limit: 3;
-    in property <length> title-size: Theme.heading-size;
-    in property <length> body-size: 14px * Theme.text-scale;
-    in property <length> caption-size: 12px * Theme.text-scale;
-    in property <length> control-size: Theme.control-height;
+    in property <int> limit: 5;
+    in property <length> title-size: 14.5px * Theme.text-scale;
+    in property <length> body-size: 13px * Theme.text-scale;
+    in property <length> caption-size: 11.5px * Theme.text-scale;
+    in property <length> control-size: max(28px, Theme.body-size * 1.4 + 6px);
     callback open-all();
     callback item-selected(string);
     HomeSectionHeader {
@@ -44,27 +45,29 @@ export component HomeConnections inherits HomeSection {
         spacing: 0px; alignment: start;
         for index in (root.running ? min(root.items.length, root.limit) : 0): row := Rectangle {
             property <ConnectionItem> item: root.items[index];
-            height: max(64px, content.preferred-height + 16px);
+            height: max(32px, content.preferred-height + 10px);
+            border-radius: 8px;
+            background: row-area.has-hover ? Theme.chrome-hover : transparent;
+            animate background { duration: Motion.fast; enabled: Motion.active; }
             content := HorizontalLayout {
-                y: (parent.height - self.height) / 2; width: parent.width; height: self.preferred-height;
-                cross-axis-alignment: center; spacing: 10px;
-                VerticalLayout { spacing: 5px; min-width: 0px;
-                    Label { text: row.item.host; font-size: root.body-size; font-weight: 500; }
-                    Caption { text: row.item.route + " · " + row.item.rule; font-size: root.caption-size; }
-                }
-                VerticalLayout { spacing: 5px; horizontal-stretch: 0;
-                    Caption { text: "↓ " + row.item.down; font-size: root.caption-size; horizontal-alignment: right; }
-                    Caption { text: "↑ " + row.item.up; font-size: root.caption-size; horizontal-alignment: right; color: Theme.muted; }
+                x: 6px; y: (parent.height - self.height) / 2; width: max(0px, parent.width - 12px); height: self.preferred-height;
+                cross-axis-alignment: center; spacing: 12px;
+                Label { text: row.item.host; font-size: root.body-size; font-weight: 500; horizontal-stretch: 2; }
+                Caption { text: row.item.route + " · " + row.item.rule; font-size: root.caption-size; horizontal-stretch: 2; }
+                HorizontalLayout {
+                    spacing: 10px; horizontal-stretch: 0; cross-axis-alignment: center;
+                    Caption { text: "↓ " + row.item.down; font-size: root.caption-size; color: Theme.ink; horizontal-alignment: right; horizontal-stretch: 0; }
+                    Caption { text: "↑ " + row.item.up; font-size: root.caption-size; color: Theme.muted; horizontal-alignment: right; horizontal-stretch: 0; }
                 }
             }
             if index + 1 < min(root.items.length, root.limit): Divider {
-                x: 0px; y: parent.height - self.height; width: parent.width;
+                x: 6px; y: parent.height - self.height; width: max(0px, parent.width - 12px);
             }
-            TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.item-selected(row.item.id); } }
+            row-area := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.item-selected(row.item.id); } }
         }
         if !root.running || root.items.length == 0: Paragraph {
             text: !root.running ? @tr("启动内核后查看实时连接") : root.count == "0" ? @tr("暂无活跃连接") : @tr("{} 条活跃连接，查看完整列表", root.count);
-            color: Theme.secondary; font-size: root.caption-size; min-height: 48px;
+            color: Theme.secondary; font-size: root.caption-size; min-height: 36px;
         }
     }
 }

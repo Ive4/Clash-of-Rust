@@ -48,6 +48,7 @@ pub(super) enum Permission {
     Allowed,
     RequestedDenied,
     Settings,
+    Pending,
 }
 #[derive(Debug, Clone, Copy)]
 struct Settings {
@@ -115,10 +116,49 @@ fn request() -> Result<tokio::sync::oneshot::Receiver<Result<bool, String>>> {
     );
     Ok(receiver)
 }
+const SETTINGS_QUERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+async fn query_settings() -> Result<Settings> {
+    let settings = objc2::rc::autoreleasepool(|_| query())?;
+    tokio::time::timeout(SETTINGS_QUERY_TIMEOUT, settings)
+        .await
+        .context(super::AUTHORIZATION_TIMEOUT)?
+        .context("macOS 通知设置查询未完成")
+}
+
+pub(super) async fn permission_for_startup(
+    request_timeout: std::time::Duration,
+) -> Result<Permission> {
+    let _request = AUTHORIZATION.lock().await;
+    let settings = query_settings().await?;
+    match action(settings) {
+        Action::Ready => Ok(Permission::Allowed),
+        Action::Settings => Ok(Permission::Settings),
+        Action::Request => {
+            let request = objc2::rc::autoreleasepool(|_| request())?;
+            match tokio::time::timeout(request_timeout, request).await {
+                Ok(result) => {
+                    let granted = result
+                        .context("macOS 通知授权未完成")?
+                        .map_err(anyhow::Error::msg)?;
+                    Ok(if granted {
+                        Permission::Allowed
+                    } else {
+                        Permission::RequestedDenied
+                    })
+                }
+                // Leaving macOS's non-modal authorization banner unanswered is
+                // normal user behavior; do not turn it into an error notice or
+                // persist a denial marker.
+                Err(_) => Ok(Permission::Pending),
+            }
+        }
+    }
+}
+
 pub(super) async fn permission() -> Result<Permission> {
     let _request = AUTHORIZATION.lock().await;
-    let settings = objc2::rc::autoreleasepool(|_| query())?;
-    let settings = settings.await.context("macOS 通知设置查询未完成")?;
+    let settings = query_settings().await?;
     match action(settings) {
         Action::Ready => Ok(Permission::Allowed),
         Action::Settings => Ok(Permission::Settings),

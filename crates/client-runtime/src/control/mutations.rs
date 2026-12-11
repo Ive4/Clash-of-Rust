@@ -40,6 +40,15 @@ impl RuleChange {
     pub fn apply(self, document: &Document, draft: &mut ProfileRules) -> Result<()> {
         rule(document, draft, self)
     }
+
+    pub(crate) fn apply_for(
+        self,
+        document: &Document,
+        draft: &mut ProfileRules,
+        geo_source: clash_client_core::geodata::GeoSource,
+    ) -> Result<()> {
+        rule_for(document, draft, self, geo_source)
+    }
 }
 
 pub(super) fn setting(settings: &Settings, key: &str, value: Value) -> Result<Settings> {
@@ -66,7 +75,21 @@ pub(super) fn rule(
     draft: &mut ProfileRules,
     change: RuleChange,
 ) -> Result<()> {
-    let (rows, _) = document.rows(draft);
+    rule_for(
+        document,
+        draft,
+        change,
+        clash_client_core::geodata::GeoSource::MetaCubeX,
+    )
+}
+
+pub(super) fn rule_for(
+    document: &Document,
+    draft: &mut ProfileRules,
+    change: RuleChange,
+    geo_source: clash_client_core::geodata::GeoSource,
+) -> Result<()> {
+    let (rows, _) = document.rows_for(draft, geo_source);
     let locate = |value: &str| -> Result<usize> {
         if let Ok(number) = value.parse::<usize>() {
             ensure!(number > 0 && number <= rows.len(), "规则序号超出范围");

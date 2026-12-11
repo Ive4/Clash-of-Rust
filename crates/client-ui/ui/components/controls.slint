@@ -93,11 +93,16 @@ export component Panel inherits Rectangle {
     background: Theme.panel-fill;
     border-color: Theme.line;
     border-width: 1px;
-    border-radius: 12px;
-    drop-shadow-blur: 6px;
-    drop-shadow-offset-y: 1px;
-    drop-shadow-color: Theme.seasonal ? #0219214d : Theme.dark ? #00000018 : #00000008;
+    border-radius: 18px;
+    drop-shadow-blur: 14px;
+    drop-shadow-offset-y: 3px;
+    drop-shadow-color: Theme.seasonal ? #0219214d : Theme.dark ? #00000038 : #141c3010;
     animate background, border-color { duration: Motion.appearance; enabled: Motion.active; }
+    if !Theme.seasonal && root.height >= 28px && root.width > root.border-radius * 2: Rectangle {
+        x: root.border-radius; y: 1px;
+        width: max(0px, parent.width - root.border-radius * 2); height: 1px;
+        background: Theme.glass-highlight;
+    }
     if Theme.seasonal && root.height >= 40px: Rectangle {
         x: 3px; y: 3px; width: max(0px, parent.width - 6px); height: parent.height - 6px;
         border-radius: max(0px, root.border-radius - 3px); border-width: 1px; border-color: Theme.subtle-line;
@@ -228,14 +233,18 @@ export component ActionButton inherits Rectangle {
         : max(root.compact ? 42px : 68px, button-label.preferred-width + (root.compact ? 16px : 28px) + (root.dropdown ? 20px : 0px));
     vertical-stretch: 0;
     horizontal-stretch: 0;
-    border-radius: 8px;
+    border-radius: 9px;
     background: root.chrome && Theme.seasonal ? (root.pressed ? Theme.chrome-active : root.interactive && area.has-hover ? Theme.chrome-hover : transparent)
         : root.primary ? (root.pressed ? Theme.primary.darker(0.15) : Theme.primary-fill)
         : root.success ? Theme.success-wash : root.selected || root.pressed ? Theme.accent-wash
-        : root.interactive && area.has-hover ? Theme.inset : root.quiet ? transparent : Theme.surface;
+        : root.interactive && area.has-hover ? (root.quiet ? Theme.chrome-hover : Theme.glass-card-hover)
+        : root.quiet ? transparent : Theme.glass-card;
     border-width: 1px;
     border-color: root.interactive && root.keyboard-focus && key-scope.has-focus ? (root.chrome ? Theme.chrome-ink : Theme.ink)
         : root.primary ? Theme.primary-edge : root.selected || root.pressed ? Theme.accent : root.quiet ? transparent : Theme.line;
+    drop-shadow-blur: root.primary ? 10px : 0px;
+    drop-shadow-offset-y: root.primary ? 2px : 0px;
+    drop-shadow-color: root.primary ? Theme.primary.transparentize(0.72) : transparent;
     opacity: root.enabled || root.busy ? 1 : 0.5;
     animate background, border-color, opacity { duration: Motion.fast; enabled: Motion.active; }
     button-label := Label {
@@ -292,7 +301,13 @@ export component Badge inherits Rectangle {
     height: max(22px, root.font-size * 1.4 + 4px);
     width: min(label.preferred-width + 18px, root.width-limit);
     horizontal-stretch: 0;
-    border-radius: 5px;
+    border-radius: self.height / 2;
+    border-width: 1px;
+    border-color: tone == 1 ? Theme.success.with-alpha(0.24)
+        : tone == 2 ? Theme.warning.with-alpha(0.24)
+        : tone == 3 ? Theme.danger.with-alpha(0.24)
+        : tone == 4 ? Theme.subtle-line
+        : Theme.accent.with-alpha(0.26);
     background: tone == 1 ? Theme.success-wash : tone == 2 ? Theme.warning-wash : tone == 3 ? Theme.danger-wash : tone == 4 ? Theme.inset : Theme.accent-wash;
     animate background { duration: Motion.control; enabled: Motion.active; }
     label := Caption {
@@ -348,9 +363,9 @@ export component Field inherits Rectangle {
     min-width: 100px;
     preferred-width: 0px;
     horizontal-stretch: 1;
-    background: Theme.surface;
+    background: Theme.dark ? #141822b8 : #ffffffd9;
     opacity: root.enabled ? 1 : 0.55;
-    border-radius: 6px;
+    border-radius: 9px;
     border-color: input.has-focus ? Theme.accent : Theme.line;
     animate border-color, background { duration: Motion.fast; enabled: Motion.active; }
     border-width: root.borderless ? 0px : 1px;
@@ -421,19 +436,23 @@ export component Select inherits Rectangle {
         Rectangle {
             entrance := Entrance { }
             opacity: entrance.progress;
-            background: Theme.surface;
+            background: Theme.panel-fill;
             border-color: Theme.line;
             border-width: 1px;
-            border-radius: 6px;
+            border-radius: 12px;
+            drop-shadow-blur: 22px;
+            drop-shadow-offset-y: 6px;
+            drop-shadow-color: Theme.dark ? #00000050 : #141c301c;
             PageScroll {
                 VerticalLayout {
                     alignment: start;
-                    padding: 8px;
-                    spacing: 4px;
+                    padding: 6px;
+                    spacing: 3px;
                     for option[i] in root.options: ActionButton {
                         geometry-key: "option:" + root.geometry-key + "/" + i;
                         enabled: root.enabled;
-                        width: popup.width - 16px;
+                        width: popup.width - 12px;
+                        quiet: true;
                         modal-control: root.modal-control;
                         text: root.display-value(option);
                         selected: option == root.value;
@@ -459,22 +478,27 @@ export component Toggle inherits Rectangle {
     in property <bool> checked;
     in property <bool> enabled: true;
     callback toggled(bool);
-    width: 40px;
+    width: 42px;
     height: 24px;
     horizontal-stretch: 0;
     vertical-stretch: 0;
     border-radius: 12px;
-    background: root.checked ? Theme.primary : Theme.muted;
-    animate background, opacity { duration: Motion.control; enabled: Motion.active; }
+    border-width: 1px;
+    border-color: root.checked ? Theme.primary-edge : Theme.line;
+    background: root.checked ? Theme.primary-fill : Theme.dark ? #ffffff20 : #16223822;
+    animate background, border-color, opacity { duration: Motion.control; enabled: Motion.active; }
     opacity: root.enabled ? 1 : 0.5;
     Rectangle {
-        x: root.checked ? 19px : 3px;
+        x: root.checked ? 21px : 3px;
         animate x { duration: Motion.control; easing: ease-out; enabled: Motion.active; }
         y: 3px;
         width: 18px;
         height: 18px;
         border-radius: 9px;
         background: #ffffff;
+        drop-shadow-blur: 4px;
+        drop-shadow-offset-y: 1px;
+        drop-shadow-color: #00000028;
     }
     toggle-focus := FocusScope {
         enabled: root.enabled && (!ControlAccess.modal-blocked() || root.modal-control) && !ControlAccess.notice-blocked();

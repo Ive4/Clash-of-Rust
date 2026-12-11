@@ -30,7 +30,7 @@ export component DesktopNotice inherits Rectangle {
     visible: presence.mounted;
     opacity: presence.progress;
     if UiData.notice-modal: Rectangle {
-        width: parent.width; height: parent.height; background: #00000065;
+        width: parent.width; height: parent.height; background: Theme.dark ? #070b1475 : #0f172a45;
         TouchArea { }
     }
     error-focus := FocusScope {
@@ -50,11 +50,11 @@ export component DesktopNotice inherits Rectangle {
         y: UiData.notice-modal ? max(16px, (parent.height - self.height) / 2) : parent.height - self.height - 24px + (1 - presence.progress) * 8px;
         width: min(UiData.notice-modal ? 600px : 480px, parent.width - 48px); height: self.preferred-height;
         if presence.mounted: ContentPanel {
-            background: UiData.notice-error ? Theme.surface : Theme.ink;
+            background: UiData.notice-error ? Theme.panel-fill : Theme.ink;
             vertical-padding: UiData.notice-modal ? Theme.card-padding : 12px;
-            border-radius: UiData.notice-modal ? 18px : 14px;
+            border-radius: UiData.notice-modal ? 20px : 16px;
             border-color: Theme.line;
-            drop-shadow-blur: 20px; drop-shadow-offset-y: 4px; drop-shadow-color: #00000030;
+            drop-shadow-blur: 26px; drop-shadow-offset-y: 6px; drop-shadow-color: Theme.dark ? #00000058 : #141c3026;
             interactive: true;
             clicked => { if !UiData.notice-error { UiActions.dispatch(Intent.dismiss-notice, "", ""); } }
             if UiData.notice-error: HorizontalLayout { cross-axis-alignment: center; spacing: 10px;

@@ -11,6 +11,7 @@ pub(crate) fn fixture(store: Store) -> Engine {
             version: "fixture".into(),
             updated: 0,
             installed_at: None,
+            source: Default::default(),
             files: Vec::new(),
         },
         geo_updates: Default::default(),

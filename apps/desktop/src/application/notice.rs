@@ -313,9 +313,15 @@ impl App {
         copy_failed: bool,
         incident: Option<serde_json::Value>,
     ) {
+        if !error {
+            if !self.notice_visible {
+                self.error = false;
+            }
+            return;
+        }
         if let Some(incident) = incident {
             self.record_incident(incident);
-        } else if error {
+        } else {
             let issue = if copy_failed && text.is_empty() {
                 desktop_view::CopyFeedback::Failed.text(Language::SimplifiedChinese)
             } else {
@@ -323,12 +329,12 @@ impl App {
             };
             self.record_notice_issue(issue, critical);
         }
-        if self.notice_visible && ((self.notice_critical && !critical) || (self.error && !error)) {
+        if self.notice_visible && (self.notice_critical && !critical) {
             return;
         }
         self.notice = text;
         self.notice_followups.clear();
-        self.error = error;
+        self.error = true;
         self.notice_critical = critical;
         self.notice_network_recovery = false;
         self.unreachable_notice = None;
@@ -477,16 +483,13 @@ mod tests {
         let mut models = ViewModels::default();
         models.attach(&data);
         type NoticeCase = (&'static str, fn(&mut App));
-        let cases: [NoticeCase; 4] = [
+        let cases: [NoticeCase; 3] = [
             ("3 nodes unreachable", |app| {
                 app.show_unreachable_nodes("Test", 3)
             }),
             ("被占用", |app| app.fail_update("安装文件被占用".into())),
             ("Critical test notice", |app| {
                 app.show_critical("Critical test notice".into())
-            }),
-            ("Saved test settings", |app| {
-                app.show_notice("Saved test settings".into(), false)
             }),
         ];
         for (original_english, show_notice) in cases {
@@ -531,7 +534,8 @@ mod tests {
             app.dismiss_notice();
             app.show_notice("New test notice".into(), false);
             app.present(&data, &mut models);
-            assert_eq!(data.get_notice().as_str(), "New test notice");
+            assert!(!app.notice_visible);
+            assert_eq!(data.get_notice().as_str(), "");
         }
     }
 
@@ -707,20 +711,19 @@ mod tests {
     }
 
     #[test]
-    fn a_repeated_notice_restarts_its_lifetime_and_ignores_old_expiry() {
+    fn non_error_notices_never_open_the_banner() {
         let mut app = App::initial_state(Err(anyhow::anyhow!("test")), None);
         app.dismiss_notice();
+        let revision = app.notice_revision;
         app.show_notice("已保存".into(), false);
-        let old = app.notice_revision;
-        app.show_notice("已保存".into(), false);
-        let current = app.notice_revision;
-        let _ = app.update(Message::NoticeExpired(old));
-        assert!(app.notice_visible);
-        let _ = app.update(Message::NoticeExpired(current));
         assert!(!app.notice_visible);
+        assert_eq!(app.notice_revision, revision);
+        app.show_notice_followup("诊断已导出：测试路径".into(), false);
+        assert!(!app.notice_visible);
+        assert_eq!(app.notice_revision, revision);
         assert!(
             app.core_failure.is_some(),
-            "expiring a notice must not erase the core failure"
+            "suppressing a non-error notice must not erase the core failure"
         );
     }
 
@@ -803,7 +806,7 @@ mod tests {
         assert!(app.notice_critical);
         app.dismiss_notice();
         app.show_notice("已保存".into(), false);
-        assert!(!app.notice_critical && !app.error);
+        assert!(!app.notice_visible && !app.notice_critical);
     }
 
     #[test]

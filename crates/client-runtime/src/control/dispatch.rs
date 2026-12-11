@@ -99,7 +99,7 @@ async fn change_rule(
     let mut draft =
         (*crate::rule_manager::ProfileRules::for_profile(&engine.settings, id, document.builtin))
             .clone();
-    change.apply(&document, &mut draft)?;
+    change.apply_for(&document, &mut draft, engine.settings.geo_source)?;
     engine.save_profile_rules(id, draft).await
 }
 
@@ -136,9 +136,61 @@ pub(super) async fn execute(
     ) {
         return json_payload(Engine::acquire_rule_set(shared, operation, disconnected).await?);
     }
-    if let Command::SubscriptionSource { request } = operation {
-        return json_payload(Engine::subscription_source(shared, request, disconnected).await?);
+    match operation {
+        Command::RuleSetImportPresets {
+            keys,
+            format,
+            expected,
+        } => {
+            return json_payload(
+                Engine::import_rule_set_presets(shared, keys, format, expected, disconnected)
+                    .await?,
+            );
+        }
+        Command::RuleSetApplyScheme {
+            scheme_id,
+            profile_id,
+            proxy_target,
+            direct_target,
+            reject_target,
+            format,
+            expected,
+        } => {
+            return json_payload(
+                Engine::apply_rule_set_scheme(
+                    shared,
+                    scheme_id,
+                    profile_id,
+                    proxy_target,
+                    direct_target,
+                    reject_target,
+                    format,
+                    expected,
+                    disconnected,
+                )
+                .await?,
+            );
+        }
+        Command::RuleSetRefreshAll => {
+            return json_payload(Engine::refresh_all_rule_sets(shared, disconnected).await?);
+        }
+        operation => {
+            if let Command::SubscriptionSource { request } = operation {
+                return json_payload(
+                    Engine::subscription_source(shared, request, disconnected).await?,
+                );
+            }
+            return execute_remaining(shared, operation, owner, disconnected).await;
+        }
     }
+}
+
+async fn execute_remaining(
+    shared: &Arc<Mutex<Engine>>,
+    operation: Command,
+    owner: Owner,
+    disconnected: Option<watch::Receiver<bool>>,
+) -> Result<Payload> {
     if matches!(&operation, Command::RecoverUnreachable) {
         return json_payload(Engine::recover_unreachable_cancellable(shared, disconnected).await?);
     }
@@ -173,8 +225,42 @@ pub(super) async fn execute(
         }
         return json_payload(result);
     }
+    if let Command::GroupHealth { group } = &operation {
+        let api = {
+            let engine = shared.lock().await;
+            if !engine.running() {
+                return json_payload(Option::<clash_client_core::api::GroupHealthSnapshot>::None);
+            }
+            engine.api.clone()
+        };
+        return json_payload(api.group_health(group).await?);
+    }
+    if let Command::GroupHealthRetest {
+        group,
+        source,
+        member,
+    } = &operation
+    {
+        let api = {
+            let engine = shared.lock().await;
+            anyhow::ensure!(engine.running(), "请先启动内核后再复测负载均衡组健康状态");
+            engine.api.clone()
+        };
+        return json_payload(
+            api.retest_group_health(group, source.as_deref().zip(member.as_deref()))
+                .await?,
+        );
+    }
     if matches!(&operation, Command::GeoUpdate) {
         Engine::update_geo_cancellable(shared, disconnected).await?;
+        return Ok(Value::Null.into());
+    }
+    if let Command::GeoUpdateSource { source } = &operation {
+        Engine::update_geo_source_cancellable(shared, *source, disconnected).await?;
+        return Ok(Value::Null.into());
+    }
+    if let Command::FakeIpFilterPresetSet { preset } = &operation {
+        Engine::set_fake_ip_filter_preset(shared, *preset, disconnected).await?;
         return Ok(Value::Null.into());
     }
     if matches!(&operation, Command::UpdateInstall) {
@@ -518,17 +604,14 @@ pub(super) async fn execute(
                 .await?;
             return json_payload(json!({ "saved": true }));
         }
-        Command::GroupHealth { group } => {
-            return json_payload(engine.query_group_health(&group).await?);
+        Command::GroupHealth { .. } | Command::GroupHealthRetest { .. } => {
+            unreachable!("handled before locking")
         }
-        Command::GroupHealthRetest {
-            group,
-            source,
-            member,
-        } => {
-            return json_payload(engine.retest_group_health(&group, source, member).await?);
-        }
-        Command::RuleSetImport { .. } | Command::RuleSetRefresh { .. } => {
+        Command::RuleSetImport { .. }
+        | Command::RuleSetRefresh { .. }
+        | Command::RuleSetImportPresets { .. }
+        | Command::RuleSetApplyScheme { .. }
+        | Command::RuleSetRefreshAll => {
             unreachable!("handled before locking")
         }
         Command::RuleDocument { id, summary_only } => {
@@ -637,7 +720,11 @@ pub(super) async fn execute(
         }
         Command::ExportLogs => return json_payload(engine.export_logs()?),
         Command::RecordFailure { message } => engine.record_failure(&message),
-        Command::GeoUpdate => unreachable!("handled before locking the owner"),
+        Command::GeoUpdate
+        | Command::GeoUpdateSource { .. }
+        | Command::FakeIpFilterPresetSet { .. } => {
+            unreachable!("handled before locking the owner")
+        }
         Command::GeoInstall { path } => engine.install_geo(&path).await?,
         Command::GlobalOverrideDocument => {
             return json_payload(engine.global_override_document().await?);

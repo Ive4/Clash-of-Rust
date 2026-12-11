@@ -4,13 +4,32 @@ import { NetworkInfo, ServiceStatus } from "overview.slint";
 
 export component NetworkOverview inherits VerticalLayout {
     in property <length> available-width;
-    spacing: Theme.page-gap; alignment: start;
-    NetworkInfo {
-        available-width: root.available-width; items: UiData.overview-network;
-        hidden: UiData.privacy-hidden; busy: UiData.overview-busy;
-        enabled: !UiData.working && UiData.modal == 0 && !UiData.notice-modal;
-        privacy-requested => { UiActions.dispatch(Intent.overview-privacy, "", ""); }
-        refresh-requested => { UiActions.dispatch(Intent.overview-refresh, "", ""); }
+    property <bool> side-by-side: root.available-width >= 640px && Theme.text-scale <= 1.25;
+    spacing: 10px; alignment: start;
+    if root.side-by-side: HorizontalLayout {
+        spacing: 10px;
+        NetworkInfo {
+            available-width: (root.available-width - 10px) / 2; items: UiData.overview-network;
+            hidden: UiData.privacy-hidden; busy: UiData.overview-busy;
+            enabled: !UiData.working && UiData.modal == 0 && !UiData.notice-modal;
+            privacy-requested => { UiActions.dispatch(Intent.overview-privacy, "", ""); }
+            refresh-requested => { UiActions.dispatch(Intent.overview-refresh, "", ""); }
+        }
+        ServiceStatus {
+            available-width: (root.available-width - 10px) / 2; items: UiData.overview-services; status: UiData.overview-status;
+        }
     }
-    ServiceStatus { available-width: root.available-width; items: UiData.overview-services; status: UiData.overview-status; }
+    if !root.side-by-side: VerticalLayout {
+        spacing: 10px; alignment: start;
+        NetworkInfo {
+            available-width: root.available-width; items: UiData.overview-network;
+            hidden: UiData.privacy-hidden; busy: UiData.overview-busy;
+            enabled: !UiData.working && UiData.modal == 0 && !UiData.notice-modal;
+            privacy-requested => { UiActions.dispatch(Intent.overview-privacy, "", ""); }
+            refresh-requested => { UiActions.dispatch(Intent.overview-refresh, "", ""); }
+        }
+        ServiceStatus {
+            available-width: root.available-width; items: UiData.overview-services; status: UiData.overview-status;
+        }
+    }
 }

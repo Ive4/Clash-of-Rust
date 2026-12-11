@@ -1,7 +1,11 @@
 use super::*;
 use anyhow::{Context, Result, ensure};
+use clash_client_core::config::rule_set_presets::{
+    DUSTINWIN_PRESETS, DUSTINWIN_SCHEMES, find_preset, find_scheme,
+};
 use clash_client_core::config::rule_sets::{
-    Behavior, Catalog, Format, RuleSetId, RuleSetImport, RuleSetSource, refresh_error_in,
+    Behavior, Catalog, Format, RuleSetBatchImportResult, RuleSetId, RuleSetImport,
+    RuleSetRefreshAllResult, RuleSetSource, refresh_error_in,
 };
 use clash_client_runtime::control::Command;
 use clash_desktop_protocol::{Choice, Intent, UiData, models::ViewModels};
@@ -21,7 +25,14 @@ pub(super) struct State {
     replacement: String,
     format: Format,
     behavior: Behavior,
+    import_mode: String,
+    preset_key: String,
+    scheme_id: String,
+    scheme_proxy: String,
+    scheme_direct: String,
+    scheme_reject: String,
     error: String,
+    notice: Option<BatchNotice>,
     catalog_error: String,
     preview: Option<Preview>,
 }
@@ -40,7 +51,14 @@ impl Default for State {
             replacement: String::new(),
             format: Format::Yaml,
             behavior: Behavior::Domain,
+            import_mode: "https".into(),
+            preset_key: "ads".into(),
+            scheme_id: "dustinwin-lite".into(),
+            scheme_proxy: String::new(),
+            scheme_direct: "DIRECT".into(),
+            scheme_reject: "REJECT".into(),
             error: String::new(),
+            notice: None,
             catalog_error: String::new(),
             preview: None,
         }
@@ -76,10 +94,25 @@ impl Preview {
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) enum BatchNotice {
+    BatchImported {
+        imported: usize,
+        skipped: usize,
+    },
+    RefreshedAll {
+        updated: usize,
+        skipped: usize,
+        failed: usize,
+    },
+}
+
 #[derive(Clone, Debug)]
 pub(super) enum Effect {
     Imported(RuleSetId),
     Refreshed(RuleSetId),
+    BatchImported(RuleSetBatchImportResult),
+    RefreshedAll(RuleSetRefreshAllResult),
     Previewed(Preview),
     Changed,
 }
@@ -121,11 +154,37 @@ impl State {
                     Effect::Imported(id) => {
                         self.name.clear();
                         self.source.clear();
+                        self.notice = None;
                         self.select(id);
                     }
                     Effect::Refreshed(id) if self.selected == Some(id) => {
                         self.replacement.clear();
                         self.preview = None;
+                        self.notice = None;
+                    }
+                    Effect::BatchImported(result) => {
+                        if let Some(id) = result
+                            .imported
+                            .first()
+                            .or_else(|| result.reused.first())
+                            .copied()
+                        {
+                            self.select(id);
+                        }
+                        self.preview = None;
+                        self.notice = Some(BatchNotice::BatchImported {
+                            imported: result.imported.len(),
+                            skipped: result.skipped_unchanged,
+                        });
+                    }
+                    Effect::RefreshedAll(result) => {
+                        self.replacement.clear();
+                        self.preview = None;
+                        self.notice = Some(BatchNotice::RefreshedAll {
+                            updated: result.updated,
+                            skipped: result.unchanged,
+                            failed: result.failed.len(),
+                        });
                     }
                     Effect::Previewed(preview) if self.loaded => {
                         if self.selected == Some(preview.id)
@@ -139,7 +198,10 @@ impl State {
                     _ => {}
                 }
             }
-            Err(error) => self.error = error,
+            Err(error) => {
+                self.notice = None;
+                self.error = error;
+            }
         }
     }
 
@@ -187,6 +249,7 @@ impl State {
                 source,
                 format: self.format,
                 behavior: self.behavior,
+                preset: None,
             },
             file,
             expected: self.catalog.generation,
@@ -206,6 +269,7 @@ impl State {
                 source: set.source.clone(),
                 format: set.format,
                 behavior: set.behavior,
+                preset: set.preset.clone(),
             },
             file: Some(local_file(&self.replacement, language)?),
             expected: self.catalog.generation,
@@ -300,7 +364,152 @@ impl App {
             }
             Intent::RuleSetLocal => {
                 state.local = value == "true";
+                state.import_mode = if state.local { "local" } else { "https" }.into();
+                state.error.clear();
                 return Task::none();
+            }
+            Intent::RuleSetImportMode => {
+                match value {
+                    "preset" | "scheme" | "https" | "local" => {
+                        state.import_mode = value.into();
+                        state.local = value == "local";
+                        if matches!(value, "preset" | "scheme") && state.format == Format::Yaml {
+                            state.format = Format::Mrs;
+                        }
+                        state.error.clear();
+                    }
+                    _ => {
+                        state.error = language
+                            .text("不支持的规则集导入模式", "Unsupported rule set import mode")
+                            .into();
+                    }
+                }
+                return Task::none();
+            }
+            Intent::RuleSetPreset => {
+                if let Some(preset) = find_preset(value).or_else(|| {
+                    DUSTINWIN_PRESETS
+                        .iter()
+                        .filter(|preset| preset.routing_eligible)
+                        .find(|preset| preset.name_zh == value || preset.name_en == value)
+                }) {
+                    state.preset_key = preset.slug.into();
+                    state.error.clear();
+                } else {
+                    state.error = language
+                        .text(
+                            "未知 DustinWin 预设规则集",
+                            "Unknown DustinWin rule set preset",
+                        )
+                        .into();
+                }
+                return Task::none();
+            }
+            Intent::RuleSetScheme => {
+                if let Some(scheme) = find_scheme(value).or_else(|| {
+                    DUSTINWIN_SCHEMES
+                        .iter()
+                        .find(|scheme| scheme.name_zh == value || scheme.name_en == value)
+                }) {
+                    state.scheme_id = scheme.id.into();
+                    state.error.clear();
+                } else {
+                    state.error = language
+                        .text(
+                            "未知 DustinWin 分流方案",
+                            "Unknown DustinWin routing scheme",
+                        )
+                        .into();
+                }
+                return Task::none();
+            }
+            Intent::RuleSetSchemeProxy => {
+                state.scheme_proxy = value.trim().into();
+                state.error.clear();
+                return Task::none();
+            }
+            Intent::RuleSetSchemeDirect => {
+                state.scheme_direct = value.into();
+                state.error.clear();
+                return Task::none();
+            }
+            Intent::RuleSetSchemeReject => {
+                state.scheme_reject = value.into();
+                state.error.clear();
+                return Task::none();
+            }
+            Intent::RuleSetPresetImport if state.loaded => {
+                if !matches!(state.format, Format::Mrs | Format::Text) {
+                    Err(anyhow::anyhow!(
+                        "{}",
+                        language.text(
+                            "DustinWin 预设规则集仅支持 mrs 或 text 格式",
+                            "DustinWin rule set presets only support mrs or text format"
+                        )
+                    ))
+                } else if find_preset(&state.preset_key).is_none_or(|p| !p.routing_eligible) {
+                    Err(anyhow::anyhow!(
+                        "{}",
+                        language.text(
+                            "未知 DustinWin 预设规则集",
+                            "Unknown DustinWin rule set preset"
+                        )
+                    ))
+                } else {
+                    state.notice = None;
+                    Ok(Command::RuleSetImportPresets {
+                        keys: vec![state.preset_key.clone()],
+                        format: state.format,
+                        expected: state.catalog.generation,
+                    })
+                }
+            }
+            Intent::RuleSetSchemeApply if state.loaded => {
+                let Some(profile_id) = profile.clone() else {
+                    state.error = language
+                        .text("请先选择要绑定的订阅", "Choose the profile to bind first")
+                        .into();
+                    return Task::none();
+                };
+                if !matches!(state.format, Format::Mrs | Format::Text) {
+                    Err(anyhow::anyhow!(
+                        "{}",
+                        language.text(
+                            "DustinWin 预设规则集仅支持 mrs 或 text 格式",
+                            "DustinWin rule set presets only support mrs or text format"
+                        )
+                    ))
+                } else if find_scheme(&state.scheme_id).is_none() {
+                    Err(anyhow::anyhow!(
+                        "{}",
+                        language.text(
+                            "未知 DustinWin 分流方案",
+                            "Unknown DustinWin routing scheme"
+                        )
+                    ))
+                } else if state.scheme_proxy.trim().is_empty() {
+                    Err(anyhow::anyhow!(
+                        "{}",
+                        language.text("请选择代理策略组", "Choose the proxy target first")
+                    ))
+                } else {
+                    state.notice = None;
+                    let direct_target = state.scheme_direct.trim();
+                    let reject_target = state.scheme_reject.trim();
+                    Ok(Command::RuleSetApplyScheme {
+                        scheme_id: state.scheme_id.clone(),
+                        profile_id,
+                        proxy_target: state.scheme_proxy.trim().into(),
+                        direct_target: (!direct_target.is_empty()).then(|| direct_target.into()),
+                        reject_target: (!reject_target.is_empty()).then(|| reject_target.into()),
+                        format: state.format,
+                        expected: state.catalog.generation,
+                    })
+                }
+            }
+            Intent::RuleSetRefreshAll if state.loaded && !state.catalog.sets.is_empty() => {
+                state.notice = None;
+                Ok(Command::RuleSetRefreshAll)
             }
             Intent::RuleSetReplacement => {
                 state.replacement = value.into();
@@ -536,6 +745,75 @@ impl App {
                 .unwrap_or_default()
                 .into(),
         );
+        data.set_rule_set_import_mode(state.import_mode.as_str().into());
+        data.set_rule_set_preset_options(strings(
+            data.get_rule_set_preset_options(),
+            DUSTINWIN_PRESETS
+                .iter()
+                .filter(|preset| preset.routing_eligible)
+                .map(|preset| preset.name(language)),
+        ));
+        let selected_preset = find_preset(&state.preset_key);
+        data.set_rule_set_preset_choice(
+            selected_preset
+                .map(|preset| preset.name(language))
+                .unwrap_or_default()
+                .into(),
+        );
+        data.set_rule_set_preset_description(
+            selected_preset
+                .map(|preset| preset.description(language))
+                .unwrap_or_default()
+                .into(),
+        );
+        data.set_rule_set_scheme_options(strings(
+            data.get_rule_set_scheme_options(),
+            DUSTINWIN_SCHEMES.iter().map(|scheme| scheme.name(language)),
+        ));
+        let selected_scheme = find_scheme(&state.scheme_id);
+        data.set_rule_set_scheme_choice(
+            selected_scheme
+                .map(|scheme| scheme.name(language))
+                .unwrap_or_default()
+                .into(),
+        );
+        data.set_rule_set_scheme_description(
+            selected_scheme
+                .map(|scheme| scheme.description(language))
+                .unwrap_or_default()
+                .into(),
+        );
+        data.set_rule_set_scheme_proxy(state.scheme_proxy.as_str().into());
+        data.set_rule_set_scheme_direct(state.scheme_direct.as_str().into());
+        data.set_rule_set_scheme_reject(state.scheme_reject.as_str().into());
+        let notice = match &state.notice {
+            Some(BatchNotice::BatchImported { imported, skipped }) => match language {
+                Language::SimplifiedChinese => {
+                    format!("已完成预设导入：更新 {imported} 项，复用未变化 {skipped} 项")
+                }
+                Language::English => {
+                    format!("Preset import finished: {imported} updated, {skipped} unchanged")
+                }
+            },
+            Some(BatchNotice::RefreshedAll {
+                updated,
+                skipped,
+                failed,
+            }) => match language {
+                Language::SimplifiedChinese => {
+                    format!(
+                        "全部刷新完成：更新 {updated} 项，未变化 {skipped} 项，失败 {failed} 项"
+                    )
+                }
+                Language::English => {
+                    format!(
+                        "Refresh all finished: {updated} updated, {skipped} unchanged, {failed} failed"
+                    )
+                }
+            },
+            None => String::new(),
+        };
+        data.set_rule_set_notice(notice.into());
     }
 }
 
@@ -556,6 +834,7 @@ mod tests {
                 format: Format::Text,
                 behavior: Behavior::Domain,
                 revision: Some([revision; 32]),
+                preset: None,
             }],
             ..Catalog::default()
         };
@@ -613,6 +892,7 @@ mod tests {
                 format: Format::Mrs,
                 behavior: Behavior::Domain,
                 revision: Some([1; 32]),
+                preset: None,
             }],
             ..Catalog::default()
         };

@@ -26,12 +26,12 @@ component ProxyDrawerRow inherits Rectangle {
     forward-focus: key-scope;
     vertical-stretch: 0;
     height: content.preferred-height;
-    border-radius: 12px;
+    border-radius: 14px;
     border-width: 1px;
     border-color: root.interactive && root.keyboard-focus && key-scope.has-focus ? Theme.ink
         : root.active || root.pressed ? Theme.accent : Theme.line;
     background: root.active || root.pressed ? Theme.accent-wash
-        : root.interactive && area.has-hover ? Theme.inset : Theme.surface;
+        : root.interactive && area.has-hover ? Theme.glass-card-hover : Theme.glass-card;
     opacity: root.enabled ? 1 : 0.5;
     animate background, border-color, opacity { duration: Motion.fast; enabled: Motion.active; }
     content := HorizontalLayout {
@@ -53,15 +53,20 @@ component ProxyDrawerRow inherits Rectangle {
             }
         }
         Rectangle {
-            width: 36px; height: 20px; border-radius: 10px;
+            width: 38px; height: 22px; border-radius: 11px;
+            border-width: 1px;
+            border-color: root.active ? Theme.primary-edge : Theme.line;
             horizontal-stretch: 0; vertical-stretch: 0;
-            background: root.active ? Theme.primary : Theme.dark ? Theme.line : Theme.line.darker(0.22);
-            animate background { duration: Motion.control; enabled: Motion.active; }
+            background: root.active ? Theme.primary-fill : Theme.dark ? #ffffff20 : #16223822;
+            animate background, border-color { duration: Motion.control; enabled: Motion.active; }
             Rectangle {
                 x: root.active ? 19px : 3px;
                 animate x { duration: Motion.control; easing: ease-out; enabled: Motion.active; }
-                y: 3px; width: 14px; height: 14px; border-radius: 7px;
+                y: 3px; width: 16px; height: 16px; border-radius: 8px;
                 background: #ffffff;
+                drop-shadow-blur: 4px;
+                drop-shadow-offset-y: 1px;
+                drop-shadow-color: #00000028;
             }
         }
     }
@@ -95,7 +100,7 @@ export component ProxyDrawer inherits Rectangle {
     visible: presence.mounted;
     if presence.mounted: Rectangle {
         opacity: presence.progress;
-        background: Theme.dark ? #00000048 : #00000020;
+        background: Theme.dark ? #070b1458 : #0f172a24;
         TouchArea {
             clicked => { root.opened = false; }
         }
@@ -105,8 +110,11 @@ export component ProxyDrawer inherits Rectangle {
                 bounds: [drawer.absolute-position.x, drawer.absolute-position.y, drawer.width, drawer.height];
             }
             border-radius: 0px;
-            drop-shadow-blur: 28px;
+            border-top-left-radius: 18px;
+            border-bottom-left-radius: 18px;
+            drop-shadow-blur: 32px;
             drop-shadow-offset-y: 0px;
+            drop-shadow-color: Theme.dark ? #00000060 : #141c3024;
             x: parent.width - self.width + (1 - presence.progress) * 32px;
             y: 0px;
             width: min(parent.width - 48px, 340px * Theme.text-scale);

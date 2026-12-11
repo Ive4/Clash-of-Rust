@@ -13,6 +13,7 @@ use std::sync::Arc;
 pub(super) struct Browser {
     pub document: Arc<Document>,
     pub saved: Arc<ProfileRules>,
+    pub geo_source: clash_client_core::geodata::GeoSource,
     pub rows: Vec<Row>,
     pub warnings: Vec<String>,
     pub menu: Option<(String, usize)>,
@@ -37,11 +38,16 @@ enum Operation {
 }
 
 impl Browser {
-    pub fn new(document: Arc<Document>, saved: Arc<ProfileRules>) -> Self {
-        let (rows, warnings) = document.rows(&saved);
+    pub fn new(
+        document: Arc<Document>,
+        saved: Arc<ProfileRules>,
+        geo_source: clash_client_core::geodata::GeoSource,
+    ) -> Self {
+        let (rows, warnings) = document.rows_for(&saved, geo_source);
         Self {
             document,
             saved,
+            geo_source,
             rows,
             warnings,
             menu: None,
@@ -237,22 +243,23 @@ pub(super) fn sync(state: &mut State) {
             state.rules = Some(Browser::new(
                 Arc::new(document),
                 Arc::new(ProfileRules::default()),
+                clash_client_core::geodata::GeoSource::MetaCubeX,
             ));
         }
         return;
     };
-    let saved = ProfileRules::for_profile(
-        &state.poll.as_ref().unwrap().meta.settings,
-        &document.profile_id,
-        document.builtin,
-    );
+    let settings = &state.poll.as_ref().unwrap().meta.settings;
+    let saved = ProfileRules::for_profile(settings, &document.profile_id, document.builtin);
+    let geo_source = settings.geo_source;
     if state.rules.as_ref().is_some_and(|browser| {
-        Arc::ptr_eq(&browser.document, &document) && *browser.saved == *saved
+        Arc::ptr_eq(&browser.document, &document)
+            && *browser.saved == *saved
+            && browser.geo_source == geo_source
     }) {
         return;
     }
     let selected = state.items().get(state.selected).map(|id| (*id).to_owned());
-    state.rules = Some(Browser::new(document, saved));
+    state.rules = Some(Browser::new(document, saved, geo_source));
     let items = state.items();
     state.selected = selected
         .and_then(|id| items.iter().position(|candidate| *candidate == id))

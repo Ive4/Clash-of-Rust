@@ -17,8 +17,8 @@ component InfoCell inherits Rectangle {
     min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
     height: content.preferred-height;
     content := VerticalLayout {
-        spacing: 5px; alignment: start;
-        Caption { text: root.item.title; font-size: root.caption-size; }
+        spacing: 2px; alignment: start;
+        Caption { text: root.item.title; font-size: root.caption-size; color: Theme.muted; }
         Paragraph {
             text: root.item.fogged ? @tr("已隐藏") : root.item.value;
             font-size: root.body-size; font-weight: 600;
@@ -38,8 +38,11 @@ component ServiceCell inherits HomeSection {
     in property <OverviewItem> item;
     in property <length> body-size;
     in property <length> detail-size;
-    horizontal-padding: 9px; vertical-padding: 9px; gap: 4px;
-    background: Theme.inset;
+    horizontal-padding: 10px; vertical-padding: 8px; gap: 3px;
+    border-radius: 10px;
+    drop-shadow-blur: 0px;
+    border-color: Theme.subtle-line;
+    background: Theme.glass-card;
     HorizontalLayout {
         spacing: 6px; cross-axis-alignment: center;
         Rectangle { width: 7px; height: 7px; border-radius: 4px; background: OverviewTone.color(root.item.tone); }
@@ -60,12 +63,12 @@ export component NetworkInfo inherits HomeSection {
     in property <bool> hidden;
     in property <bool> busy;
     in property <bool> enabled: true;
-    in property <length> body-size: 16px * Theme.text-scale;
-    in property <length> caption-size: Theme.detail-size;
-    in property <length> detail-size: 12px * Theme.text-scale;
-    in property <length> title-size: Theme.heading-size;
-    in property <length> control-size: Theme.control-height;
-    property <int> columns: root.available-width / Theme.text-scale >= 900px ? 4 : root.available-width / Theme.text-scale >= 320px ? 2 : 1;
+    in property <length> body-size: 14px * Theme.text-scale;
+    in property <length> caption-size: 11.5px * Theme.text-scale;
+    in property <length> detail-size: 11.5px * Theme.text-scale;
+    in property <length> title-size: 14.5px * Theme.text-scale;
+    in property <length> control-size: max(28px, Theme.body-size * 1.4 + 6px);
+    property <int> columns: root.available-width / Theme.text-scale >= 860px ? 4 : root.available-width / Theme.text-scale >= 280px ? 2 : 1;
     callback privacy-requested();
     callback refresh-requested();
     HomeSectionHeader {
@@ -110,10 +113,10 @@ export component ServiceStatus inherits HomeSection {
     in property <string> status;
     in property <length> available-width;
     in property <length> body-size: Theme.detail-size;
-    in property <length> detail-size: 12px * Theme.text-scale;
-    in property <length> title-size: Theme.heading-size;
-    in property <length> control-size: Theme.control-height;
-    property <int> columns: root.available-width / Theme.text-scale >= 780px ? 4 : root.available-width / Theme.text-scale >= 340px ? 2 : 1;
+    in property <length> detail-size: 11.5px * Theme.text-scale;
+    in property <length> title-size: 14.5px * Theme.text-scale;
+    in property <length> control-size: max(28px, Theme.body-size * 1.4 + 6px);
+    property <int> columns: root.available-width / Theme.text-scale >= 780px ? 4 : root.available-width / Theme.text-scale >= 280px ? 2 : 1;
     HomeSectionHeader {
         title: @tr("服务状态"); title-size: root.title-size; control-size: root.control-size;
         if Theme.text-scale <= 1.25: Caption { text: root.status; font-size: root.body-size; horizontal-alignment: right; }

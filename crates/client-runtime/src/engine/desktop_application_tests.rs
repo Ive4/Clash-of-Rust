@@ -1699,6 +1699,7 @@ mod geo {
                 version: version.into(),
                 updated: 1,
                 installed_at: None,
+                source: Default::default(),
                 files,
             })
             .unwrap(),

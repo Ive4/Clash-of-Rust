@@ -769,12 +769,18 @@ component RuleSetPanel inherits VerticalLayout {
     property <string> format: "yaml";
     property <string> behavior: "domain";
     property <string> target: "DIRECT";
-    property <string> form: MobileData.rule-set-generation + "\n" + MobileData.rule-profile + "\n" + root.set-id + "\n" + name.text + "\n" + root.format + "\n" + root.behavior + "\n" + url.text + "\n" + root.target;
+    property <string> preset-id: "ads";
+    property <int> preset-index: 0;
+    property <string> scheme-id: "dustinwin-lite";
+    property <int> scheme-index: 0;
+    property <string> scheme-proxy: "DIRECT";
+    property <string> form: MobileData.rule-set-generation + "\n" + MobileData.rule-profile + "\n" + root.set-id + "\n" + name.text + "\n" + root.format + "\n" + root.behavior + "\n" + url.text + "\n" + root.target + "\n" + root.preset-id + "\n" + root.scheme-id + "\n" + root.scheme-proxy;
     property <bool> mutable: !MobileData.protected && !MobileData.protection-pending && !MobileData.working && !MobileData.rule-set-pending && MobileData.rule-set-generation != "";
     MSmall { text: @tr("绑定订阅") + " · " + MobileData.rule-profile-label; wrap: word-wrap; }
     if MobileData.rule-set-pending: MSmall { text: @tr("正在读取规则集…"); wrap: word-wrap; }
     if MobileData.rule-set-options.length == 0: MSmall { text: @tr("暂无规则集"); }
     if MobileData.rule-set-error != "": MSmall { text: MobileData.rule-set-error; wrap: word-wrap; color: Theme.warning; }
+    if MobileData.rule-set-notice != "": MSmall { text: MobileData.rule-set-notice; wrap: word-wrap; }
     MSelect { keyed-options: MobileData.rule-set-options; value: root.set-id; enabled: MobileData.rule-set-options.length > 0;
         value-label: root.selected ? MobileData.rule-set-options[root.selected-index].label : @tr("选择规则集");
         selected(index, value) => { root.set-id = value; root.selected-index = index; MobileData.rule-set-result-id = ""; } }
@@ -793,8 +799,30 @@ component RuleSetPanel inherits VerticalLayout {
     }
     HorizontalLayout { spacing: MobileTypography.small-gap;
         MButton { text: @tr("刷新"); enabled: root.mutable && root.selected; clicked => { MobileActions.request(MobileIntent.rule-set, "refresh", root.form); } }
+        MButton { text: @tr("全部刷新"); enabled: root.mutable && MobileData.rule-set-options.length > 0; clicked => { MobileActions.request(MobileIntent.rule-set, "refresh-all", root.form); } }
         MButton { text: @tr("移除"); enabled: root.mutable && root.selected; clicked => { MobileActions.request(MobileIntent.rule-set, "remove", root.form); } }
     }
+    MDivider { }
+    MHeading { text: @tr("DustinWin 预设规则集"); }
+    MSelect {
+        keyed-options: MobileData.rule-set-preset-options;
+        value: root.preset-id;
+        enabled: root.mutable && MobileData.rule-set-preset-options.length > 0;
+        value-label: root.preset-index >= 0 && root.preset-index < MobileData.rule-set-preset-options.length ? MobileData.rule-set-preset-options[root.preset-index].label : root.preset-id;
+        selected(index, value) => { root.preset-id = value; root.preset-index = index; }
+    }
+    MSelect { options: ["mrs", "text"]; value: root.format == "yaml" ? "mrs" : root.format; enabled: root.mutable; selected(index, value) => { root.format = value; } }
+    MButton { text: @tr("导入预设"); enabled: root.mutable && root.preset-id != ""; clicked => { MobileActions.request(MobileIntent.rule-set, "import-preset", root.form); } }
+    MHeading { text: @tr("DustinWin 分流方案"); }
+    MSelect {
+        keyed-options: MobileData.rule-set-scheme-options;
+        value: root.scheme-id;
+        enabled: root.mutable && MobileData.rule-set-scheme-options.length > 0;
+        value-label: root.scheme-index >= 0 && root.scheme-index < MobileData.rule-set-scheme-options.length ? MobileData.rule-set-scheme-options[root.scheme-index].label : root.scheme-id;
+        selected(index, value) => { root.scheme-id = value; root.scheme-index = index; }
+    }
+    MSelect { options: MobileData.rule-policies; value: root.scheme-proxy; enabled: root.mutable; selected(index, value) => { root.scheme-proxy = value; } }
+    MButton { text: @tr("应用方案"); enabled: root.mutable && root.scheme-id != "" && root.scheme-proxy != ""; clicked => { MobileActions.request(MobileIntent.rule-set, "apply-scheme", root.form); } }
     MDivider { }
     MHeading { text: @tr("导入规则集"); }
     name := MField { placeholder: @tr("规则集名称"); }

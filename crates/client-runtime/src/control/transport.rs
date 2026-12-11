@@ -95,6 +95,8 @@ impl Endpoint {
     }
 }
 
+const FAST_COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
+
 #[derive(Clone)]
 pub struct Remote {
     endpoint: Endpoint,
@@ -103,6 +105,51 @@ pub struct Remote {
 impl Remote {
     pub fn new(endpoint: Endpoint, timeout: Duration) -> Self {
         Self { endpoint, timeout }
+    }
+    pub fn with_timeout(&self, timeout: Duration) -> Self {
+        Self {
+            endpoint: self.endpoint.clone(),
+            timeout,
+        }
+    }
+    pub(crate) fn timeout_for(&self, operation: &Command) -> Duration {
+        let fast = matches!(
+            operation,
+            Command::Meta
+                | Command::Snapshot { .. }
+                | Command::Logs { .. }
+                | Command::ExportLogs
+                | Command::RecordFailure { .. }
+                | Command::RuleDocument { .. }
+                | Command::RuleSetList
+                | Command::RuleSetPreview { .. }
+                | Command::GroupHealth { .. }
+                | Command::DesktopApplicationRulesDocument { .. }
+                | Command::ListRunningProcesses
+                | Command::GlobalOverrideDocument
+                | Command::SubscriptionSource { .. }
+                | Command::PacStatus
+                | Command::PacPreview { .. }
+                | Command::ProfileExtensionShow { .. }
+                | Command::ProfileScriptRead { .. }
+                | Command::LoadBalancePreview { .. }
+                | Command::ConnectionHistory { .. }
+                | Command::ConnectionDiagnostic { .. }
+                | Command::DnsCache { .. }
+                | Command::TrayNodes
+                | Command::RequestDiagnosticsSet { .. }
+                | Command::RequestDiagnosticsSetForView { .. }
+                | Command::Close { .. }
+                | Command::Select { .. }
+                | Command::Mode { .. }
+                | Command::Notify { .. }
+                | Command::Autostart { .. }
+        );
+        if fast {
+            self.timeout.min(FAST_COMMAND_TIMEOUT)
+        } else {
+            self.timeout
+        }
     }
     pub fn owner(&self) -> Owner {
         self.endpoint.owner
@@ -154,13 +201,13 @@ impl Remote {
         Ok(Endpoint::read(store)?.map(|endpoint| Self::new(endpoint, timeout)))
     }
     pub fn call<T: DeserializeOwned>(&self, operation: Command) -> Result<T> {
-        let timeout = self.timeout;
+        let timeout = self.timeout_for(&operation);
         let started = std::time::Instant::now();
         let address = SocketAddr::from(([127, 0, 0, 1], self.endpoint.port));
         let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(2))
             .context("无法连接本机客户端后台")?;
-        stream.set_read_timeout(Some(self.timeout))?;
-        stream.set_write_timeout(Some(self.timeout))?;
+        stream.set_read_timeout(Some(timeout))?;
+        stream.set_write_timeout(Some(timeout))?;
         let request = serde_json::to_vec(&Request {
             protocol: PROTOCOL,
             token: self.endpoint.token.clone(),
@@ -192,7 +239,7 @@ impl Remote {
         &self,
         operation: Command,
     ) -> Result<T> {
-        let timeout = self.timeout;
+        let timeout = self.timeout_for(&operation);
         let started = std::time::Instant::now();
         let request = serde_json::to_vec(&Request {
             protocol: PROTOCOL,
@@ -215,7 +262,7 @@ impl Remote {
             stream.read_exact(&mut bytes).await?;
             decode_reply(&bytes)
         };
-        tokio::time::timeout(self.timeout, exchange)
+        tokio::time::timeout(timeout, exchange)
             .await
             .with_context(|| {
                 format!(
@@ -427,11 +474,16 @@ pub async fn serve(engine: &Arc<Mutex<Engine>>, owner: Owner) -> Result<()> {
                 let (result, disconnected) = if matches!(
                     &operation,
                     Command::GeoUpdate
+                        | Command::GeoUpdateSource { .. }
+                        | Command::FakeIpFilterPresetSet { .. }
                         | Command::UpdateInstall
                         | Command::UpdatePrepareTerminal
                         | Command::UpdateSelected { .. }
                         | Command::RuleSetImport { .. }
                         | Command::RuleSetRefresh { .. }
+                        | Command::RuleSetImportPresets { .. }
+                        | Command::RuleSetApplyScheme { .. }
+                        | Command::RuleSetRefreshAll
                         | Command::Import { .. }
                         | Command::ImportWithAge { .. }
                         | Command::ImportWithPlugin { .. }
@@ -842,5 +894,51 @@ mod tests {
                 .any(|entry| entry.contains("清理旧控制端点") && entry.contains("control.json")),
             "expected diagnostic log for endpoint cleanup failure, got {recorded:?}"
         );
+    }
+
+    #[test]
+    fn remote_caps_fast_command_timeouts_at_five_seconds() {
+        let remote = Remote::new(
+            Endpoint {
+                protocol: PROTOCOL,
+                port: 1,
+                pid: 1,
+                owner: Owner::Daemon,
+                token: "test".into(),
+            },
+            Duration::from_secs(300),
+        );
+        for fast in [
+            Command::Meta,
+            Command::Snapshot {
+                scope: crate::engine::Scope::Home,
+                header: true,
+            },
+            Command::Logs { clear: false },
+            Command::RecordFailure {
+                message: "err".into(),
+            },
+            Command::GroupHealth { group: "LB".into() },
+        ] {
+            assert_eq!(remote.timeout_for(&fast), Duration::from_secs(5));
+        }
+        for long in [
+            Command::Import {
+                name: "sub".into(),
+                source: "https://example.test/sub".into(),
+                id: None,
+                expect_current: false,
+            },
+            Command::UpdateInstall,
+            Command::GroupHealthRetest {
+                group: "LB".into(),
+                source: None,
+                member: None,
+            },
+        ] {
+            assert_eq!(remote.timeout_for(&long), Duration::from_secs(300));
+        }
+        let short = remote.with_timeout(Duration::from_secs(2));
+        assert_eq!(short.timeout_for(&Command::Meta), Duration::from_secs(2));
     }
 }

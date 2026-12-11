@@ -5,7 +5,7 @@ import { PostalLandscape } from "../theme/postal.slint";
 import { ConnectionPower } from "../components/brand.slint";
 import { ControlAccess } from "../components/control-access.slint";
 import { GeometryTarget, UiGeometry } from "../components/geometry.slint";
-import { PageScroll, Label, Caption, Heading, ContentPanel, Panel, ActionButton, Divider, Select } from "../components/controls.slint";
+import { PageScroll, Label, Caption, Heading, ContentPanel, Panel, ActionButton, Badge, Divider, Select } from "../components/controls.slint";
 import { ChoiceBar } from "../components/sections.slint";
 import { NetworkOverview } from "../components/desktop-overview.slint";
 import { HomeConnections } from "../components/home-section.slint";
@@ -14,9 +14,9 @@ component ProxyStatusChip inherits Rectangle {
     in property <string> text;
     in property <bool> active;
     min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
-    border-radius: 6px;
+    border-radius: 7px;
     border-width: 1px;
-    border-color: root.active ? Theme.accent : transparent;
+    border-color: root.active ? Theme.accent.with-alpha(0.55) : transparent;
     background: root.active ? Theme.accent-wash : transparent;
     animate background, border-color { duration: Motion.fast; enabled: Motion.active; }
     Label {
@@ -25,7 +25,7 @@ component ProxyStatusChip inherits Rectangle {
         text: root.text;
         font-size: Theme.detail-size;
         font-weight: root.active ? 600 : 400;
-        color: root.active ? Theme.accent : Theme.ink;
+        color: root.active ? Theme.accent : Theme.secondary;
         horizontal-alignment: center;
     }
 }
@@ -53,10 +53,10 @@ component ProxyStatusTrigger inherits Rectangle {
     forward-focus: key-scope;
     width: root.available-width;
     height: Theme.control-height;
-    border-radius: 8px;
+    border-radius: 10px;
     border-width: 1px;
     border-color: root.interactive && root.keyboard-focus && key-scope.has-focus ? Theme.ink
-        : root.drawer-open || (root.interactive && area.has-hover) ? Theme.accent : transparent;
+        : root.drawer-open || (root.interactive && area.has-hover) ? Theme.accent : Theme.subtle-line;
     background: Theme.inset;
     opacity: root.enabled ? 1 : 0.55;
     animate border-color, opacity { duration: Motion.fast; enabled: Motion.active; }
@@ -87,17 +87,29 @@ component ProxyStatusTrigger inherits Rectangle {
     }
 }
 
-component TrafficMetric inherits Rectangle {
+component TelemetryCell inherits Rectangle {
     in property <string> title;
     in property <string> value;
     in property <string> detail;
-    preferred-width: 0px; min-width: 0px;
+    in property <brush> value-color: Theme.ink;
+    in property <bool> interactive: false;
+    callback clicked();
+    preferred-width: 0px; min-width: 0px; horizontal-stretch: 1;
     height: content.preferred-height;
+    background: root.interactive && area.has-hover ? Theme.chrome-hover : transparent;
+    border-radius: 8px;
+    animate background { duration: Motion.fast; enabled: Motion.active; }
+    area := TouchArea {
+        enabled: root.interactive;
+        mouse-cursor: root.interactive ? pointer : default;
+        clicked => { root.clicked(); }
+    }
     content := VerticalLayout {
-        padding: 14px; spacing: 6px;
-        Caption { text: root.title; font-size: 12px * Theme.text-scale; }
-        Label { text: root.value; font-size: 21px * Theme.text-scale; font-weight: 600; }
-        Caption { text: root.detail; font-size: 12px * Theme.text-scale; }
+        padding-left: 14px; padding-right: 12px; padding-top: 11px; padding-bottom: 11px;
+        spacing: 3px;
+        Caption { text: root.title; font-size: 11.5px * Theme.text-scale; color: Theme.muted; }
+        Label { text: root.value; font-size: 18px * Theme.text-scale; font-weight: 600; color: root.value-color; }
+        Caption { text: root.detail; font-size: 11.5px * Theme.text-scale; }
     }
 }
 
@@ -106,100 +118,259 @@ export component HomePage inherits PageSurface {
     property <bool> any-proxy: UiData.proxy-system || UiData.proxy-tun || UiData.proxy-pac;
     property <bool> combined-proxy: UiData.proxy-tun && (UiData.proxy-system || UiData.proxy-pac);
     property <bool> controls-enabled: UiData.running && !UiData.working && !UiData.protected && !UiData.protection-pending;
-    property <bool> stacked-footer: Theme.text-scale > 1.25 || root.width < 560px * Theme.text-scale;
+    property <bool> split-hero: root.width >= 660px && Theme.text-scale <= 1.25;
+    property <length> hero-controls-width: root.split-hero
+        ? max(240px, (root.width - 10px) * 0.58 - 28px)
+        : max(180px, root.width - 28px);
+    property <bool> stacked-footer: Theme.text-scale > 1.25 || root.hero-controls-width < 340px * Theme.text-scale;
     property <length> footer-choice-width: root.stacked-footer
-        ? max(180px, root.width - 28px)
-        : max(180px, (root.width - 36px) / 2);
+        ? root.hero-controls-width
+        : max(150px, (root.hero-controls-width - 8px) / 2);
+    property <string> route-summary: UiData.proxy-tun && UiData.proxy-system ? @tr("TUN + 系统代理")
+        : UiData.proxy-tun && UiData.proxy-pac ? @tr("TUN + PAC")
+        : UiData.proxy-tun ? @tr("TUN 全局接管")
+        : UiData.proxy-system ? @tr("系统代理")
+        : UiData.proxy-pac ? @tr("PAC 分流")
+        : @tr("仅本地端口");
+    property <string> mode-label: UiData.mode == 1 ? @tr("全局") : UiData.mode == 2 ? @tr("直连") : @tr("规则");
+
     PageScroll {
         content-y <=> UiData.scroll-home;
         VerticalLayout {
-            alignment: start; padding-top: 8px; padding-right: 8px; spacing: Theme.page-gap;
-            Panel {
-                height: composer.preferred-height; border-radius: 18px;
-                border-color: Theme.seasonal ? Theme.trim : Theme.line;
-                drop-shadow-blur: 16px; drop-shadow-offset-y: 5px;
-                clip: Theme.seasonal;
-                composer := VerticalLayout { spacing: 0px;
-                    Rectangle {
-                      height: connection.preferred-height;
-                      if Theme.seasonal: PostalLandscape {
-                          x: parent.width * 0.27; width: parent.width - self.x; height: parent.height;
-                          inline-art: true; connected: UiData.running && root.any-proxy;
-                      }
-                      connection := HorizontalLayout {
-                        width: parent.width;
-                        padding: 24px; spacing: 24px; cross-axis-alignment: center;
-                        VerticalLayout { spacing: 10px; min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
-                            HorizontalLayout { spacing: 8px; cross-axis-alignment: center;
-                                Caption { text: "● " + (!UiData.running ? @tr("内核未启动") : root.any-proxy ? @tr("已连接") : @tr("仅端口代理")); color: UiData.running && root.any-proxy ? Theme.success : Theme.secondary; horizontal-stretch: 0; }
-                                Caption { text: "·  " + UiData.profile; preferred-width: 0px; }
+            alignment: start; padding-top: 2px; padding-right: 4px; spacing: 10px;
+            if root.split-hero: HorizontalLayout {
+                spacing: 10px;
+                Panel {
+                    min-width: 0px; preferred-width: 0px; horizontal-stretch: 3;
+                    height: max(hero-left.preferred-height, hero-right.preferred-height);
+                    border-radius: 14px;
+                    border-color: Theme.seasonal ? Theme.trim : UiData.running && root.any-proxy ? Theme.accent.with-alpha(0.28) : Theme.line;
+                    drop-shadow-blur: 16px; drop-shadow-offset-y: 4px;
+                    drop-shadow-color: Theme.seasonal ? #0219214d : Theme.dark ? #0000003c : #141c3012;
+                    clip: true;
+                    hero-left := VerticalLayout {
+                        spacing: 0px;
+                        Rectangle {
+                            height: connection.preferred-height;
+                            background: !Theme.seasonal && UiData.running && root.any-proxy
+                                ? @linear-gradient(135deg, Theme.accent.with-alpha(Theme.dark ? 0.14 : 0.08) 0%, transparent 62%)
+                                : transparent;
+                            if Theme.seasonal: PostalLandscape {
+                                x: parent.width * 0.27; width: parent.width - self.x; height: parent.height;
+                                inline-art: true; connected: UiData.running && root.any-proxy;
                             }
-                            Rectangle {
-                                height: max(44px, node.preferred-height);
-                                node := Label { width: parent.width; height: parent.height; text: UiData.node == "" ? @tr("选择一个节点") : UiData.node; font-size: 30px * Theme.text-scale; font-weight: 600; }
-                                TouchArea { mouse-cursor: pointer; clicked => { UiActions.dispatch(Intent.navigate, "1", ""); } }
-                            }
-                            Caption {
-                                text: !UiData.running ? @tr("启动内核以恢复连接")
-                                    : UiData.proxy-tun && UiData.proxy-system ? @tr("TUN + 系统代理  ·  全局接管与系统代理同时生效")
-                                    : UiData.proxy-tun && UiData.proxy-pac ? @tr("TUN + PAC 模式  ·  全局接管与 PAC 分流同时生效")
-                                    : UiData.proxy-tun ? @tr("TUN  ·  全局网络接管")
-                                    : UiData.proxy-system ? @tr("系统代理  ·  按当前规则路由")
-                                    : UiData.proxy-pac ? @tr("PAC 模式  ·  按当前规则路由")
-                                    : @tr("通过本地混合端口代理");
+                            connection := HorizontalLayout {
+                                width: parent.width;
+                                padding-left: 16px; padding-right: 16px; padding-top: 14px; padding-bottom: 12px;
+                                spacing: 14px; cross-axis-alignment: center;
+                                VerticalLayout {
+                                    spacing: 5px; min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
+                                    HorizontalLayout {
+                                        spacing: 8px; cross-axis-alignment: center;
+                                        Badge {
+                                            text: "● " + (!UiData.running ? @tr("内核未启动") : root.any-proxy ? @tr("已连接") : @tr("仅端口代理"));
+                                            tone: UiData.running && root.any-proxy ? 1 : 4;
+                                        }
+                                        Caption { text: UiData.profile; preferred-width: 0px; font-size: 12px * Theme.text-scale; }
+                                    }
+                                    Rectangle {
+                                        height: max(30px, node.preferred-height);
+                                        node := Label {
+                                            width: parent.width; height: parent.height;
+                                            text: UiData.node == "" ? @tr("选择一个节点") : UiData.node;
+                                            font-size: 21px * Theme.text-scale; font-weight: 600;
+                                        }
+                                        TouchArea { mouse-cursor: pointer; clicked => { UiActions.dispatch(Intent.navigate, "1", ""); } }
+                                    }
+                                    Caption {
+                                        font-size: 12px * Theme.text-scale;
+                                        text: !UiData.running ? @tr("启动内核以恢复连接")
+                                            : root.route-summary + "  ·  " + root.mode-label + @tr("模式  ·  点击节点可切换");
+                                    }
+                                }
+                                ConnectionPower {
+                                    width: 46px; height: 46px;
+                                    connected: UiData.running && root.any-proxy;
+                                    label: UiData.retry-core ? @tr("重试启动")
+                                        : root.combined-proxy ? @tr("关闭全部代理")
+                                        : UiData.proxy-tun ? @tr("关闭 TUN")
+                                        : UiData.proxy-system ? @tr("关闭系统代理")
+                                        : UiData.proxy-pac ? @tr("关闭 PAC 模式")
+                                        : @tr("开启系统代理");
+                                    enabled: (UiData.ready || UiData.retry-core) && !UiData.working && (UiData.retry-core || (!UiData.protected && !UiData.protection-pending)) && UiData.modal == 0 && !UiData.notice-modal;
+                                    clicked => {
+                                        if UiData.retry-core { UiActions.dispatch(Intent.restart-core, "", ""); }
+                                        else { UiActions.dispatch(Intent.proxy-mode, root.any-proxy ? "2" : "0", ""); }
+                                    }
+                                }
                             }
                         }
-                        ConnectionPower {
-                            connected: UiData.running && root.any-proxy;
-                            label: UiData.retry-core ? @tr("重试启动")
-                                : root.combined-proxy ? @tr("关闭全部代理")
-                                : UiData.proxy-tun ? @tr("关闭 TUN")
-                                : UiData.proxy-system ? @tr("关闭系统代理")
-                                : UiData.proxy-pac ? @tr("关闭 PAC 模式")
-                                : @tr("开启系统代理");
-                            enabled: (UiData.ready || UiData.retry-core) && !UiData.working && (UiData.retry-core || (!UiData.protected && !UiData.protection-pending)) && UiData.modal == 0 && !UiData.notice-modal;
-                            clicked => {
-                                if UiData.retry-core { UiActions.dispatch(Intent.restart-core, "", ""); }
-                                else { UiActions.dispatch(Intent.proxy-mode, root.any-proxy ? "2" : "0", ""); }
+                        if !Theme.seasonal: Divider { }
+                        GridLayout {
+                            padding: 9px; spacing: 8px;
+                            ChoiceBar {
+                                col: 0; row: 0;
+                                options: [@tr("规则"), @tr("全局"), @tr("直连")];
+                                selected: UiData.mode;
+                                available-width: root.footer-choice-width;
+                                enabled: root.controls-enabled;
+                                chosen(index) => { UiActions.dispatch(Intent.mode, "" + index, ""); }
+                            }
+                            ProxyStatusTrigger {
+                                col: root.stacked-footer ? 0 : 1;
+                                row: root.stacked-footer ? 1 : 0;
+                                available-width: root.footer-choice-width;
+                                system-active: UiData.proxy-system;
+                                tun-active: UiData.proxy-tun;
+                                pac-active: UiData.proxy-pac;
+                                drawer-open: root.proxy-drawer-open;
+                                enabled: (UiData.ready || UiData.running) && !UiData.exiting;
+                                clicked => { root.proxy-drawer-open = !root.proxy-drawer-open; }
                             }
                         }
-                      }
                     }
-                    if !Theme.seasonal: Divider { }
-                    GridLayout {
-                        padding: 10px; spacing: 8px;
-                        ChoiceBar {
-                            col: 0; row: 0;
-                            options: [@tr("规则"), @tr("全局"), @tr("直连")];
-                            selected: UiData.mode;
-                            available-width: root.footer-choice-width;
-                            enabled: root.controls-enabled;
-                            chosen(index) => { UiActions.dispatch(Intent.mode, "" + index, ""); }
+                }
+                Panel {
+                    min-width: 0px; preferred-width: 0px; horizontal-stretch: 2;
+                    height: max(hero-left.preferred-height, hero-right.preferred-height);
+                    border-radius: 14px;
+                    clip: true;
+                    hero-right := VerticalLayout {
+                        spacing: 0px;
+                        HorizontalLayout {
+                            spacing: 0px; vertical-stretch: 1;
+                            TelemetryCell {
+                                title: @tr("↓ 下载速率");
+                                value: UiData.running ? UiData.download-rate : "—";
+                                value-color: UiData.running ? Theme.accent : Theme.muted;
+                                detail: @tr("累计 {}", UiData.download-total);
+                            }
+                            Rectangle { width: 1px; background: Theme.subtle-line; }
+                            TelemetryCell {
+                                title: @tr("↑ 上传速率");
+                                value: UiData.running ? UiData.upload-rate : "—";
+                                value-color: UiData.running ? Theme.success : Theme.muted;
+                                detail: @tr("累计 {}", UiData.upload-total);
+                            }
                         }
-                        ProxyStatusTrigger {
-                            col: root.stacked-footer ? 0 : 1;
-                            row: root.stacked-footer ? 1 : 0;
-                            available-width: root.footer-choice-width;
-                            system-active: UiData.proxy-system;
-                            tun-active: UiData.proxy-tun;
-                            pac-active: UiData.proxy-pac;
-                            drawer-open: root.proxy-drawer-open;
-                            enabled: (UiData.ready || UiData.running) && !UiData.exiting;
-                            clicked => { root.proxy-drawer-open = !root.proxy-drawer-open; }
+                        Divider { }
+                        HorizontalLayout {
+                            spacing: 0px; vertical-stretch: 1;
+                            TelemetryCell {
+                                title: @tr("活跃连接");
+                                value: UiData.running ? UiData.connection-count : "0";
+                                detail: @tr("点击查看连接详情");
+                                interactive: UiData.modal == 0 && !UiData.notice-modal;
+                                clicked => { UiActions.dispatch(Intent.navigate, "3", ""); }
+                            }
+                            Rectangle { width: 1px; background: Theme.subtle-line; }
+                            TelemetryCell {
+                                title: @tr("当前接管");
+                                value: UiData.running ? root.route-summary : @tr("未运行");
+                                value-color: UiData.running && root.any-proxy ? Theme.ink : Theme.muted;
+                                detail: root.mode-label + @tr("模式");
+                            }
                         }
                     }
                 }
             }
-            Panel {
-                height: stats.preferred-height;
-                stats := GridLayout { spacing: 0px;
-                    TrafficMetric { col: 0; row: 0; title: @tr("↓ 下载速度"); value: UiData.running ? UiData.download-rate : "—"; detail: @tr("累计 {}", UiData.download-total); }
-                    TrafficMetric { col: 1; row: 0; title: @tr("↑ 上传速度"); value: UiData.running ? UiData.upload-rate : "—"; detail: @tr("累计 {}", UiData.upload-total); }
-                    TrafficMetric { col: root.width < 680px * Theme.text-scale ? 0 : 2; row: root.width < 680px * Theme.text-scale ? 1 : 0; title: @tr("活跃连接"); value: UiData.running ? UiData.connection-count : "0"; detail: @tr("当前内核连接"); }
-                    TrafficMetric { col: root.width < 680px * Theme.text-scale ? 1 : 3; row: root.width < 680px * Theme.text-scale ? 1 : 0; title: @tr("本次下载"); value: UiData.download-total; detail: "↑ " + UiData.upload-total; }
+            if !root.split-hero: VerticalLayout {
+                spacing: 10px;
+                Panel {
+                    height: stack-hero.preferred-height; border-radius: 14px;
+                    border-color: Theme.seasonal ? Theme.trim : UiData.running && root.any-proxy ? Theme.accent.with-alpha(0.28) : Theme.line;
+                    clip: true;
+                    stack-hero := VerticalLayout {
+                        spacing: 0px;
+                        Rectangle {
+                            height: stack-conn.preferred-height;
+                            background: !Theme.seasonal && UiData.running && root.any-proxy
+                                ? @linear-gradient(135deg, Theme.accent.with-alpha(Theme.dark ? 0.14 : 0.08) 0%, transparent 62%)
+                                : transparent;
+                            if Theme.seasonal: PostalLandscape {
+                                x: parent.width * 0.27; width: parent.width - self.x; height: parent.height;
+                                inline-art: true; connected: UiData.running && root.any-proxy;
+                            }
+                            stack-conn := HorizontalLayout {
+                                width: parent.width;
+                                padding: 14px; spacing: 14px; cross-axis-alignment: center;
+                                VerticalLayout {
+                                    spacing: 4px; min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
+                                    HorizontalLayout {
+                                        spacing: 8px; cross-axis-alignment: center;
+                                        Badge {
+                                            text: "● " + (!UiData.running ? @tr("内核未启动") : root.any-proxy ? @tr("已连接") : @tr("仅端口代理"));
+                                            tone: UiData.running && root.any-proxy ? 1 : 4;
+                                        }
+                                        Caption { text: UiData.profile; preferred-width: 0px; }
+                                    }
+                                    Rectangle {
+                                        height: max(30px, stack-node.preferred-height);
+                                        stack-node := Label {
+                                            width: parent.width; height: parent.height;
+                                            text: UiData.node == "" ? @tr("选择一个节点") : UiData.node;
+                                            font-size: 20px * Theme.text-scale; font-weight: 600;
+                                        }
+                                        TouchArea { mouse-cursor: pointer; clicked => { UiActions.dispatch(Intent.navigate, "1", ""); } }
+                                    }
+                                    Caption {
+                                        text: !UiData.running ? @tr("启动内核以恢复连接") : root.route-summary + "  ·  " + root.mode-label + @tr("模式");
+                                    }
+                                }
+                                ConnectionPower {
+                                    width: 44px; height: 44px;
+                                    connected: UiData.running && root.any-proxy;
+                                    label: UiData.retry-core ? @tr("重试启动")
+                                        : root.combined-proxy ? @tr("关闭全部代理")
+                                        : UiData.proxy-tun ? @tr("关闭 TUN")
+                                        : UiData.proxy-system ? @tr("关闭系统代理")
+                                        : UiData.proxy-pac ? @tr("关闭 PAC 模式")
+                                        : @tr("开启系统代理");
+                                    enabled: (UiData.ready || UiData.retry-core) && !UiData.working && (UiData.retry-core || (!UiData.protected && !UiData.protection-pending)) && UiData.modal == 0 && !UiData.notice-modal;
+                                    clicked => {
+                                        if UiData.retry-core { UiActions.dispatch(Intent.restart-core, "", ""); }
+                                        else { UiActions.dispatch(Intent.proxy-mode, root.any-proxy ? "2" : "0", ""); }
+                                    }
+                                }
+                            }
+                        }
+                        if !Theme.seasonal: Divider { }
+                        GridLayout {
+                            padding: 9px; spacing: 8px;
+                            ChoiceBar {
+                                col: 0; row: 0;
+                                options: [@tr("规则"), @tr("全局"), @tr("直连")];
+                                selected: UiData.mode;
+                                available-width: root.footer-choice-width;
+                                enabled: root.controls-enabled;
+                                chosen(index) => { UiActions.dispatch(Intent.mode, "" + index, ""); }
+                            }
+                            ProxyStatusTrigger {
+                                col: root.stacked-footer ? 0 : 1;
+                                row: root.stacked-footer ? 1 : 0;
+                                available-width: root.footer-choice-width;
+                                system-active: UiData.proxy-system;
+                                tun-active: UiData.proxy-tun;
+                                pac-active: UiData.proxy-pac;
+                                drawer-open: root.proxy-drawer-open;
+                                enabled: (UiData.ready || UiData.running) && !UiData.exiting;
+                                clicked => { root.proxy-drawer-open = !root.proxy-drawer-open; }
+                            }
+                        }
+                    }
+                }
+                Panel {
+                    height: stack-stats.preferred-height; border-radius: 14px; clip: true;
+                    stack-stats := GridLayout {
+                        spacing: 0px;
+                        TelemetryCell { col: 0; row: 0; title: @tr("↓ 下载速率"); value: UiData.running ? UiData.download-rate : "—"; value-color: UiData.running ? Theme.accent : Theme.muted; detail: @tr("累计 {}", UiData.download-total); }
+                        TelemetryCell { col: 1; row: 0; title: @tr("↑ 上传速率"); value: UiData.running ? UiData.upload-rate : "—"; value-color: UiData.running ? Theme.success : Theme.muted; detail: @tr("累计 {}", UiData.upload-total); }
+                        TelemetryCell { col: 0; row: 1; title: @tr("活跃连接"); value: UiData.running ? UiData.connection-count : "0"; detail: @tr("点击查看连接详情"); interactive: UiData.modal == 0 && !UiData.notice-modal; clicked => { UiActions.dispatch(Intent.navigate, "3", ""); } }
+                        TelemetryCell { col: 1; row: 1; title: @tr("当前接管"); value: UiData.running ? root.route-summary : @tr("未运行"); value-color: UiData.running && root.any-proxy ? Theme.ink : Theme.muted; detail: root.mode-label + @tr("模式"); }
+                    }
                 }
             }
-            NetworkOverview { available-width: root.width - 48px; }
+            NetworkOverview { available-width: root.width - 4px; }
             HomeConnections {
                 items: UiData.connections; count: UiData.connection-count; running: UiData.running;
                 enabled: UiData.modal == 0 && !UiData.notice-modal;

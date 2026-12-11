@@ -163,6 +163,7 @@ impl App {
     }
     fn profile_busy(&self) -> bool {
         self.working
+            || self.subscription_busy
             || self
                 .queued_actions
                 .iter()
@@ -450,7 +451,13 @@ impl App {
                     Some(Pending::RestoreBackup(ticket, expected)) => {
                         self.dispatch(Action::RestoreBackup { ticket, expected })
                     }
-                    Some(Pending::Delete(id)) => self.dispatch(Action::DeleteProfile(id)),
+                    Some(Pending::Delete(id)) => {
+                        if self.profile_editor.as_ref().is_some_and(|e| e.id == id) {
+                            self.reset_edit_age_key();
+                            self.profile_editor = None;
+                        }
+                        self.dispatch(Action::DeleteProfile(id))
+                    }
                     Some(Pending::OpenReferencingLb(profile_id, group_name)) => {
                         self.open_lb_editor(&profile_id, Some(&group_name))
                     }
@@ -587,7 +594,7 @@ impl App {
                 }
             }
             Message::ImportProfile => {
-                if self.profile_source.trim().is_empty() || self.working || self.exiting {
+                if self.profile_source.trim().is_empty() || self.subscription_busy || self.exiting {
                     none()
                 } else {
                     let age_key = if self.profile_age_key.trim().is_empty() {
@@ -603,7 +610,7 @@ impl App {
                             }
                         }
                     };
-                    self.dispatch(Action::Import(
+                    self.dispatch_subscription(Action::Import(
                         self.profile_name.clone(),
                         self.profile_source.trim().into(),
                         age_key,
@@ -1131,7 +1138,8 @@ mod tests {
             None,
         ))));
         assert!(!app.diagnosing);
-        assert_eq!(app.display_notice(), "Diagnostics exported: /tmp/诊断.json");
+        assert!(!app.notice_visible);
+        assert_eq!(app.display_notice(), "");
         app.dismiss_notice();
 
         let _ = app.update(Message::DiagnosticsExported(Err("磁盘已满".into())));

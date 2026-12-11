@@ -25,6 +25,49 @@ pub(super) fn write(out: &mut dyn Write, args: &Args, value: &Value) -> Result<(
     match args.path.as_str() {
         path if path.starts_with("backup ") => backup(out, args, value),
         path if path.starts_with("pac ") => pac(out, language, value),
+        "rule-set presets" => {
+            if let Some(schemes) = value["schemes"].as_array() {
+                writeln!(
+                    out,
+                    "{}",
+                    language.text("内置 DustinWin 分流方案", "Built-in DustinWin Routing Schemes")
+                )?;
+                for scheme in schemes {
+                    let count = scheme["keys"].as_array().map_or(0, Vec::len);
+                    writeln!(
+                        out,
+                        "  {} ({count})  {}",
+                        clean(scheme["id"].as_str().unwrap_or_default()),
+                        clean(scheme["name"].as_str().unwrap_or_default())
+                    )?;
+                }
+            }
+            if let Some(presets) = value["presets"].as_array() {
+                writeln!(
+                    out,
+                    "\n{}",
+                    language.text("内置 DustinWin 预设规则集", "Built-in DustinWin Rule Set Presets")
+                )?;
+                for preset in presets {
+                    writeln!(
+                        out,
+                        "  {:<18} {:<9} {:<7} {}",
+                        clean(preset["slug"].as_str().unwrap_or_default()),
+                        clean(preset["behavior"].as_str().unwrap_or_default()),
+                        clean(preset["default_target"].as_str().unwrap_or_default()),
+                        clean(preset["name"].as_str().unwrap_or_default())
+                    )?;
+                }
+            }
+            Ok(())
+        }
+        "rule-set apply-scheme" => render_rule_set_batch(out, value, language),
+        "rule-set import" if value.get("imported").is_some() => {
+            render_rule_set_batch(out, value, language)
+        }
+        "rule-set refresh" if value.get("updated").is_some() => {
+            render_rule_set_refresh_all(out, value, language)
+        }
         "rule-set preview" => {
             for key in ["id", "format", "behavior", "bytes", "rule_count"] {
                 if !value[key].is_null() {
@@ -375,6 +418,16 @@ pub(super) fn write(out: &mut dyn Write, args: &Args, value: &Value) -> Result<(
                     language.text("Geo 数据已更新并通过校验", "Geo data updated and verified"),
                 )?;
             }
+            let source = value["source"]
+                .as_str()
+                .and_then(clash_client_core::geodata::GeoSource::parse)
+                .unwrap_or_default();
+            field_in(
+                out,
+                language.text("数据来源", "Source"),
+                source.label(language),
+                language,
+            )?;
             field_in(
                 out,
                 language.text("数据版本", "Data version"),
@@ -405,6 +458,18 @@ pub(super) fn write(out: &mut dyn Write, args: &Args, value: &Value) -> Result<(
                     (language.text("文件", "File"), "name"),
                     (language.text("大小", "Size"), "size"),
                 ],
+                language,
+            )
+        }
+        "fake-ip preset" => {
+            let preset = value["preset"]
+                .as_str()
+                .and_then(clash_client_core::config::FakeIpFilterPreset::parse)
+                .unwrap_or_default();
+            field_in(
+                out,
+                language.text("Fake-IP 过滤预设", "Fake-IP filter preset"),
+                preset.label(language),
                 language,
             )
         }
@@ -1311,4 +1376,166 @@ fn pac(out: &mut dyn Write, language: Language, value: &Value) -> Result<()> {
         )?;
     }
     Ok(())
+}
+
+fn render_rule_set_batch(out: &mut dyn Write, value: &Value, language: Language) -> Result<()> {
+    let imported = value["imported"].as_array().map_or(0, Vec::len);
+    let reused = value["reused"].as_array().map_or(0, Vec::len);
+    let skipped = value["skipped_unchanged"].as_u64().unwrap_or(0);
+    field_in(
+        out,
+        language.text("已导入/更新", "Imported/updated"),
+        &imported.to_string(),
+        language,
+    )?;
+    field_in(
+        out,
+        language.text("已复用预设", "Reused"),
+        &reused.to_string(),
+        language,
+    )?;
+    field_in(
+        out,
+        language.text("未变化跳过", "Skipped unchanged"),
+        &skipped.to_string(),
+        language,
+    )?;
+    if let Some(generation) = value["generation"].as_u64() {
+        field_in(
+            out,
+            language.text("规则库代次", "Catalog generation"),
+            &generation.to_string(),
+            language,
+        )?;
+    }
+    Ok(())
+}
+
+fn render_rule_set_refresh_all(
+    out: &mut dyn Write,
+    value: &Value,
+    language: Language,
+) -> Result<()> {
+    let updated = value["updated"].as_u64().unwrap_or(0);
+    let unchanged = value["unchanged"].as_u64().unwrap_or(0);
+    let failed = value["failed"].as_array();
+    field_in(
+        out,
+        language.text("已更新", "Updated"),
+        &updated.to_string(),
+        language,
+    )?;
+    field_in(
+        out,
+        language.text("未变化（SHA256 一致）", "Unchanged (SHA256 match)"),
+        &unchanged.to_string(),
+        language,
+    )?;
+    let failed_count = failed.map_or(0, Vec::len);
+    field_in(
+        out,
+        language.text("失败", "Failed"),
+        &failed_count.to_string(),
+        language,
+    )?;
+    if let Some(rows) = failed {
+        for item in rows {
+            writeln!(
+                out,
+                "  {} ({}): {}",
+                clean(item["label"].as_str().unwrap_or_default()),
+                clean(item["id"].as_str().unwrap_or_default()),
+                clean(item["error"].as_str().unwrap_or_default())
+            )?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod rule_set_output_tests {
+    use super::*;
+    use crate::args;
+    use serde_json::json;
+
+    #[test]
+    fn renders_rule_set_presets_batch_and_refresh_all() {
+        let presets_args =
+            args::parse(["--lang", "en", "rule-set", "presets"].map(str::to_owned)).unwrap();
+        let mut buf = Vec::new();
+        write(
+            &mut buf,
+            &presets_args,
+            &json!({
+                "schemes": [{ "id": "dustinwin-light", "name": "DustinWin Light", "keys": ["private"] }],
+                "presets": [{ "slug": "ads", "behavior": "domain", "default_target": "REJECT", "name": "Ad Domains" }]
+            }),
+        )
+        .unwrap();
+        let text = String::from_utf8(buf).unwrap();
+        assert!(text.contains("dustinwin-light"));
+        assert!(text.contains("ads"));
+
+        let apply_args = args::parse(
+            [
+                "--lang",
+                "en",
+                "rule-set",
+                "apply-scheme",
+                "dustinwin-light",
+                "--proxy",
+                "Proxy",
+            ]
+            .map(str::to_owned),
+        )
+        .unwrap();
+        let mut buf = Vec::new();
+        write(
+            &mut buf,
+            &apply_args,
+            &json!({ "imported": ["a"], "reused": ["b"], "skipped_unchanged": 1 }),
+        )
+        .unwrap();
+        let text = String::from_utf8(buf).unwrap();
+        assert!(text.contains("Imported/updated: 1"));
+        assert!(text.contains("Skipped unchanged: 1"));
+
+        let refresh_args =
+            args::parse(["--lang", "en", "rule-set", "refresh", "--all"].map(str::to_owned))
+                .unwrap();
+        let mut buf = Vec::new();
+        write(
+            &mut buf,
+            &refresh_args,
+            &json!({ "updated": 1, "unchanged": 2, "failed": [{ "id": "c", "label": "Ads", "error": "timeout" }] }),
+        )
+        .unwrap();
+        let text = String::from_utf8(buf).unwrap();
+        assert!(text.contains("Updated: 1"));
+        assert!(text.contains("Failed: 1"));
+        assert!(text.contains("timeout"));
+
+        let geo_args = args::parse(["--lang", "en", "geo", "status"].map(str::to_owned)).unwrap();
+        let mut buf = Vec::new();
+        write(
+            &mut buf,
+            &geo_args,
+            &json!({ "source": "dustinwin-all", "version": "2026-12-10T00:00:00Z", "updated": 1, "installed_at": null, "files": [] }),
+        )
+        .unwrap();
+        let text = String::from_utf8(buf).unwrap();
+        assert!(text.contains("Source: DustinWin Full"));
+
+        let preset_args =
+            args::parse(["--lang", "en", "fake-ip", "preset"].map(str::to_owned)).unwrap();
+        let mut buf = Vec::new();
+        write(
+            &mut buf,
+            &preset_args,
+            &json!({ "preset": "dustinwin-lite" }),
+        )
+        .unwrap();
+        let text = String::from_utf8(buf).unwrap();
+        assert!(text.contains("Fake-IP filter preset: DustinWin Lite"));
+    }
 }

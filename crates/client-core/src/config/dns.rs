@@ -1,7 +1,91 @@
 //! DNS overrides shared by desktop, CLI and Android. Exceptions change answers,
 //! not outbound policies: a real address must still obey the user's routing rules.
-use super::{Mapping, Settings, Value};
+use super::{Language, Mapping, Settings, Value};
 use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FakeIpFilterPreset {
+    #[default]
+    None,
+    DustinWin,
+    DustinWinLite,
+}
+
+impl FakeIpFilterPreset {
+    pub const ALL: [Self; 3] = [Self::None, Self::DustinWin, Self::DustinWinLite];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::DustinWin => "dustinwin",
+            Self::DustinWinLite => "dustinwin-lite",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "none" | "off" => Some(Self::None),
+            "dustinwin" => Some(Self::DustinWin),
+            "dustinwin-lite" => Some(Self::DustinWinLite),
+            _ => None,
+        }
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::None
+    }
+
+    pub fn preset_slug(self) -> Option<&'static str> {
+        match self {
+            Self::None => None,
+            Self::DustinWin => Some("fakeip-filter"),
+            Self::DustinWinLite => Some("fakeip-filter-lite"),
+        }
+    }
+
+    pub fn file_name(self) -> Option<&'static str> {
+        match self {
+            Self::None => None,
+            Self::DustinWin => Some("fakeip-filter.mrs"),
+            Self::DustinWinLite => Some("fakeip-filter-lite.mrs"),
+        }
+    }
+
+    pub fn relative_provider_path(self) -> Option<String> {
+        self.file_name()
+            .map(|name| format!("./fakeip-presets/{name}"))
+    }
+
+    pub fn label(self, language: Language) -> &'static str {
+        match self {
+            Self::None => language.text("关闭", "Off"),
+            Self::DustinWin => language.text("DustinWin 完整版", "DustinWin Full"),
+            Self::DustinWinLite => language.text("DustinWin 精简版", "DustinWin Lite"),
+        }
+    }
+}
+
+pub fn fake_ip_preset_dir(runtime_dir: &Path) -> PathBuf {
+    runtime_dir.join("fakeip-presets")
+}
+
+pub fn fake_ip_preset_path(runtime_dir: &Path, preset: FakeIpFilterPreset) -> Option<PathBuf> {
+    preset
+        .file_name()
+        .map(|name| fake_ip_preset_dir(runtime_dir).join(name))
+}
+
+pub fn fake_ip_preset_sha256_path(
+    runtime_dir: &Path,
+    preset: FakeIpFilterPreset,
+) -> Option<PathBuf> {
+    preset
+        .file_name()
+        .map(|name| fake_ip_preset_dir(runtime_dir).join(format!("{name}.sha256")))
+}
 
 /// Shared fallback used when a host needs DNS but the subscription provides none.
 pub const DEFAULT_DNS_NAMESERVERS: [&str; 2] = [
@@ -426,12 +510,7 @@ pub(super) fn fake_ip_exceptions(map: &mut Mapping, exclusions: &[&str]) -> Resu
     Ok(())
 }
 
-fn inline_dns_provider(
-    map: &mut Mapping,
-    base: &str,
-    behavior: &str,
-    patterns: Vec<Value>,
-) -> Result<String> {
+fn insert_dns_provider(map: &mut Mapping, base: &str, entry: Value) -> Result<String> {
     let providers = map
         .entry(Value::from("rule-providers"))
         .or_insert(Value::Mapping(Mapping::new()));
@@ -447,12 +526,95 @@ fn inline_dns_provider(
         suffix += 1;
         name = format!("{base}-{suffix}");
     }
+    providers.insert(Value::from(name.clone()), entry);
+    Ok(name)
+}
+
+fn inline_dns_provider(
+    map: &mut Mapping,
+    base: &str,
+    behavior: &str,
+    patterns: Vec<Value>,
+) -> Result<String> {
     let mut provider = Mapping::new();
     provider.insert(Value::from("type"), Value::from("inline"));
     provider.insert(Value::from("behavior"), Value::from(behavior));
     provider.insert(Value::from("payload"), Value::Sequence(patterns));
-    providers.insert(Value::from(name.clone()), Value::Mapping(provider));
-    Ok(name)
+    insert_dns_provider(map, base, Value::Mapping(provider))
+}
+
+fn ensure_dns_sequence<'a>(
+    dns: &'a mut Mapping,
+    key: &str,
+    invalid_message: &str,
+) -> Result<&'a mut Vec<Value>> {
+    match dns.get(Value::from(key)) {
+        Some(Value::Sequence(_)) => {}
+        None | Some(Value::Null) => {
+            dns.insert(Value::from(key), Value::Sequence(Vec::new()));
+        }
+        Some(_) => bail!("{invalid_message}"),
+    }
+    Ok(dns
+        .get_mut(Value::from(key))
+        .and_then(Value::as_sequence_mut)
+        .expect("sequence key just verified"))
+}
+
+pub(super) fn apply_fake_ip_preset(map: &mut Mapping, preset: FakeIpFilterPreset) -> Result<()> {
+    let Some(path) = preset.relative_provider_path() else {
+        return Ok(());
+    };
+    let Some(dns) = map.get(Value::from("dns")).and_then(Value::as_mapping) else {
+        return Ok(());
+    };
+    if dns.get("enhanced-mode").and_then(Value::as_str) != Some("fake-ip") {
+        return Ok(());
+    }
+    let mode = match dns.get("fake-ip-filter-mode") {
+        None | Some(Value::Null) => "blacklist".to_owned(),
+        Some(value) => value
+            .as_str()
+            .context("fake-ip-filter-mode 必须是字符串")?
+            .to_owned(),
+    };
+    let mut provider = Mapping::new();
+    provider.insert(Value::from("type"), Value::from("file"));
+    provider.insert(Value::from("behavior"), Value::from("domain"));
+    provider.insert(Value::from("format"), Value::from("mrs"));
+    provider.insert(Value::from("path"), Value::from(path));
+    let name = insert_dns_provider(map, "COR-FakeIP-Preset", Value::Mapping(provider))?;
+    let dns = map
+        .get_mut(Value::from("dns"))
+        .and_then(Value::as_mapping_mut)
+        .context("DNS 配置缺失")?;
+    match mode.as_str() {
+        "rule" => {
+            let filters = ensure_dns_sequence(dns, "fake-ip-filter", "fake-ip-filter 必须是列表")?;
+            let entry = Value::from(format!("RULE-SET,{name},real-ip"));
+            let at = filters
+                .iter()
+                .position(|item| {
+                    item.as_str()
+                        .is_some_and(|s| s.trim_start().to_ascii_uppercase().starts_with("MATCH,"))
+                })
+                .unwrap_or(filters.len());
+            filters.insert(at, entry);
+        }
+        "whitelist" => {
+            let rule = meow_response_rule(&format!("rule-set:{name}"), "forward")?;
+            let response_rules =
+                ensure_dns_sequence(dns, "response-rules", "dns.response-rules 必须是列表")?;
+            response_rules.insert(0, rule);
+        }
+        _ => {
+            let filters = ensure_dns_sequence(dns, "fake-ip-filter", "fake-ip-filter 必须是列表")?;
+            if !filters.iter().any(|v| v.as_str() == Some("+.*")) {
+                filters.push(Value::from(format!("rule-set:{name}")));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn needs_wildcard_translation(pattern: &str) -> bool {
@@ -877,5 +1039,48 @@ mod tests {
         );
         assert_eq!(rules[2]["match"], "*");
         assert_eq!(rules[2]["action"], "fake-ip");
+    }
+
+    #[test]
+    fn fake_ip_filter_preset_injects_mrs_provider_without_colliding_across_modes() {
+        let mut blacklist = config("  enhanced-mode: fake-ip\n  fake-ip-filter: ['+.lan']\n");
+        let existing: Value = yaml_serde::from_str(
+            "COR-FakeIP-Preset: {type: inline, behavior: domain, payload: ['a.test']}\n",
+        )
+        .unwrap();
+        blacklist.insert(Value::from("rule-providers"), existing);
+        apply_fake_ip_preset(&mut blacklist, FakeIpFilterPreset::DustinWin).unwrap();
+        compile_meow_fake_ip_filters(&mut blacklist).unwrap();
+        assert_eq!(
+            blacklist["rule-providers"]["COR-FakeIP-Preset-1"]["format"],
+            "mrs"
+        );
+        assert_eq!(
+            blacklist["rule-providers"]["COR-FakeIP-Preset-1"]["path"],
+            "./fakeip-presets/fakeip-filter.mrs"
+        );
+        let rules = blacklist["dns"]["response-rules"].as_sequence().unwrap();
+        assert!(
+            rules
+                .iter()
+                .any(|rule| rule["match"] == "rule-set:COR-FakeIP-Preset-1"
+                    && rule["action"] == "forward")
+        );
+
+        let mut rule_mode = config(
+            "  enhanced-mode: fake-ip\n  fake-ip-filter-mode: rule\n  fake-ip-filter: ['MATCH,fake-ip']\n",
+        );
+        apply_fake_ip_preset(&mut rule_mode, FakeIpFilterPreset::DustinWinLite).unwrap();
+        compile_meow_fake_ip_filters(&mut rule_mode).unwrap();
+        let rules = rule_mode["dns"]["response-rules"].as_sequence().unwrap();
+        assert_eq!(rules[0]["match"], "rule-set:COR-FakeIP-Preset");
+        assert_eq!(rules[0]["action"], "forward");
+        assert_eq!(rules[1]["match"], "*");
+        assert_eq!(rules[1]["action"], "fake-ip");
+
+        let mut unchanged = config("  enhanced-mode: fake-ip\n  fake-ip-filter: ['+.lan']\n");
+        let snapshot = unchanged.clone();
+        apply_fake_ip_preset(&mut unchanged, FakeIpFilterPreset::None).unwrap();
+        assert_eq!(unchanged, snapshot);
     }
 }

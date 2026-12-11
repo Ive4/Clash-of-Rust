@@ -137,6 +137,147 @@ impl Session {
         Ok(())
     }
 
+    pub fn import_rule_set_batch(
+        &mut self,
+        generation: u64,
+        items: &[(&RuleSetImport, &[u8])],
+        unchanged_ids: &[RuleSetId],
+        reused_ids: &[RuleSetId],
+        scheme_bindings: Option<(&str, &[(String, String)])>,
+    ) -> Result<core::config::rule_sets::RuleSetBatchImportResult> {
+        let mut catalog = self.mutable_catalog(generation)?;
+        if let Some((profile_id, _)) = scheme_bindings {
+            ensure!(
+                self.profiles.iter().any(|profile| profile.id == profile_id),
+                "Unknown profile"
+            );
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_secs();
+        let runtime = self.store.runtime();
+        let mut staged: Vec<(RuleSet, Option<RuleSet>, &[u8], bool)> =
+            Vec::with_capacity(items.len());
+        for &(draft, bytes) in items {
+            let previous = draft.id.map(|id| catalog.find(id).cloned()).transpose()?;
+            let set = catalog.candidate(draft, bytes, catalog.generation)?;
+            self.native.validate_rule_set_snapshot(&set, bytes)?;
+            let same_revision = previous
+                .as_ref()
+                .is_some_and(|old| old.snapshot_path() == set.snapshot_path());
+            catalog.select(set.clone(), now)?;
+            staged.push((set, previous, bytes, same_revision));
+        }
+        for &id in unchanged_ids {
+            catalog.find(id)?;
+            catalog.record_unchanged(id, now);
+        }
+        if let Some((profile_id, targets)) = scheme_bindings {
+            let mut merged = catalog
+                .bindings
+                .get(profile_id)
+                .cloned()
+                .unwrap_or_default();
+            let mut scheme_set_ids = std::collections::BTreeSet::new();
+            let mut ordered_scheme_bindings = Vec::with_capacity(targets.len());
+            for (tag, target) in targets {
+                let set = catalog
+                    .find_by_preset(tag)
+                    .with_context(|| format!("Missing preset rule set {tag}"))?;
+                scheme_set_ids.insert(set.id);
+                ordered_scheme_bindings.push(Binding {
+                    set_id: set.id,
+                    target: target.clone(),
+                });
+            }
+            merged.retain(|binding| !scheme_set_ids.contains(&binding.set_id));
+            merged.extend(ordered_scheme_bindings);
+            catalog.bindings.insert(profile_id.to_owned(), merged);
+            if staged.is_empty() {
+                catalog.advance()?;
+            }
+        }
+        let raw = self.rule_set_runtime(&catalog)?;
+        let mut written_new: Vec<(RuleSet, bool)> = Vec::with_capacity(staged.len());
+        let write_result = (|| -> Result<()> {
+            for (set, _, bytes, same_revision) in &staged {
+                let changed = if *same_revision {
+                    set.restore_snapshot(&runtime, bytes)?
+                } else {
+                    set.install_snapshot(&runtime, bytes)?;
+                    true
+                };
+                written_new.push((set.clone(), changed && !*same_revision));
+            }
+            Ok(())
+        })();
+        if let Err(error) = write_result {
+            for (set, remove_if_failed) in &written_new {
+                if *remove_if_failed {
+                    self.retire_rule_set_snapshot(set);
+                }
+            }
+            return Err(error);
+        }
+        if let Err(error) = self.commit_rule_set_catalog(generation, &catalog, &raw, false) {
+            if !error
+                .downcast_ref::<Recovery>()
+                .is_some_and(|recovery| matches!(recovery, Recovery::RuntimeFailed))
+            {
+                for (set, remove_if_failed) in &written_new {
+                    if *remove_if_failed {
+                        self.retire_rule_set_snapshot(set);
+                    }
+                }
+            }
+            return Err(error);
+        }
+        for (set, previous, _, same_revision) in &staged {
+            if !same_revision && let Some(old) = previous {
+                self.retire_rule_set_snapshot(old);
+            }
+            let _ = set;
+        }
+        Ok(core::config::rule_sets::RuleSetBatchImportResult {
+            imported: staged.iter().map(|(set, _, _, _)| set.id).collect(),
+            reused: reused_ids.to_vec(),
+            skipped_unchanged: unchanged_ids.len(),
+        })
+    }
+
+    pub fn record_rule_set_batch_status(
+        &self,
+        generation: u64,
+        unchanged_ids: &[RuleSetId],
+        failures: &[RuleSetId],
+    ) -> Result<()> {
+        let mut catalog = self.mutable_catalog(generation)?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_secs();
+        for &id in unchanged_ids {
+            catalog.find(id)?;
+            catalog.record_unchanged(id, now);
+        }
+        for &id in failures {
+            catalog.find(id)?;
+            catalog
+                .status
+                .entry(id)
+                .or_insert(RuleSetStatus {
+                    id,
+                    last_success_unix: None,
+                    last_error: None,
+                    pending_activation: false,
+                })
+                .last_error = Some(REFRESH_FAILED_SNAPSHOT_KEPT.into());
+        }
+        atomic_write(
+            &self.store.root.join("rule-sets.json"),
+            &serde_json::to_vec_pretty(&catalog)?,
+        )
+    }
+
     fn retire_rule_set_snapshot(&self, set: &RuleSet) {
         let runtime = self.store.runtime();
         // Verify the managed cache and its entry before unlinking.
@@ -342,6 +483,7 @@ rules: ['RULE-SET,<<,DIRECT', 'MATCH,DIRECT']
             source: RuleSetSource::LocalSnapshot,
             format: Format::Text,
             behavior: Behavior::Domain,
+            preset: None,
         };
         let bytes = b"original.example\n";
         let set = session.import_rule_set(0, &draft, bytes).unwrap();
@@ -417,6 +559,7 @@ rules: ['RULE-SET,<<,DIRECT', 'MATCH,DIRECT']
             source: RuleSetSource::LocalSnapshot,
             format: Format::Yaml,
             behavior: Behavior::Domain,
+            preset: None,
         };
         let bytes = b"payload: ['first.example']\n";
         let id = session.import_rule_set(0, &draft, bytes).unwrap();
@@ -504,6 +647,7 @@ rules: ['RULE-SET,<<,DIRECT', 'MATCH,DIRECT']
             source: RuleSetSource::LocalSnapshot,
             format: Format::Text,
             behavior: Behavior::Domain,
+            preset: None,
         };
         let id = session
             .import_rule_set(0, &draft, b"test.example\n")
@@ -537,5 +681,115 @@ rules: ['RULE-SET,<<,DIRECT', 'MATCH,DIRECT']
                 .collect::<Vec<_>>(),
             ["first.example", "second.example"]
         );
+    }
+
+    #[tokio::test]
+    async fn mobile_rule_set_batch_import_merges_scheme_and_records_status() {
+        let root = tempfile::tempdir().unwrap();
+        let mut session = Session::open(root.path().into(), Arc::new(Host::default())).unwrap();
+        session
+            .save_profile(
+                None,
+                "Managed",
+                "",
+                Some("proxies:\n  - { name: Node, type: direct }\nproxy-groups:\n  - { name: Proxy, type: select, proxies: [Node, DIRECT] }\nrules: ['MATCH,Proxy']\n"),
+            )
+            .await
+            .unwrap();
+        let profile = session.profiles.last().unwrap().id.clone();
+        session.activate(&profile).unwrap();
+        let custom_draft = RuleSetImport {
+            id: None,
+            label: "Custom".into(),
+            source: RuleSetSource::LocalSnapshot,
+            format: Format::Text,
+            behavior: Behavior::Domain,
+            preset: None,
+        };
+        let custom_id = session
+            .import_rule_set(0, &custom_draft, b"custom.example\n")
+            .unwrap();
+        session
+            .bind_rule_sets(
+                1,
+                &profile,
+                vec![Binding {
+                    set_id: custom_id,
+                    target: "DIRECT".into(),
+                }],
+            )
+            .unwrap();
+
+        let ads_draft = RuleSetImport {
+            id: None,
+            label: "Ads".into(),
+            source: RuleSetSource::LocalSnapshot,
+            format: Format::Text,
+            behavior: Behavior::Domain,
+            preset: Some("dustinwin:ads:list".into()),
+        };
+        let cn_draft = RuleSetImport {
+            id: None,
+            label: "CN".into(),
+            source: RuleSetSource::LocalSnapshot,
+            format: Format::Text,
+            behavior: Behavior::Domain,
+            preset: Some("dustinwin:cn:list".into()),
+        };
+        let result = session
+            .import_rule_set_batch(
+                2,
+                &[
+                    (&ads_draft, b"ads.example\n" as &[u8]),
+                    (&cn_draft, b"cn.example\n" as &[u8]),
+                ],
+                &[],
+                &[],
+                Some((
+                    &profile,
+                    &[
+                        ("dustinwin:ads:list".into(), "REJECT".into()),
+                        ("dustinwin:cn:list".into(), "DIRECT".into()),
+                    ],
+                )),
+            )
+            .unwrap();
+        assert_eq!(result.imported.len(), 2);
+        let catalog = session.rule_set_catalog().unwrap();
+        let bindings = catalog.view(&profile).bindings;
+        assert_eq!(bindings.len(), 3);
+        assert_eq!(bindings[0].set_id, custom_id);
+        assert_eq!(bindings[1].target, "REJECT");
+        assert_eq!(bindings[2].target, "DIRECT");
+
+        // Re-applying with unchanged sets should preserve bindings and update timestamp.
+        let generation = catalog.generation;
+        let ads_id = result.imported[0];
+        let cn_id = result.imported[1];
+        let reused = session
+            .import_rule_set_batch(
+                generation,
+                &[],
+                &[ads_id, cn_id],
+                &[ads_id, cn_id],
+                Some((
+                    &profile,
+                    &[
+                        ("dustinwin:ads:list".into(), "Proxy".into()),
+                        ("dustinwin:cn:list".into(), "DIRECT".into()),
+                    ],
+                )),
+            )
+            .unwrap();
+        assert_eq!(reused.skipped_unchanged, 2);
+        let catalog = session.rule_set_catalog().unwrap();
+        assert_eq!(catalog.view(&profile).bindings[1].target, "Proxy");
+
+        session
+            .record_rule_set_batch_status(catalog.generation, &[ads_id], &[cn_id])
+            .unwrap();
+        let catalog = session.rule_set_catalog().unwrap();
+        assert!(catalog.status[&ads_id].last_error.is_none());
+        assert!(catalog.status[&cn_id].last_error.is_some());
     }
 }

@@ -5,7 +5,7 @@ import { UiData, UiActions, Intent, RuleItem } from "../state.slint";
 import { RuleDragHandle } from "../components/rule-drag.slint";
 import { ListReorderGesture, ListReorderPreview } from "../components/list-reorder.slint";
 import { GeometryTarget } from "../components/geometry.slint";
-import { PageScroll, Label, Caption, Heading, ContentPanel, ActionButton, Badge, Field, Toggle, Select, Paragraph } from "../components/controls.slint";
+import { PageScroll, Label, Caption, Heading, ContentPanel, ActionButton, Badge, Field, Toggle, Select, Paragraph, Divider } from "../components/controls.slint";
 component RulesRow inherits Rectangle {
     min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
     in property <RuleItem> item;
@@ -14,6 +14,7 @@ component RulesRow inherits Rectangle {
     in property <bool> floating;
     in property <bool> wide;
     in property <bool> show-source;
+    in property <bool> show-divider;
     in property <length> policy-width-limit;
     property <string> source-label: root.item.source == "自定义" ? @tr("自定义")
         : root.item.source == "快捷规则" ? @tr("快捷规则")
@@ -28,9 +29,15 @@ component RulesRow inherits Rectangle {
     }
     background: root.floating || root.highlighted || root.item.selected || area.pressed ? Theme.accent-wash
         : area.has-hover || keys.has-focus ? Theme.inset : Theme.surface;
-    animate background { duration: Motion.fast; enabled: Motion.layout-active && !root.floating && !root.highlighted; }
-    border-radius: root.floating ? 6px : 0px;
-    border-width: root.floating ? 1px : 0px; border-color: Theme.accent;
+    animate background, border-color { duration: Motion.fast; enabled: Motion.layout-active && !root.floating && !root.highlighted; }
+    border-radius: 6px;
+    border-width: root.floating ? 1px : (root.highlighted || area.has-hover ? 1px : 0px);
+    border-color: root.floating || root.highlighted ? Theme.accent : Theme.subtle-line;
+    if !root.floating && root.show-divider && !area.has-hover && !root.highlighted && !root.item.selected: Rectangle {
+        x: 40px; y: parent.height - 1px;
+        width: max(0px, parent.width - 52px); height: 1px;
+        background: Theme.subtle-line; opacity: 0.65;
+    }
     HorizontalLayout { cross-axis-alignment: center; padding: Theme.content-gap; spacing: Theme.content-gap;
         RuleDragHandle {
             row-height: root.height + Theme.content-gap;
@@ -64,17 +71,43 @@ component RulesRow inherits Rectangle {
             GeometryTarget { key: root.floating ? "" : "rule-detail:" + root.item.id;
                 bounds: [identity.absolute-position.x, identity.absolute-position.y, identity.width, identity.height]; }
             HorizontalLayout { cross-axis-alignment: center; spacing: Theme.content-gap;
-                Caption { text: root.item.position; width: 24px; horizontal-stretch: 0; }
-                VerticalLayout { spacing: 4px; horizontal-stretch: 1;
-                    if root.wide: HorizontalLayout { spacing: 8px;
-                        Caption { text: root.item.kind; width: 118px; horizontal-stretch: 0; }
-                        Label { text: root.item.value; font-size: Theme.detail-size; opacity: root.item.enabled ? 1 : 0.5; }
-                    }
-                    if !root.wide: Label { text: root.item.value == "" ? root.item.kind : root.item.value; font-size: Theme.detail-size; opacity: root.item.enabled ? 1 : 0.5; }
-                    if !root.wide: Caption { text: root.item.kind + " · " + root.source-label; font-size: 12px * Theme.text-scale; }
+                Caption {
+                    text: root.item.position; width: 26px; horizontal-stretch: 0;
+                    horizontal-alignment: right; color: Theme.muted;
                 }
-                if root.show-source: Caption { text: root.source-label; width: 80px * Theme.text-scale; horizontal-stretch: 0; }
-                Badge { text: root.item.policy; width-limit: root.policy-width-limit;
+                VerticalLayout { spacing: 3px; horizontal-stretch: 1;
+                    if root.wide: HorizontalLayout { spacing: 10px; cross-axis-alignment: center;
+                        Rectangle {
+                            width: 118px; height: 22px; horizontal-stretch: 0;
+                            border-radius: 6px; background: Theme.inset;
+                            Caption {
+                                x: 8px; width: parent.width - 16px; height: parent.height;
+                                text: root.item.kind; color: Theme.secondary; font-weight: 500;
+                                overflow: elide;
+                            }
+                        }
+                        Label {
+                            text: root.item.value == "" ? root.item.kind : root.item.value;
+                            font-size: Theme.detail-size; font-weight: 500; overflow: elide;
+                            opacity: root.item.enabled ? 1 : 0.45;
+                        }
+                    }
+                    if !root.wide: Label {
+                        text: root.item.value == "" ? root.item.kind : root.item.value;
+                        font-size: Theme.detail-size; font-weight: 500; overflow: elide;
+                        opacity: root.item.enabled ? 1 : 0.45;
+                    }
+                    if !root.wide: Caption { text: root.item.kind + " · " + root.source-label; font-size: 12px * Theme.text-scale; overflow: elide; }
+                }
+                if root.show-source: Caption {
+                    text: root.source-label; width: 72px * Theme.text-scale; horizontal-stretch: 0;
+                    horizontal-alignment: right; color: Theme.muted; overflow: elide;
+                }
+                Badge {
+                    text: root.item.policy; width-limit: root.policy-width-limit;
+                    tone: root.item.policy == "DIRECT" ? 1
+                        : (root.item.policy == "REJECT" || root.item.policy == "REJECT-DROP") ? 3
+                        : 0;
                     border-width: Theme.seasonal ? 1px : 0px; border-color: Theme.accent;
                 }
             }
@@ -92,29 +125,35 @@ component RuleSetLibrary inherits ContentPanel {
     HorizontalLayout { cross-axis-alignment: center; spacing: Theme.content-gap;
         Heading { text: @tr("规则集库"); horizontal-stretch: 1; }
         if UiData.rule-set-pending: Badge { text: @tr("待重启生效"); tone: 2; }
+        ActionButton { text: @tr("刷新列表"); compact: true; enabled: root.ready; clicked => { UiActions.dispatch(Intent.rule-set-list, "", ""); } }
+        ActionButton { text: @tr("全部刷新"); compact: true; enabled: root.editable && UiData.rule-sets.length > 0; clicked => { UiActions.dispatch(Intent.rule-set-refresh-all, "", ""); } }
         ActionButton {
-            text: UiData.rule-set-open ? @tr("收起规则集库") : @tr("打开规则集库");
-            geometry-key: "rule-set-library";
+            text: @tr("收起"); compact: true; quiet: true;
             enabled: root.ready;
             clicked => { UiActions.dispatch(Intent.rule-set-toggle, "", ""); }
         }
     }
-    if UiData.rule-set-open: VerticalLayout {
-        spacing: Theme.content-gap;
-        if UiData.rule-set-error != "": Paragraph { text: UiData.rule-set-error; color: Theme.warning; }
-        HorizontalLayout { spacing: Theme.content-gap; cross-axis-alignment: center;
-            Select {
-                geometry-key: "rule-set-choice";
-                enabled: root.ready;
-                options: UiData.rule-set-options;
-                value: UiData.rule-set-choice == "" ? @tr("选择规则集") : UiData.rule-set-choice;
-                selected(index, value) => { UiActions.dispatch(Intent.rule-set-select, UiData.rule-sets[index].id, ""); }
-            }
-            ActionButton { text: @tr("刷新列表"); enabled: root.ready; clicked => { UiActions.dispatch(Intent.rule-set-list, "", ""); } }
+    if UiData.rule-set-error != "": Paragraph { text: UiData.rule-set-error; color: Theme.warning; }
+    if UiData.rule-set-notice != "": Paragraph { text: UiData.rule-set-notice; }
+    HorizontalLayout { spacing: Theme.content-gap; cross-axis-alignment: center;
+        Select {
+            geometry-key: "rule-set-choice";
+            horizontal-stretch: 1;
+            enabled: root.ready;
+            options: UiData.rule-set-options;
+            value: UiData.rule-set-choice == "" ? @tr("选择规则集") : UiData.rule-set-choice;
+            selected(index, value) => { UiActions.dispatch(Intent.rule-set-select, UiData.rule-sets[index].id, ""); }
         }
         if UiData.rule-set-ready && UiData.rule-sets.length == 0: Caption { text: @tr("尚未导入规则集"); }
-        if UiData.rule-set-selected: VerticalLayout {
-            spacing: Theme.content-gap;
+    }
+    if UiData.rule-set-selected: Rectangle {
+        border-radius: 12px;
+        background: Theme.inset;
+        border-width: 1px;
+        border-color: Theme.subtle-line;
+        height: selected-box.preferred-height;
+        selected-box := VerticalLayout {
+            padding: 12px; spacing: Theme.content-gap;
             Caption { text: UiData.rule-set-metadata; }
             if UiData.rule-set-selected-pending: Caption { text: @tr("此规则集的更改已保存，重启内核后生效"); color: Theme.warning; }
             if UiData.rule-set-last-success != "": Caption { text: @tr("上次成功更新 {}", UiData.rule-set-last-success); }
@@ -131,16 +170,19 @@ component RuleSetLibrary inherits ContentPanel {
             HorizontalLayout { spacing: Theme.content-gap;
                 ActionButton {
                     text: UiData.rule-set-selected-local ? @tr("替换快照") : @tr("刷新快照");
+                    compact: true;
                     enabled: root.editable;
                     clicked => { UiActions.dispatch(Intent.rule-set-refresh, "", ""); }
                 }
                 ActionButton {
                     text: @tr("预览快照");
+                    compact: true;
                     enabled: root.ready;
                     clicked => { UiActions.dispatch(Intent.rule-set-preview, "", ""); }
                 }
                 ActionButton {
                     text: @tr("移除");
+                    compact: true; danger: true;
                     enabled: root.editable && UiData.rule-set-can-remove;
                     clicked => { UiActions.dispatch(Intent.rule-set-remove, "", ""); }
                 }
@@ -148,6 +190,7 @@ component RuleSetLibrary inherits ContentPanel {
             if UiData.rule-set-preview-bytes != "": Caption { text: @tr("快照大小 {} 字节", UiData.rule-set-preview-bytes); }
             if UiData.rule-set-preview-count != "": Caption { text: @tr("运行规则数 {}", UiData.rule-set-preview-count); }
             if UiData.rule-set-preview-text != "": Paragraph { text: UiData.rule-set-preview-text; }
+            Divider { }
             if !UiData.rule-set-profile: Caption { text: @tr("请选择要绑定的订阅"); }
             if UiData.rule-set-profile: VerticalLayout {
                 spacing: Theme.content-gap;
@@ -156,32 +199,113 @@ component RuleSetLibrary inherits ContentPanel {
                 HorizontalLayout { spacing: Theme.content-gap;
                     Select {
                         geometry-key: "rule-set-target";
+                        horizontal-stretch: 1;
                         enabled: root.editable;
                         options: UiData.rule-policies;
                         value: UiData.rule-set-target == "" ? @tr("选择目标策略") : UiData.rule-set-target;
                         selected(index, value) => { UiActions.dispatch(Intent.rule-set-target, value, ""); }
                     }
-                    ActionButton { text: @tr("绑定规则集"); enabled: root.editable && UiData.rule-set-target != ""; clicked => { UiActions.dispatch(Intent.rule-set-bind, "", ""); } }
-                    ActionButton { text: @tr("解除绑定"); enabled: root.editable && UiData.rule-set-current-target != ""; clicked => { UiActions.dispatch(Intent.rule-set-unbind, "", ""); } }
+                    ActionButton { text: @tr("绑定规则集"); compact: true; primary: true; enabled: root.editable && UiData.rule-set-target != ""; clicked => { UiActions.dispatch(Intent.rule-set-bind, "", ""); } }
+                    ActionButton { text: @tr("解除绑定"); compact: true; enabled: root.editable && UiData.rule-set-current-target != ""; clicked => { UiActions.dispatch(Intent.rule-set-unbind, "", ""); } }
                 }
             }
         }
-        Heading { text: @tr("导入规则集"); }
+    }
+    Divider { }
+    HorizontalLayout { cross-axis-alignment: center; spacing: Theme.content-gap;
+        Heading { text: @tr("导入规则集"); horizontal-stretch: 1; }
+        Select {
+            geometry-key: "rule-set-source-type";
+            enabled: root.editable;
+            options: [@tr("DustinWin 预设"), @tr("DustinWin 分流方案"), "HTTPS", @tr("本地文件")];
+            value: UiData.rule-set-import-mode == "preset" ? self.options[0] : UiData.rule-set-import-mode == "scheme" ? self.options[1] : (UiData.rule-set-import-mode == "local" || UiData.rule-set-local) ? self.options[3] : self.options[2];
+            selected(index, value) => { UiActions.dispatch(Intent.rule-set-import-mode, index == 0 ? "preset" : index == 1 ? "scheme" : index == 3 ? "local" : "https", ""); }
+        }
+    }
+    if UiData.rule-set-import-mode == "preset": VerticalLayout {
+        spacing: Theme.content-gap;
+        Select {
+            geometry-key: "rule-set-preset";
+            enabled: root.editable;
+            options: UiData.rule-set-preset-options;
+            value: UiData.rule-set-preset-choice;
+            selected(index, value) => { UiActions.dispatch(Intent.rule-set-preset, value, ""); }
+        }
+        if UiData.rule-set-preset-description != "": Caption { text: UiData.rule-set-preset-description; wrap: word-wrap; }
         HorizontalLayout { spacing: Theme.content-gap;
-            Field {
-                enabled: root.editable;
-                placeholder: @tr("规则集名称");
-                focus-id: "rule-set-name";
-                text <=> UiData.rule-set-name;
-                edited(value) => { UiActions.dispatch(Intent.rule-set-name, value, ""); }
-            }
             Select {
-                geometry-key: "rule-set-source-type";
+                geometry-key: "rule-set-preset-format";
                 enabled: root.editable;
-                options: ["HTTPS", @tr("本地文件")];
-                value: UiData.rule-set-local ? self.options[1] : self.options[0];
-                selected(index, value) => { UiActions.dispatch(Intent.rule-set-local, index == 1 ? "true" : "false", ""); }
+                options: ["mrs", "text"];
+                value: UiData.rule-set-format == "yaml" ? "mrs" : UiData.rule-set-format;
+                selected(index, value) => { UiActions.dispatch(Intent.rule-set-format, value, ""); }
             }
+            ActionButton {
+                primary: true; text: @tr("导入预设规则集"); enabled: root.editable;
+                clicked => { UiActions.dispatch(Intent.rule-set-preset-import, "", ""); }
+            }
+        }
+    }
+    if UiData.rule-set-import-mode == "scheme": VerticalLayout {
+        spacing: Theme.content-gap;
+        Select {
+            geometry-key: "rule-set-scheme";
+            enabled: root.editable;
+            options: UiData.rule-set-scheme-options;
+            value: UiData.rule-set-scheme-choice;
+            selected(index, value) => { UiActions.dispatch(Intent.rule-set-scheme, value, ""); }
+        }
+        if UiData.rule-set-scheme-description != "": Caption { text: UiData.rule-set-scheme-description; wrap: word-wrap; }
+        if !UiData.rule-set-profile: Caption { text: @tr("请选择要绑定的订阅"); }
+        if UiData.rule-set-profile: VerticalLayout {
+            spacing: Theme.content-gap;
+            HorizontalLayout { spacing: Theme.content-gap;
+                Select {
+                    geometry-key: "rule-set-scheme-proxy";
+                    enabled: root.editable;
+                    options: UiData.rule-policies;
+                    value: UiData.rule-set-scheme-proxy == "" ? @tr("选择目标策略") : UiData.rule-set-scheme-proxy;
+                    selected(index, value) => { UiActions.dispatch(Intent.rule-set-scheme-proxy, value, ""); }
+                }
+                Select {
+                    geometry-key: "rule-set-scheme-format";
+                    enabled: root.editable;
+                    options: ["mrs", "text"];
+                    value: UiData.rule-set-format == "yaml" ? "mrs" : UiData.rule-set-format;
+                    selected(index, value) => { UiActions.dispatch(Intent.rule-set-format, value, ""); }
+                }
+            }
+            HorizontalLayout { spacing: Theme.content-gap;
+                Field {
+                    enabled: root.editable;
+                    placeholder: @tr("直连策略（默认 DIRECT）");
+                    focus-id: "rule-set-scheme-direct";
+                    text <=> UiData.rule-set-scheme-direct;
+                    edited(value) => { UiActions.dispatch(Intent.rule-set-scheme-direct, value, ""); }
+                }
+                Field {
+                    enabled: root.editable;
+                    placeholder: @tr("拦截策略（默认 REJECT）");
+                    focus-id: "rule-set-scheme-reject";
+                    text <=> UiData.rule-set-scheme-reject;
+                    edited(value) => { UiActions.dispatch(Intent.rule-set-scheme-reject, value, ""); }
+                }
+                ActionButton {
+                    primary: true; text: @tr("应用分流方案");
+                    enabled: root.editable && UiData.rule-set-scheme-proxy != "";
+                    clicked => { UiActions.dispatch(Intent.rule-set-scheme-apply, "", ""); }
+                }
+            }
+        }
+    }
+    if UiData.rule-set-import-mode != "preset" && UiData.rule-set-import-mode != "scheme": VerticalLayout {
+        spacing: Theme.content-gap;
+        Field {
+            enabled: root.editable;
+            placeholder: @tr("规则集名称");
+            focus-id: "rule-set-name";
+            text <=> UiData.rule-set-name;
+            edited(value) => { UiActions.dispatch(Intent.rule-set-name, value, ""); }
         }
         Field {
             enabled: root.editable;
@@ -218,12 +342,55 @@ export component RulesPage inherits PageSurface {
     property <string> drag-id;
     property <string> drag-target;
     property <RuleItem> drag-item;
-    property <length> row-extent: max(root.width >= 740px ? 44px : 56px, Theme.body-size * 2.5 + 8px) + Theme.content-gap;
+    property <length> row-extent: max(root.width >= 740px ? 46px : 58px, Theme.body-size * 2.5 + 8px) + Theme.content-gap;
     property <string> drag-context: UiData.page-offset + "/" + UiData.query + "/" + UiData.rule-profile-id + "/" + UiData.rule-source
         + "/" + (root.width / 1px) + "/" + (root.height / 1px) + "/" + Theme.text-scale;
     changed drag-context => { root.drag-id = ""; root.drag-target = ""; }
     VerticalLayout {
-        spacing: Theme.page-gap;
+        spacing: Theme.content-gap;
+        ContentPanel {
+            vertical-padding: 10px; horizontal-padding: 14px; gap: 8px;
+            HorizontalLayout { cross-axis-alignment: center; spacing: Theme.content-gap;
+                Select {
+                    geometry-key: "rule-profile";
+                    horizontal-stretch: 1;
+                    enabled: !UiData.working;
+                    options: UiData.rule-profile-options;
+                    value: UiData.rule-profile-id == "" ? @tr("选择订阅") : UiData.rule-profile;
+                    selected(index, value) => { UiActions.dispatch(Intent.rule-profile, UiData.rule-profiles[index].id, ""); }
+                }
+                Badge { text: UiData.rule-dirty ? @tr("尚未应用") : @tr("已载入"); tone: UiData.rule-dirty ? 2 : 1; }
+                ActionButton {
+                    text: UiData.rule-set-open ? @tr("收起规则集库") : @tr("规则集库");
+                    geometry-key: "rule-set-library";
+                    compact: true; selected: UiData.rule-set-open;
+                    enabled: !UiData.working && !UiData.exiting;
+                    clicked => { UiActions.dispatch(Intent.rule-set-toggle, "", ""); }
+                }
+                if UiData.rule-set-pending: Badge { text: @tr("待重启生效"); tone: 2; }
+                ActionButton {
+                    text: @tr("+ 新建规则"); primary: true; compact: true;
+                    enabled: !UiData.protected && !UiData.protection-pending && UiData.rule-types.length > 0 && !UiData.working;
+                    clicked => { UiActions.dispatch(Intent.rule-add, "", ""); }
+                }
+            }
+            HorizontalLayout { cross-axis-alignment: center; spacing: Theme.content-gap;
+                Field {
+                    enabled: !UiData.working;
+                    placeholder: @tr("搜索规则类型、内容或策略");
+                    focus-id: "page-search";
+                    text <=> UiData.query;
+                    edited(value) => { UiActions.dispatch(Intent.query, value, ""); }
+                }
+                Select {
+                    geometry-key: "rule-source";
+                    enabled: !UiData.working; width: 124px; horizontal-stretch: 0;
+                    options: [@tr("全部来源"), @tr("自定义"), @tr("快捷规则"), @tr("订阅")];
+                    value: self.options[UiData.rule-source == "自定义" ? 1 : UiData.rule-source == "快捷规则" ? 2 : UiData.rule-source == "订阅" ? 3 : 0];
+                    selected(index, value) => { UiActions.dispatch(Intent.rule-filter, "" + index, ""); }
+                }
+            }
+        }
         Rectangle {
             min-height: 0px; vertical-stretch: 1;
             pager := PageTurn {
@@ -236,23 +403,15 @@ export component RulesPage inherits PageSurface {
                 content-key: UiData.query + "/" + UiData.rule-profile-id;
                 content-y <=> UiData.scroll-rules;
                 VerticalLayout {
-                    alignment: start; padding-right: Theme.content-gap; spacing: Theme.page-gap;
-                    HorizontalLayout { cross-axis-alignment: center; spacing: Theme.content-gap;
-                        Select { geometry-key: "rule-profile"; enabled: !UiData.working; options: UiData.rule-profile-options; value: UiData.rule-profile-id == "" ? @tr("选择订阅") : UiData.rule-profile; selected(index, value) => { UiActions.dispatch(Intent.rule-profile, UiData.rule-profiles[index].id, ""); } }
-                        Badge { text: UiData.rule-dirty ? @tr("尚未应用") : @tr("已载入"); tone: UiData.rule-dirty ? 2 : 1; }
-                    }
-                    HorizontalLayout { cross-axis-alignment: center; spacing: Theme.content-gap;
-                        Field { enabled: !UiData.working; placeholder: @tr("搜索规则类型、内容或策略"); focus-id: "page-search"; text <=> UiData.query; edited(value) => { UiActions.dispatch(Intent.query, value, ""); } }
-                        Select { geometry-key: "rule-source"; enabled: !UiData.working; width: 120px; horizontal-stretch: 0; options: [@tr("全部来源"), @tr("自定义"), @tr("快捷规则"), @tr("订阅")]; value: self.options[UiData.rule-source == "自定义" ? 1 : UiData.rule-source == "快捷规则" ? 2 : UiData.rule-source == "订阅" ? 3 : 0]; selected(index, value) => { UiActions.dispatch(Intent.rule-filter, "" + index, ""); } }
-                        ActionButton { text: @tr("+ 新建规则"); primary: true; enabled: !UiData.protected && !UiData.protection-pending && UiData.rule-types.length > 0 && !UiData.working; clicked => { UiActions.dispatch(Intent.rule-add, "", ""); } }
-                    }
-                    RuleSetLibrary { }
+                    alignment: start; padding-right: Theme.content-gap; spacing: Theme.content-gap;
+                    if UiData.rule-set-open: RuleSetLibrary { }
                     rules := ContentPanel {
                         postal-envelope: true;
                         for rule[index] in UiData.rules: RulesRow {
                             height: root.row-extent - Theme.content-gap;
                             item: rule; drag-context: root.drag-context;
                             wide: root.width >= 740px; show-source: root.width >= 900px;
+                            show-divider: index + 1 < UiData.rules.length;
                             policy-width-limit: root.width * 0.2;
                             highlighted: root.drag-target == rule.id;
                             opacity: gesture.reordering && gesture.drag-index == index ? 0.25 : 1;
@@ -303,16 +462,22 @@ export component RulesPage inherits PageSurface {
                 cancelled => { root.drag-id = ""; root.drag-target = ""; }
             }
         }
-        if UiData.rule-dirty: ContentPanel {
-            vertical-padding: 8px;
-            HorizontalLayout { cross-axis-alignment: center; spacing: Theme.content-gap;
-                Caption { text: @tr("● 修改尚未应用"); color: Theme.warning; }
+        if UiData.rule-dirty: Rectangle {
+            height: dirty-bar.preferred-height;
+            border-radius: 12px;
+            background: Theme.warning-wash;
+            border-width: 1px;
+            border-color: Theme.warning.with-alpha(0.28);
+            dirty-bar := HorizontalLayout {
+                padding-left: 14px; padding-right: 12px; padding-top: 8px; padding-bottom: 8px;
+                cross-axis-alignment: center; spacing: Theme.content-gap;
+                Caption { text: @tr("● 修改尚未应用"); color: Theme.warning; horizontal-stretch: 1; }
                 ActionButton { text: @tr("放弃"); compact: true; quiet: true; enabled: !UiData.protected && !UiData.protection-pending && !UiData.working; clicked => { UiActions.dispatch(Intent.rule-discard, "", ""); } }
                 ActionButton { text: @tr("应用修改"); compact: true; primary: true; enabled: !UiData.protected && !UiData.protection-pending && !UiData.working; clicked => { UiActions.dispatch(Intent.rule-apply, "", ""); } }
             }
         }
         HorizontalLayout { cross-axis-alignment: center; spacing: Theme.content-gap;
-            Caption { text: UiData.page-status; }
+            Caption { text: UiData.page-status; horizontal-stretch: 1; }
             ActionButton { text: @tr("上一页"); compact: true; enabled: !UiData.working && UiData.previous; clicked => { pager.request-at(-1, "", rules.absolute-position.y); } }
             ActionButton { text: @tr("下一页"); compact: true; enabled: !UiData.working && UiData.next; clicked => { pager.request-at(1, "", rules.absolute-position.y); } }
         }

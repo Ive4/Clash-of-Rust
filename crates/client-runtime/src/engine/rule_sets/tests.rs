@@ -73,6 +73,7 @@ async fn rule_set_refresh_pinned_engine_commits_and_recovers() {
         source: RuleSetSource::LocalSnapshot,
         format: Format::Text,
         behavior: Behavior::Domain,
+        preset: None,
     };
     let bytes = b"example.test\n";
     let local = tmp.path().join("source.txt");
@@ -298,6 +299,7 @@ fn rule_set_refresh_rejects_foreign_destinations_even_on_unbound_profiles() {
                 format: Format::Text,
                 behavior: Behavior::Domain,
                 source: RuleSetSource::LocalSnapshot,
+                preset: None,
             },
             bytes,
             0,
@@ -422,6 +424,7 @@ async fn rule_set_refresh_cleanup_and_private_sibling_status() {
         source: RuleSetSource::LocalSnapshot,
         format: Format::Text,
         behavior: Behavior::Domain,
+        preset: None,
     };
     let mut catalog = Catalog::default();
     let mut bindings = Vec::new();
@@ -528,6 +531,7 @@ async fn rule_set_preview_reports_revision_of_the_installed_snapshot() {
         source: RuleSetSource::LocalSnapshot,
         format: Format::Text,
         behavior: Behavior::Domain,
+        preset: None,
     };
     let bytes = b"example.test\n";
     let set = catalog
@@ -582,6 +586,7 @@ async fn acquire_rule_set_releases_shared_lock_during_preparation_and_validation
         source: RuleSetSource::LocalSnapshot,
         format: Format::Text,
         behavior: Behavior::Domain,
+        preset: None,
     };
     let shared_for_task = Arc::clone(&shared);
     let mut task = tokio::spawn(async move {
@@ -650,6 +655,7 @@ async fn acquire_rule_set_rejects_stale_generation_after_unlocked_validation_and
         source: RuleSetSource::LocalSnapshot,
         format: Format::Text,
         behavior: Behavior::Domain,
+        preset: None,
     };
     let shared_for_task = Arc::clone(&shared);
     let mut task = tokio::spawn(async move {
@@ -689,4 +695,498 @@ async fn acquire_rule_set_rejects_stale_generation_after_unlocked_validation_and
     let cache_dir = cache_directory(&store.runtime()).unwrap();
     let entries: Vec<_> = std::fs::read_dir(cache_dir).unwrap().collect();
     assert!(entries.is_empty(), "orphaned snapshot was not cleaned up");
+}
+
+async fn spawn_mock_release_server(
+    assets: Vec<(String, Vec<u8>, Option<String>)>,
+    max_requests: usize,
+) -> (
+    String,
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    tokio::task::JoinHandle<()>,
+) {
+    use sha2::{Digest, Sha256};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{addr}");
+    let asset_downloads = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&asset_downloads);
+    let release_body = serde_json::json!({
+        "assets": assets.iter().map(|(name, bytes, override_digest)| {
+            let digest = override_digest.clone().unwrap_or_else(|| {
+                format!("sha256:{}", crate::file_hash::hex(Sha256::digest(bytes)))
+            });
+            serde_json::json!({
+                "name": name,
+                "size": bytes.len(),
+                "digest": digest,
+                "browser_download_url": format!("{base_url}/assets/{name}"),
+            })
+        }).collect::<Vec<_>>()
+    })
+    .to_string();
+    let release_url = format!("{base_url}/release");
+    let task = tokio::spawn(async move {
+        for _ in 0..max_requests {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                let mut buf = [0u8; 1024];
+                let n = socket.read(&mut buf).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buf[..n]);
+            }
+            let first_line = String::from_utf8_lossy(&request)
+                .lines()
+                .next()
+                .unwrap_or("")
+                .to_owned();
+            let path = first_line.split_whitespace().nth(1).unwrap_or("/");
+            if path == "/release" {
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\nContent-Type: application/json\r\n\r\n{release_body}",
+                    release_body.len()
+                );
+                socket.write_all(resp.as_bytes()).await.unwrap();
+            } else if let Some(name) = path.strip_prefix("/assets/")
+                && let Some((_, bytes, _)) = assets.iter().find(|(n, _, _)| n == name)
+            {
+                counter.fetch_add(1, Ordering::SeqCst);
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    bytes.len()
+                );
+                socket.write_all(header.as_bytes()).await.unwrap();
+                socket.write_all(bytes).await.unwrap();
+            } else {
+                socket
+                    .write_all(
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .await
+                    .unwrap();
+            }
+        }
+    });
+    (release_url, asset_downloads, task)
+}
+
+#[tokio::test]
+async fn import_rule_set_presets_verifies_sha256_and_skips_unchanged_snapshots() {
+    use std::sync::atomic::Ordering;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::at(tmp.path().into()).unwrap();
+    let mut engine = super::super::test_support::fixture(store.clone());
+    engine.test_desktop = Some(super::super::test_support::DesktopController {
+        qualified: true,
+        running: Some(false),
+        #[cfg(target_os = "linux")]
+        start: None,
+        system_proxy: Default::default(),
+        validate: |_| Ok(()),
+        validate_hook: None,
+    });
+    store.save_settings(&engine.settings).unwrap();
+    let shared = Arc::new(tokio::sync::Mutex::new(engine));
+
+    let ai_bytes = b"openai.com\n".to_vec();
+    let cn_bytes = b"baidu.com\n".to_vec();
+    let (release_url, downloads, server) = spawn_mock_release_server(
+        vec![
+            ("ai.list".into(), ai_bytes.clone(), None),
+            ("cn.list".into(), cn_bytes.clone(), None),
+        ],
+        10,
+    )
+    .await;
+
+    let first = Engine::import_rule_set_presets_with(
+        &shared,
+        vec!["dustinwin/ai".into(), "cn".into(), "ai".into()],
+        Format::Text,
+        0,
+        &release_url,
+        true,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(first.imported.len(), 2);
+    assert!(first.reused.is_empty());
+    assert_eq!(downloads.load(Ordering::SeqCst), 2);
+
+    let second = Engine::import_rule_set_presets_with(
+        &shared,
+        vec!["ai".into(), "cn".into()],
+        Format::Text,
+        2,
+        &release_url,
+        true,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(second.imported.is_empty());
+    assert_eq!(second.reused.len(), 2);
+    assert_eq!(second.skipped_unchanged, 2);
+    assert_eq!(
+        downloads.load(Ordering::SeqCst),
+        2,
+        "unchanged preset SHA256 must skip downloading assets"
+    );
+    server.abort();
+
+    // Tampered SHA256 must be rejected atomically without leaving orphaned snapshots.
+    let (bad_url, _, bad_server) = spawn_mock_release_server(
+        vec![(
+            "gfw.list".into(),
+            b"google.com\n".to_vec(),
+            Some(format!("sha256:{}", "0".repeat(64))),
+        )],
+        4,
+    )
+    .await;
+    let err = Engine::import_rule_set_presets_with(
+        &shared,
+        vec!["gfw".into()],
+        Format::Text,
+        2,
+        &bad_url,
+        true,
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(format!("{err:#}").contains("SHA256"), "{err:#}");
+    bad_server.abort();
+    assert_eq!(Catalog::load(&store.root).unwrap().sets.len(), 2);
+}
+
+#[tokio::test]
+async fn apply_rule_set_scheme_merges_bindings_atomically_and_rolls_back_on_bad_target() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::at(tmp.path().into()).unwrap();
+    let mut engine = super::super::test_support::fixture(store.clone());
+    engine.test_desktop = Some(super::super::test_support::DesktopController {
+        qualified: true,
+        running: Some(false),
+        #[cfg(target_os = "linux")]
+        start: None,
+        system_proxy: Default::default(),
+        validate: |_| Ok(()),
+        validate_hook: None,
+    });
+    let profile = uuid::Uuid::new_v4().to_string();
+    engine.profiles.push(Profile {
+        age_secret_key: None,
+        id: profile.clone(),
+        name: "Main".into(),
+        source: String::new(),
+        updated: 0,
+        usage: None,
+        builtin: false,
+    });
+    std::fs::write(
+        store.profile_path(&profile).unwrap(),
+        "proxies:\n  - {name: ProxyNode, type: direct}\nproxy-groups:\n  - {name: Select, type: select, proxies: [ProxyNode, DIRECT]}\nrules:\n  - MATCH,Select\n",
+    )
+    .unwrap();
+    engine.settings.active_profile = Some(profile.clone());
+    store.save_settings(&engine.settings).unwrap();
+
+    // Add one pre-existing custom binding that must survive scheme application.
+    let custom_draft = RuleSetImport {
+        id: None,
+        label: "Custom".into(),
+        source: RuleSetSource::LocalSnapshot,
+        format: Format::Text,
+        behavior: Behavior::Domain,
+        preset: None,
+    };
+    let custom_bytes = b"custom.example.test\n";
+    let custom_status = engine
+        .commit_rule_set(custom_draft, custom_bytes, 0)
+        .await
+        .unwrap();
+    engine
+        .bind_rule_sets(
+            &profile,
+            vec![Binding {
+                set_id: custom_status.id,
+                target: "DIRECT".into(),
+            }],
+            1,
+        )
+        .await
+        .unwrap();
+    let shared = Arc::new(tokio::sync::Mutex::new(engine));
+
+    let scheme_assets = vec![
+        ("private.list".into(), b"localhost\n".to_vec(), None),
+        ("cn-lite.list".into(), b"qq.com\n".to_vec(), None),
+        ("proxy.list".into(), b"github.com\n".to_vec(), None),
+        ("privateip.list".into(), b"127.0.0.0/8\n".to_vec(), None),
+        ("cnip.list".into(), b"1.2.4.0/24\n".to_vec(), None),
+    ];
+    let (release_url, _, server) = spawn_mock_release_server(scheme_assets, 20).await;
+
+    // Invalid target policy must roll back without storing scheme sets.
+    let err = Engine::apply_rule_set_scheme_with(
+        &shared,
+        "dustinwin-light".into(),
+        profile.clone(),
+        "MissingPolicy".into(),
+        None,
+        None,
+        Format::Text,
+        2,
+        &release_url,
+        true,
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(format!("{err:#}").contains("MissingPolicy"), "{err:#}");
+    assert_eq!(Catalog::load(&store.root).unwrap().sets.len(), 1);
+
+    // Valid target commits all 5 scheme sets + binds them after the existing custom binding.
+    let applied = Engine::apply_rule_set_scheme_with(
+        &shared,
+        "dustinwin-light".into(),
+        profile.clone(),
+        "Select".into(),
+        None,
+        None,
+        Format::Text,
+        2,
+        &release_url,
+        true,
+        None,
+    )
+    .await
+    .unwrap();
+    server.abort();
+    assert_eq!(applied.imported.len(), 5);
+    let catalog = Catalog::load(&store.root).unwrap();
+    let bindings = catalog.view(&profile).bindings;
+    assert_eq!(bindings.len(), 6);
+    assert_eq!(bindings[0].set_id, custom_status.id);
+    assert_eq!(bindings[0].target, "DIRECT");
+    assert_eq!(bindings[1].target, "DIRECT"); // private
+    assert_eq!(bindings[2].target, "DIRECT"); // cn-lite
+    assert_eq!(bindings[3].target, "Select"); // proxy
+    assert_eq!(bindings[4].target, "DIRECT"); // privateip
+    assert_eq!(bindings[5].target, "DIRECT"); // cnip
+}
+
+#[tokio::test]
+async fn refresh_all_rule_sets_skips_unchanged_and_preserves_failed_snapshots() {
+    use std::sync::atomic::Ordering;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::at(tmp.path().into()).unwrap();
+    let mut engine = super::super::test_support::fixture(store.clone());
+    engine.test_desktop = Some(super::super::test_support::DesktopController {
+        qualified: true,
+        running: Some(false),
+        #[cfg(target_os = "linux")]
+        start: None,
+        system_proxy: Default::default(),
+        validate: |_| Ok(()),
+        validate_hook: None,
+    });
+    store.save_settings(&engine.settings).unwrap();
+    let shared = Arc::new(tokio::sync::Mutex::new(engine));
+
+    let ai_v1 = b"openai.com\n".to_vec();
+    let cn_v1 = b"baidu.com\n".to_vec();
+    let (release_v1, _, server_v1) = spawn_mock_release_server(
+        vec![
+            ("ai.list".into(), ai_v1.clone(), None),
+            ("cn.list".into(), cn_v1.clone(), None),
+        ],
+        10,
+    )
+    .await;
+    Engine::import_rule_set_presets_with(
+        &shared,
+        vec!["ai".into(), "cn".into()],
+        Format::Text,
+        0,
+        &release_v1,
+        true,
+        None,
+    )
+    .await
+    .unwrap();
+    server_v1.abort();
+
+    // Add a failing HTTPS set pointing to an unreachable local listener.
+    let dead_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dead_addr = dead_listener.local_addr().unwrap();
+    drop(dead_listener);
+    let failing_id = {
+        let mut engine = shared.lock().await;
+        let draft = RuleSetImport {
+            id: None,
+            label: "Failing".into(),
+            source: RuleSetSource::Https(
+                reqwest::Url::parse(&format!("https://{dead_addr}/rules.txt")).unwrap(),
+            ),
+            format: Format::Text,
+            behavior: Behavior::Domain,
+            preset: None,
+        };
+        engine
+            .commit_rule_set(draft, b"kept.test\n", 2)
+            .await
+            .unwrap()
+            .id
+    };
+
+    // In v2, ai is unchanged and cn has updated content.
+    let cn_v2 = b"baidu.com\nqq.com\n".to_vec();
+    let (release_v2, downloads_v2, server_v2) = spawn_mock_release_server(
+        vec![
+            ("ai.list".into(), ai_v1.clone(), None),
+            ("cn.list".into(), cn_v2.clone(), None),
+        ],
+        10,
+    )
+    .await;
+    let summary = Engine::refresh_all_rule_sets_with(&shared, &release_v2, true, None)
+        .await
+        .unwrap();
+    server_v2.abort();
+
+    assert_eq!(summary.updated, 1);
+    assert_eq!(summary.unchanged, 1);
+    assert_eq!(summary.failed.len(), 1);
+    assert_eq!(summary.failed[0].id, failing_id);
+    assert_eq!(
+        downloads_v2.load(Ordering::SeqCst),
+        1,
+        "only the changed asset should be downloaded"
+    );
+
+    let catalog = Catalog::load(&store.root).unwrap();
+    let cn_set = catalog
+        .find_by_preset(&crate::config::rule_set_presets::preset_tag(
+            "cn",
+            Format::Text,
+        ))
+        .unwrap();
+    assert_eq!(cn_set.snapshot_bytes(&store.runtime()).unwrap(), cn_v2);
+    let failing_set = catalog.find(failing_id).unwrap();
+    assert_eq!(
+        failing_set.snapshot_bytes(&store.runtime()).unwrap(),
+        b"kept.test\n"
+    );
+    assert!(catalog.status[&failing_id].last_error.is_some());
+}
+
+#[tokio::test]
+async fn set_fake_ip_filter_preset_verifies_sha256_reuses_matching_snapshot_and_disables_cleanly() {
+    use std::sync::atomic::Ordering;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::at(tmp.path().into()).unwrap();
+    let mut engine = super::super::test_support::fixture(store.clone());
+    engine.test_desktop = Some(super::super::test_support::DesktopController {
+        qualified: true,
+        running: Some(false),
+        #[cfg(target_os = "linux")]
+        start: None,
+        system_proxy: Default::default(),
+        validate: |_| Ok(()),
+        validate_hook: None,
+    });
+    engine.settings.dns_override = true;
+    engine.settings.fake_ip = true;
+    store.save_settings(&engine.settings).unwrap();
+
+    let mut invalid_settings = engine.settings.clone();
+    invalid_settings.fake_ip_filter_preset = FakeIpFilterPreset::DustinWin;
+    assert!(engine.save_settings(invalid_settings).await.is_err());
+    let mut invalid_geo = engine.settings.clone();
+    invalid_geo.geo_source = clash_client_core::geodata::GeoSource::DustinWinAll;
+    assert!(engine.save_settings(invalid_geo).await.is_err());
+
+    let shared = Arc::new(tokio::sync::Mutex::new(engine));
+    let v1 = b"fakeip-mrs-v1".to_vec();
+    let (release_v1, downloads_v1, server_v1) =
+        spawn_mock_release_server(vec![("fakeip-filter.mrs".into(), v1.clone(), None)], 10).await;
+
+    Engine::set_fake_ip_filter_preset_with(
+        &shared,
+        FakeIpFilterPreset::DustinWin,
+        &release_v1,
+        true,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(downloads_v1.load(Ordering::SeqCst), 1);
+    let preset_file = fake_ip_preset_path(&store.runtime(), FakeIpFilterPreset::DustinWin).unwrap();
+    let sha_file =
+        fake_ip_preset_sha256_path(&store.runtime(), FakeIpFilterPreset::DustinWin).unwrap();
+    assert_eq!(std::fs::read(&preset_file).unwrap(), v1);
+    assert_eq!(
+        std::fs::read_to_string(&sha_file).unwrap().trim(),
+        clash_client_core::file_hash::hex(sha256_bytes(&v1))
+    );
+    assert_eq!(
+        shared.lock().await.settings.fake_ip_filter_preset,
+        FakeIpFilterPreset::DustinWin
+    );
+
+    // Switching off then back on with unchanged remote digest skips downloading.
+    Engine::set_fake_ip_filter_preset_with(
+        &shared,
+        FakeIpFilterPreset::None,
+        &release_v1,
+        true,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        shared.lock().await.settings.fake_ip_filter_preset,
+        FakeIpFilterPreset::None
+    );
+
+    Engine::set_fake_ip_filter_preset_with(
+        &shared,
+        FakeIpFilterPreset::DustinWin,
+        &release_v1,
+        true,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(downloads_v1.load(Ordering::SeqCst), 1);
+    server_v1.abort();
+
+    // refresh_all updates outdated Fake-IP preset snapshot atomically.
+    let v2 = b"fakeip-mrs-v2".to_vec();
+    let (release_v2, downloads_v2, server_v2) =
+        spawn_mock_release_server(vec![("fakeip-filter.mrs".into(), v2.clone(), None)], 10).await;
+    Engine::refresh_all_rule_sets_with(&shared, &release_v2, true, None)
+        .await
+        .unwrap();
+    server_v2.abort();
+    assert_eq!(downloads_v2.load(Ordering::SeqCst), 1);
+    assert_eq!(std::fs::read(&preset_file).unwrap(), v2);
+    assert_eq!(
+        std::fs::read_to_string(&sha_file).unwrap().trim(),
+        clash_client_core::file_hash::hex(sha256_bytes(&v2))
+    );
 }

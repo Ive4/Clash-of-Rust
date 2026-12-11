@@ -10,7 +10,7 @@ pub(crate) mod network;
 mod subscriptions;
 mod transport;
 use crate::config::profile_extensions::{ProfileExtension, ScriptApproval, ScriptDraft};
-use crate::config::rule_sets::{Binding, RuleSetId, RuleSetImport};
+use crate::config::rule_sets::{Binding, Format, RuleSetId, RuleSetImport};
 use crate::{
     assets::GeoManifest,
     config::{Profile, Settings},
@@ -323,6 +323,23 @@ pub enum Command {
         id: RuleSetId,
         expected: u64,
     },
+    RuleSetImportPresets {
+        keys: Vec<String>,
+        format: Format,
+        expected: u64,
+    },
+    RuleSetApplyScheme {
+        scheme_id: String,
+        profile_id: String,
+        proxy_target: String,
+        #[serde(default)]
+        direct_target: Option<String>,
+        #[serde(default)]
+        reject_target: Option<String>,
+        format: Format,
+        expected: u64,
+    },
+    RuleSetRefreshAll,
     LoadBalancePreview {
         profile_id: String,
         group: clash_client_core::config::load_balance_groups::CrossSubLoadBalanceGroup,
@@ -422,8 +439,14 @@ pub enum Command {
         message: String,
     },
     GeoUpdate,
+    GeoUpdateSource {
+        source: clash_client_core::geodata::GeoSource,
+    },
     GeoInstall {
         path: PathBuf,
+    },
+    FakeIpFilterPresetSet {
+        preset: clash_client_core::config::FakeIpFilterPreset,
     },
     CheckConfig,
     EffectiveConfig,
@@ -633,6 +656,9 @@ impl Command {
             | Self::PacRefresh
             | Self::RuleSetImport { .. }
             | Self::RuleSetRefresh { .. }
+            | Self::RuleSetImportPresets { .. }
+            | Self::RuleSetApplyScheme { .. }
+            | Self::RuleSetRefreshAll
             | Self::RuleSetBindings { .. }
             | Self::RuleSetRemove { .. }
             | Self::LoadBalanceSave { .. }
@@ -653,7 +679,9 @@ impl Command {
             | Self::DnsCache { .. }
             | Self::Close { .. }
             | Self::GeoUpdate
+            | Self::GeoUpdateSource { .. }
             | Self::GeoInstall { .. }
+            | Self::FakeIpFilterPresetSet { .. }
             | Self::Autostart { enabled: Some(_) }
             | Self::UpdateInstall
             | Self::UpdatePrepareTerminal
@@ -884,8 +912,14 @@ mod tests {
             Command::Shutdown,
             Command::Quit,
             Command::GeoUpdate,
+            Command::GeoUpdateSource {
+                source: clash_client_core::geodata::GeoSource::DustinWinLite,
+            },
             Command::GeoInstall {
                 path: "/tmp/geo".into(),
+            },
+            Command::FakeIpFilterPresetSet {
+                preset: clash_client_core::config::FakeIpFilterPreset::DustinWin,
             },
             Command::UpdateInstall,
             Command::UpdatePrepareTerminal,
@@ -974,6 +1008,21 @@ mod tests {
             Command::Autostart {
                 enabled: Some(false),
             },
+            Command::RuleSetImportPresets {
+                keys: vec!["ai".into()],
+                format: Format::Mrs,
+                expected: 0,
+            },
+            Command::RuleSetApplyScheme {
+                scheme_id: "dustinwin-light".into(),
+                profile_id: "fixture".into(),
+                proxy_target: "DIRECT".into(),
+                direct_target: None,
+                reject_target: None,
+                format: Format::Mrs,
+                expected: 0,
+            },
+            Command::RuleSetRefreshAll,
         ] {
             assert!(
                 blocked.check_protection(&settings).is_err(),

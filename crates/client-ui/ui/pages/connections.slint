@@ -207,7 +207,7 @@ export component ConnectionsPage inherits PageSurface {
                 padding: 1px;
                 spacing: 0px;
                 if root.live: table-header := Rectangle {
-                    height: max(44px, Theme.detail-size * 2.6 + 8px); background: Theme.surface;
+                    height: max(44px, Theme.detail-size * 2.6 + 8px); background: Theme.inset.with-alpha(0.65);
                     GeometryTarget { key: "connection-header"; bounds: [table-header.absolute-position.x, table-header.absolute-position.y, table-header.width, table-header.height]; }
                     Rectangle { y: parent.height - 1px; height: 1px; width: parent.width; background: Theme.line; }
                     HorizontalLayout { cross-axis-alignment: center; padding-left: 12px; padding-right: 12px; spacing: 12px;
@@ -219,7 +219,7 @@ export component ConnectionsPage inherits PageSurface {
                     }
                 }
                 if !root.live: Rectangle {
-                    height: max(36px, Theme.detail-size * 2 + 8px); background: Theme.surface;
+                    height: max(36px, Theme.detail-size * 2 + 8px); background: Theme.inset.with-alpha(0.65);
                     Rectangle { y: parent.height - 1px; height: 1px; width: parent.width; background: Theme.line; }
                     HorizontalLayout { cross-axis-alignment: center; padding-left: 12px; padding-right: 12px; spacing: 12px;
                         Caption { width: root.record-width * 0.34; text: @tr("主机"); }
@@ -233,7 +233,7 @@ export component ConnectionsPage inherits PageSurface {
                     content-y <=> UiData.scroll-connections;
                     for connection in (root.live ? UiData.connections : []): Rectangle {
                         height: root.row-height;
-                        background: UiData.connection-selected-id == connection.id ? Theme.accent-wash : row-area.has-hover ? Theme.inset : Theme.surface;
+                        background: UiData.connection-selected-id == connection.id ? Theme.accent-wash : row-area.has-hover ? Theme.chrome-hover : transparent;
                         Rectangle { y: parent.height - 1px; height: 1px; width: parent.width; background: Theme.subtle-line; }
                         row-area := TouchArea { mouse-cursor: pointer; clicked => { UiActions.dispatch(Intent.connection-detail, connection.id, ""); } }
                         HorizontalLayout { cross-axis-alignment: center; padding-left: 12px; padding-right: 12px; spacing: 12px;

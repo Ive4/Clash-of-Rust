@@ -61,6 +61,8 @@ pub struct RuleSet {
     pub format: Format,
     pub behavior: Behavior,
     pub revision: Option<[u8; 32]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
 }
 
 impl RuleSet {
@@ -74,6 +76,13 @@ impl RuleSet {
             ensure!(
                 url.scheme() == "https" && url.has_host(),
                 "规则集 {} 的来源必须是 HTTPS URL",
+                self.id.0
+            );
+        }
+        if let Some(preset) = &self.preset {
+            ensure!(
+                !preset.trim().is_empty() && !preset.chars().any(char::is_control),
+                "规则集 {} 的预设标识无效",
                 self.id.0
             );
         }
@@ -101,6 +110,27 @@ impl RuleSet {
 pub struct Binding {
     pub set_id: RuleSetId,
     pub target: String,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RuleSetBatchImportResult {
+    pub imported: Vec<RuleSetId>,
+    pub reused: Vec<RuleSetId>,
+    pub skipped_unchanged: usize,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RuleSetRefreshFailure {
+    pub id: RuleSetId,
+    pub label: String,
+    pub error: String,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RuleSetRefreshAllResult {
+    pub updated: usize,
+    pub unchanged: usize,
+    pub failed: Vec<RuleSetRefreshFailure>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -401,6 +431,7 @@ rules:
             format,
             behavior,
             revision: None,
+            preset: None,
         }
     }
 

@@ -201,6 +201,7 @@ impl RestorePlan {
             || self.settings.fake_ip != current.fake_ip
             || self.settings.fake_ip_exclusions != current.fake_ip_exclusions
             || self.settings.fake_ip_disabled_defaults != current.fake_ip_disabled_defaults
+            || self.settings.fake_ip_filter_preset != current.fake_ip_filter_preset
     }
 
     pub fn has_changes(&self, current: &Settings) -> bool {

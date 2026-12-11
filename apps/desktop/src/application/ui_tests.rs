@@ -7,7 +7,7 @@ use clash_client_ui::{
 use slint::{ComponentHandle, Model};
 
 #[test]
-fn profile_extension_editor_opens_from_subscription_details() {
+fn profile_extension_editor_opens_from_subscription_more_menu() {
     ui_testing::initialize(950, 700);
     let app = fixture(Page::Profiles);
     let window = AppWindow::new().unwrap();
@@ -18,7 +18,7 @@ fn profile_extension_editor_opens_from_subscription_details() {
     let events = pointer_events(&window);
     window.show().unwrap();
     motion_frame(&window, 0);
-    click_target(&window, "profile-detail:fixture");
+    click_target(&window, "profile-more:fixture");
     motion_frame(&window, 0);
     click_target(&window, "profile-extension:fixture");
     assert_eq!(
@@ -2410,7 +2410,7 @@ fn long_subscription_names_preserve_visible_actions_and_the_full_model() {
         window.show().unwrap();
         let _ = window.window().take_snapshot().unwrap();
         let mut previous_right = 0.0;
-        for action in ["update", "edit", "detail"] {
+        for action in ["use", "update", "edit"] {
             let bounds = target_bounds(&format!("profile-{action}:fixture"));
             assert!(bounds[0] >= previous_right);
             assert!(bounds[0] + bounds[2] <= width as f32);
@@ -2442,7 +2442,7 @@ fn closing_a_foreground_window_while_the_tray_starts_waits_before_exiting() {
     assert!(app.visible);
     assert!(!app.exiting);
     assert_eq!(app.tray_close_requested, Some(id));
-    assert!(app.notice_visible);
+    assert!(!app.notice_visible);
 
     let _ = app.update(Message::ShowWindow(Some(id)));
     assert!(app.tray_close_requested.is_none());
@@ -3869,7 +3869,8 @@ fn subscription_usage_changes_language_without_altering_metadata() {
 
     click_target(&window, "profiles-view");
     motion_frame(&window, 0);
-    click_target(&window, "profile-detail:fixture");
+    click_target(&window, "profile-more:fixture");
+    motion_frame(&window, 0);
     for (language, used, expires, unavailable) in [
         (
             LanguagePreference::English,
@@ -3971,9 +3972,12 @@ fn profile_views_keep_local_actions_available_and_builtin_actions_disabled() {
     motion_frame(&window, 0);
     let first = target_bounds("profile:fixture");
     let second = target_bounds("profile:remote");
+    let third = target_bounds("profile:builtin");
     assert!((first[1] - second[1]).abs() < 1.);
+    assert!((first[3] - second[3]).abs() < 1.);
+    assert!((first[3] - third[3]).abs() < 1.);
     assert!(second[0] >= first[0] + first[2]);
-    for suffix in ["use", "update", "edit", "detail"] {
+    for suffix in ["use", "update", "edit", "more"] {
         for id in ["fixture", "remote", "builtin"] {
             let _ = target_bounds(&format!("profile-{suffix}:{id}"));
         }
@@ -4031,7 +4035,7 @@ fn profile_views_keep_local_actions_available_and_builtin_actions_disabled() {
             if id == "fixture" && name == "Renamed local file" && source == "/fixture/imported.yaml"
     )));
     events.borrow_mut().clear();
-    click_target(&window, "profile-detail:fixture");
+    click_target(&window, "profile-more:fixture");
     motion_frame(&window, 0);
     click_target(&window, "profile-delete:fixture");
     assert_eq!(
@@ -4041,7 +4045,7 @@ fn profile_views_keep_local_actions_available_and_builtin_actions_disabled() {
     events.borrow_mut().clear();
     track_targets(&window);
     motion_frame(&window, 0);
-    click_target(&window, "profile-detail:builtin");
+    click_target(&window, "profile-more:builtin");
     motion_frame(&window, 0);
     let _ = target_bounds("profile-delete:builtin");
     click_target(&window, "profile-delete:builtin");
@@ -4184,6 +4188,8 @@ fn yaml_draft_requires_confirmation_before_desktop_navigation() {
     track_targets(&window);
     window.show().unwrap();
     motion_frame(&window, 300);
+    click_target(&window, "profile-more-menu");
+    let _ = window.window().take_snapshot().unwrap();
     click_target(&window, "global-override");
     assert_eq!(document.get_mode(), 1);
     document.set_loaded(true);
@@ -6671,11 +6677,8 @@ fn motion_overlays_reverse_on_reopen_release_content_and_leave_no_idle_clock() {
     let initial = motion_frame(&window, 0);
     // Saved dark appearance is already present in the first rendered frame.
     let canvas = (690 * 950 + 940) * 4;
-    let color = window.global::<clash_client_ui::Theme>().get_canvas();
-    assert_eq!(
-        &initial[canvas..canvas + 3],
-        &[color.red(), color.green(), color.blue()]
-    );
+    // `content-area` paints `Theme.content-fill` (#1c212c -> #151923 in dark mode).
+    assert_eq!(&initial[canvas..canvas + 3], &[21, 25, 35]);
     motion_frame(&window, 250);
     assert!(
         motion.get_initialized(),
@@ -7433,7 +7436,7 @@ fn geo_download_survives_unrelated_refresh_and_only_success_clears_results() {
     let _ = app.update(Message::GeoFinished(Ok(())));
     assert!(!app.geo_updating);
     assert!(app.node_delays.is_empty());
-    assert!(!app.error && app.notice.contains("已全部更新"));
+    assert!(!app.error && !app.notice_visible);
 }
 
 #[test]
@@ -7629,6 +7632,7 @@ fn inactive_engine(directory: &std::path::Path) -> Engine {
         version: "fixture".into(),
         updated: 0,
         installed_at: None,
+        source: Default::default(),
         files,
     };
     std::fs::write(
@@ -8542,6 +8546,7 @@ fn rule_sets_show_update_errors_and_inactive_references() {
         format: Format::Text,
         behavior: Behavior::Domain,
         revision: Some([1; 32]),
+        preset: None,
     });
     catalog.status.insert(
         id,
@@ -8648,6 +8653,195 @@ fn library_recovery_failure_uses_the_desktop_critical_notice() {
     let _ = app.update(Message::Finished(Box::new(reply)));
     assert!(app.notice_critical);
     assert!(app.notice.contains("原运行配置恢复失败"));
+}
+
+#[test]
+fn rule_library_supports_dustinwin_presets_schemes_and_refresh_all_actions() {
+    use clash_desktop_protocol::Intent;
+    use clash_of_rust::config::rule_sets::{
+        Behavior, Catalog, Format, RuleSet, RuleSetBatchImportResult, RuleSetId,
+        RuleSetRefreshAllResult, RuleSetSource,
+    };
+
+    let mut app = fixture(Page::Rules);
+    app.rule_library.accept(rule_library::Reply {
+        catalog: Ok(Catalog {
+            generation: 4,
+            sets: vec![RuleSet {
+                id: RuleSetId(uuid::Uuid::new_v4()),
+                label: "Ads".into(),
+                source: RuleSetSource::Https(
+                    "https://github.com/DustinWin/ruleset_geodata/releases/download/mihomo-ruleset/ads.mrs"
+                        .parse()
+                        .unwrap(),
+                ),
+                format: Format::Mrs,
+                behavior: Behavior::Domain,
+                preset: Some("dustinwin:ads:mrs".into()),
+                revision: Some([1; 32]),
+            }],
+            bindings: Default::default(),
+            status: Default::default(),
+        }),
+        effect: None,
+        critical: false,
+    });
+    let _ = app.intent(Intent::RuleSetToggle, "", "");
+
+    let data = clash_desktop_protocol::UiData::default();
+    let mut models = clash_desktop_protocol::models::ViewModels::default();
+    models.attach(&data);
+
+    let _ = app.intent(Intent::RuleSetImportMode, "preset", "");
+    let _ = app.intent(Intent::RuleSetPreset, "AI 平台 (ai)", "");
+    app.present(&data, &mut models);
+    assert_eq!(data.get_rule_set_import_mode(), "preset");
+    assert_eq!(data.get_rule_set_format(), "mrs");
+    assert!(data.get_rule_set_preset_options().row_count() >= 25);
+
+    app.busy = true;
+    let _ = app.intent(Intent::RuleSetPresetImport, "", "");
+    assert!(matches!(
+        app.queued_actions.pop_front().map(|action| match action {
+            Action::RuleLibrary(command) => *command,
+            other => panic!("unexpected action: {other:?}"),
+        }),
+        Some(clash_client_runtime::control::Command::RuleSetImportPresets {
+            keys,
+            format: Format::Mrs,
+            expected: 4,
+        }) if keys == ["ai"]
+    ));
+
+    let _ = app.intent(Intent::RuleSetImportMode, "scheme", "");
+    let _ = app.intent(Intent::RuleSetScheme, "dustinwin-light", "");
+    let _ = app.intent(Intent::RuleSetSchemeProxy, "Proxy", "");
+    let _ = app.intent(Intent::RuleSetSchemeApply, "", "");
+    assert!(matches!(
+        app.queued_actions.pop_front().map(|action| match action {
+            Action::RuleLibrary(command) => *command,
+            other => panic!("unexpected action: {other:?}"),
+        }),
+        Some(clash_client_runtime::control::Command::RuleSetApplyScheme {
+            scheme_id,
+            proxy_target,
+            direct_target: Some(direct),
+            reject_target: Some(reject),
+            format: Format::Mrs,
+            expected: 4,
+            ..
+        }) if scheme_id == "dustinwin-light" && proxy_target == "Proxy" && direct == "DIRECT" && reject == "REJECT"
+    ));
+
+    let _ = app.intent(Intent::RuleSetRefreshAll, "", "");
+    assert!(matches!(
+        app.queued_actions.pop_front().map(|action| match action {
+            Action::RuleLibrary(command) => *command,
+            other => panic!("unexpected action: {other:?}"),
+        }),
+        Some(clash_client_runtime::control::Command::RuleSetRefreshAll)
+    ));
+
+    app.rule_library.accept(rule_library::Reply {
+        catalog: Ok(app.rule_library.catalog.clone()),
+        effect: Some(Ok(rule_library::Effect::BatchImported(
+            RuleSetBatchImportResult {
+                imported: vec![RuleSetId(uuid::Uuid::new_v4())],
+                reused: Vec::new(),
+                skipped_unchanged: 2,
+            },
+        ))),
+        critical: false,
+    });
+    app.present(&data, &mut models);
+    assert!(data.get_rule_set_notice().contains("1"));
+    assert!(data.get_rule_set_notice().contains("2"));
+
+    app.rule_library.accept(rule_library::Reply {
+        catalog: Ok(app.rule_library.catalog.clone()),
+        effect: Some(Ok(rule_library::Effect::RefreshedAll(
+            RuleSetRefreshAllResult {
+                updated: 1,
+                unchanged: 3,
+                failed: Vec::new(),
+            },
+        ))),
+        critical: false,
+    });
+    app.present(&data, &mut models);
+    assert!(data.get_rule_set_notice().contains("1"));
+    assert!(data.get_rule_set_notice().contains("3"));
+}
+
+#[test]
+fn geo_source_and_fake_ip_filter_preset_intents_respect_state_and_protection() {
+    use clash_client_core::config::FakeIpFilterPreset;
+    use clash_client_core::geodata::GeoSource;
+    use clash_desktop_protocol::Intent;
+
+    ui_testing::initialize(950, 700);
+    let window = AppWindow::new().unwrap();
+    let data = window.global::<UiData>();
+    let mut models = ViewModels::default();
+    models.attach(&data);
+    let mut app = fixture(Page::Settings);
+    app.settings.dns_override = true;
+    app.settings.fake_ip = true;
+    app.present_slint(&data, &mut models);
+    assert_eq!(data.get_geo_source(), "MetaCubeX");
+    assert_eq!(data.get_geo_source_options().row_count(), 3);
+    assert_eq!(data.get_fake_ip_filter_preset(), "关闭");
+    assert_eq!(data.get_fake_ip_filter_preset_options().row_count(), 3);
+
+    // Language switch updates projected labels and resolves localized values.
+    app.settings.language = LanguagePreference::English;
+    app.presentation_language = Language::English;
+    app.present_slint(&data, &mut models);
+    assert_eq!(data.get_geo_source(), "MetaCubeX");
+    assert_eq!(data.get_fake_ip_filter_preset(), "Off");
+
+    // Selecting current value is a no-op even when busy.
+    app.busy = true;
+    let _ = app.intent(Intent::FakeIpFilterPreset, "Off", "");
+    assert!(app.queued_actions.is_empty());
+
+    // Selecting a new Fake-IP preset queues Action::FakeIpFilterPreset.
+    let _ = app.intent(Intent::FakeIpFilterPreset, "DustinWin Lite", "");
+    assert!(matches!(
+        app.queued_actions.pop_front(),
+        Some(Action::FakeIpFilterPreset(
+            FakeIpFilterPreset::DustinWinLite
+        ))
+    ));
+
+    // Selecting current GeoSource is a no-op; switching updates notice when finished.
+    app.busy = false;
+    let _ = app.intent(Intent::GeoSource, "MetaCubeX", "");
+    assert!(!app.geo_updating);
+    let _ = app.update(Message::GeoSourceFinished(Ok(())));
+    assert!(!app.error);
+    assert_eq!(data.get_geo_source(), "MetaCubeX");
+
+    // Both intents are blocked when Claude protection is active.
+    app.busy = true;
+    app.settings.claude_protection = Some(Arc::new(
+        clash_of_rust::claude_check::protection::Protection::new(
+            app.settings.active_profile.clone().unwrap(),
+            "node".into(),
+            clash_of_rust::claude_check::protection::Previous {
+                mode: "rule".into(),
+                proxy_mode: ProxyMode::Off,
+                selectors: Default::default(),
+            },
+        ),
+    ));
+    let _ = app.intent(Intent::FakeIpFilterPreset, "DustinWin Full", "");
+    let _ = app.intent(Intent::GeoSource, "DustinWin Full", "");
+    assert!(app.queued_actions.is_empty());
+    assert!(
+        GeoSource::ALL.contains(&GeoSource::DustinWinAll)
+            && FakeIpFilterPreset::ALL.contains(&FakeIpFilterPreset::DustinWin)
+    );
 }
 
 #[test]
