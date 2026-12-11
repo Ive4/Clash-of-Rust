@@ -91,6 +91,7 @@ impl Engine {
                 meta.request_diagnostics_unconfirmed,
             ),
             network_monitor: Default::default(),
+            last_diagnostic_log: Default::default(),
         }))
     }
 

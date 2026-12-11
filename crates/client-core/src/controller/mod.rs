@@ -4,7 +4,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use reqwest::{Client, Method, Url};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, io::Read, time::Duration};
+use std::{collections::BTreeMap, io::Read, time::{Duration, Instant}};
 
 mod connection_path;
 mod connection_preview;
@@ -592,12 +592,20 @@ pub struct ConnectionStats {
     pub upload_total: u64,
     #[serde(rename = "downloadTotal", default)]
     pub download_total: u64,
+    #[serde(rename = "connectionCount", default)]
+    pub connection_count: Option<usize>,
     #[serde(
         rename = "connections",
         default,
         deserialize_with = "count_connections"
     )]
     pub count: usize,
+}
+
+impl ConnectionStats {
+    pub fn effective_count(&self) -> usize {
+        self.connection_count.unwrap_or(self.count)
+    }
 }
 
 fn count_connections<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<usize, D::Error> {
@@ -721,6 +729,12 @@ impl Api {
     }
     async fn read_request(&self, request: reqwest::RequestBuilder) -> Result<reqwest::Response> {
         let retry = request.try_clone().context("无法重建控制查询")?;
+        let path = retry
+            .try_clone()
+            .and_then(|builder| builder.build().ok())
+            .map(|built| built.url().path().to_owned())
+            .unwrap_or_else(|| "/unknown".into());
+        let first_started = Instant::now();
         let first = match tokio::time::timeout(CONTROLLER_READ_FIRST_TIMEOUT, request.send()).await
         {
             Ok(Ok(response)) => return Ok(response),
@@ -730,10 +744,18 @@ impl Api {
             Ok(Err(error)) => anyhow::Error::from(error),
             Err(error) => anyhow::Error::from(error),
         };
+        let first_ms = first_started.elapsed().as_millis();
+        let retry_started = Instant::now();
         tokio::time::timeout(CONTROLLER_READ_RETRY_TIMEOUT, retry.send())
             .await
             .context("控制查询重试超时")
             .and_then(|result| result.map_err(anyhow::Error::from))
+            .with_context(|| {
+                format!(
+                    "path={path}, first={first_ms}ms, retry={}ms",
+                    retry_started.elapsed().as_millis()
+                )
+            })
             .context(first)
             .context("Meow 控制查询失败，已用新连接重试一次")
     }
@@ -748,6 +770,15 @@ impl Api {
     pub async fn get<T: DeserializeOwned + Send + 'static>(&self, path: &str) -> Result<T> {
         let response = self
             .read_response(self.url(&[path])?)
+            .await
+            .context("无法连接 Meow 控制接口")?;
+        decode_json(Self::checked(response).await?).await
+    }
+    pub async fn connection_stats(&self) -> Result<ConnectionStats> {
+        let mut url = self.url(&["connections"])?;
+        url.query_pairs_mut().append_pair("summary", "true");
+        let response = self
+            .read_response(url)
             .await
             .context("无法连接 Meow 控制接口")?;
         decode_json(Self::checked(response).await?).await
@@ -844,11 +875,15 @@ impl Api {
         decode_json(Self::checked(response).await?).await
     }
     pub async fn patch(&self, body: Value) -> Result<()> {
+        let started = Instant::now();
         Self::checked(
             self.request(Method::PATCH, self.url(&["configs"])?)
                 .json(&body)
                 .send()
-                .await?,
+                .await
+                .with_context(|| {
+                    format!("PATCH /configs elapsed={}ms", started.elapsed().as_millis())
+                })?,
         )
         .await?;
         Ok(())
@@ -876,6 +911,7 @@ impl Api {
         // Forced Meow reloads can acknowledge a rejected generation and retain old routes.
         let mut url = self.url(&["configs"])?;
         url.query_pairs_mut().append_pair("force", "false");
+        let started = Instant::now();
         Self::checked(
             self.request(Method::PUT, url)
                 .timeout(CONTROLLER_RELOAD_TIMEOUT)
@@ -883,7 +919,10 @@ impl Api {
                     payload: STANDARD.encode(payload),
                 })
                 .send()
-                .await?,
+                .await
+                .with_context(|| {
+                    format!("PUT /configs elapsed={}ms", started.elapsed().as_millis())
+                })?,
         )
         .await?;
         Ok(())
@@ -2467,5 +2506,24 @@ rules: ['MATCH,group']\n";
             "core reload waited {:?}",
             started.elapsed()
         );
+    }
+
+    #[test]
+    fn connection_stats_prefers_summary_count_and_falls_back_to_array_length() {
+        let summary: ConnectionStats = serde_json::from_str(
+            r#"{"uploadTotal":12,"downloadTotal":34,"connectionCount":7,"connections":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(summary.upload_total, 12);
+        assert_eq!(summary.download_total, 34);
+        assert_eq!(summary.effective_count(), 7);
+
+        let legacy: ConnectionStats = serde_json::from_str(
+            r#"{"uploadTotal":56,"downloadTotal":78,"connections":[{"id":"a"},{"id":"b"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.upload_total, 56);
+        assert_eq!(legacy.download_total, 78);
+        assert_eq!(legacy.effective_count(), 2);
     }
 }

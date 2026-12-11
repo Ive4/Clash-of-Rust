@@ -39,9 +39,20 @@ async fn response_with_timeout(
     request: reqwest::RequestBuilder,
     timeout: Duration,
 ) -> Result<reqwest::Response> {
+    let started = Instant::now();
     tokio::time::timeout(timeout, request.send())
         .await
-        .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "下载等待响应超时"))?
+        .map_err(|_| {
+            anyhow::Error::new(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!(
+                    "timeout={}ms, elapsed={}ms",
+                    timeout.as_millis(),
+                    started.elapsed().as_millis()
+                ),
+            ))
+            .context("下载等待响应超时")
+        })?
         .map_err(|error| crate::network::request_error(error, "下载"))
 }
 

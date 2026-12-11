@@ -280,6 +280,7 @@ pub struct Engine {
     pub(crate) view_revision: u64,
     network_monitor: crate::control::network::Monitor,
     request_diagnostics: request_diagnostics::Session,
+    last_diagnostic_log: Mutex<Option<(String, Instant, u32)>>,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -527,6 +528,7 @@ impl Engine {
             view_revision: 0,
             request_diagnostics: Default::default(),
             network_monitor: Default::default(),
+            last_diagnostic_log: Default::default(),
         })
     }
 
@@ -4239,6 +4241,33 @@ impl Engine {
             ),
         );
     }
+
+    pub(crate) fn record_throttled_diagnostic(&self, key: &str, message: String) {
+        const THROTTLE_WINDOW: Duration = Duration::from_secs(10);
+        let now = Instant::now();
+        let sanitized = message.replace(&self.settings.secret, "[密钥]");
+        let line = if let Ok(mut guard) = self.last_diagnostic_log.lock() {
+            if let Some((last_key, last_at, suppressed)) = guard.as_mut() {
+                if last_key == key && now.duration_since(*last_at) < THROTTLE_WINDOW {
+                    *suppressed = suppressed.saturating_add(1);
+                    return;
+                }
+                let prev_suppressed = if last_key == key { *suppressed } else { 0 };
+                *guard = Some((key.to_owned(), now, 0));
+                if prev_suppressed > 0 {
+                    format!("[客户端] {sanitized}（此前 10s 内折叠同类记录 {prev_suppressed} 次）")
+                } else {
+                    format!("[客户端] {sanitized}")
+                }
+            } else {
+                *guard = Some((key.to_owned(), now, 0));
+                format!("[客户端] {sanitized}")
+            }
+        } else {
+            format!("[客户端] {sanitized}")
+        };
+        append(&self.logs, line);
+    }
     pub(crate) fn record_subscription_format_failure(&mut self, error: &anyhow::Error) {
         if let Some(message) = clash_client_core::subscription::format_notice(error) {
             self.subscription_failure_revision = self.subscription_failure_revision.wrapping_add(1);
@@ -4387,99 +4416,250 @@ impl Engine {
             return Ok(snapshot);
         }
         const LIVE_POLL_TIMEOUT: Duration = Duration::from_secs(5);
+        const SLOW_POLL_LOG_THRESHOLD: Duration = Duration::from_millis(1500);
+        enum PolledConnections {
+            Preview(crate::api::ConnectionPreview),
+            Stats(ConnectionStats),
+            Full(crate::api::Connections),
+        }
+        struct PollStage {
+            name: &'static str,
+            outcome: Option<(u128, bool)>,
+        }
+        #[derive(Default)]
+        struct PollTrace {
+            stages: Mutex<Vec<PollStage>>,
+        }
+        impl PollTrace {
+            fn start(&self, name: &'static str) {
+                if let Ok(mut stages) = self.stages.lock() {
+                    stages.push(PollStage {
+                        name,
+                        outcome: None,
+                    });
+                }
+            }
+            fn finish(&self, name: &'static str, elapsed: Duration, ok: bool) {
+                if let Ok(mut stages) = self.stages.lock() {
+                    if let Some(entry) = stages.iter_mut().rev().find(|stage| stage.name == name) {
+                        entry.outcome = Some((elapsed.as_millis(), ok));
+                    } else {
+                        stages.push(PollStage {
+                            name,
+                            outcome: Some((elapsed.as_millis(), ok)),
+                        });
+                    }
+                }
+            }
+            fn format_stages(&self) -> String {
+                let Ok(stages) = self.stages.lock() else {
+                    return String::new();
+                };
+                stages
+                    .iter()
+                    .map(|stage| match stage.outcome {
+                        Some((ms, true)) => format!("{}={ms}ms", stage.name),
+                        Some((ms, false)) => format!("{}=err({ms}ms)", stage.name),
+                        None => format!("{}=pending", stage.name),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }
+        }
         snapshot.version = self.version.clone();
-        tokio::time::timeout(LIVE_POLL_TIMEOUT, async {
-            let config: ConfigStatus = self.api.get("configs").await?;
-            snapshot.mode = if config.mode.is_empty() {
-                "rule".into()
-            } else {
-                config.mode
-            };
-            snapshot.tun = config.tun.enable;
-            if self.settings.claude_protection.is_some() {
-                snapshot.protection_status = self.protection_guard.as_ref().map_or_else(
-                    || {
-                        clash_client_core::protection::status::Status::observe(
-                            true,
-                            false,
-                            snapshot.running,
-                            snapshot.tun,
-                            None,
-                        )
-                    },
-                    |guard| guard.status(snapshot.running, snapshot.tun),
-                );
-                #[cfg(target_os = "macos")]
-                if let Some(error) = &self.mac_dns_error {
-                    snapshot.protection_status = clash_client_core::protection::status::Status {
-                        state: clash_client_core::protection::status::State::Error,
-                        message: error.clone(),
+        let poll_started = Instant::now();
+        let trace = PollTrace::default();
+        let fetch_connections =
+            matches!(scope, Scope::Home | Scope::Connections) || self.settings.tray_speed;
+        let poll_result = tokio::time::timeout(
+            LIVE_POLL_TIMEOUT,
+            Box::pin(async {
+                let api = &self.api;
+                let configs_fut = Box::pin(async {
+                    trace.start("configs");
+                    let started = Instant::now();
+                    let result: Result<ConfigStatus> = api.get("configs").await;
+                    trace.finish("configs", started.elapsed(), result.is_ok());
+                    result
+                });
+                let connections_fut = Box::pin(async {
+                    if !fetch_connections {
+                        return Ok::<Option<PolledConnections>, anyhow::Error>(None);
+                    }
+                    trace.start("connections");
+                    let started = Instant::now();
+                    let result = if scope == Scope::Home {
+                        api.get("connections").await.map(PolledConnections::Preview)
+                    } else if scope != Scope::Connections {
+                        api.connection_stats().await.map(PolledConnections::Stats)
+                    } else {
+                        api.get("connections").await.map(PolledConnections::Full)
                     };
-                }
-            }
-            if matches!(scope, Scope::Home | Scope::Connections) || self.settings.tray_speed {
-                if scope == Scope::Home {
-                    let preview: crate::api::ConnectionPreview =
-                        self.api.get("connections").await?;
-                    snapshot.connection_count = preview.count;
-                    snapshot.connections = preview.connections;
-                } else if scope != Scope::Connections {
-                    let stats: ConnectionStats = self.api.get("connections").await?;
-                    snapshot.connection_count = stats.count;
-                    snapshot.connections.upload_total = stats.upload_total;
-                    snapshot.connections.download_total = stats.download_total;
+                    trace.finish("connections", started.elapsed(), result.is_ok());
+                    result.map(Some)
+                });
+                let proxies_fut = Box::pin(async {
+                    if scope != Scope::Proxies {
+                        return Ok::<Option<crate::api::Proxies>, anyhow::Error>(None);
+                    }
+                    trace.start("proxies");
+                    let started = Instant::now();
+                    let result = api.get("proxies").await;
+                    trace.finish("proxies", started.elapsed(), result.is_ok());
+                    result.map(Some)
+                });
+                let rules_fut = Box::pin(async {
+                    if scope != Scope::Rules {
+                        return Ok::<Option<crate::api::Rules>, anyhow::Error>(None);
+                    }
+                    trace.start("rules");
+                    let started = Instant::now();
+                    let result = api.get("rules").await;
+                    trace.finish("rules", started.elapsed(), result.is_ok());
+                    result.map(Some)
+                });
+                let (config, polled_connections, polled_proxies, polled_rules) =
+                    tokio::try_join!(configs_fut, connections_fut, proxies_fut, rules_fut)?;
+                snapshot.mode = if config.mode.is_empty() {
+                    "rule".into()
                 } else {
-                    snapshot.connections = self.api.get("connections").await?;
-                    snapshot.connection_count = snapshot.connections.connections.len();
+                    config.mode
+                };
+                snapshot.tun = config.tun.enable;
+                if self.settings.claude_protection.is_some() {
+                    snapshot.protection_status = self.protection_guard.as_ref().map_or_else(
+                        || {
+                            clash_client_core::protection::status::Status::observe(
+                                true,
+                                false,
+                                snapshot.running,
+                                snapshot.tun,
+                                None,
+                            )
+                        },
+                        |guard| guard.status(snapshot.running, snapshot.tun),
+                    );
+                    #[cfg(target_os = "macos")]
+                    if let Some(error) = &self.mac_dns_error {
+                        snapshot.protection_status =
+                            clash_client_core::protection::status::Status {
+                                state: clash_client_core::protection::status::State::Error,
+                                message: error.clone(),
+                            };
+                    }
                 }
-                let now = Instant::now();
-                if matches!(scope, Scope::Home | Scope::Connections) {
-                    snapshot.connections_sampled_at = Some(now);
+                if let Some(polled) = polled_connections {
+                    match polled {
+                        PolledConnections::Preview(preview) => {
+                            snapshot.connection_count = preview.count;
+                            snapshot.connections = preview.connections;
+                        }
+                        PolledConnections::Stats(stats) => {
+                            snapshot.connection_count = stats.effective_count();
+                            snapshot.connections.upload_total = stats.upload_total;
+                            snapshot.connections.download_total = stats.download_total;
+                        }
+                        PolledConnections::Full(connections) => {
+                            snapshot.connection_count = connections.connections.len();
+                            snapshot.connections = connections;
+                        }
+                    }
+                    let now = Instant::now();
+                    if matches!(scope, Scope::Home | Scope::Connections) {
+                        snapshot.connections_sampled_at = Some(now);
+                    }
+                    let up = snapshot.connections.upload_total;
+                    let down = snapshot.connections.download_total;
+                    if let Some((last, old_up, old_down)) = self.last_totals {
+                        let seconds = now.duration_since(last).as_secs_f64().max(0.001);
+                        snapshot.upload_rate = (up.saturating_sub(old_up) as f64 / seconds) as u64;
+                        snapshot.download_rate =
+                            (down.saturating_sub(old_down) as f64 / seconds) as u64;
+                    }
+                    self.last_totals = Some((now, up, down));
                 }
-                let up = snapshot.connections.upload_total;
-                let down = snapshot.connections.download_total;
-                if let Some((last, old_up, old_down)) = self.last_totals {
-                    let seconds = now.duration_since(last).as_secs_f64().max(0.001);
-                    snapshot.upload_rate = (up.saturating_sub(old_up) as f64 / seconds) as u64;
-                    snapshot.download_rate =
-                        (down.saturating_sub(old_down) as f64 / seconds) as u64;
+                if let Some(proxies) = polled_proxies {
+                    snapshot.proxies = proxies;
+                    let route = self.default_route().ok();
+                    snapshot.active_group = route.as_deref().and_then(|route| {
+                        crate::active_route::group(&snapshot.mode, route, &snapshot.proxies)
+                            .map(str::to_owned)
+                    });
+                    snapshot.route_group = route.as_deref().and_then(|route| {
+                        crate::active_route::group("rule", route, &snapshot.proxies)
+                            .map(str::to_owned)
+                    });
                 }
-                self.last_totals = Some((now, up, down));
+                if let Some(rules) = polled_rules {
+                    snapshot.rules = rules;
+                }
+                if header {
+                    // Header failures do not erase useful page data or report a core
+                    // failure. Hidden-window polling does not request any node details.
+                    trace.start("active_route");
+                    let started = Instant::now();
+                    let route_result = tokio::time::timeout(
+                        Duration::from_millis(900),
+                        self.current_route(&snapshot.mode, &snapshot.proxies),
+                    )
+                    .await;
+                    trace.finish(
+                        "active_route",
+                        started.elapsed(),
+                        matches!(route_result, Ok(Ok(_))),
+                    );
+                    snapshot.active_route = route_result.ok().and_then(Result::ok).flatten();
+                    snapshot.active_node = snapshot
+                        .active_route
+                        .as_ref()
+                        .and_then(|route| route.last().cloned());
+                }
+                Ok::<_, anyhow::Error>(())
+            }),
+        )
+        .await;
+        let poll_elapsed = poll_started.elapsed();
+        match poll_result {
+            Ok(Ok(())) => {
+                if poll_elapsed >= SLOW_POLL_LOG_THRESHOLD {
+                    let key = format!("slow_poll:{scope:?}");
+                    self.record_throttled_diagnostic(
+                        &key,
+                        format!(
+                            "内核响应较慢（scope={scope:?}, elapsed={}ms, {}）",
+                            poll_elapsed.as_millis(),
+                            trace.format_stages()
+                        ),
+                    );
+                }
             }
-            if scope == Scope::Proxies {
-                snapshot.proxies = self.api.get("proxies").await?;
-                let route = self.default_route().ok();
-                snapshot.active_group = route.as_deref().and_then(|route| {
-                    crate::active_route::group(&snapshot.mode, route, &snapshot.proxies)
-                        .map(str::to_owned)
-                });
-                snapshot.route_group = route.as_deref().and_then(|route| {
-                    crate::active_route::group("rule", route, &snapshot.proxies).map(str::to_owned)
-                });
+            Ok(Err(error)) => {
+                if poll_elapsed >= SLOW_POLL_LOG_THRESHOLD {
+                    let key = format!("slow_poll_err:{scope:?}");
+                    self.record_throttled_diagnostic(
+                        &key,
+                        format!(
+                            "内核请求异常（scope={scope:?}, elapsed={}ms, {}）",
+                            poll_elapsed.as_millis(),
+                            trace.format_stages()
+                        ),
+                    );
+                }
+                return Err(error);
             }
-            if scope == Scope::Rules {
-                snapshot.rules = self.api.get("rules").await?;
+            Err(elapsed) => {
+                let key = format!("poll_timeout:{scope:?}");
+                self.record_throttled_diagnostic(
+                    &key,
+                    format!(
+                        "内核响应超时（scope={scope:?}, elapsed={}ms, {}）",
+                        poll_elapsed.as_millis(),
+                        trace.format_stages()
+                    ),
+                );
+                return Err(elapsed).context("内核响应超时");
             }
-            if header {
-                // Header failures do not erase useful page data or report a core
-                // failure. Hidden-window polling does not request any node details.
-                snapshot.active_route = tokio::time::timeout(
-                    Duration::from_millis(900),
-                    self.current_route(&snapshot.mode, &snapshot.proxies),
-                )
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .flatten();
-                snapshot.active_node = snapshot
-                    .active_route
-                    .as_ref()
-                    .and_then(|route| route.last().cloned());
-            }
-            Ok::<_, anyhow::Error>(())
-        })
-        .await
-        .context("内核响应超时")??;
+        }
         Ok(snapshot)
     }
 }

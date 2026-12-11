@@ -58,6 +58,7 @@ pub(crate) fn fixture(store: Store) -> Engine {
         view_revision: 0,
         request_diagnostics: Default::default(),
         network_monitor: Default::default(),
+        last_diagnostic_log: Default::default(),
     }
 }
 
