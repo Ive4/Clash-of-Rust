@@ -92,6 +92,7 @@ impl Engine {
             ),
             network_monitor: Default::default(),
             last_diagnostic_log: Default::default(),
+            controller_timeouts: Default::default(),
         }))
     }
 

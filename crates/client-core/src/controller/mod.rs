@@ -27,6 +27,7 @@ pub use request_diagnostics::{
 const JSON_LIMIT: usize = 32 * 1024 * 1024;
 const CONTROLLER_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const CONTROLLER_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+const CONTROLLER_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
 const CONTROLLER_READ_FIRST_TIMEOUT: Duration = Duration::from_millis(3500);
 const CONTROLLER_READ_RETRY_TIMEOUT: Duration = Duration::from_millis(1500);
 const CONTROLLER_RELOAD_TIMEOUT: Duration = Duration::from_secs(5);
@@ -164,6 +165,7 @@ where
 #[derive(Clone)]
 pub struct Api {
     pub client: Client,
+    probe_client: Client,
     base: Url,
     secret: String,
     measurements: MeasurementHistory,
@@ -704,6 +706,14 @@ impl Api {
                 .connect_timeout(CONTROLLER_CONNECT_TIMEOUT)
                 .timeout(CONTROLLER_REQUEST_TIMEOUT)
                 .build()?,
+            probe_client: crate::network::client_builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .pool_max_idle_per_host(8)
+                .pool_idle_timeout(Duration::from_secs(15))
+                .connect_timeout(CONTROLLER_CONNECT_TIMEOUT)
+                .timeout(CONTROLLER_PROBE_TIMEOUT)
+                .build()?,
             base: Url::parse(&format!("http://127.0.0.1:{}/", settings.controller_port))?,
             secret: settings.secret.clone(),
             measurements: Default::default(),
@@ -724,6 +734,11 @@ impl Api {
     }
     pub fn request(&self, method: Method, url: Url) -> reqwest::RequestBuilder {
         self.client.request(method, url).bearer_auth(&self.secret)
+    }
+    pub fn probe_request(&self, method: Method, url: Url) -> reqwest::RequestBuilder {
+        self.probe_client
+            .request(method, url)
+            .bearer_auth(&self.secret)
     }
     async fn read_response(&self, url: Url) -> Result<reqwest::Response> {
         self.read_request(self.request(Method::GET, url)).await
@@ -889,9 +904,9 @@ impl Api {
         let url = self.url(&["group", group, "health", "retest"])?;
         let request = match member {
             Some((source, name)) => self
-                .request(Method::POST, url)
+                .probe_request(Method::POST, url)
                 .json(&json!({ "source": source, "name": name })),
-            None => self.request(Method::POST, url).json(&json!({})),
+            None => self.probe_request(Method::POST, url).json(&json!({})),
         };
         let response = request
             .timeout(Duration::from_secs(30))
@@ -1103,7 +1118,7 @@ impl Api {
             .append_pair("url", test_url)
             .append_pair("timeout", "5000")
             .append_pair("expected", expected);
-        let response = self.request(Method::GET, url).send().await?;
+        let response = self.probe_request(Method::GET, url).send().await?;
         if response.status() == reqwest::StatusCode::NOT_FOUND {
             let (provider, _) = self
                 .provider_leaf(name)
@@ -1128,7 +1143,7 @@ impl Api {
             .append_pair("url", test_url)
             .append_pair("timeout", "5000")
             .append_pair("expected", expected);
-        Self::measurement_response(self.request(Method::GET, url).send().await?).await
+        Self::measurement_response(self.probe_request(Method::GET, url).send().await?).await
     }
 
     async fn provider_routes(

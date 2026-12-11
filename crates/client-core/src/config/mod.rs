@@ -1026,6 +1026,9 @@ pub fn runtime_config_with_extensions(
     map.insert(Value::from("allow-lan"), Value::from(false));
     map.insert(Value::from("bind-address"), Value::from("127.0.0.1"));
     map.insert(Value::from("mode"), Value::from(settings.run_mode.clone()));
+    if !map.contains_key(Value::from("tcp-idle-timeout")) {
+        map.insert(Value::from("tcp-idle-timeout"), Value::from(600u64));
+    }
     map.insert(Value::from("log-level"), Value::from("info"));
     // Process discovery is not used by this client's connection view.
     map.insert(Value::from("find-process-mode"), Value::from("off"));

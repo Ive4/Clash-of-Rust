@@ -281,6 +281,16 @@ pub struct Engine {
     network_monitor: crate::control::network::Monitor,
     request_diagnostics: request_diagnostics::Session,
     last_diagnostic_log: Mutex<Option<(String, Instant, u32)>>,
+    controller_timeouts: Mutex<VecDeque<ControllerTimeoutRecord>>,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct ControllerTimeoutRecord {
+    pub timestamp_ms: u64,
+    pub scope: String,
+    pub kind: String,
+    pub elapsed_ms: u64,
+    pub stages: String,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -529,6 +539,7 @@ impl Engine {
             request_diagnostics: Default::default(),
             network_monitor: Default::default(),
             last_diagnostic_log: Default::default(),
+            controller_timeouts: Default::default(),
         })
     }
 
@@ -4268,6 +4279,38 @@ impl Engine {
         };
         append(&self.logs, line);
     }
+
+    pub(crate) fn record_controller_timeout(
+        &self,
+        scope: Scope,
+        kind: &str,
+        elapsed: Duration,
+        stages: String,
+    ) {
+        const MAX_RECORDS: usize = 32;
+        let timestamp_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_millis() as u64);
+        if let Ok(mut ring) = self.controller_timeouts.lock() {
+            if ring.len() >= MAX_RECORDS {
+                ring.pop_front();
+            }
+            ring.push_back(ControllerTimeoutRecord {
+                timestamp_ms,
+                scope: format!("{scope:?}"),
+                kind: kind.to_owned(),
+                elapsed_ms: elapsed.as_millis() as u64,
+                stages,
+            });
+        }
+    }
+
+    pub fn controller_timeout_diagnostics(&self) -> Vec<ControllerTimeoutRecord> {
+        self.controller_timeouts
+            .lock()
+            .map(|ring| ring.iter().cloned().collect())
+            .unwrap_or_default()
+    }
     pub(crate) fn record_subscription_format_failure(&mut self, error: &anyhow::Error) {
         if let Some(message) = clash_client_core::subscription::format_notice(error) {
             self.subscription_failure_revision = self.subscription_failure_revision.wrapping_add(1);
@@ -4629,39 +4672,42 @@ impl Engine {
         match poll_result {
             Ok(Ok(())) => {
                 if poll_elapsed >= SLOW_POLL_LOG_THRESHOLD {
+                    let stages = trace.format_stages();
+                    self.record_controller_timeout(scope, "slow", poll_elapsed, stages.clone());
                     let key = format!("slow_poll:{scope:?}");
                     self.record_throttled_diagnostic(
                         &key,
                         format!(
-                            "内核响应较慢（scope={scope:?}, elapsed={}ms, {}）",
-                            poll_elapsed.as_millis(),
-                            trace.format_stages()
+                            "内核响应较慢（scope={scope:?}, elapsed={}ms, {stages}）",
+                            poll_elapsed.as_millis()
                         ),
                     );
                 }
             }
             Ok(Err(error)) => {
                 if poll_elapsed >= SLOW_POLL_LOG_THRESHOLD {
+                    let stages = trace.format_stages();
+                    self.record_controller_timeout(scope, "error", poll_elapsed, stages.clone());
                     let key = format!("slow_poll_err:{scope:?}");
                     self.record_throttled_diagnostic(
                         &key,
                         format!(
-                            "内核请求异常（scope={scope:?}, elapsed={}ms, {}）",
-                            poll_elapsed.as_millis(),
-                            trace.format_stages()
+                            "内核请求异常（scope={scope:?}, elapsed={}ms, {stages}）",
+                            poll_elapsed.as_millis()
                         ),
                     );
                 }
                 return Err(error);
             }
             Err(elapsed) => {
+                let stages = trace.format_stages();
+                self.record_controller_timeout(scope, "timeout", poll_elapsed, stages.clone());
                 let key = format!("poll_timeout:{scope:?}");
                 self.record_throttled_diagnostic(
                     &key,
                     format!(
-                        "内核响应超时（scope={scope:?}, elapsed={}ms, {}）",
-                        poll_elapsed.as_millis(),
-                        trace.format_stages()
+                        "内核响应超时（scope={scope:?}, elapsed={}ms, {stages}）",
+                        poll_elapsed.as_millis()
                     ),
                 );
                 return Err(elapsed).context("内核响应超时");

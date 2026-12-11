@@ -59,6 +59,7 @@ pub(crate) fn fixture(store: Store) -> Engine {
         request_diagnostics: Default::default(),
         network_monitor: Default::default(),
         last_diagnostic_log: Default::default(),
+        controller_timeouts: Default::default(),
     }
 }
 
