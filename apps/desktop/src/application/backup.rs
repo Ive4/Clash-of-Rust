@@ -114,8 +114,25 @@ impl App {
         {
             return Task::none();
         }
+        let webdav_url_to_persist = match &request.target {
+            BackupRemoteTarget::WebDav { file, .. } => {
+                let trimmed = file.trim();
+                (!trimmed.is_empty() && trimmed != self.settings.webdav_backup_url)
+                    .then(|| trimmed.to_owned())
+            }
+            BackupRemoteTarget::Snippet { .. } => None,
+        };
         match remote_command(request, self.backup_scope, self.presentation_language) {
-            Ok(operation) => self.request_backup(operation),
+            Ok(operation) => {
+                let backup_task = self.request_backup(operation);
+                if let Some(url) = webdav_url_to_persist {
+                    self.backup_webdav_url_input = url.clone();
+                    let save_task = self.dispatch(Action::BackupWebDavUrl(url));
+                    Task::batch([save_task, backup_task])
+                } else {
+                    backup_task
+                }
+            }
             Err(error) => {
                 self.show_notice(error, true);
                 Task::none()

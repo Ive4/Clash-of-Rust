@@ -631,6 +631,14 @@ pub static COMMANDS: &[Spec] = &[
         "url host offline output all-users"
     ),
     command!(
+        "doctor",
+        help_describe_doctor,
+        "doctor [--online] [--category LIST] [--strict] [--output FILE] [--all-users]",
+        0,
+        0,
+        "online category strict output all-users"
+    ),
+    command!(
         "dns",
         help_describe_dns,
         "dns DOMAIN [--system]",
@@ -1131,6 +1139,33 @@ fn validate(args: &Args) -> Result<()> {
                 enum_value(value, &["rule", "global", "direct"])?;
             }
         }
+        "doctor" => {
+            if let Some(raw) = args.get("category") {
+                ensure!(
+                    !raw.trim().is_empty(),
+                    "{}",
+                    language.text(
+                        "doctor --category 不能为空；可选：install, storage, runtime, network, privilege, online",
+                        "doctor --category cannot be empty; valid categories: install, storage, runtime, network, privilege, online",
+                    )
+                );
+                for token in raw.split(',') {
+                    ensure!(
+                        !token.trim().is_empty()
+                            && clash_client_core::doctor::Category::parse(token).is_some(),
+                        "{}",
+                        match language {
+                            Language::SimplifiedChinese => format!(
+                                "无效的 doctor 分类“{token}”；可选：install, storage, runtime, network, privilege, online"
+                            ),
+                            _ => format!(
+                                "Invalid doctor category '{token}'; valid categories: install, storage, runtime, network, privilege, online"
+                            ),
+                        }
+                    );
+                }
+            }
+        }
         "proxy" => {
             if let Some(value) = args.positional.first() {
                 enum_value(value, PROXY_MODES)?;
@@ -1388,6 +1423,7 @@ pub fn localized_help(prefix: &str, language: Language) -> String {
             "status",
             "proxy",
             "diagnose",
+            "doctor",
             "agent guide",
         ] {
             let spec = COMMANDS.iter().find(|spec| spec.path == path).unwrap();
@@ -1403,8 +1439,8 @@ pub fn localized_help(prefix: &str, language: Language) -> String {
             .map(|spec| spec.path.split_whitespace().next().unwrap())
             .filter(|path| {
                 ![
-                    "ui", "start", "stop", "restart", "status", "proxy", "diagnose", "profile",
-                    "node", "agent",
+                    "ui", "start", "stop", "restart", "status", "proxy", "diagnose", "doctor",
+                    "profile", "node", "agent",
                 ]
                 .contains(path)
             })
@@ -1463,6 +1499,7 @@ pub fn localized_help(prefix: &str, language: Language) -> String {
         "config set" => Some("cor config set dns_override true"),
         "ip-check" => Some("cor ip-check --category AI --output ai-report.json"),
         "claude audit" => Some("cor claude audit --offline --output claude-audit.json"),
+        "doctor" => Some("cor doctor --online --json"),
         "env" => Some("eval \"$(cor env --shell bash)\""),
         "" => Some("cor start\n  cor proxy system\n  cor status --watch --jsonl"),
         _ => None,
@@ -1562,8 +1599,11 @@ fn option_help(key: &str, command: &str, language: Language) -> String {
         "url" => messages::help_option_url(language),
         "host" => messages::help_option_host(language),
         "system" => messages::help_option_system(language),
+        "category" if command == "doctor" => messages::help_option_doctor_category(language),
         "category" => messages::help_option_category(language),
         "offline" => messages::help_option_offline(language),
+        "online" => messages::help_option_online(language),
+        "strict" => messages::help_option_strict(language),
         "open" => messages::help_option_open(language),
         _ => messages::help_option_generic(language),
     };
@@ -1760,6 +1800,14 @@ fn attached_option(word: &str) -> Option<(&str, &str)> {
 pub(crate) fn option_values(path: &str, option: &str) -> &'static [&'static str] {
     match option {
         "scope" => BACKUP_SCOPES,
+        "category" if path == "doctor" => &[
+            "install",
+            "storage",
+            "runtime",
+            "network",
+            "privilege",
+            "online",
+        ],
         "source" if path == "geo update" => &["metacubex", "dustinwin-all", "dustinwin-lite"],
         "format" if path == "rule-set import" => &["yaml", "text", "mrs"],
         "format" if path == "rule-set apply-scheme" => &["mrs", "text"],
@@ -1997,7 +2045,7 @@ mod tests {
     }
     #[test]
     fn cross_user_tun_observation_is_explicit_and_limited_to_network_commands() {
-        for command in ["status", "proxy", "stop", "diagnose"] {
+        for command in ["status", "proxy", "stop", "diagnose", "doctor"] {
             assert!(args(&[command, "--all-users"]).is_ok(), "{command}");
         }
         assert!(args(&["--all-users", "status"]).is_ok());
@@ -2106,6 +2154,40 @@ mod tests {
         for shell in ["bash", "zsh", "fish", "powershell"] {
             assert!(completion(shell).unwrap().contains("__complete"));
         }
+    }
+
+    #[test]
+    fn doctor_options_validation_help_and_completion() {
+        let check = |input: &str| parse(input.split_whitespace().map(str::to_owned));
+        let parsed = check("doctor --online --strict --category install,network").unwrap();
+        assert_eq!(parsed.path, "doctor");
+        assert!(parsed.flag("online"));
+        assert!(parsed.flag("strict"));
+        assert_eq!(parsed.get("category"), Some("install,network"));
+
+        for invalid in [
+            "doctor --category=",
+            "doctor --category install,",
+            "doctor --category bogus",
+            "doctor --all-users --data-dir /tmp/data",
+        ] {
+            assert!(check(invalid).is_err(), "{invalid}");
+        }
+
+        let doctor_help = help("doctor");
+        for token in [
+            "--online",
+            "--category",
+            "--strict",
+            "--output",
+            "--all-users",
+        ] {
+            assert!(doctor_help.contains(token), "{doctor_help}");
+        }
+        assert_eq!(
+            complete(&["doctor".into(), "--category".into(), "".into()]),
+            "install\nnetwork\nonline\nprivilege\nruntime\nstorage\n"
+        );
     }
 }
 

@@ -94,15 +94,10 @@ export component Panel inherits Rectangle {
     border-color: Theme.line;
     border-width: 1px;
     border-radius: 18px;
-    drop-shadow-blur: 14px;
-    drop-shadow-offset-y: 3px;
-    drop-shadow-color: Theme.seasonal ? #0219214d : Theme.dark ? #00000038 : #141c3010;
+    drop-shadow-blur: Theme.seasonal ? 14px : Theme.dark ? 0px : 8px;
+    drop-shadow-offset-y: Theme.seasonal ? 3px : Theme.dark ? 0px : 1px;
+    drop-shadow-color: Theme.seasonal ? #0219214d : Theme.dark ? transparent : #0000000b;
     animate background, border-color { duration: Motion.appearance; enabled: Motion.active; }
-    if !Theme.seasonal && root.height >= 28px && root.width > root.border-radius * 2: Rectangle {
-        x: root.border-radius; y: 1px;
-        width: max(0px, parent.width - root.border-radius * 2); height: 1px;
-        background: Theme.glass-highlight;
-    }
     if Theme.seasonal && root.height >= 40px: Rectangle {
         x: 3px; y: 3px; width: max(0px, parent.width - 6px); height: parent.height - 6px;
         border-radius: max(0px, root.border-radius - 3px); border-width: 1px; border-color: Theme.subtle-line;
@@ -253,6 +248,7 @@ export component ActionButton inherits Rectangle {
     animate background, border-color, opacity { duration: Motion.fast; enabled: Motion.active; }
     button-label := Label {
         visible: root.show-label && !root.icon-only && !root.spinner;
+        x: 0px;
         y: root.press-offset;
         width: parent.width - (root.dropdown ? 24px : 0px);
         height: parent.height;
@@ -375,7 +371,7 @@ export component Field inherits Rectangle {
     min-width: 100px;
     preferred-width: 0px;
     horizontal-stretch: 1;
-    background: Theme.dark ? #141822b8 : #ffffffd9;
+    background: Theme.dark ? Theme.inset : Theme.surface;
     opacity: root.enabled ? 1 : 0.55;
     border-radius: 9px;
     border-color: input.has-focus ? Theme.accent : Theme.line;
@@ -448,13 +444,13 @@ export component Select inherits Rectangle {
         Rectangle {
             entrance := Entrance { }
             opacity: entrance.progress;
-            background: Theme.panel-fill;
+            background: Theme.seasonal ? Theme.panel-fill : Theme.raised;
             border-color: Theme.line;
             border-width: 1px;
             border-radius: 12px;
             drop-shadow-blur: 22px;
             drop-shadow-offset-y: 6px;
-            drop-shadow-color: Theme.dark ? #00000050 : #141c301c;
+            drop-shadow-color: Theme.dark ? #00000080 : #00000018;
             PageScroll {
                 VerticalLayout {
                     alignment: start;
@@ -497,7 +493,7 @@ export component Toggle inherits Rectangle {
     border-radius: 12px;
     border-width: 1px;
     border-color: root.checked ? Theme.primary-edge : Theme.line;
-    background: root.checked ? Theme.primary-fill : Theme.dark ? #ffffff20 : #16223822;
+    background: root.checked ? Theme.primary-fill : Theme.dark ? #26262b : #d1d1d6;
     animate background, border-color, opacity { duration: Motion.control; enabled: Motion.active; }
     opacity: root.enabled ? 1 : 0.5;
     Rectangle {

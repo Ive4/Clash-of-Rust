@@ -186,6 +186,13 @@ impl App {
                 }
                 return Task::none();
             }
+            Intent::BackupWebdavUrl => Message::BackupWebdavUrlInput(a.into()),
+            Intent::SaveBackupWebdavUrl => {
+                if !a.is_empty() {
+                    self.backup_webdav_url_input = a.into();
+                }
+                Message::SaveBackupWebdavUrl
+            }
             Intent::ApplicationRulesOpen => Message::ApplicationRules(A::Open),
             Intent::ApplicationRulesProfile => Message::ApplicationRules(A::Profile(a.into())),
             Intent::ApplicationRulesSearch => Message::ApplicationRules(A::Search(a.into())),
@@ -627,9 +634,19 @@ impl App {
             Intent::WindowHeight => Message::WindowHeight(a.into()),
             Intent::ResetWindow => Message::ResetWindowSize,
             Intent::IntervalInput => Message::IntervalInput(a.into()),
-            Intent::SaveInterval => Message::SaveInterval,
+            Intent::SaveInterval => {
+                if !a.is_empty() {
+                    self.interval_input = a.into();
+                }
+                Message::SaveInterval
+            }
             Intent::SubscriptionIntervalInput => Message::SubscriptionIntervalInput(a.into()),
-            Intent::SaveSubscriptionInterval => Message::SaveSubscriptionInterval,
+            Intent::SaveSubscriptionInterval => {
+                if !a.is_empty() {
+                    self.subscription_interval_input = a.into();
+                }
+                Message::SaveSubscriptionInterval
+            }
             Intent::SubscriptionGroupConflict => {
                 use clash_client_core::config::SubscriptionGroupConflictPolicy;
                 let language = self.presentation_language;
@@ -657,7 +674,26 @@ impl App {
                 Message::ResolveSubscriptionConflict(policy)
             }
             Intent::UpdateIntervalInput => Message::UpdateIntervalInput(a.into()),
-            Intent::SaveUpdateInterval => Message::SaveUpdateInterval,
+            Intent::SaveUpdateInterval => {
+                if !a.is_empty() {
+                    self.update_interval_input = a.into();
+                }
+                Message::SaveUpdateInterval
+            }
+            Intent::GeoIntervalInput => Message::GeoIntervalInput(a.into()),
+            Intent::SaveGeoInterval => {
+                if !a.is_empty() {
+                    self.geo_interval_input = a.into();
+                }
+                Message::SaveGeoInterval
+            }
+            Intent::PacIntervalInput => Message::PacIntervalInput(a.into()),
+            Intent::SavePacInterval => {
+                if !a.is_empty() {
+                    self.pac_interval_input = a.into();
+                }
+                Message::SavePacInterval
+            }
             Intent::UpdateGeo => Message::UpdateGeo,
             Intent::GeoSource => {
                 use clash_client_core::geodata::GeoSource;

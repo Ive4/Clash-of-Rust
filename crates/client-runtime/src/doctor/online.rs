@@ -1,0 +1,305 @@
+use super::runtime::BackendProbe;
+use clash_client_core::{
+    api::Api,
+    config::Language,
+    doctor::{
+        ActionKind, Category, CheckResult, DoctorOptions, EvidenceEntry, FixTier, Remediation,
+        Status, rules,
+    },
+    probe,
+};
+use std::time::{Duration, Instant};
+
+pub(super) async fn check(probe_state: &BackendProbe, options: &DoctorOptions) -> Vec<CheckResult> {
+    let language = options.language;
+    if !options.runs_online() {
+        return vec![
+            CheckResult::skipped(
+                "online.proxy_loopback",
+                Category::Online,
+                language.text("本地代理外网闭环", "Local proxy loopback check"),
+                language.text(
+                    "默认本地体检已跳过外网探测；传入 --online 可执行。",
+                    "Skipped in local-only mode; pass --online to run.",
+                ),
+                Some("online_disabled"),
+                0,
+            ),
+            CheckResult::skipped(
+                "online.dns_compare",
+                Category::Online,
+                language.text("系统与内核 DNS 对照", "System vs core DNS comparison"),
+                language.text(
+                    "默认本地体检已跳过在线 DNS 对照；传入 --online 可执行。",
+                    "Skipped in local-only mode; pass --online to run.",
+                ),
+                Some("online_disabled"),
+                0,
+            ),
+            CheckResult::skipped(
+                "online.measurements",
+                Category::Online,
+                language.text("最近测速摘要", "Recent speed test summary"),
+                language.text(
+                    "默认本地体检已跳过在线测速分析；传入 --online 可执行。",
+                    "Skipped in local-only mode; pass --online to run.",
+                ),
+                Some("online_disabled"),
+                0,
+            ),
+        ];
+    }
+
+    let (loopback, dns, measurements) = tokio::join!(
+        check_proxy_loopback(probe_state, language),
+        check_dns_compare(probe_state, language),
+        check_measurements(probe_state, language),
+    );
+    vec![loopback, dns, measurements]
+}
+
+async fn check_proxy_loopback(probe_state: &BackendProbe, language: Language) -> CheckResult {
+    let started = Instant::now();
+    let title = language.text("本地代理外网闭环", "Local proxy loopback check");
+    let Some(meta) = probe_state.meta.as_ref().filter(|m| m.running) else {
+        return CheckResult::skipped(
+            "online.proxy_loopback",
+            Category::Online,
+            title,
+            language.text(
+                "内核未运行，已跳过本机代理外网探测。",
+                "Core is not running; skipped local proxy loopback probe.",
+            ),
+            Some("core_not_running"),
+            started.elapsed().as_millis() as u64,
+        );
+    };
+
+    let target = "https://www.cloudflare.com/cdn-cgi/trace".to_owned();
+    let port = meta.settings.mixed_port;
+    match tokio::time::timeout(Duration::from_secs(5), probe::website(target, port, false)).await {
+        Ok(Ok(result)) => CheckResult::pass(
+            "online.proxy_loopback",
+            Category::Online,
+            title,
+            match language {
+                Language::SimplifiedChinese => {
+                    format!(
+                        "经本机代理端口 {port} 访问探测端点成功（HTTP {} · {} ms）。",
+                        result.status, result.millis
+                    )
+                }
+                _ => format!(
+                    "Loopback proxy probe via port {port} succeeded (HTTP {} · {} ms).",
+                    result.status, result.millis
+                ),
+            },
+            started.elapsed().as_millis() as u64,
+        )
+        .with_evidence(vec![
+            EvidenceEntry::new("mixed_port", port.to_string()),
+            EvidenceEntry::new("http_status", result.status.to_string()),
+            EvidenceEntry::new("millis", result.millis.to_string()),
+        ]),
+        Ok(Err(error)) => CheckResult::issue(
+            "online.proxy_loopback",
+            Category::Online,
+            title,
+            Status::Fail,
+            match language {
+                Language::SimplifiedChinese => {
+                    format!("经本机代理端口 {port} 发起探测失败：{error:#}")
+                }
+                _ => format!("Loopback proxy probe via port {port} failed: {error:#}"),
+            },
+            "proxy_loopback_failed",
+            started.elapsed().as_millis() as u64,
+        )
+        .with_evidence(vec![EvidenceEntry::new("mixed_port", port.to_string())])
+        .with_remediation(Remediation {
+            tier: FixTier::Manual,
+            fix_id: None,
+            action: ActionKind::OpenNetworkTool,
+            action_target: Some("0".into()),
+            summary: language
+                .text(
+                    "使用「网络工具箱 → 网站检查」检查节点出口、DNS 与路由命中。",
+                    "Use Network Tools -> Website Check to inspect outbound node, DNS, and rules.",
+                )
+                .to_owned(),
+            steps: vec![],
+            command: Some("cor network check https://www.cloudflare.com/cdn-cgi/trace".into()),
+            blocked_reason: None,
+        }),
+        Err(_) => CheckResult::issue(
+            "online.proxy_loopback",
+            Category::Online,
+            title,
+            Status::Fail,
+            match language {
+                Language::SimplifiedChinese => {
+                    format!("经本机代理端口 {port} 发起探测超过 5 秒超时。")
+                }
+                _ => format!("Loopback proxy probe via port {port} timed out after 5 seconds."),
+            },
+            "proxy_loopback_timeout",
+            started.elapsed().as_millis() as u64,
+        )
+        .with_evidence(vec![EvidenceEntry::new("mixed_port", port.to_string())])
+        .with_remediation(Remediation {
+            tier: FixTier::Manual,
+            fix_id: None,
+            action: ActionKind::OpenNetworkTool,
+            action_target: Some("0".into()),
+            summary: language
+                .text(
+                    "使用「网络工具箱」进一步定位握手或节点超时阶段。",
+                    "Use Network Tools to isolate the DNS, TCP, TLS, or TTFB phase.",
+                )
+                .to_owned(),
+            steps: vec![],
+            command: Some("cor network phase https://www.cloudflare.com/cdn-cgi/trace".into()),
+            blocked_reason: None,
+        }),
+    }
+}
+
+async fn check_dns_compare(probe_state: &BackendProbe, language: Language) -> CheckResult {
+    let started = Instant::now();
+    let title = language.text("系统与内核 DNS 对照", "System vs core DNS comparison");
+    // Conservative guard matching inspection.rs: when backend state is unknown or
+    // unreachable, treat Claude protection as active so system DNS is never queried.
+    let protected = probe_state
+        .meta
+        .as_ref()
+        .is_none_or(|meta| meta.settings.claude_protection.is_some());
+
+    if protected {
+        let mut evidence = vec![EvidenceEntry::new("protection_restricted", "true")];
+        if let Some(meta) = probe_state.meta.as_ref().filter(|m| m.running)
+            && let Ok(api) = Api::new(&meta.settings)
+            && let Ok(Ok(ips)) =
+                tokio::time::timeout(Duration::from_secs(5), api.resolve_domain("github.com")).await
+        {
+            evidence.push(EvidenceEntry::new(
+                "core_dns_answers",
+                ips.len().to_string(),
+            ));
+        }
+        return CheckResult::skipped(
+            "online.dns_compare",
+            Category::Online,
+            title,
+            language.text(
+                "Claude 保护已启用或后台状态未知，按保护边界跳过系统 DNS 查询。",
+                "Claude protection is enabled or backend state is unknown; skipped system DNS lookup.",
+            ),
+            Some("protection_restricted"),
+            started.elapsed().as_millis() as u64,
+        )
+        .with_evidence(evidence);
+    }
+
+    let Some(meta) = probe_state.meta.as_ref() else {
+        return CheckResult::skipped(
+            "online.dns_compare",
+            Category::Online,
+            title,
+            language.text(
+                "后台未运行，已跳过 DNS 对照。",
+                "Backend not running; skipped DNS comparison.",
+            ),
+            Some("backend_not_running"),
+            started.elapsed().as_millis() as u64,
+        );
+    };
+
+    let sys_fut = tokio::time::timeout(Duration::from_secs(5), probe::dns("github.com".into()));
+    let core_fut = async {
+        if !meta.running {
+            return None;
+        }
+        let Ok(api) = Api::new(&meta.settings) else {
+            return Some(Err(anyhow::anyhow!("invalid controller settings")));
+        };
+        Some(
+            tokio::time::timeout(Duration::from_secs(5), api.resolve_domain("github.com"))
+                .await
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("core DNS timed out"))),
+        )
+    };
+    let (sys_res, core_res) = tokio::join!(sys_fut, core_fut);
+    let sys_count = match sys_res {
+        Ok(Ok(addrs)) => Some(addrs.len()),
+        _ => None,
+    };
+    let mut evidence = vec![EvidenceEntry::new(
+        "system_dns_answers",
+        sys_count.map_or("failed".into(), |n| n.to_string()),
+    )];
+    if let Some(core_res) = &core_res {
+        match core_res {
+            Ok(addrs) => evidence.push(EvidenceEntry::new(
+                "core_dns_answers",
+                addrs.len().to_string(),
+            )),
+            Err(error) => {
+                evidence.push(EvidenceEntry::new("core_dns_error", format!("{error:#}")));
+                return CheckResult::issue(
+                    "online.dns_compare",
+                    Category::Online,
+                    title,
+                    Status::Fail,
+                    match language {
+                        Language::SimplifiedChinese => format!("内核 DNS 解析失败：{error:#}"),
+                        _ => format!("Core DNS lookup failed: {error:#}"),
+                    },
+                    "core_dns_failed",
+                    started.elapsed().as_millis() as u64,
+                )
+                .with_evidence(evidence)
+                .with_remediation(Remediation {
+                    tier: FixTier::Manual,
+                    fix_id: None,
+                    action: ActionKind::OpenNetworkTool,
+                    action_target: Some("1".into()),
+                    summary: language
+                        .text(
+                            "使用「网络工具箱 → DNS 查询」检查内核与系统解析结果。",
+                            "Use Network Tools -> DNS Lookup to compare core and system DNS.",
+                        )
+                        .to_owned(),
+                    steps: vec![],
+                    command: Some("cor network dns github.com".into()),
+                    blocked_reason: None,
+                });
+            }
+        }
+    }
+
+    CheckResult::pass(
+        "online.dns_compare",
+        Category::Online,
+        title,
+        language.text("DNS 解析检查完成。", "DNS lookup check completed."),
+        started.elapsed().as_millis() as u64,
+    )
+    .with_evidence(evidence)
+}
+
+async fn check_measurements(probe_state: &BackendProbe, language: Language) -> CheckResult {
+    let Some(meta) = probe_state.meta.as_ref() else {
+        return CheckResult::skipped(
+            "online.measurements",
+            Category::Online,
+            language.text("最近测速摘要", "Recent speed test summary"),
+            language.text(
+                "后台未运行，无法读取内存中的测速摘要。",
+                "Backend is not running; cannot read in-memory speed test summary.",
+            ),
+            Some("backend_not_running"),
+            0,
+        );
+    };
+    rules::check_measurements(&meta.measurements, language)
+}

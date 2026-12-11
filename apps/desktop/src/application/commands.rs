@@ -42,6 +42,9 @@ pub(super) enum Action {
     SubscriptionInterval(u32),
     SubscriptionGroupConflict(clash_client_core::config::SubscriptionGroupConflictPolicy),
     UpdateInterval(u32),
+    GeoInterval(u32),
+    PacInterval(u32),
+    BackupWebDavUrl(String),
     NodeSort(NodeSort),
     GroupPagination(bool),
     ProfilePagination(bool),
@@ -594,6 +597,30 @@ pub(super) async fn execute(
                 engine.save_settings(settings).await?;
                 Ok(messages::action_update_interval_saved(language).into())
             }
+            Action::GeoInterval(minutes) => {
+                let settings = Settings {
+                    geo_update_interval_minutes: minutes,
+                    ..engine.settings.clone()
+                };
+                engine.save_settings(settings).await?;
+                Ok(messages::action_geo_interval_saved(language).into())
+            }
+            Action::PacInterval(minutes) => {
+                let settings = Settings {
+                    pac_update_interval_minutes: minutes,
+                    ..engine.settings.clone()
+                };
+                engine.save_settings(settings).await?;
+                Ok(messages::action_pac_interval_saved(language).into())
+            }
+            Action::BackupWebDavUrl(url) => {
+                let settings = Settings {
+                    webdav_backup_url: url,
+                    ..engine.settings.clone()
+                };
+                engine.save_settings(settings).await?;
+                Ok(messages::action_backup_webdav_url_saved(language).into())
+            }
             Action::NodeSort(node_sort) => {
                 let settings = Settings {
                     node_sort,
@@ -888,6 +915,9 @@ mod synchronization_tests {
             Action::DelayInterval(30),
             Action::SubscriptionInterval(360),
             Action::UpdateInterval(360),
+            Action::GeoInterval(1440),
+            Action::PacInterval(360),
+            Action::BackupWebDavUrl(clash_client_core::config::DEFAULT_WEBDAV_BACKUP_URL.into()),
             Action::Mode("rule".into()),
             Action::ProxyMode(ProxyMode::Tun),
             Action::Select("GLOBAL".into(), "DIRECT".into()),

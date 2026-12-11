@@ -100,6 +100,47 @@ pub fn installed_directory() -> Result<PathBuf> {
     security::installed_directory()
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct ServiceDiagnostic {
+    pub(crate) service_state: Option<u32>,
+    pub(crate) service_error: Option<String>,
+    pub(crate) installed_launcher: bool,
+    pub(crate) launcher_matches: Option<bool>,
+    pub(crate) bundle_matches: Option<bool>,
+    pub(crate) installed_core_valid: Option<bool>,
+    pub(crate) resources_core_valid: Option<bool>,
+}
+
+pub(crate) fn diagnose(resources: Option<&Path>) -> ServiceDiagnostic {
+    let mut diag = ServiceDiagnostic::default();
+    match scm::query_state() {
+        Ok(state) => diag.service_state = state,
+        Err(error) => diag.service_error = Some(format!("{error:#}")),
+    }
+    if let Some(res) = resources {
+        diag.resources_core_valid = Some(runtime::verify_core(res).is_ok());
+    }
+    let Ok(root) = installed_directory() else {
+        return diag;
+    };
+    let installed = root.join("clash-tun-launcher.exe");
+    diag.installed_launcher = installed.is_file();
+    diag.installed_core_valid = Some(runtime::verify_core(&root).is_ok());
+    if let Some(res) = resources {
+        diag.bundle_matches = Some(runtime::matches_bundle(&root, res));
+        let source = res.with_file_name("clash-tun-launcher.exe");
+        if diag.installed_launcher && source.is_file() {
+            diag.launcher_matches = Some(
+                crate::file_hash::hash_file(&source)
+                    .ok()
+                    .zip(crate::file_hash::hash_file(&installed).ok())
+                    .is_some_and(|(expected, actual)| expected == actual),
+            );
+        }
+    }
+    diag
+}
+
 /// Prepare the existing machine service without elevating the GUI. The
 /// exceptional install/repair path elevates only the fixed helper executable.
 pub fn ensure_available(source: &Path, interactive: bool) -> Result<()> {

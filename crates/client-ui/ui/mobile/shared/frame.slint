@@ -206,6 +206,9 @@ export component MobileFrame inherits Rectangle {
                 x: parent.width - 1px; width: 1px; height: parent.height; background: Theme.trim;
                 GeometryTarget { key: "preview-seasonal-divider"; bounds: [parent.absolute-position.x, parent.absolute-position.y, parent.width, parent.height]; }
             }
+            if !Theme.seasonal: Rectangle {
+                x: parent.width - 1px; width: 1px; height: parent.height; background: Theme.subtle-line;
+            }
             VerticalLayout { x: MobileView.safe-left; y: MobileView.safe-top;
                 width: root.nav-width; height: root.usable-height;
                 padding: MobileTypography.small-gap; spacing: 10px;

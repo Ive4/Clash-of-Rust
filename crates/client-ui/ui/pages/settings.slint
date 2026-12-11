@@ -1,12 +1,86 @@
-import { PageSurface } from "../components/motion.slint";
+import { PageSurface, Motion } from "../components/motion.slint";
 import { Theme } from "../theme/palette.slint";
 import { UiData, UiActions, Intent } from "../state.slint";
-import { PageScroll, Label, Caption, SettingsSection, ListPanel, FormRow, ActionButton, Divider, Field, Select, Toggle } from "../components/controls.slint";
+import { ControlAccess } from "../components/control-access.slint";
+import { GeometryTarget, UiGeometry } from "../components/geometry.slint";
+import { PageScroll, Label, Caption, Paragraph, SettingsSection, ListPanel, FormRow, ActionButton, Badge, Divider, Field, Select, Toggle } from "../components/controls.slint";
 import { AccentSwatches } from "../components/sections.slint";
 import { ThemeChoices } from "../components/theme-manager.slint";
 import { FakeIpPage } from "fake-ip.slint";
 import { LanguageOptions } from "../components/language-options.slint";
 import { BackupScopeSelect, RemoteBackupSettings } from "backup-remote.slint";
+
+component SettingsRailItem inherits Rectangle {
+    in property <string> geometry-key;
+    in property <string> text;
+    in property <image> icon;
+    in property <bool> selected;
+    in property <bool> compact;
+    callback clicked();
+    property <bool> interactive: !ControlAccess.modal-blocked() && !ControlAccess.notice-blocked();
+    property <bool> keyboard-focus: false;
+    if UiGeometry.enabled && root.geometry-key != "": GeometryTarget {
+        key: root.geometry-key;
+        bounds: [root.absolute-position.x, root.absolute-position.y, root.width, root.height];
+    }
+    height: root.compact ? max(32px, Theme.detail-size * 1.5 + 10px) : max(36px, Theme.body-size * 1.45 + 12px);
+    min-width: root.compact ? content.preferred-width : 0px;
+    horizontal-stretch: root.compact ? 0 : 1;
+    border-radius: 9px;
+    background: root.selected ? Theme.accent-wash
+        : area.pressed ? Theme.inset
+        : area.has-hover ? Theme.inset.with-alpha(0.75) : transparent;
+    border-width: 1px;
+    border-color: root.keyboard-focus && focus.has-focus ? Theme.accent
+        : root.selected ? Theme.accent.with-alpha(Theme.dark ? 0.36 : 0.24) : transparent;
+    animate background, border-color { duration: Motion.fast; enabled: Motion.active; }
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-checked: root.selected;
+    accessible-action-default => { if root.interactive { root.clicked(); } }
+    forward-focus: focus;
+    focus := FocusScope {
+        enabled: root.interactive;
+        focus-gained(reason) => { root.keyboard-focus = reason == FocusReason.tab-navigation; }
+        key-pressed(event) => {
+            if event.text == " " || event.text == "\n" || event.text == Key.Return {
+                root.clicked(); return accept;
+            }
+            return reject;
+        }
+    }
+    content := HorizontalLayout {
+        padding-left: root.compact ? 9px : 10px;
+        padding-right: root.compact ? 9px : 10px;
+        spacing: root.compact ? 5px : 9px;
+        cross-axis-alignment: center;
+        alignment: root.compact ? center : start;
+        Image {
+            width: root.compact ? 14px : 16px;
+            height: root.compact ? 14px : 16px;
+            source: root.icon;
+            colorize: root.selected ? Theme.accent : Theme.secondary;
+            horizontal-stretch: 0;
+        }
+        Text {
+            text: root.text;
+            font-size: root.compact ? Theme.detail-size : Theme.body-size - 1px;
+            font-weight: root.selected ? 600 : 500;
+            color: root.selected ? Theme.accent : Theme.ink;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    area := TouchArea {
+        enabled: root.interactive;
+        mouse-cursor: pointer;
+        clicked => {
+            root.keyboard-focus = false;
+            focus.focus();
+            root.clicked();
+        }
+    }
+}
 
 export component SettingsNavigation inherits Flickable {
     in property <int> active-section;
@@ -18,32 +92,163 @@ export component SettingsNavigation inherits Flickable {
     vertical-stretch: 0;
     content-width: max(self.width, navigation.preferred-width);
     content-height: self.height;
+    property <[string]> labels: [@tr("常规"), @tr("网络"), @tr("外观"), @tr("更新与数据"), @tr("计划任务"), @tr("备份")];
+    property <[image]> icons: [
+        @image-url("../icons/settings.svg"),
+        @image-url("../icons/network.svg"),
+        @image-url("../icons/layout-grid.svg"),
+        @image-url("../icons/download.svg"),
+        @image-url("../icons/timer.svg"),
+        @image-url("../icons/shield-check.svg")
+    ];
     navigation := HorizontalLayout {
         x: 0px; y: 0px; width: self.preferred-width; height: parent.height;
         spacing: 4px; alignment: start;
-        for title[index] in [@tr("常规"), @tr("网络"), @tr("外观"), @tr("更新"), @tr("计划任务")]: ActionButton {
+        for title[index] in root.labels: SettingsRailItem {
             geometry-key: "settings-section:" + index;
-            text: title; quiet: true; compact: true;
+            text: title;
+            icon: root.icons[index];
+            compact: true;
             selected: root.active-section == index;
             clicked => { root.chosen(index); }
         }
     }
 }
 
+component CategoryHeader inherits VerticalLayout {
+    in property <string> title;
+    in property <string> description;
+    spacing: 4px;
+    padding-bottom: 2px;
+    Label { text: root.title; font-size: Theme.heading-size + 2px; font-weight: 600; }
+    if root.description != "": Paragraph { text: root.description; color: Theme.secondary; font-size: Theme.detail-size; }
+}
+
+component IntervalSettingRow inherits Rectangle {
+    in property <string> title;
+    in property <string> hint;
+    in property <string> geometry-prefix;
+    in-out property <string> value;
+    in property <[string]> preset-labels;
+    in property <[string]> preset-values;
+    in property <bool> editable: true;
+    in property <bool> save-enabled: true;
+    in property <bool> stack-controls: false;
+    callback edited(string);
+    callback saved(string);
+    vertical-stretch: 0;
+    height: content.preferred-height;
+    property <string> status-label: root.value == "0" || root.value == "" ? @tr("已关闭")
+        : root.value == "1440" ? @tr("每日")
+        : root.value == "4320" ? @tr("每 3 天")
+        : root.value == "10080" ? @tr("每周")
+        : root.value == "360" ? @tr("每 6 小时")
+        : root.value == "720" ? @tr("每 12 小时")
+        : @tr("每 {} 分钟", root.value);
+    content := VerticalLayout {
+        padding-left: Theme.card-padding; padding-right: Theme.card-padding;
+        padding-top: 13px; padding-bottom: 13px;
+        spacing: 10px;
+        HorizontalLayout {
+            cross-axis-alignment: center;
+            spacing: Theme.content-gap;
+            VerticalLayout {
+                horizontal-stretch: 1; spacing: 3px;
+                Label { text: root.title; font-weight: 500; }
+                if root.hint != "": Paragraph { text: root.hint; color: Theme.secondary; font-size: Theme.detail-size; }
+            }
+            Badge {
+                text: root.status-label;
+                tone: root.value == "0" || root.value == "" ? 4 : 1;
+            }
+        }
+        if !root.stack-controls: HorizontalLayout {
+            spacing: 6px;
+            cross-axis-alignment: center;
+            alignment: start;
+            for label[index] in root.preset-labels: ActionButton {
+                geometry-key: root.geometry-prefix != "" ? root.geometry-prefix + "-preset:" + root.preset-values[index] : "";
+                text: label;
+                compact: true;
+                quiet: root.value != root.preset-values[index];
+                selected: root.value == root.preset-values[index];
+                enabled: root.save-enabled;
+                clicked => {
+                    root.value = root.preset-values[index];
+                    root.saved(root.preset-values[index]);
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Field {
+                text <=> root.value;
+                width: 72px;
+                horizontal-stretch: 0;
+                enabled: root.editable;
+                edited(next) => { root.edited(next); }
+                accepted => { if root.save-enabled { root.saved(""); } }
+            }
+            Caption { text: @tr("分钟"); horizontal-stretch: 0; }
+            ActionButton {
+                geometry-key: root.geometry-prefix != "" ? root.geometry-prefix + "-save" : "";
+                text: @tr("保存");
+                compact: true;
+                enabled: root.save-enabled;
+                clicked => { root.saved(""); }
+            }
+        }
+        if root.stack-controls: VerticalLayout {
+            spacing: 8px;
+            HorizontalLayout {
+                spacing: 6px;
+                cross-axis-alignment: center;
+                alignment: start;
+                for label[index] in root.preset-labels: ActionButton {
+                    geometry-key: root.geometry-prefix != "" ? root.geometry-prefix + "-preset:" + root.preset-values[index] : "";
+                    text: label;
+                    compact: true;
+                    quiet: root.value != root.preset-values[index];
+                    selected: root.value == root.preset-values[index];
+                    enabled: root.save-enabled;
+                    clicked => {
+                        root.value = root.preset-values[index];
+                        root.saved(root.preset-values[index]);
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                cross-axis-alignment: center;
+                alignment: start;
+                Field {
+                    text <=> root.value;
+                    width: 84px;
+                    horizontal-stretch: 0;
+                    enabled: root.editable;
+                    edited(next) => { root.edited(next); }
+                    accepted => { if root.save-enabled { root.saved(""); } }
+                }
+                Caption { text: @tr("分钟"); horizontal-stretch: 0; }
+                ActionButton {
+                    geometry-key: root.geometry-prefix != "" ? root.geometry-prefix + "-save" : "";
+                    text: @tr("保存");
+                    compact: true;
+                    enabled: root.save-enabled;
+                    clicked => { root.saved(""); }
+                }
+            }
+        }
+    }
+}
+
 export component SettingsPage inherits PageSurface {
     callback open-theme-manager();
+    callback open-pac-preview();
+    in property <bool> inline-navigation: true;
     in-out property <int> navigation-request: -1;
-    out property <int> active-section: UiData.scroll-settings < 0px
-        && settings-scroll.content-height > settings-scroll.visible-height
-        && root.section-offset >= settings-scroll.content-height - settings-scroll.visible-height ? 4
-        : root.section-offset >= schedule-section.y ? 4
-        : root.section-offset >= update-section.y ? 3
-        : root.section-offset >= appearance-section.y ? 2
-        : root.section-offset >= network-section.y ? 1 : 0;
+    in-out property <int> active-section: 0;
     public function go-to-section(index: int) {
-        UiData.scroll-settings = -clamp(
-            index == 0 ? 0px : index == 1 ? network-section.y : index == 2 ? appearance-section.y : index == 3 ? update-section.y : schedule-section.y,
-            0px, max(0px, settings-scroll.content-height - settings-scroll.visible-height));
+        self.active-section = clamp(index, 0, 5);
+        UiData.scroll-settings = 0px;
     }
     changed navigation-request => {
         if self.navigation-request >= 0 {
@@ -51,228 +256,550 @@ export component SettingsPage inherits PageSurface {
             self.navigation-request = -1;
         }
     }
-    property <length> section-offset: max(0px, -UiData.scroll-settings) + 1px;
+    property <bool> stack-intervals: root.width < 580px * Theme.text-scale;
     property <bool> dns-locked: !UiData.working && !UiData.update-busy && !UiData.protected && !UiData.protection-pending;
+    property <bool> schedule-editable: !UiData.protected && !UiData.protection-pending;
+    property <bool> schedule-saveable: !UiData.working && !UiData.protected && !UiData.protection-pending;
+
     if UiData.fake-ip-editor: FakeIpPage { }
+
     VerticalLayout {
         visible: !UiData.fake-ip-editor;
+        spacing: root.inline-navigation ? Theme.page-gap : 0px;
+
+        if root.inline-navigation: VerticalLayout {
+            spacing: 8px;
+            vertical-stretch: 0;
+            SettingsNavigation {
+                width: parent.width;
+                active-section: root.active-section;
+                chosen(index) => { root.go-to-section(index); }
+            }
+            Divider { }
+        }
+
         settings-scroll := PageScroll {
-            horizontal-stretch: 1;
+            vertical-stretch: 1;
+            min-height: 0px;
+            content-key: "settings-cat:" + root.active-section;
             content-y <=> UiData.scroll-settings;
             VerticalLayout {
                 alignment: start;
-                padding-right: Theme.content-gap; padding-bottom: Theme.card-padding; spacing: Theme.section-gap;
-                SettingsSection {
-                    title: @tr("帮助");
-                    ListPanel {
-                        FormRow { title: @tr("官网使用指南");
-                            ActionButton { geometry-key: "settings-open-guide"; text: @tr("在浏览器打开"); compact: true; enabled: !UiData.exiting;
-                                clicked => { UiActions.dispatch(Intent.open-guide, "", ""); }
+                padding-right: Theme.content-gap;
+                padding-bottom: Theme.card-padding;
+                spacing: Theme.section-gap;
+                max-width: 780px;
+
+                    // 0: 常规
+                    if root.active-section == 0: VerticalLayout {
+                        alignment: start;
+                        spacing: Theme.section-gap;
+                        CategoryHeader {
+                            title: @tr("常规");
+                            description: @tr("界面语言、开机自启与桌面托盘行为");
+                        }
+                        ListPanel {
+                            FormRow { title: @tr("语言/language");
+                                Select {
+                                    geometry-key: "language";
+                                    width: 162px * Theme.text-scale; horizontal-stretch: 0;
+                                    options: LanguageOptions.tags;
+                                    value: UiData.language;
+                                    display-value(tag) => { LanguageOptions.label(tag) }
+                                    enabled: UiData.ready && !UiData.exiting && !UiData.update-busy;
+                                    selected(index, value) => { UiActions.dispatch(Intent.language, value, ""); }
+                                }
+                            }
+                            Divider { }
+                            FormRow {
+                                title: @tr("后台自启动");
+                                hint: @tr("系统登录后自动在托盘静默启动内核");
+                                Toggle {
+                                    checked: UiData.autostart;
+                                    enabled: !UiData.working && !UiData.protected && !UiData.protection-pending;
+                                    toggled(value) => { UiActions.dispatch(Intent.autostart, value ? "true" : "false", ""); }
+                                }
+                            }
+                            Divider { }
+                            FormRow {
+                                title: @tr("托盘显示上传与下载速度");
+                                hint: @tr("隐藏主窗口后持续刷新托盘速率");
+                                Toggle {
+                                    checked: UiData.tray-speed;
+                                    enabled: !UiData.working;
+                                    toggled(value) => { UiActions.dispatch(Intent.tray-speed, value ? "true" : "false", ""); }
+                                }
+                            }
+                        }
+                        SettingsSection {
+                            title: @tr("帮助与文档");
+                            ListPanel {
+                                FormRow {
+                                    title: @tr("官网使用指南");
+                                    hint: @tr("查看桌面端、命令行与排障手册");
+                                    ActionButton {
+                                        geometry-key: "settings-open-guide";
+                                        text: @tr("在浏览器打开");
+                                        compact: true;
+                                        enabled: !UiData.exiting;
+                                        clicked => { UiActions.dispatch(Intent.open-guide, "", ""); }
+                                    }
+                                }
                             }
                         }
                     }
-                }
-                SettingsSection {
-                    title: @tr("常规");
-                    ListPanel {
-                        FormRow { title: @tr("语言/language");
-                            Select {
-                                geometry-key: "language";
-                                width: 162px * Theme.text-scale; horizontal-stretch: 0;
-                                options: LanguageOptions.tags;
-                                value: UiData.language;
-                                display-value(tag) => { LanguageOptions.label(tag) }
-                                enabled: UiData.ready && !UiData.exiting && !UiData.update-busy;
-                                selected(index, value) => { UiActions.dispatch(Intent.language, value, ""); }
+
+                    // 1: 网络与代理（含 PAC 规则与自动更新）
+                    if root.active-section == 1: VerticalLayout {
+                        alignment: start;
+                        spacing: Theme.section-gap;
+                        CategoryHeader {
+                            title: @tr("网络与代理");
+                            description: @tr("应用分流、代理端口、DNS 接管与 PAC 自动分流规则");
+                        }
+                        SettingsSection {
+                            title: @tr("应用与端口");
+                            ListPanel {
+                                FormRow { title: @tr("nav" => "应用");
+                                    ActionButton {
+                                        geometry-key: "desktop-application-rules-open";
+                                        text: @tr("打开应用"); compact: true;
+                                        enabled: UiData.ready && !UiData.exiting;
+                                        clicked => { UiActions.dispatch(Intent.application-rules-open, "", ""); }
+                                    }
+                                }
+                                Divider { }
+                                FormRow { title: @tr("应用接管");
+                                    hint: UiData.application-capture-summary;
+                                    ActionButton {
+                                        geometry-key: "desktop-application-capture-open";
+                                        text: @tr("管理"); compact: true;
+                                        enabled: UiData.ready && !UiData.exiting;
+                                        clicked => { UiActions.dispatch(Intent.application-capture-open, "", ""); }
+                                    }
+                                }
+                                Divider { }
+                                FormRow {
+                                    title: @tr("混合端口");
+                                    hint: @tr("HTTP 与 SOCKS5 共用监听端口");
+                                    Field { text <=> UiData.mixed-port; width: 96px; horizontal-stretch: 0; enabled: root.dns-locked; edited(value) => { UiActions.dispatch(Intent.mixed-port, value, ""); } }
+                                }
+                                if UiData.ports-dirty: Divider { }
+                                if UiData.ports-dirty: FormRow { title: @tr("端口已修改");
+                                    ActionButton { text: @tr("保存并重启内核"); compact: true; primary: true; enabled: !UiData.working && !UiData.protected && !UiData.protection-pending; clicked => { UiActions.dispatch(Intent.save-ports, "", ""); } }
+                                }
                             }
                         }
-                        Divider { }
-                        FormRow { title: @tr("后台自启动");
-                            Toggle { checked: UiData.autostart; enabled: !UiData.working && !UiData.protected && !UiData.protection-pending; toggled(value) => { UiActions.dispatch(Intent.autostart, value ? "true" : "false", ""); } }
+                        SettingsSection {
+                            title: @tr("DNS 与协议");
+                            ListPanel {
+                                FormRow { title: @tr("DNS 覆盖");
+                                    Toggle { checked: UiData.dns-override; enabled: root.dns-locked; toggled(value) => { UiActions.dispatch(Intent.dns-override, value ? "true" : "false", ""); } }
+                                }
+                                Divider { }
+                                FormRow { title: "Fake-IP";
+                                    Toggle { checked: UiData.fake-ip; enabled: UiData.dns-override && root.dns-locked; toggled(value) => { UiActions.dispatch(Intent.fake-ip, value ? "true" : "false", ""); } }
+                                }
+                                Divider { }
+                                FormRow { title: @tr("Fake-IP 排除项");
+                                    ActionButton { text: @tr("管理"); compact: true; enabled: UiData.dns-override && root.dns-locked; clicked => { UiActions.dispatch(Intent.fake-ip-editor, "true", ""); } }
+                                }
+                                Divider { }
+                                FormRow { title: @tr("启用 IPv6");
+                                    Toggle { checked: UiData.ipv6; enabled: root.dns-locked; toggled(value) => { UiActions.dispatch(Intent.ipv6, value ? "true" : "false", ""); } }
+                                }
+                                Divider { }
+                                FormRow { title: @tr("启用 UDP");
+                                    Toggle { checked: UiData.udp || UiData.protected; enabled: root.dns-locked; toggled(value) => { UiActions.dispatch(Intent.udp, value ? "true" : "false", ""); } }
+                                }
+                            }
                         }
-                        Divider { }
-                        FormRow { title: @tr("托盘显示上传与下载速度");
-                            Toggle { checked: UiData.tray-speed; enabled: !UiData.working; toggled(value) => { UiActions.dispatch(Intent.tray-speed, value ? "true" : "false", ""); } }
+                        SettingsSection {
+                            title: @tr("PAC 规则与更新");
+                            ListPanel {
+                                FormRow {
+                                    title: @tr("PAC 规则状态");
+                                    hint: UiData.pac-busy ? @tr("正在处理 PAC 请求…")
+                                        : !UiData.pac-loaded ? @tr("点击读取当前 PAC 规则与生效状态")
+                                        : UiData.pac-effective + (UiData.pac-counts != "" ? " · " + UiData.pac-counts : "");
+                                    ActionButton {
+                                        geometry-key: "settings-pac-status";
+                                        text: UiData.pac-loaded ? @tr("刷新状态") : @tr("读取状态");
+                                        compact: true; quiet: true;
+                                        busy: UiData.pac-busy;
+                                        enabled: !UiData.pac-busy;
+                                        clicked => { UiActions.dispatch(Intent.pac-status, "", ""); }
+                                    }
+                                    if UiData.pac-loaded && UiData.pac-can-refresh: ActionButton {
+                                        geometry-key: "settings-pac-refresh";
+                                        text: @tr("立即更新");
+                                        compact: true;
+                                        enabled: UiData.pac-mutable && !UiData.pac-busy;
+                                        clicked => { UiActions.dispatch(Intent.pac-refresh, "", ""); }
+                                    }
+                                }
+                                if UiData.pac-loaded && (UiData.pac-source != "" || UiData.pac-last-success != "" || UiData.pac-last-error != ""): VerticalLayout {
+                                    padding-left: Theme.card-padding; padding-right: Theme.card-padding;
+                                    padding-bottom: 12px; spacing: 4px;
+                                    if UiData.pac-source != "": Paragraph { text: @tr("当前来源") + " · " + UiData.pac-source; color: Theme.secondary; font-size: Theme.detail-size; }
+                                    if UiData.pac-revision != "": Paragraph { text: @tr("规则版本") + " · " + UiData.pac-revision; color: Theme.muted; font-size: Theme.detail-size; }
+                                    if UiData.pac-last-success != "": Paragraph { text: @tr("最近更新成功") + " · " + UiData.pac-last-success; color: Theme.secondary; font-size: Theme.detail-size; }
+                                    if UiData.pac-last-error != "": Paragraph { text: @tr("最近失败") + " · " + UiData.pac-last-error; color: Theme.danger; font-size: Theme.detail-size; }
+                                }
+                                if UiData.pac-loaded: Divider { }
+                                if UiData.pac-loaded: FormRow {
+                                    title: @tr("规则来源");
+                                    hint: @tr("使用内置规则或从 HTTPS 订阅生成本机 PAC 脚本");
+                                    ActionButton {
+                                        geometry-key: "settings-pac-builtin";
+                                        text: @tr("内置 PAC"); compact: true;
+                                        quiet: UiData.pac-subscription;
+                                        selected: !UiData.pac-subscription;
+                                        enabled: UiData.pac-mutable && !UiData.pac-busy;
+                                        clicked => { UiActions.dispatch(Intent.pac-source, "builtin", ""); }
+                                    }
+                                    ActionButton {
+                                        geometry-key: "settings-pac-subscription";
+                                        text: @tr("订阅规则"); compact: true;
+                                        quiet: !UiData.pac-subscription;
+                                        selected: UiData.pac-subscription;
+                                        enabled: UiData.pac-mutable && !UiData.pac-busy;
+                                        clicked => { UiActions.dispatch(Intent.pac-source, "subscription", ""); }
+                                    }
+                                }
+                                if UiData.pac-loaded && UiData.pac-subscription: Divider { }
+                                if UiData.pac-loaded && UiData.pac-subscription: FormRow {
+                                    title: @tr("订阅预设");
+                                    Select {
+                                        geometry-key: "pac:subscription-preset";
+                                        width: 272px * Theme.text-scale; horizontal-stretch: 0;
+                                        enabled: UiData.pac-mutable && !UiData.pac-busy;
+                                        options: ["loyalsoldier", "gfwlist", "custom"];
+                                        value: UiData.pac-preset;
+                                        popup-context: UiData.pac-preset;
+                                        display-value(value) => {
+                                            value == "loyalsoldier" ? @tr("Loyalsoldier（推荐，覆盖更广）")
+                                            : value == "gfwlist" ? @tr("GFWList（官方原版）")
+                                            : @tr("自定义 HTTPS 地址")
+                                        }
+                                        selected(index, value) => { UiActions.dispatch(Intent.pac-source, value, ""); }
+                                    }
+                                }
+                                if UiData.pac-loaded && UiData.pac-subscription: VerticalLayout {
+                                    padding-left: Theme.card-padding; padding-right: Theme.card-padding;
+                                    padding-bottom: 13px; spacing: 6px;
+                                    Caption { text: @tr("PAC 订阅 HTTPS 地址"); }
+                                    Field {
+                                        placeholder: @tr("PAC 订阅 HTTPS 地址");
+                                        text <=> UiData.pac-url;
+                                        enabled: UiData.pac-mutable && !UiData.pac-busy;
+                                        edited(value) => { UiActions.dispatch(Intent.pac-url, value, ""); }
+                                        accepted => { UiActions.dispatch(Intent.pac-save, "", ""); }
+                                    }
+                                }
+                                if UiData.pac-loaded && UiData.pac-subscription: Divider { }
+                                if UiData.pac-loaded && UiData.pac-subscription: FormRow {
+                                    title: @tr("自动更新 PAC 订阅");
+                                    hint: @tr("按设定周期后台拉取并热更新本机 PAC 脚本");
+                                    Toggle {
+                                        checked: UiData.pac-auto-update;
+                                        enabled: UiData.pac-mutable && !UiData.pac-busy;
+                                        toggled(value) => { UiActions.dispatch(Intent.pac-auto-update, value ? "true" : "false", ""); }
+                                    }
+                                }
+                                if UiData.pac-loaded && UiData.pac-subscription && UiData.pac-auto-update: Divider { }
+                                if UiData.pac-loaded && UiData.pac-subscription && UiData.pac-auto-update: IntervalSettingRow {
+                                    geometry-prefix: "pac-interval";
+                                    title: @tr("PAC 自动更新周期");
+                                    hint: @tr("默认 360 分钟（6 小时），输入 0 可暂停定时拉取");
+                                    value <=> UiData.pac-interval;
+                                    preset-labels: [@tr("每 6 小时"), @tr("每 12 小时"), @tr("每日"), @tr("每周")];
+                                    preset-values: ["360", "720", "1440", "10080"];
+                                    editable: root.schedule-editable && UiData.pac-mutable && !UiData.pac-busy;
+                                    save-enabled: root.schedule-saveable && UiData.pac-mutable && !UiData.pac-busy;
+                                    stack-controls: root.stack-intervals;
+                                    edited(value) => { UiActions.dispatch(Intent.pac-interval-input, value, ""); }
+                                    saved(preset) => { UiActions.dispatch(Intent.save-pac-interval, preset, ""); }
+                                }
+                                if UiData.pac-loaded && UiData.pac-error != "": Divider { }
+                                if UiData.pac-loaded && UiData.pac-error != "": VerticalLayout {
+                                    padding-left: Theme.card-padding; padding-right: Theme.card-padding;
+                                    padding-top: 10px; padding-bottom: 10px;
+                                    Paragraph { text: UiData.pac-error; color: Theme.danger; font-size: Theme.detail-size; }
+                                }
+                                if UiData.pac-loaded: Divider { }
+                                if UiData.pac-loaded: FormRow {
+                                    title: @tr("保存与验证");
+                                    hint: @tr("保存后立即校验并切换来源，可在网络诊断测试域名决策");
+                                    ActionButton {
+                                        geometry-key: "settings-pac-preview-jump";
+                                        text: @tr("测试决策");
+                                        compact: true; quiet: true;
+                                        clicked => { root.open-pac-preview(); }
+                                    }
+                                    ActionButton {
+                                        geometry-key: "settings-pac-save";
+                                        text: @tr("保存 PAC 来源");
+                                        compact: true; primary: true;
+                                        enabled: UiData.pac-mutable && !UiData.pac-busy;
+                                        clicked => { UiActions.dispatch(Intent.pac-save, "", ""); }
+                                    }
+                                }
+                            }
                         }
                     }
-                }
-                SettingsSection {
-                    title: @tr("本地备份");
-                    ListPanel {
-                        FormRow {
-                            title: @tr("备份文件");
-                            hint: @tr("包含订阅、规则、覆写和可移植设置，可能含节点凭据。");
-                            ActionButton {
-                                geometry-key: "backup-export";
-                                text: @tr("导出备份"); compact: true; enabled: UiData.backup-available;
-                                clicked => { UiActions.dispatch(Intent.backup-export, "", ""); }
+
+                    // 2: 外观
+                    if root.active-section == 2: VerticalLayout {
+                        alignment: start;
+                        spacing: Theme.section-gap;
+                        CategoryHeader {
+                            title: @tr("外观");
+                            description: @tr("主题外观、强调色、界面缩放与窗口尺寸");
+                        }
+                        ListPanel {
+                            FormRow { title: @tr("外观主题"); hint: ThemeChoices.current;
+                                ActionButton { text: @tr("管理"); geometry-key: "theme-manager-open"; compact: true;
+                                    enabled: !UiData.exiting && UiData.ready;
+                                    clicked => { root.open-theme-manager(); }
+                                }
                             }
-                        }
-                        Divider { }
-                        FormRow {
-                            title: @tr("恢复范围");
-                            BackupScopeSelect { geometry-key: "backup-scope"; }
-                        }
-                        Divider { }
-                        FormRow {
-                            title: @tr("恢复备份");
-                            hint: UiData.backup-busy ? @tr("正在处理备份…") : "";
-                            ActionButton {
-                                geometry-key: "backup-preview";
-                                text: @tr("选择备份文件"); compact: true; enabled: UiData.backup-available;
-                                clicked => { UiActions.dispatch(Intent.backup-preview, "", ""); }
+                            if !Theme.seasonal: Divider { }
+                            if !Theme.seasonal: FormRow { title: @tr("强调色");
+                                AccentSwatches { selected: UiData.accent; enabled: !UiData.exiting; chosen(index) => { UiActions.dispatch(Intent.accent-color, "" + index, ""); } }
+                            }
+                            Divider { }
+                            FormRow { title: @tr("字号");
+                                Select { geometry-key: "text-scale"; width: 100px; horizontal-stretch: 0; value: "" + UiData.text-scale + "%"; options: ["80%", "90%", "100%", "110%", "125%", "150%"]; enabled: !UiData.exiting; selected(index, value) => { UiActions.dispatch(Intent.text-scale, value, ""); } }
+                            }
+                            Divider { }
+                            FormRow { title: @tr("窗口大小");
+                                Field { width: 76px; horizontal-stretch: 0; text <=> UiData.window-width; enabled: !UiData.exiting; edited(value) => { UiActions.dispatch(Intent.window-width, value, ""); } }
+                                Caption { text: "×"; horizontal-stretch: 0; }
+                                Field { width: 76px; horizontal-stretch: 0; text <=> UiData.window-height; enabled: !UiData.exiting; edited(value) => { UiActions.dispatch(Intent.window-height, value, ""); } }
+                                ActionButton { text: @tr("恢复默认"); compact: true; quiet: true; enabled: !UiData.exiting; clicked => { UiActions.dispatch(Intent.reset-window, "", ""); } }
                             }
                         }
                     }
-                }
-                RemoteBackupSettings { active: root.visible && !UiData.fake-ip-editor; }
-                network-section := SettingsSection {
-                    title: @tr("网络");
-                    ListPanel {
-                        FormRow { title: @tr("nav" => "应用");
-                            ActionButton {
-                                geometry-key: "desktop-application-rules-open";
-                                text: @tr("打开应用"); compact: true;
-                                enabled: UiData.ready && !UiData.exiting;
-                                clicked => { UiActions.dispatch(Intent.application-rules-open, "", ""); }
+
+                    // 3: 更新与数据（应用更新 + Geo 数据源 & 定时更新）
+                    if root.active-section == 3: VerticalLayout {
+                        alignment: start;
+                        spacing: Theme.section-gap;
+                        CategoryHeader {
+                            title: @tr("更新与数据");
+                            description: @tr("客户端版本更新与 Geo 地理数据库自动维护");
+                        }
+                        SettingsSection {
+                            title: @tr("应用更新");
+                            ListPanel {
+                                FormRow { title: @tr("当前版本 {}", UiData.version); hint: UiData.update-status;
+                                    ActionButton { text: @tr("检查更新"); compact: true; busy: UiData.update-checking; enabled: !UiData.update-checking && !UiData.update-busy && !UiData.protected && !UiData.protection-pending; clicked => { UiActions.dispatch(Intent.check-update, "", ""); } }
+                                }
+                                Divider { }
+                                FormRow { title: @tr("包含预发布版本");
+                                    Toggle { checked: UiData.update-prereleases; enabled: !UiData.working && !UiData.update-busy && !UiData.update-checking && !UiData.protected && !UiData.protection-pending; toggled(value) => { UiActions.dispatch(Intent.update-prereleases, value ? "true" : "false", ""); } }
+                                }
+                                Divider { }
+                                FormRow { title: @tr("安装包");
+                                    ActionButton { text: @tr("查看 Release"); compact: true; clicked => { UiActions.dispatch(Intent.open-release, "", ""); } }
+                                    if UiData.update-installable: ActionButton { text: @tr("下载安装"); compact: true; primary: true; enabled: !UiData.update-checking && !UiData.update-busy && !UiData.protected && !UiData.protection-pending; clicked => { UiActions.dispatch(Intent.install-update, "", ""); } }
+                                }
+                                Divider { }
+                                IntervalSettingRow {
+                                    geometry-prefix: "update-interval";
+                                    title: @tr("自动检查更新");
+                                    hint: @tr("定时查询新版本，0 表示关闭");
+                                    value <=> UiData.update-interval;
+                                    preset-labels: [@tr("关闭"), @tr("每 6 小时"), @tr("每日"), @tr("每周")];
+                                    preset-values: ["0", "360", "1440", "10080"];
+                                    editable: root.schedule-editable;
+                                    save-enabled: root.schedule-saveable;
+                                    stack-controls: root.stack-intervals;
+                                    edited(value) => { UiActions.dispatch(Intent.update-interval-input, value, ""); }
+                                    saved(preset) => { UiActions.dispatch(Intent.save-update-interval, preset, ""); }
+                                }
                             }
                         }
-                        Divider { }
-                        FormRow { title: @tr("应用接管");
-                            hint: UiData.application-capture-summary;
-                            ActionButton {
-                                geometry-key: "desktop-application-capture-open";
-                                text: @tr("管理"); compact: true;
-                                enabled: UiData.ready && !UiData.exiting;
-                                clicked => { UiActions.dispatch(Intent.application-capture-open, "", ""); }
+                        SettingsSection {
+                            title: @tr("Geo 数据");
+                            ListPanel {
+                                FormRow {
+                                    title: @tr("Geo 数据源");
+                                    hint: @tr("切换数据源时将重新下载并校验完整 Geo 数据");
+                                    Select {
+                                        geometry-key: "geo-source";
+                                        width: 180px * Theme.text-scale;
+                                        horizontal-stretch: 0;
+                                        options: UiData.geo-source-options;
+                                        value: UiData.geo-source;
+                                        enabled: UiData.ready && !UiData.working && !UiData.geo-updating && !UiData.protected && !UiData.protection-pending;
+                                        selected(index, value) => { UiActions.dispatch(Intent.geo-source, value, ""); }
+                                    }
+                                }
+                                Divider { }
+                                FormRow { title: @tr("Geo 数据"); hint: UiData.geo-status;
+                                    ActionButton { text: @tr("更新 Geo 数据"); compact: true; busy: UiData.geo-updating; enabled: UiData.ready && !UiData.working && !UiData.geo-updating && !UiData.protected && !UiData.protection-pending; clicked => { UiActions.dispatch(Intent.update-geo, "", ""); } }
+                                }
+                                Divider { }
+                                IntervalSettingRow {
+                                    geometry-prefix: "geo-interval";
+                                    title: @tr("Geo 定时更新");
+                                    hint: @tr("后台按周期校验并更新 GeoIP / GeoSite / Country / ASN，默认每日（1440 分钟）");
+                                    value <=> UiData.geo-interval;
+                                    preset-labels: [@tr("关闭"), @tr("每日"), @tr("每 3 天"), @tr("每周")];
+                                    preset-values: ["0", "1440", "4320", "10080"];
+                                    editable: root.schedule-editable;
+                                    save-enabled: root.schedule-saveable;
+                                    stack-controls: root.stack-intervals;
+                                    edited(value) => { UiActions.dispatch(Intent.geo-interval-input, value, ""); }
+                                    saved(preset) => { UiActions.dispatch(Intent.save-geo-interval, preset, ""); }
+                                }
                             }
-                        }
-                        Divider { }
-                        FormRow { title: @tr("混合端口");
-                            Field { text <=> UiData.mixed-port; width: 96px; horizontal-stretch: 0; enabled: root.dns-locked; edited(value) => { UiActions.dispatch(Intent.mixed-port, value, ""); } }
-                        }
-                        if UiData.ports-dirty: FormRow { title: @tr("端口已修改");
-                            ActionButton { text: @tr("保存并重启内核"); compact: true; primary: true; enabled: !UiData.working && !UiData.protected && !UiData.protection-pending; clicked => { UiActions.dispatch(Intent.save-ports, "", ""); } }
-                        }
-                        Divider { }
-                        FormRow { title: @tr("DNS 覆盖");
-                            Toggle { checked: UiData.dns-override; enabled: root.dns-locked; toggled(value) => { UiActions.dispatch(Intent.dns-override, value ? "true" : "false", ""); } }
-                        }
-                        Divider { }
-                        FormRow { title: "Fake-IP";
-                            Toggle { checked: UiData.fake-ip; enabled: UiData.dns-override && root.dns-locked; toggled(value) => { UiActions.dispatch(Intent.fake-ip, value ? "true" : "false", ""); } }
-                        }
-                        Divider { }
-                        FormRow { title: @tr("Fake-IP 排除项");
-                            ActionButton { text: @tr("管理"); compact: true; enabled: UiData.dns-override && root.dns-locked; clicked => { UiActions.dispatch(Intent.fake-ip-editor, "true", ""); } }
-                        }
-                        Divider { }
-                        FormRow { title: @tr("启用 IPv6");
-                            Toggle { checked: UiData.ipv6; enabled: root.dns-locked; toggled(value) => { UiActions.dispatch(Intent.ipv6, value ? "true" : "false", ""); } }
-                        }
-                        Divider { }
-                        FormRow { title: @tr("启用 UDP");
-                            Toggle { checked: UiData.udp || UiData.protected; enabled: root.dns-locked; toggled(value) => { UiActions.dispatch(Intent.udp, value ? "true" : "false", ""); } }
                         }
                     }
-                }
-                appearance-section := SettingsSection {
-                    title: @tr("外观");
-                    ListPanel {
-                        FormRow { title: @tr("外观主题"); hint: ThemeChoices.current;
-                            ActionButton { text: @tr("管理"); geometry-key: "theme-manager-open"; compact: true;
-                                enabled: !UiData.exiting && UiData.ready;
-                                clicked => { root.open-theme-manager(); }
+
+                    // 4: 计划任务（集中总览与配置所有周期任务）
+                    if root.active-section == 4: VerticalLayout {
+                        alignment: start;
+                        spacing: Theme.section-gap;
+                        CategoryHeader {
+                            title: @tr("计划任务");
+                            description: @tr("统一配置订阅同步、节点测速、Geo 与版本自动更新频率");
+                        }
+                        SettingsSection {
+                            title: @tr("订阅与测速");
+                            ListPanel {
+                                IntervalSettingRow {
+                                    geometry-prefix: "subscription-interval";
+                                    title: @tr("订阅自动更新");
+                                    hint: @tr("定时刷新远程订阅，失败保留原配置，0 表示关闭");
+                                    value <=> UiData.subscription-interval;
+                                    preset-labels: [@tr("关闭"), @tr("每 6 小时"), @tr("每 12 小时"), @tr("每日")];
+                                    preset-values: ["0", "360", "720", "1440"];
+                                    editable: root.schedule-editable;
+                                    save-enabled: root.schedule-saveable;
+                                    stack-controls: root.stack-intervals;
+                                    edited(value) => { UiActions.dispatch(Intent.subscription-interval-input, value, ""); }
+                                    saved(preset) => { UiActions.dispatch(Intent.save-subscription-interval, preset, ""); }
+                                }
+                                Divider { }
+                                FormRow {
+                                    title: @tr("订阅策略组冲突");
+                                    hint: @tr("更新订阅时同名策略组的处理方式");
+                                    Select {
+                                        geometry-key: "subscription-group-conflict";
+                                        width: 180px * Theme.text-scale;
+                                        horizontal-stretch: 0;
+                                        options: UiData.subscription-group-conflict-options;
+                                        value: UiData.subscription-group-conflict;
+                                        enabled: UiData.ready && !UiData.working && !UiData.protected && !UiData.protection-pending;
+                                        selected(index, value) => { UiActions.dispatch(Intent.subscription-group-conflict, value, ""); }
+                                    }
+                                }
+                                Divider { }
+                                IntervalSettingRow {
+                                    geometry-prefix: "delay-interval";
+                                    title: @tr("定时测速");
+                                    hint: @tr("后台静默刷新节点延迟，0 表示关闭");
+                                    value <=> UiData.interval;
+                                    preset-labels: [@tr("关闭"), @tr("5 分钟"), @tr("15 分钟"), @tr("30 分钟")];
+                                    preset-values: ["0", "5", "15", "30"];
+                                    editable: root.schedule-editable;
+                                    save-enabled: root.schedule-saveable;
+                                    stack-controls: root.stack-intervals;
+                                    edited(value) => { UiActions.dispatch(Intent.interval-input, value, ""); }
+                                    saved(preset) => { UiActions.dispatch(Intent.save-interval, preset, ""); }
+                                }
                             }
                         }
-                        if !Theme.seasonal: Divider { }
-                        if !Theme.seasonal: FormRow { title: @tr("强调色");
-                            AccentSwatches { selected: UiData.accent; enabled: !UiData.exiting; chosen(index) => { UiActions.dispatch(Intent.accent-color, "" + index, ""); } }
-                        }
-                        Divider { }
-                        FormRow { title: @tr("字号");
-                            Select { geometry-key: "text-scale"; width: 100px; horizontal-stretch: 0; value: "" + UiData.text-scale + "%"; options: ["80%", "90%", "100%", "110%", "125%", "150%"]; enabled: !UiData.exiting; selected(index, value) => { UiActions.dispatch(Intent.text-scale, value, ""); } }
-                        }
-                        Divider { }
-                        FormRow { title: @tr("窗口大小");
-                            Field { width: 76px; horizontal-stretch: 0; text <=> UiData.window-width; enabled: !UiData.exiting; edited(value) => { UiActions.dispatch(Intent.window-width, value, ""); } }
-                            Caption { text: "×"; horizontal-stretch: 0; }
-                            Field { width: 76px; horizontal-stretch: 0; text <=> UiData.window-height; enabled: !UiData.exiting; edited(value) => { UiActions.dispatch(Intent.window-height, value, ""); } }
-                            ActionButton { text: @tr("恢复默认"); compact: true; quiet: true; enabled: !UiData.exiting; clicked => { UiActions.dispatch(Intent.reset-window, "", ""); } }
-                        }
-                    }
-                }
-                update-section := SettingsSection {
-                    title: @tr("更新");
-                    ListPanel {
-                        FormRow { title: @tr("当前版本 {}", UiData.version); hint: UiData.update-status;
-                            ActionButton { text: @tr("检查更新"); compact: true; busy: UiData.update-checking; enabled: !UiData.update-checking && !UiData.update-busy && !UiData.protected && !UiData.protection-pending; clicked => { UiActions.dispatch(Intent.check-update, "", ""); } }
-                        }
-                        Divider { }
-                        FormRow { title: @tr("包含预发布版本");
-                            Toggle { checked: UiData.update-prereleases; enabled: !UiData.working && !UiData.update-busy && !UiData.update-checking && !UiData.protected && !UiData.protection-pending; toggled(value) => { UiActions.dispatch(Intent.update-prereleases, value ? "true" : "false", ""); } }
-                        }
-                        Divider { }
-                        FormRow { title: @tr("安装包");
-                            ActionButton { text: @tr("查看 Release"); compact: true; clicked => { UiActions.dispatch(Intent.open-release, "", ""); } }
-                            if UiData.update-installable: ActionButton { text: @tr("下载安装"); compact: true; primary: true; enabled: !UiData.update-checking && !UiData.update-busy && !UiData.protected && !UiData.protection-pending; clicked => { UiActions.dispatch(Intent.install-update, "", ""); } }
-                        }
-                        Divider { }
-                        FormRow {
-                            title: @tr("Geo 数据源");
-                            hint: @tr("切换数据源时将重新下载并校验完整 Geo 数据");
-                            Select {
-                                geometry-key: "geo-source";
-                                width: 180px * Theme.text-scale;
-                                horizontal-stretch: 0;
-                                options: UiData.geo-source-options;
-                                value: UiData.geo-source;
-                                enabled: UiData.ready && !UiData.working && !UiData.geo-updating && !UiData.protected && !UiData.protection-pending;
-                                selected(index, value) => { UiActions.dispatch(Intent.geo-source, value, ""); }
+                        SettingsSection {
+                            title: @tr("数据与版本任务");
+                            ListPanel {
+                                IntervalSettingRow {
+                                    geometry-prefix: "schedule-geo-interval";
+                                    title: @tr("Geo 定时更新");
+                                    hint: @tr("自动更新 Geo 数据，默认 1440 分钟（每日），0 表示关闭");
+                                    value <=> UiData.geo-interval;
+                                    preset-labels: [@tr("关闭"), @tr("每日"), @tr("每 3 天"), @tr("每周")];
+                                    preset-values: ["0", "1440", "4320", "10080"];
+                                    editable: root.schedule-editable;
+                                    save-enabled: root.schedule-saveable;
+                                    stack-controls: root.stack-intervals;
+                                    edited(value) => { UiActions.dispatch(Intent.geo-interval-input, value, ""); }
+                                    saved(preset) => { UiActions.dispatch(Intent.save-geo-interval, preset, ""); }
+                                }
+                                Divider { }
+                                IntervalSettingRow {
+                                    geometry-prefix: "schedule-update-interval";
+                                    title: @tr("自动检查更新");
+                                    hint: @tr("自动检查客户端新版本，0 表示关闭");
+                                    value <=> UiData.update-interval;
+                                    preset-labels: [@tr("关闭"), @tr("每 6 小时"), @tr("每日"), @tr("每周")];
+                                    preset-values: ["0", "360", "1440", "10080"];
+                                    editable: root.schedule-editable;
+                                    save-enabled: root.schedule-saveable;
+                                    stack-controls: root.stack-intervals;
+                                    edited(value) => { UiActions.dispatch(Intent.update-interval-input, value, ""); }
+                                    saved(preset) => { UiActions.dispatch(Intent.save-update-interval, preset, ""); }
+                                }
+                                Divider { }
+                                FormRow {
+                                    title: @tr("PAC 订阅自动更新");
+                                    hint: !UiData.pac-loaded ? @tr("在网络设置中管理 PAC 来源与定时更新周期")
+                                        : !UiData.pac-subscription ? @tr("当前使用内置 PAC 规则，无需定时拉取")
+                                        : UiData.pac-auto-update ? @tr("已开启 · 每 {} 分钟自动更新", UiData.pac-interval)
+                                        : @tr("已关闭自动更新");
+                                    ActionButton {
+                                        geometry-key: "schedule-open-pac";
+                                        text: @tr("前往配置");
+                                        compact: true; quiet: true;
+                                        clicked => { root.go-to-section(1); }
+                                    }
+                                }
                             }
                         }
-                        Divider { }
-                        FormRow { title: @tr("Geo 数据"); hint: UiData.geo-status;
-                            ActionButton { text: @tr("更新 Geo 数据"); compact: true; busy: UiData.geo-updating; enabled: UiData.ready && !UiData.working && !UiData.geo-updating && !UiData.protected && !UiData.protection-pending; clicked => { UiActions.dispatch(Intent.update-geo, "", ""); } }
-                        }
                     }
-                }
-                schedule-section := SettingsSection {
-                    title: @tr("计划任务");
-                    ListPanel {
-                        FormRow { title: @tr("自动检查更新"); hint: @tr("0 表示关闭");
-                            Field { text <=> UiData.update-interval; width: 76px; horizontal-stretch: 0; enabled: !UiData.protected && !UiData.protection-pending; edited(value) => { UiActions.dispatch(Intent.update-interval-input, value, ""); } }
-                            Caption { text: @tr("分钟"); horizontal-stretch: 0; }
-                            ActionButton { text: @tr("保存"); compact: true; enabled: !UiData.working && !UiData.protected && !UiData.protection-pending; clicked => { UiActions.dispatch(Intent.save-update-interval, "", ""); } }
+
+                    // 5: 备份与恢复
+                    if root.active-section == 5: VerticalLayout {
+                        alignment: start;
+                        spacing: Theme.section-gap;
+                        CategoryHeader {
+                            title: @tr("备份与恢复");
+                            description: @tr("导出本地归档或通过 WebDAV / Gist / Gitee 加密同步");
                         }
-                        Divider { }
-                        FormRow { title: @tr("订阅自动更新"); hint: @tr("0 表示关闭");
-                            Field { text <=> UiData.subscription-interval; width: 76px; horizontal-stretch: 0; enabled: !UiData.protected && !UiData.protection-pending; edited(value) => { UiActions.dispatch(Intent.subscription-interval-input, value, ""); } }
-                            Caption { text: @tr("分钟"); horizontal-stretch: 0; }
-                            ActionButton { text: @tr("保存"); compact: true; enabled: !UiData.working && !UiData.protected && !UiData.protection-pending; clicked => { UiActions.dispatch(Intent.save-subscription-interval, "", ""); } }
-                        }
-                        Divider { }
-                        FormRow {
-                            title: @tr("订阅策略组冲突");
-                            hint: @tr("更新订阅时同名策略组的处理方式");
-                            Select {
-                                geometry-key: "subscription-group-conflict";
-                                width: 180px * Theme.text-scale;
-                                horizontal-stretch: 0;
-                                options: UiData.subscription-group-conflict-options;
-                                value: UiData.subscription-group-conflict;
-                                enabled: UiData.ready && !UiData.working && !UiData.protected && !UiData.protection-pending;
-                                selected(index, value) => { UiActions.dispatch(Intent.subscription-group-conflict, value, ""); }
+                        SettingsSection {
+                            title: @tr("本地备份");
+                            ListPanel {
+                                FormRow {
+                                    title: @tr("备份文件");
+                                    hint: @tr("包含订阅、规则、覆写和可移植设置，可能含节点凭据。");
+                                    ActionButton {
+                                        geometry-key: "backup-export";
+                                        text: @tr("导出备份"); compact: true; enabled: UiData.backup-available;
+                                        clicked => { UiActions.dispatch(Intent.backup-export, "", ""); }
+                                    }
+                                }
+                                Divider { }
+                                FormRow {
+                                    title: @tr("恢复范围");
+                                    BackupScopeSelect { geometry-key: "backup-scope"; }
+                                }
+                                Divider { }
+                                FormRow {
+                                    title: @tr("恢复备份");
+                                    hint: UiData.backup-busy ? @tr("正在处理备份…") : "";
+                                    ActionButton {
+                                        geometry-key: "backup-preview";
+                                        text: @tr("选择备份文件"); compact: true; enabled: UiData.backup-available;
+                                        clicked => { UiActions.dispatch(Intent.backup-preview, "", ""); }
+                                    }
+                                }
                             }
                         }
-                        Divider { }
-                        FormRow { title: @tr("定时测速"); hint: @tr("0 表示关闭");
-                            Field { text <=> UiData.interval; width: 76px; horizontal-stretch: 0; enabled: !UiData.protected && !UiData.protection-pending; edited(value) => { UiActions.dispatch(Intent.interval-input, value, ""); } }
-                            Caption { text: @tr("分钟"); horizontal-stretch: 0; }
-                            ActionButton { text: @tr("保存"); compact: true; enabled: !UiData.working && !UiData.protected && !UiData.protection-pending; clicked => { UiActions.dispatch(Intent.save-interval, "", ""); } }
-                        }
+                        RemoteBackupSettings { active: root.visible && !UiData.fake-ip-editor && root.active-section == 5; }
                     }
-                }
             }
         }
     }

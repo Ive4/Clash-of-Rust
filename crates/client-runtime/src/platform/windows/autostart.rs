@@ -175,6 +175,27 @@ impl Backend {
             .is_some_and(|path| path.eq_ignore_ascii_case(&self.executable.to_string_lossy()))
     }
 
+    pub(crate) fn path_mismatch(&self) -> bool {
+        let root = RegKey::predef(HKEY_CURRENT_USER);
+        if let Some(recorded) = root
+            .open_subkey(&self.marker_key)
+            .ok()
+            .and_then(|key| key.get_value::<String, _>("Executable").ok())
+            && !recorded.eq_ignore_ascii_case(&self.executable.to_string_lossy())
+        {
+            return true;
+        }
+        if let Some(command) = root
+            .open_subkey(RUN_KEY)
+            .ok()
+            .and_then(|key| key.get_value::<String, _>(&self.run_name).ok())
+            && !command.eq_ignore_ascii_case(&self.command())
+        {
+            return true;
+        }
+        false
+    }
+
     fn owned_task(&self, folder: &ITaskFolder) -> Result<Option<IRegisteredTask>> {
         let task = match unsafe { folder.GetTask(&BSTR::from(self.task_name.as_str())) } {
             Ok(task) => task,

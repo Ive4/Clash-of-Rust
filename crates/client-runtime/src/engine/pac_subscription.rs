@@ -19,6 +19,7 @@ pub const DEFAULT_PAC_SUBSCRIPTION_URL: &str = PacSubscriptionPreset::Loyalsoldi
 
 const LIMIT: usize = 1024 * 1024;
 const BROWSER_SCRIPT_LIMIT: usize = 1024 * 1024;
+#[cfg(test)]
 const INTERVAL: u64 = 6 * 60 * 60;
 const SOURCE_FILE: &str = "pac-source.json";
 
@@ -322,7 +323,11 @@ impl State {
         self.updates.cancel();
     }
 
-    fn due(&self, now: u64) -> bool {
+    fn due(&self, now: u64, interval_minutes: u32) -> bool {
+        if interval_minutes == 0 {
+            return false;
+        }
+        let interval = u64::from(interval_minutes) * 60;
         matches!(
             self.snapshot.status.source,
             PacSource::Subscription {
@@ -332,7 +337,7 @@ impl State {
         ) && self
             .last_attempt
             .or(self.snapshot.status.last_success_unix)
-            .is_none_or(|last| now.saturating_sub(last) >= INTERVAL)
+            .is_none_or(|last| now.saturating_sub(last) >= interval)
     }
 }
 
@@ -641,7 +646,9 @@ where
             disconnected = owner.shutdown_signal();
         }
         if let Some(now) = scheduled
-            && !owner.pac_state.due(now)
+            && !owner
+                .pac_state
+                .due(now, owner.settings.pac_update_interval_minutes)
         {
             return Ok(PacStatus {
                 view_revision: owner.view_revision(),

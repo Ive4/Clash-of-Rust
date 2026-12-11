@@ -90,7 +90,9 @@ pub(super) fn scalar_in(key: &str, value: &Value, language: Language) -> String 
                     .unwrap_or_else(|| number.to_string()),
                 "delay_interval_minutes"
                 | "subscription_update_interval_minutes"
-                | "update_check_interval_minutes" => match number_as_u64 {
+                | "update_check_interval_minutes"
+                | "geo_update_interval_minutes"
+                | "pac_update_interval_minutes" => match number_as_u64 {
                     0 => messages::output_value_off(language).into(),
                     minutes => messages::output_value_minutes(language, minutes),
                 },
@@ -276,6 +278,13 @@ pub(super) fn label_in(key: &str, language: Language) -> &str {
         "update_check_interval_minutes" => {
             messages::output_label_update_check_interval_minutes(language)
         }
+        "geo_update_interval_minutes" => {
+            messages::output_label_geo_update_interval_minutes(language)
+        }
+        "pac_update_interval_minutes" => {
+            messages::output_label_pac_update_interval_minutes(language)
+        }
+        "webdav_backup_url" => messages::output_label_webdav_backup_url(language),
         "active_profile" => messages::output_label_active_profile(language),
         "node_sort" => messages::output_label_node_sort(language),
         "tui_node_sort" => messages::output_label_tui_node_sort(language),

@@ -146,6 +146,7 @@ fn main() {
         if code != 0 {
             if let Some(report) = error.downcast_ref::<commands::PacJsonError>() {
                 eprintln!("{report}");
+            } else if error.is::<commands::DoctorFailed>() {
             } else {
                 eprintln!("cor: {}", output::localized_error(&error, language));
                 if code != 130 {

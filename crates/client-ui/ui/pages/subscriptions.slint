@@ -67,9 +67,9 @@ component ProfileActions inherits HorizontalLayout {
     ActionButton { text: @tr("编辑"); geometry-key: "profile-edit:" + root.profile.id; compact: true; quiet: true; enabled: !root.profile.builtin && root.mutable; clicked => { UiActions.dispatch(Intent.edit-profile, root.profile.id, ""); } }
     Rectangle { horizontal-stretch: 1; min-width: 0px; }
     more-btn := ActionButton {
-        text: @tr("更多");
+        text: "⋯";
         geometry-key: "profile-more:" + root.profile.id;
-        dropdown: true;
+        width: max(30px, self.height);
         compact: true; quiet: !root.menu-open;
         selected: root.menu-open;
         accessible-label: @tr("更多操作");
@@ -96,7 +96,7 @@ component ProfileCard inherits ContentPanel {
     border-color: root.profile.active ? Theme.accent : Theme.line;
     drop-shadow-blur: root.profile.active ? 16px : 10px;
     drop-shadow-offset-y: root.profile.active ? 3px : 2px;
-    drop-shadow-color: root.profile.active ? Theme.accent.transparentize(0.84) : Theme.dark ? #00000030 : #141c300f;
+    drop-shadow-color: root.profile.active ? Theme.accent.transparentize(0.84) : Theme.dark ? transparent : #0000000c;
     background: !Theme.seasonal && root.profile.active
         ? @linear-gradient(135deg, Theme.accent.with-alpha(Theme.dark ? 0.11 : 0.06) 0%, transparent 56%)
         : Theme.panel-fill;
@@ -285,7 +285,7 @@ export component SubscriptionsPage inherits PageSurface {
             border-radius: 12px;
             drop-shadow-blur: 22px;
             drop-shadow-offset-y: 6px;
-            drop-shadow-color: Theme.dark ? #00000050 : #141c301c;
+            drop-shadow-color: Theme.dark ? #00000080 : #00000018;
             TouchArea { }
             toolbar-menu-body := VerticalLayout {
                 padding: 6px; spacing: 2px;
@@ -333,7 +333,7 @@ export component SubscriptionsPage inherits PageSurface {
             border-radius: 12px;
             drop-shadow-blur: 22px;
             drop-shadow-offset-y: 6px;
-            drop-shadow-color: Theme.dark ? #00000050 : #141c301c;
+            drop-shadow-color: Theme.dark ? #00000080 : #00000018;
             TouchArea { }
             card-menu-body := VerticalLayout {
                 padding: 8px; spacing: 4px;

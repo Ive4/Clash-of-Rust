@@ -14,6 +14,7 @@ pub mod connection;
 pub mod countries;
 pub mod desktop_application_rules;
 mod dns;
+pub mod doctor;
 pub mod download;
 pub mod error_message;
 #[path = "storage/hash.rs"]

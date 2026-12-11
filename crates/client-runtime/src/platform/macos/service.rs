@@ -298,6 +298,12 @@ fn bundled_core() -> Result<(PathBuf, String)> {
     super::tun::core_path()
 }
 
+pub(crate) fn probe_status() -> Result<(u32, bool)> {
+    let (_, expected) = bundled_core()?;
+    let status = exchange(&Request::Status {})?;
+    Ok((status.protocol, status.core_sha256 == expected))
+}
+
 pub fn ensure_available(interactive: bool) -> Result<()> {
     ensure_available_with(interactive, |_| Ok(())).map(|_| ())
 }

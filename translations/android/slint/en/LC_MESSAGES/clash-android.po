@@ -280,11 +280,11 @@ msgstr "Application rules"
 msgid "应用分流"
 msgstr "Application routing"
 
-msgid "钢蓝"
-msgstr "Steel blue"
+msgid "晴蓝"
+msgstr "Azure"
 
-msgid "蓝色"
-msgstr "Blue"
+msgid "靛蓝"
+msgstr "Indigo"
 
 msgid "紫色"
 msgstr "Purple"
@@ -1762,3 +1762,19 @@ msgstr "Prefer local"
 
 msgid "覆盖（以更新为主）"
 msgstr "Overwrite (prefer updated)"
+
+
+msgid "Geo 定时更新"
+msgstr "Geo auto-update"
+
+msgid "分钟 · 默认 1440（每日），0 关闭"
+msgstr "Minutes · Default 1440 (daily), 0 disables"
+
+msgid "每日"
+msgstr "Daily"
+
+msgid "每 3 天"
+msgstr "Every 3 days"
+
+msgid "每周"
+msgstr "Weekly"

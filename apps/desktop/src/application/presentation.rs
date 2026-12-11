@@ -743,6 +743,11 @@ impl App {
                 .as_ref()
                 .map_or("", |receipt| receipt.object_id.as_str())
         );
+        text!(
+            get_backup_webdav_url,
+            set_backup_webdav_url,
+            &self.backup_webdav_url_input
+        );
         set!(get_running, set_running, self.snapshot.running);
         text!(
             get_network_alert,
@@ -1088,6 +1093,8 @@ impl App {
             set_update_interval,
             &self.update_interval_input
         );
+        text!(get_geo_interval, set_geo_interval, &self.geo_interval_input);
+        text!(get_pac_interval, set_pac_interval, &self.pac_interval_input);
         text!(get_fake_ip_input, set_fake_ip_input, &self.fake_ip_input);
         text!(
             get_fake_ip_error,

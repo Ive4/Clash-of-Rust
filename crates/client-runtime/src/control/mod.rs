@@ -28,7 +28,7 @@ pub use mutations::RuleChange;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::PathBuf;
-pub use transport::{Endpoint, Remote, Server, serve};
+pub use transport::{Endpoint, Remote, Server, owner_locked, serve};
 
 pub const PROTOCOL: u32 = 3;
 pub const REQUEST_LIMIT: usize = 8 * 1024 * 1024;

@@ -36,9 +36,9 @@ export enum Intent {
     fake-ip-editor, fake-ip-input, fake-ip-add, fake-ip-remove, fake-ip-restore-defaults, fake-ip-filter-preset, ipv6, udp,
     autostart, mixed-port, save-ports, window-width, window-height,
     reset-window, interval-input, save-interval, subscription-interval-input, save-subscription-interval, subscription-group-conflict, subscription-conflict-resolve, update-geo, geo-source,
-    update-interval-input, save-update-interval,
+    update-interval-input, save-update-interval, geo-interval-input, save-geo-interval, pac-interval-input, save-pac-interval,
     check-update, install-update, cancel-update, open-release, update-prereleases, open-guide,
-    backup-scope, backup-export, backup-preview,
+    backup-scope, backup-export, backup-preview, backup-webdav-url, save-backup-webdav-url,
     confirm, cancel-confirm, close-detail, copy, escape, focus-search, quit, rule-drop,
     overview-refresh, overview-privacy, group-pagination, profile-pagination,
     dismiss-seasonal-greeting, open-website, import-theme, remove-theme, export-theme-prompt,
@@ -136,6 +136,7 @@ export global UiData {
     in-out property <bool> backup-portable;
     in-out property <string> backup-remote-service;
     in-out property <string> backup-remote-id;
+    in-out property <string> backup-webdav-url;
     in-out property <bool> running;
     in-out property <string> network-alert;
     in-out property <bool> working;
@@ -384,6 +385,8 @@ export global UiData {
     in-out property <[string]> subscription-group-conflict-options;
     in-out property <string> subscription-group-conflict;
     in-out property <string> update-interval;
+    in-out property <string> geo-interval;
+    in-out property <string> pac-interval;
     in-out property <string> geo-status;
     in-out property <[string]> geo-source-options;
     in-out property <string> geo-source;

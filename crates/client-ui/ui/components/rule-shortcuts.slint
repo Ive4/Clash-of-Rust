@@ -19,7 +19,7 @@ export component RuleShortcutsDialog inherits Rectangle {
     visible: presence.mounted;
     if presence.mounted: Rectangle {
         opacity: presence.progress;
-        background: Theme.dark ? #070b1475 : #0f172a45;
+        background: Theme.dark ? #000000a6 : #00000040;
         TouchArea { clicked => { root.opened = false; } }
         keyboard := FocusScope {
             width: parent.width; height: parent.height;
@@ -55,7 +55,7 @@ export component RuleShortcutsDialog inherits Rectangle {
             height: min(parent.height - 24px, contents.preferred-height);
             border-radius: 20px;
             drop-shadow-blur: 36px; drop-shadow-offset-y: 10px;
-            drop-shadow-color: Theme.dark ? #00000066 : #141c3026;
+            drop-shadow-color: Theme.dark ? #00000090 : #00000022;
             TouchArea { }
             contents := VerticalLayout {
                 padding: 20px; spacing: 12px;

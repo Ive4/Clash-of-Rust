@@ -119,6 +119,33 @@ export component ScheduleSettings inherits VerticalLayout {
             MButton { text: @tr("保存"); enabled: !MobileData.working && !MobileData.protected && !MobileData.protection-pending; clicked => { MobileActions.request(MobileIntent.update-interval, MobileData.update-interval, ""); } }
         }
         MDivider { }
+        MText { text: @tr("Geo 定时更新"); }
+        MSmall { text: @tr("分钟 · 默认 1440（每日），0 关闭"); wrap: word-wrap; }
+        GridLayout { spacing: MobileTypography.small-gap;
+            for preset[index] in [
+                { label: @tr("关闭"), value: "0" },
+                { label: @tr("每日"), value: "1440" },
+                { label: @tr("每 3 天"), value: "4320" },
+                { label: @tr("每周"), value: "10080" }
+            ]: MButton {
+                col: mod(index, 2); row: floor(index / 2);
+                text: preset.label;
+                compact: true;
+                quiet: MobileData.geo-interval != preset.value;
+                selected: MobileData.geo-interval == preset.value;
+                enabled: !MobileData.working && !MobileData.protected && !MobileData.protection-pending;
+                clicked => {
+                    MobileData.geo-interval = preset.value;
+                    MobileView.geo-interval-dirty = false;
+                    MobileActions.request(MobileIntent.geo-interval, preset.value, "");
+                }
+            }
+        }
+        HorizontalLayout { cross-axis-alignment: center; spacing: MobileTypography.gap;
+            MField { text <=> MobileData.geo-interval; enabled: !MobileData.working && !MobileData.protected && !MobileData.protection-pending; edited(value) => { MobileView.geo-interval-dirty = true; } }
+            MButton { text: @tr("保存"); enabled: !MobileData.working && !MobileData.protected && !MobileData.protection-pending; clicked => { MobileActions.request(MobileIntent.geo-interval, MobileData.geo-interval, ""); } }
+        }
+        MDivider { }
         MText { text: @tr("订阅自动更新"); }
         MSmall { text: @tr("分钟 · 0 关闭"); wrap: word-wrap; }
         HorizontalLayout { cross-axis-alignment: center; spacing: MobileTypography.gap;

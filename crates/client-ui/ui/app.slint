@@ -13,6 +13,7 @@ export { LanguageOptions } from "components/language-options.slint";
 export { UiData, UiActions, Intent, Choice, DetailItem, FakeIpExclusionItem, NodeItem, NodePair, GroupItem, ProfileItem, ImportPluginItem, ConnectionItem, ConnectionRecordItem, DnsCacheItem, RuleItem, LogItem, ReportItem, OverviewItem, CategoryItem } from "state.slint";
 import { PageScroll, Label, Caption, ContentPanel, Panel, ActionButton, Paragraph } from "components/controls.slint";
 import { NavigationItem } from "components/navigation.slint";
+import { BrandIcon, Wordmark } from "components/brand.slint";
 import { WindowControl } from "components/window-control.slint";
 import { GeometryTarget, UiGeometry } from "components/geometry.slint";
 import { RuleShortcutsDialog } from "components/rule-shortcuts.slint";
@@ -78,9 +79,9 @@ export component AppWindow inherits Window {
     property <length> sidebar-width: self.compact-sidebar ? 60px : 216px;
     animate sidebar-width { duration: Motion.control; easing: ease-out; enabled: Motion.layout-active && root.width == root.sidebar-action-width; }
     property <bool> error-active: UiData.notice != "" && UiData.notice-error;
-    property <bool> settings-header-navigation: content-area.width - 48px >= (600px + (UiData.protection-health > 0 ? 160px : 0px)) * Theme.text-scale;
-    property <int> settings-active-section;
-    property <int> settings-navigation-request: -1;
+    property <bool> settings-header-navigation: content-area.width - 48px >= (580px + (UiData.protection-health > 0 ? 150px : 0px)) * Theme.text-scale;
+    in-out property <int> settings-active-section: 0;
+    in-out property <int> settings-navigation-request: -1;
     in-out property <bool> theme-manager-open;
     in-out property <bool> rule-shortcuts-open;
     property <string> rule-profile: UiData.rule-profile-id;
@@ -135,9 +136,71 @@ export component AppWindow inherits Window {
             x: parent.width - 1px; y: 0px; width: 1px; height: parent.height;
             background: Theme.line;
         }
+        sidebar-brand := Rectangle {
+            x: 0px; y: 0px; width: parent.width; height: 54px;
+            WindowMoveArea {
+                x: 0px; y: root.maximized || root.full-screen ? 0px : 5px;
+                width: parent.width; height: max(0px, parent.height - self.y);
+                TouchArea {
+                    double-clicked => { root.toggle-window-maximized(); }
+                }
+            }
+            HorizontalLayout {
+                x: root.compact-sidebar ? (parent.width - 34px) / 2 : 14px;
+                y: 0px;
+                width: root.compact-sidebar ? 34px : parent.width - 28px;
+                height: parent.height;
+                spacing: 10px;
+                cross-axis-alignment: center;
+                alignment: root.compact-sidebar ? center : start;
+                core-status-light := Rectangle {
+                    width: 34px; height: 34px;
+                    horizontal-stretch: 0; vertical-stretch: 0;
+                    accessible-role: text;
+                    accessible-label: "Clash of Rust · " + (UiData.running ? @tr("内核运行中") : UiData.ready ? @tr("内核未启动") : @tr("正在初始化"));
+                    if UiGeometry.enabled: GeometryTarget {
+                        key: "core-status";
+                        bounds: [core-status-light.absolute-position.x, core-status-light.absolute-position.y, core-status-light.width, core-status-light.height];
+                    }
+                    Rectangle {
+                        x: 1px; y: 1px; width: 32px; height: 32px;
+                        border-radius: 10px;
+                        background: Theme.seasonal ? Theme.surface
+                            : UiData.running ? Theme.success-wash.with-alpha(Theme.dark ? 0.55 : 0.72)
+                            : !UiData.ready ? Theme.warning-wash.with-alpha(Theme.dark ? 0.55 : 0.72)
+                            : Theme.inset;
+                        border-width: 1px;
+                        border-color: UiData.running ? Theme.success.with-alpha(Theme.dark ? 0.38 : 0.30)
+                            : !UiData.ready ? Theme.warning.with-alpha(0.36)
+                            : Theme.line;
+                        animate background, border-color { duration: Motion.control; enabled: Motion.active; }
+                        BrandIcon {
+                            x: 6px; y: 6px; width: 20px; height: 20px;
+                        }
+                    }
+                    Rectangle {
+                        x: 22px; y: 22px; width: 12px; height: 12px;
+                        border-radius: 6px;
+                        background: Theme.sidebar;
+                        animate background { duration: Motion.appearance; enabled: Motion.active; }
+                        Rectangle {
+                            x: 2px; y: 2px; width: 8px; height: 8px;
+                            border-radius: 4px;
+                            background: UiData.running ? Theme.success : !UiData.ready ? Theme.warning : transparent;
+                            border-width: !UiData.running && UiData.ready ? 1.8px : 0px;
+                            border-color: !UiData.running && UiData.ready ? Theme.muted : transparent;
+                            animate background, border-color { duration: Motion.control; enabled: Motion.active; }
+                        }
+                    }
+                }
+                if !root.compact-sidebar: Wordmark {
+                    width: 112px; height: 18px;
+                }
+            }
+        }
         nav := PageScroll {
             content-y <=> UiData.scroll-navigation;
-            x: 0px; y: 10px; width: parent.width; height: max(0px, footer.y - self.y - 10px);
+            x: 0px; y: 58px; width: parent.width; height: max(0px, footer.y - self.y - 10px);
             VerticalLayout { alignment: start; padding-left: 10px; padding-right: 10px; spacing: 2px;
                 for route-id in root.sidebar-pages: VerticalLayout {
                     spacing: 4px;
@@ -262,42 +325,11 @@ export component AppWindow inherits Window {
                             clicked => { root.rule-shortcuts-open = true; }
                         }
                     }
-                    HorizontalLayout {
-                        cross-axis-alignment: center;
-                        spacing: 6px;
+                    Rectangle {
+                        width: window-close-button.width;
+                        height: window-close-button.height;
                         horizontal-stretch: 0;
-                        core-status-light := Rectangle {
-                            width: 24px; height: 24px;
-                            horizontal-stretch: 0; vertical-stretch: 0;
-                            accessible-role: text;
-                            accessible-label: UiData.running ? @tr("内核运行中") : UiData.ready ? @tr("内核未启动") : @tr("正在初始化");
-                            if UiGeometry.enabled: GeometryTarget {
-                                key: "core-status";
-                                bounds: [core-status-light.absolute-position.x, core-status-light.absolute-position.y, core-status-light.width, core-status-light.height];
-                            }
-                            Rectangle {
-                                x: 3px; y: 3px; width: 18px; height: 18px;
-                                border-radius: 9px;
-                                background: UiData.running ? Theme.success-wash : !UiData.ready ? Theme.warning-wash : Theme.inset;
-                                border-width: 1px;
-                                border-color: UiData.running ? Theme.success.with-alpha(0.28) : !UiData.ready ? Theme.warning.with-alpha(0.28) : Theme.subtle-line;
-                                animate background, border-color { duration: Motion.control; enabled: Motion.active; }
-                                Rectangle {
-                                    x: 5px; y: 5px; width: 8px; height: 8px;
-                                    border-radius: 4px;
-                                    background: UiData.running ? Theme.success : !UiData.ready ? Theme.warning : transparent;
-                                    border-width: !UiData.running && UiData.ready ? 1.8px : 0px;
-                                    border-color: !UiData.running && UiData.ready ? Theme.muted : transparent;
-                                    animate background, border-color { duration: Motion.control; enabled: Motion.active; }
-                                }
-                            }
-                        }
-                        Rectangle {
-                            width: window-close-button.width;
-                            height: window-close-button.height;
-                            horizontal-stretch: 0;
-                            vertical-stretch: 0;
-                        }
+                        vertical-stretch: 0;
                     }
                 }
             }
@@ -344,15 +376,24 @@ export component AppWindow inherits Window {
                 if UiData.page == 10: ApplicationProxyPage { }
                 if YamlDocument.mode > 0: YamlDocumentPanel { }
                 if UiData.page == 5: LogsPage { }
-                if UiData.page == 6: NetworkPage { }
+                if UiData.page == 6: NetworkPage {
+                    open-pac-settings => {
+                        root.settings-navigation-request = 1;
+                        root.navigate(9);
+                    }
+                }
                 if UiData.page == 7: IpCheckPage { }
                 if UiData.page == 8: AiCheckPage { }
                 if UiData.page == 9: SettingsPage {
                     visible: !root.theme-manager-open;
+                    inline-navigation: !root.settings-header-navigation;
+                    active-section <=> root.settings-active-section;
                     navigation-request <=> root.settings-navigation-request;
-                    changed active-section => { root.settings-active-section = self.active-section; }
-                    init => { root.settings-active-section = self.active-section; }
                     open-theme-manager => { root.theme-manager-open = true; }
+                    open-pac-preview => {
+                        UiActions.dispatch(Intent.pac-status, "", "");
+                        root.navigate(6);
+                    }
                 }
                 if UiData.page == 9 && root.theme-manager-open: PageScroll {
                     VerticalLayout {

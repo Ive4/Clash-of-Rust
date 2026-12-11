@@ -88,6 +88,22 @@ pub fn start() -> Result<()> {
 pub fn exists() -> bool {
     open(SERVICE_QUERY_STATUS).is_ok()
 }
+
+pub(crate) fn query_state() -> Result<Option<u32>> {
+    let manager = manager(SC_MANAGER_CONNECT)?;
+    // SAFETY: `wide(NAME)` creates a live NUL-terminated UTF-16 buffer for OpenServiceW.
+    let raw = unsafe { OpenServiceW(manager.0, wide(NAME).as_ptr(), SERVICE_QUERY_STATUS) };
+    if raw.is_null() {
+        // SAFETY: `GetLastError` immediately reads the calling thread's last-error slot.
+        let code = unsafe { GetLastError() };
+        if code == ERROR_SERVICE_DOES_NOT_EXIST {
+            return Ok(None);
+        }
+        return Err(std::io::Error::last_os_error()).context("无法查询 Windows 网络助手服务");
+    }
+    let service = Service::new(raw)?;
+    Ok(Some(state(&service)?))
+}
 pub fn server_pid() -> Result<u32> {
     let service = open(SERVICE_QUERY_STATUS)?;
     let mut status: SERVICE_STATUS_PROCESS = unsafe { std::mem::zeroed() };

@@ -10,6 +10,7 @@ pub use clash_client_core::{
 pub mod assets;
 #[path = "diagnostics/claude/mod.rs"]
 pub mod claude_check;
+pub mod doctor;
 pub mod engine;
 #[path = "engine/profile_script_worker.rs"]
 pub mod profile_script_worker;

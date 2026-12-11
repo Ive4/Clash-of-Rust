@@ -190,8 +190,8 @@ export component HomePage inherits PageSurface {
                     height: max(hero-left.preferred-height, hero-right.preferred-height);
                     border-radius: 14px;
                     border-color: Theme.seasonal ? Theme.trim : UiData.running && root.any-proxy ? Theme.accent.with-alpha(0.28) : Theme.line;
-                    drop-shadow-blur: 16px; drop-shadow-offset-y: 4px;
-                    drop-shadow-color: Theme.seasonal ? #0219214d : Theme.dark ? #0000003c : #141c3012;
+                    drop-shadow-blur: Theme.seasonal ? 16px : Theme.dark ? 0px : 10px; drop-shadow-offset-y: Theme.seasonal ? 4px : Theme.dark ? 0px : 2px;
+                    drop-shadow-color: Theme.seasonal ? #0219214d : Theme.dark ? transparent : #0000000e;
                     clip: true;
                     hero-left := VerticalLayout {
                         spacing: 0px;

@@ -18,7 +18,7 @@ slint::slint! {
     import { ConnectionsPage } from "../ui/pages/connections.slint";
     import { LogsPage } from "../ui/pages/logs.slint";
     import { SubscriptionsPage } from "../ui/pages/subscriptions.slint";
-    import { SettingsPage, SettingsNavigation } from "../ui/pages/settings.slint";
+    import { SettingsPage } from "../ui/pages/settings.slint";
     import { NetworkPage } from "../ui/pages/network.slint";
     import { IpCheckPage } from "../ui/pages/ip-check.slint";
     import { PreviewReports } from "../ui/preview-reports.slint";
@@ -76,19 +76,15 @@ slint::slint! {
 
     export component SettingsScrollProbe inherits Window {
         title: "SettingsScrollProbe";
-        preferred-width: 740px; preferred-height: 360px;
+        preferred-width: 740px; preferred-height: 460px;
         in-out property <length> offset <=> UiData.scroll-settings;
         in-out property <string> draft <=> UiData.mixed-port;
+        out property <int> active-section: settings.active-section;
         out property <color> selected-color: Theme.accent-wash;
         property <int> navigation-request: -1;
-        VerticalLayout {
-            SettingsNavigation {
-                active-section: settings.active-section;
-                chosen(index) => { root.navigation-request = index; }
-            }
-            settings := SettingsPage {
-                navigation-request <=> root.navigation-request;
-            }
+        settings := SettingsPage {
+            width: parent.width; height: parent.height;
+            navigation-request <=> root.navigation-request;
         }
     }
 
@@ -1339,8 +1335,8 @@ fn desktop_scroll_clamps_after_content_and_viewport_changes() {
 }
 
 #[test]
-fn settings_navigation_tracks_scroll_and_preserves_drafts() {
-    let (adapter, clock) = headless(740, 360);
+fn settings_navigation_switches_categories_and_preserves_drafts() {
+    let (adapter, clock) = headless(740, 460);
     let settings = SettingsScrollProbe::new().unwrap();
     settings.set_draft("7897".into());
     let targets = Rc::new(RefCell::new(std::collections::BTreeMap::new()));
@@ -1356,18 +1352,16 @@ fn settings_navigation_tracks_scroll_and_preserves_drafts() {
     geometry.set_enabled(true);
     geometry.set_revision(geometry.get_revision().wrapping_add(1));
     settings.show().unwrap();
-    frame(&adapter, 740, 360);
+    frame(&adapter, 740, 460);
     advance(&clock, Duration::from_secs(1));
     let active_section = |pixels: &[slint::Rgb8Pixel]| {
         let selected = settings.get_selected_color();
         let selected = slint::Rgb8Pixel::new(selected.red(), selected.green(), selected.blue());
         let bounds = targets.borrow();
-        let highlighted: Vec<_> = ["常规", "网络", "外观", "更新", "计划任务"]
-            .iter()
-            .enumerate()
-            .filter_map(|(index, _)| {
+        let highlighted: Vec<_> = (0..6)
+            .filter_map(|index| {
                 let target = &bounds[&format!("settings-section:{index}")];
-                let horizontal = (target[0] + 5.) as usize;
+                let horizontal = (target[0] + 6.) as usize;
                 let vertical = (target[1] + target[3] / 2.) as usize;
                 (pixels[vertical * 740 + horizontal] == selected).then_some(index)
             })
@@ -1375,30 +1369,9 @@ fn settings_navigation_tracks_scroll_and_preserves_drafts() {
         assert_eq!(highlighted.len(), 1);
         highlighted[0]
     };
-    assert_eq!(active_section(&frame(&adapter, 740, 360)), 0);
-    for (delta_y, expected) in [(-48., vec![0, 1, 2, 3, 4]), (48., vec![4, 3, 2, 1, 0])] {
-        let mut visited = vec![active_section(&frame(&adapter, 740, 360))];
-        for _ in 0..80 {
-            let previous = settings.get_offset();
-            settings
-                .window()
-                .dispatch_event(WindowEvent::PointerScrolled {
-                    position: LogicalPosition::new(600., 180.),
-                    delta_x: 0.,
-                    delta_y,
-                });
-            advance(&clock, Duration::from_secs(1));
-            let active = active_section(&frame(&adapter, 740, 360));
-            if active != *visited.last().unwrap() {
-                visited.push(active);
-            }
-            if settings.get_offset() == previous {
-                break;
-            }
-        }
-        assert_eq!(visited, expected);
-    }
-    for expected in [0, 1, 2] {
+    assert_eq!(active_section(&frame(&adapter, 740, 460)), 0);
+    assert_eq!(settings.get_active_section(), 0);
+    for expected in [1, 2, 3, 4, 5, 0] {
         let bounds = targets.borrow()[&format!("settings-section:{expected}")].clone();
         let position = LogicalPosition::new(bounds[0] + bounds[2] / 2., bounds[1] + bounds[3] / 2.);
         for event in [
@@ -1414,14 +1387,10 @@ fn settings_navigation_tracks_scroll_and_preserves_drafts() {
             settings.window().dispatch_event(event);
         }
         advance(&clock, Duration::from_secs(1));
-        assert_eq!(active_section(&frame(&adapter, 740, 360)), expected);
+        assert_eq!(active_section(&frame(&adapter, 740, 460)), expected);
+        assert_eq!(settings.get_active_section(), expected);
+        assert_eq!(settings.get_offset(), 0.);
     }
-    adapter.set_size(slint::PhysicalSize::new(740, 2400));
-    frame(&adapter, 740, 2400);
-    advance(&clock, Duration::from_secs(1));
-    let pixels = frame(&adapter, 740, 2400);
-    assert_eq!(settings.get_offset(), 0.);
-    assert_eq!(active_section(&pixels), 0);
     assert_eq!(settings.get_draft(), "7897");
     settings.hide().unwrap();
 }

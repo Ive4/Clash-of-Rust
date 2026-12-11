@@ -80,6 +80,9 @@ pub(crate) fn save(path: &std::path::Path, command: &str, value: &Value) -> Resu
 }
 
 fn needs_failure_hint(args: &Args, value: &Value) -> bool {
+    if args.path == "doctor" {
+        return value["counts"]["fail"].as_u64().unwrap_or(0) > 0;
+    }
     if args.path.starts_with("network ") && value.get("entries").is_some() {
         return value["status"].as_str() != Some("complete");
     }

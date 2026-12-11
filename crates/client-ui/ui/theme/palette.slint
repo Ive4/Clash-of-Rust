@@ -7,15 +7,15 @@ export struct ThemePackPalette {
 }
 
 export global StandardColors {
-    pure public function canvas(dark: bool) -> color { return dark ? #191d27 : #f3f6fb; }
-    pure public function sidebar(dark: bool) -> color { return dark ? #13161f : #e9eef6; }
-    pure public function surface(dark: bool) -> color { return dark ? #232836 : #ffffff; }
-    pure public function inset(dark: bool) -> color { return dark ? #161a24 : #e8edf5; }
-    pure public function ink(dark: bool) -> color { return dark ? #f1f4fa : #151924; }
-    pure public function secondary(dark: bool) -> color { return dark ? #a6b0c4 : #4b5568; }
-    pure public function line(dark: bool) -> color { return dark ? #ffffff18 : #16223816; }
-    pure public function chrome-active(dark: bool) -> color { return dark ? #ffffff16 : #ffffffd9; }
-    pure public function success(dark: bool) -> color { return dark ? #6ee7a8 : #1f7a4c; }
+    pure public function canvas(dark: bool) -> color { return dark ? #000000 : #f5f5f7; }
+    pure public function sidebar(dark: bool) -> color { return dark ? #000000 : #efeff2; }
+    pure public function surface(dark: bool) -> color { return dark ? #0e0e10 : #ffffff; }
+    pure public function inset(dark: bool) -> color { return dark ? #070708 : #eaeaef; }
+    pure public function ink(dark: bool) -> color { return dark ? #f5f5f7 : #1d1d1f; }
+    pure public function secondary(dark: bool) -> color { return dark ? #a1a1a6 : #515156; }
+    pure public function line(dark: bool) -> color { return dark ? #232327 : #dddde2; }
+    pure public function chrome-active(dark: bool) -> color { return dark ? #161619 : #ffffff; }
+    pure public function success(dark: bool) -> color { return dark ? #3dd67a : #167940; }
 }
 
 export global Theme {
@@ -58,44 +58,38 @@ export global Theme {
     out property <color> chrome-ink: ink;
     out property <color> chrome-detail: secondary;
     out property <brush> chrome-active: seasonal ? postal-red : StandardColors.chrome-active(dark);
-    out property <color> chrome-hover: seasonal ? pack-palette.chrome-hover : dark ? #ffffff0c : #ffffff80;
+    out property <color> chrome-hover: seasonal ? pack-palette.chrome-hover : dark ? #101012 : #e5e5ea;
     out property <bool> dark: seasonal || appearance == 0 || (appearance == 2 && system-dark);
     out property <color> canvas: seasonal ? pack-palette.canvas : StandardColors.canvas(dark);
     out property <color> sidebar: seasonal ? pack-palette.sidebar : StandardColors.sidebar(dark);
     out property <color> surface: seasonal ? pack-palette.surface : StandardColors.surface(dark);
     out property <color> inset: seasonal ? pack-palette.inset : StandardColors.inset(dark);
-    out property <color> raised: seasonal ? pack-palette.raised : dark ? #2b3142 : #ffffff;
+    out property <color> raised: seasonal ? pack-palette.raised : dark ? #18181b : #ffffff;
     out property <color> ink: seasonal ? pack-palette.ink : StandardColors.ink(dark);
     out property <color> secondary: seasonal ? pack-palette.secondary : StandardColors.secondary(dark);
-    out property <color> muted: seasonal ? pack-palette.muted : dark ? #7e889e : #6c778c;
+    out property <color> muted: seasonal ? pack-palette.muted : dark ? #7e7e85 : #6e6e73;
     out property <color> line: seasonal ? pack-palette.line : StandardColors.line(dark);
-    out property <color> subtle-line: seasonal ? pack-palette.subtle-line : dark ? #ffffff0e : #1622380d;
-    out property <color> glass-highlight: dark ? #ffffff16 : #ffffffd8;
-    out property <color> glass-card: dark ? #262c3cb8 : #ffffffcc;
-    out property <color> glass-card-hover: dark ? #2d3447cc : #ffffffee;
-    out property <brush> content-fill: seasonal ? @linear-gradient(180deg, canvas 0%, pack-palette.canvas-bottom 100%)
-        : dark ? @linear-gradient(180deg, #1c212c 0%, #151923 100%)
-        : @linear-gradient(180deg, #f7f9fd 0%, #edf1f8 100%);
-    out property <brush> chrome-fill: seasonal ? @linear-gradient(180deg, sidebar 0%, pack-palette.sidebar-bottom 100%)
-        : dark ? @linear-gradient(180deg, #161a24 0%, #11141c 100%)
-        : @linear-gradient(180deg, #eef2f9 0%, #e4eaf4 100%);
-    out property <brush> panel-fill: seasonal ? @linear-gradient(180deg, pack-palette.panel-top 0%, pack-palette.panel-bottom 100%)
-        : dark ? @linear-gradient(180deg, #282e3ecc 0%, #202533cc 100%)
-        : @linear-gradient(180deg, #ffffffea 0%, #f9fbffd6 100%);
+    out property <color> subtle-line: seasonal ? pack-palette.subtle-line : dark ? #17171a : #ebebf0;
+    out property <color> glass-highlight: transparent;
+    out property <color> glass-card: dark ? #141417 : #ffffff;
+    out property <color> glass-card-hover: dark ? #1d1d21 : #f5f5f7;
+    out property <brush> content-fill: seasonal ? @linear-gradient(180deg, canvas 0%, pack-palette.canvas-bottom 100%) : canvas;
+    out property <brush> chrome-fill: seasonal ? @linear-gradient(180deg, sidebar 0%, pack-palette.sidebar-bottom 100%) : sidebar;
+    out property <brush> panel-fill: seasonal ? @linear-gradient(180deg, pack-palette.panel-top 0%, pack-palette.panel-bottom 100%) : surface;
     out property <brush> postal-red: @linear-gradient(180deg, primary 0%, pack-palette.primary-bottom 100%);
     in-out property <int> accent-index: 0;
     out property <color> accent: seasonal ? pack-palette.accent : dark ? AccentPalette.dark-colors[accent-index] : AccentPalette.accent-colors[accent-index];
     out property <color> accent-wash: seasonal ? pack-palette.accent-wash : dark ? AccentPalette.dark-washes[accent-index] : AccentPalette.light-washes[accent-index];
     out property <color> primary: seasonal ? pack-palette.primary : AccentPalette.primary(dark, accent-index);
-    out property <brush> primary-fill: seasonal ? postal-red : @linear-gradient(180deg, primary.brighter(0.08) 0%, primary 100%);
-    out property <color> primary-edge: seasonal ? trim : dark ? primary.brighter(0.15) : primary;
+    out property <brush> primary-fill: seasonal ? postal-red : primary;
+    out property <color> primary-edge: seasonal ? trim : primary;
     out property <color> primary-ink: seasonal ? ink : #ffffff;
     out property <color> success: seasonal ? pack-palette.success : StandardColors.success(dark);
-    out property <color> success-wash: seasonal ? pack-palette.success-wash : dark ? #19382e : #e7f8ef;
-    out property <color> warning: dark ? #f0be6a : #9a5b13;
-    out property <color> warning-wash: dark ? #3a3020 : #fef5e3;
-    out property <color> danger: dark ? #f28b82 : #c0392b;
-    out property <color> danger-wash: dark ? #3d242d : #fdecec;
+    out property <color> success-wash: seasonal ? pack-palette.success-wash : dark ? #0b2316 : #e8f7ee;
+    out property <color> warning: dark ? #f5ba45 : #9e4f06;
+    out property <color> warning-wash: dark ? #241b0a : #fef5e6;
+    out property <color> danger: dark ? #ff6961 : #c82626;
+    out property <color> danger-wash: dark ? #2b1214 : #fdecec;
     pure public function tone-color(tone: int) -> color {
         return tone == 1 ? Theme.success : tone == 2 ? Theme.warning : tone == 3 ? Theme.danger : Theme.muted;
     }
@@ -103,13 +97,15 @@ export global Theme {
 
 // Shared swatches; the saved selection belongs to the application settings.
 export global AccentPalette {
-    out property <[string]> accent-names: [@tr("钢蓝"), @tr("蓝色"), @tr("紫色"), @tr("玫红"), @tr("琥珀"), @tr("石墨")];
-    out property <[color]> accent-colors: [#3d60ab, #2563eb, #7c3aed, #be185d, #b45309, #475569];
-    out property <[color]> dark-colors: [#aec5f4, #93c5fd, #c4b5fd, #f9a8d4, #fcd34d, #cbd5e1];
-    out property <[color]> dark-washes: [#34405a, #233a56, #362c50, #49283d, #433726, #334155];
-    out property <[color]> light-washes: [#e5ebf7, #eff6ff, #f3e8ff, #fdf2f8, #fffbeb, #f1f5f9];
+    out property <[string]> accent-names: [@tr("晴蓝"), @tr("靛蓝"), @tr("紫色"), @tr("玫红"), @tr("琥珀"), @tr("石墨")];
+    out property <[color]> accent-colors: [#0062c4, #3b4cd4, #743ae6, #be185d, #a64d08, #48484f];
+    out property <[color]> light-primaries: [#0066cc, #3f51dc, #743ae6, #be185d, #a64d08, #3a3a40];
+    out property <[color]> dark-colors: [#54a6ff, #8e9aff, #c4b0ff, #f992c7, #f5be4f, #d1d1d6];
+    out property <[color]> dark-primaries: [#096ee5, #515fd4, #7c4dff, #c9246c, #b5560a, #52525b];
+    out property <[color]> dark-washes: [#0d2038, #161a36, #201736, #2e1222, #291c0b, #1e1e22];
+    out property <[color]> light-washes: [#ebf4ff, #eef0ff, #f3ecff, #fdf0f6, #fef4e6, #efeff2];
 
     pure public function primary(dark: bool, index: int) -> color {
-        return dark && index == 0 ? #5172bc : AccentPalette.accent-colors[index];
+        return dark ? AccentPalette.dark-primaries[index] : AccentPalette.light-primaries[index];
     }
 }

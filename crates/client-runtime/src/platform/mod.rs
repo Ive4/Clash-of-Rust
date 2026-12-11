@@ -61,6 +61,12 @@ pub use linux_tun::{
     authorize_tun, authorize_tun_for_user, authorize_tun_terminal, check_tun_environment,
     core_has_tun_permissions, core_launcher, tun_helper_main,
 };
+#[cfg(target_os = "linux")]
+pub(crate) use linux_tun::{deb_installed, installed_authorized_status, pkexec_available};
+#[cfg(target_os = "linux")]
+pub(crate) fn linux_desktop_startup_path() -> Result<std::path::PathBuf> {
+    linux::startup_path()
+}
 #[cfg(target_os = "macos")]
 pub mod macos;
 #[cfg(windows)]
@@ -232,6 +238,17 @@ pub fn headless_startup(
         backend.set(enabled)?;
     }
     backend.enabled()
+}
+
+#[cfg(windows)]
+pub(crate) fn autostart_path_mismatch(data: &Path, resources: Option<&Path>) -> (bool, bool) {
+    let desktop = windows_autostart::Backend::current()
+        .map(|backend| backend.path_mismatch())
+        .unwrap_or(false);
+    let cli = windows_autostart::Backend::headless(data, resources)
+        .map(|backend| backend.path_mismatch())
+        .unwrap_or(false);
+    (desktop, cli)
 }
 /// The ordinary autostart/update target remains the desktop executable even
 /// when requested from its sibling console program. Headless startup is separate.
@@ -647,6 +664,63 @@ pub(crate) fn owned_proxy_mode(path: &Path) -> Result<ProxyMode> {
     } else {
         ProxyMode::Off
     })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ProxyJournalStatus {
+    Absent,
+    Matches(ProxyMode),
+    Drifted {
+        expected: ProxyMode,
+        actual: ProxyMode,
+    },
+    PartialPac,
+    Corrupted(String),
+    Unreadable(String),
+}
+
+pub(crate) fn inspect_proxy_journal(journal_path: &Path) -> ProxyJournalStatus {
+    let journal = match read_journal(journal_path) {
+        Ok(Some(journal)) => journal,
+        Ok(None) => return ProxyJournalStatus::Absent,
+        Err(error) => {
+            let detail = format!("{error:#}");
+            if error
+                .chain()
+                .any(|cause| cause.is::<serde_json::Error>())
+            {
+                return ProxyJournalStatus::Corrupted(detail);
+            }
+            return ProxyJournalStatus::Unreadable(detail);
+        }
+    };
+    if journal.pac_url.is_some() {
+        let current = match read_proxy(true) {
+            Ok(current) => current,
+            Err(error) => return ProxyJournalStatus::Unreadable(format!("{error:#}")),
+        };
+        return match classify_pac(&journal, &current) {
+            Ok(PacOwnership::Owned(_)) => ProxyJournalStatus::Matches(ProxyMode::Pac),
+            Ok(PacOwnership::Partial) => ProxyJournalStatus::PartialPac,
+            Ok(PacOwnership::Off) => ProxyJournalStatus::Drifted {
+                expected: ProxyMode::Pac,
+                actual: ProxyMode::Off,
+            },
+            Err(error) => ProxyJournalStatus::Unreadable(format!("{error:#}")),
+        };
+    }
+    let current = match read_proxy(false) {
+        Ok(current) => current,
+        Err(error) => return ProxyJournalStatus::Unreadable(format!("{error:#}")),
+    };
+    match owns(&current, &journal.owned) {
+        Ok(true) => ProxyJournalStatus::Matches(ProxyMode::System),
+        Ok(false) => ProxyJournalStatus::Drifted {
+            expected: ProxyMode::System,
+            actual: ProxyMode::Off,
+        },
+        Err(error) => ProxyJournalStatus::Unreadable(format!("{error:#}")),
+    }
 }
 
 pub(crate) fn replace_pac(path: &Path, old: &str, new: &str) -> Result<()> {

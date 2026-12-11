@@ -86,6 +86,40 @@ pub struct GeoManifest {
     pub files: Vec<GeoFile>,
 }
 
+#[derive(Debug, Default)]
+pub struct Schedule {
+    attempted: Option<(GeoSource, u64)>,
+}
+
+impl Schedule {
+    pub fn due(
+        &mut self,
+        settings: &crate::config::Settings,
+        manifest: &GeoManifest,
+        now: u64,
+    ) -> bool {
+        if settings.claude_protection.is_some() {
+            return false;
+        }
+        let minutes = settings.geo_update_interval_minutes;
+        if minutes == 0 {
+            return false;
+        }
+        let last_updated = manifest.installed_at.unwrap_or(manifest.updated);
+        let attempted = self
+            .attempted
+            .filter(|(source, _)| *source == settings.geo_source)
+            .map_or(0, |(_, time)| time);
+        let reference = last_updated.max(attempted);
+        if now.saturating_sub(reference) >= u64::from(minutes) * 60 {
+            self.attempted = Some((settings.geo_source, now));
+            true
+        } else {
+            false
+        }
+    }
+}
+
 pub use crate::file_hash::hash_file;
 
 pub fn read_manifest(directory: &Path) -> Result<GeoManifest> {
@@ -1877,5 +1911,49 @@ mod tests {
                 b"new-data"
             );
         }
+    }
+
+    #[test]
+    fn geo_schedule_honors_interval_protection_cooldown_and_source_changes() {
+        use crate::protection::{Previous, Protection};
+        let mut settings = crate::config::Settings::default();
+        assert_eq!(settings.geo_update_interval_minutes, 1440);
+        let mut manifest = GeoManifest {
+            version: "2026-10-15".into(),
+            updated: 1000,
+            installed_at: Some(1000),
+            source: GeoSource::MetaCubeX,
+            files: vec![],
+        };
+        let mut schedule = Schedule::default();
+        let day = 1440 * 60;
+        assert!(!schedule.due(&settings, &manifest, 1000 + day - 1));
+        assert!(schedule.due(&settings, &manifest, 1000 + day));
+        // Cooldown prevents repeating immediately on failure.
+        assert!(!schedule.due(&settings, &manifest, 1000 + day + 60));
+        assert!(schedule.due(&settings, &manifest, 1000 + day * 2));
+        // Switching geo_source clears the previous source's cooldown.
+        settings.geo_source = GeoSource::DustinWinAll;
+        assert!(schedule.due(&settings, &manifest, 1000 + day * 2 + 10));
+        // Updating installed_at resets the wait window.
+        manifest.installed_at = Some(1000 + day * 2 + 20);
+        assert!(!schedule.due(&settings, &manifest, 1000 + day * 3 + 19));
+        assert!(schedule.due(&settings, &manifest, 1000 + day * 3 + 20));
+        // Claude protection pauses without consuming the attempt.
+        settings.claude_protection = Some(std::sync::Arc::new(Protection::new(
+            "p".into(),
+            "Fixture".into(),
+            Previous {
+                mode: "rule".into(),
+                proxy_mode: crate::model::ProxyMode::Off,
+                selectors: Default::default(),
+            },
+        )));
+        assert!(!schedule.due(&settings, &manifest, 1000 + day * 5));
+        settings.claude_protection = None;
+        assert!(schedule.due(&settings, &manifest, 1000 + day * 5));
+        // Zero disables scheduled Geo updates.
+        settings.geo_update_interval_minutes = 0;
+        assert!(!schedule.due(&settings, &manifest, 1000 + day * 10));
     }
 }

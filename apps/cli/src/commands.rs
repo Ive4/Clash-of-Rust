@@ -1,4 +1,5 @@
 mod backup;
+pub(crate) mod doctor;
 mod documents;
 pub(crate) mod inspection;
 mod maintenance;
@@ -17,6 +18,16 @@ use serde_json::{Value, json};
 
 #[derive(Debug)]
 pub(crate) struct PacJsonError(Value);
+
+#[derive(Debug)]
+pub(crate) struct DoctorFailed;
+
+impl std::fmt::Display for DoctorFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("doctor checks failed")
+    }
+}
+impl std::error::Error for DoctorFailed {}
 
 impl std::fmt::Display for PacJsonError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -163,6 +174,7 @@ pub async fn execute(args: &Args) -> Result<()> {
             );
             output::emit(args, json!({"proxy":proxy,"host_routes":routes}))
         }
+        "doctor" => doctor::execute(args).await,
         path if path.starts_with("profile ") => profiles::execute(args).await,
         path if path.starts_with("rule-set ") => rules::execute_rule_set(args).await,
         path if path.starts_with("rule ") => rules::execute(args).await,

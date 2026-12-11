@@ -24,6 +24,8 @@ pub(super) const KEYS: &[&str] = &[
     "udp",
     "update_prereleases",
     "update_check_interval_minutes",
+    "geo_update_interval_minutes",
+    "pac_update_interval_minutes",
     "delay_interval_minutes",
     "subscription_update_interval_minutes",
     "subscription_group_conflict_policy",

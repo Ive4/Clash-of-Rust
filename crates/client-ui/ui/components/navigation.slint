@@ -22,9 +22,9 @@ export component NavigationItem inherits Rectangle {
     property <bool> keyboard-focus;
     property <bool> interactive: !ControlAccess.modal-blocked() && !ControlAccess.notice-blocked();
     background: root.selected ? Theme.chrome-active : area.has-hover ? Theme.chrome-hover : transparent;
-    drop-shadow-blur: !Theme.seasonal && root.selected ? (Theme.dark ? 10px : 8px) : 0px;
-    drop-shadow-offset-y: !Theme.seasonal && root.selected ? 2px : 0px;
-    drop-shadow-color: !Theme.seasonal && root.selected ? (Theme.dark ? #00000030 : #141c3012) : transparent;
+    drop-shadow-blur: !Theme.seasonal && root.selected ? (Theme.dark ? 0px : 4px) : 0px;
+    drop-shadow-offset-y: !Theme.seasonal && root.selected ? 1px : 0px;
+    drop-shadow-color: !Theme.seasonal && root.selected ? (Theme.dark ? transparent : #00000010) : transparent;
     accessible-role: button;
     accessible-label: root.text;
     accessible-action-default => { if root.interactive { root.clicked(); } }

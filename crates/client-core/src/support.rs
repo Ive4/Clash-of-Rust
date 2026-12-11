@@ -85,7 +85,7 @@ pub fn has_failure(value: &Value) -> bool {
     }
 }
 
-fn open_regular(path: &Path) -> Result<File> {
+pub(crate) fn open_regular(path: &Path) -> Result<File> {
     let metadata = std::fs::symlink_metadata(path)?;
     ensure!(metadata.is_file(), "不是普通文件，不读取链接或特殊文件");
     let mut options = File::options();
@@ -100,7 +100,7 @@ fn open_regular(path: &Path) -> Result<File> {
     Ok(file)
 }
 
-fn read_json(path: &Path) -> Result<Value> {
+pub(crate) fn read_json(path: &Path) -> Result<Value> {
     let file = open_regular(path)?;
     ensure!(file.metadata()?.len() <= JSON_LIMIT, "超过 1 MiB 读取上限");
     let mut bytes = Vec::new();

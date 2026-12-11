@@ -12,6 +12,7 @@ pub(super) fn start(
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut schedule = Schedule::default();
+        let mut geo_schedule = clash_client_core::geodata::Schedule::default();
         let mut tick = tokio::time::interval(Duration::from_secs(30));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
@@ -28,6 +29,28 @@ pub(super) fn start(
             crate::engine::pac_subscription::scheduled_refresh(&shared, shutdown.clone()).await;
             if *shutdown.borrow() {
                 break;
+            }
+            let geo_due = {
+                let owner = shared.lock().await;
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs();
+                !owner.is_remote()
+                    && !owner.exit_requested()
+                    && geo_schedule.due(&owner.settings, &owner.geo_manifest, now)
+            };
+            if geo_due {
+                if let Err(error) =
+                    Engine::update_geo_cancellable(&shared, Some(shutdown.clone())).await
+                    && !*shutdown.borrow()
+                {
+                    let owner = shared.lock().await;
+                    owner.record_failure(&format!("Geo 数据定时更新失败，已保留原数据：{error}"));
+                }
+                if *shutdown.borrow() {
+                    break;
+                }
             }
             let pending = {
                 let owner = shared.lock().await;

@@ -1,6 +1,7 @@
 //! Human-readable presentation only; command results and JSON schemas stay intact.
 #[cfg(test)]
 mod diagnose_tests;
+mod doctor;
 mod fields;
 mod lists;
 mod table;
@@ -159,6 +160,7 @@ pub(super) fn write(out: &mut dyn Write, args: &Args, value: &Value) -> Result<(
             language,
         ),
         "diagnose" => diagnose(out, value, language),
+        "doctor" => doctor::write(out, value, language),
         "network check" => {
             field_in(
                 out,

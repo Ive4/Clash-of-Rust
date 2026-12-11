@@ -356,7 +356,7 @@ export component MSwitch inherits Rectangle {
     animate opacity { duration: Motion.control; enabled: Motion.active; }
     content := HorizontalLayout { spacing: MobileTypography.gap; cross-axis-alignment: center;
         if root.title != "" || root.subtitle != "": VerticalLayout { spacing: 6px; MText { text: root.title; wrap: word-wrap; } if root.subtitle != "": MSmall { text: root.subtitle; wrap: word-wrap; } }
-        Rectangle { width: 44px; height: 26px; horizontal-stretch: 0; border-radius: 13px; background: root.checked ? Theme.primary : Theme.muted;
+        Rectangle { width: 44px; height: 26px; horizontal-stretch: 0; border-radius: 13px; background: root.checked ? Theme.primary : Theme.dark ? #26262b : #d1d1d6;
             animate background { duration: Motion.control; enabled: Motion.active; }
             Rectangle { x: root.checked ? 21px : 3px; animate x { duration: Motion.control; easing: ease-out; enabled: Motion.active; } y: 3px; width: 20px; height: 20px; border-radius: 10px; background: #ffffff; }
         }
@@ -375,7 +375,7 @@ export component MField inherits Rectangle {
     callback edited(string);
     forward-focus: input;
     height: max(48px, input.preferred-height + 20px); min-width: 0px; preferred-width: 0px; horizontal-stretch: 1; vertical-stretch: 0;
-    background: Theme.surface; border-radius: 6px; border-width: 1px;
+    background: Theme.dark ? Theme.inset : Theme.surface; border-radius: 6px; border-width: 1px;
     border-color: input.has-focus ? Theme.accent : Theme.line;
     animate border-color, background { duration: Motion.fast; enabled: Motion.active; }
     input := ScrollingInput { x: 12px; width: max(0px, parent.width - 24px); height: parent.height;
@@ -410,7 +410,7 @@ export component MSelect inherits Rectangle {
         y: root.height + 4px; width: max(root.width, 200px);
         height: min(300px, root.option-count * 52px + 16px);
         close-policy: close-on-click-outside;
-        Rectangle { entrance := Entrance { } opacity: entrance.progress; background: Theme.surface; border-radius: 8px; border-width: 1px; border-color: Theme.line;
+        Rectangle { entrance := Entrance { } opacity: entrance.progress; background: Theme.seasonal ? Theme.surface : Theme.raised; border-radius: 8px; border-width: 1px; border-color: Theme.line;
             MScroll { VerticalLayout { alignment: start; spacing: 4px; padding: MobileTypography.small-gap;
                 for i in root.option-count: entry := MButton {
                     property <bool> keyed: root.keyed-options.length > 0;

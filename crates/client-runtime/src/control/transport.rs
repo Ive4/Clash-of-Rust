@@ -95,6 +95,20 @@ impl Endpoint {
     }
 }
 
+pub fn owner_locked(store: &Store) -> Result<bool> {
+    let path = store.root.join("instance.lock");
+    let file = match std::fs::OpenOptions::new().read(true).open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error).context("无法检查后台的占用锁"),
+    };
+    match file.try_lock_shared() {
+        Ok(()) => Ok(false),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(true),
+        Err(error) => Err(error).context("无法检查后台的占用锁"),
+    }
+}
+
 const FAST_COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]

@@ -334,11 +334,11 @@ msgstr "Attention"
 msgid "查看 {} 项详情 →"
 msgstr "Details ({}) →"
 
-msgid "钢蓝"
-msgstr "Steel blue"
+msgid "晴蓝"
+msgstr "Azure"
 
-msgid "蓝色"
-msgstr "Blue"
+msgid "靛蓝"
+msgstr "Indigo"
 
 msgid "紫色"
 msgstr "Purple"
@@ -2044,3 +2044,206 @@ msgstr "How to resolve proxy group name conflicts when updating subscriptions"
 
 msgid "覆盖（以更新为主）"
 msgstr "Overwrite (prefer updated)"
+
+
+msgid "更新与数据"
+msgstr "Updates & Data"
+
+msgid "备份"
+msgstr "Backup"
+
+msgid "已关闭"
+msgstr "Off"
+
+msgid "每日"
+msgstr "Daily"
+
+msgid "每 3 天"
+msgstr "Every 3 days"
+
+msgid "每周"
+msgstr "Weekly"
+
+msgid "每 6 小时"
+msgstr "Every 6h"
+
+msgid "每 12 小时"
+msgstr "Every 12h"
+
+msgid "每 {} 分钟"
+msgstr "Every {} min"
+
+msgid "界面语言、开机自启与桌面托盘行为"
+msgstr "Interface language, startup behavior, and desktop tray preferences"
+
+msgid "系统登录后自动在托盘静默启动内核"
+msgstr "Start the core silently in the tray after system sign-in"
+
+msgid "隐藏主窗口后持续刷新托盘速率"
+msgstr "Keep refreshing tray transfer speeds while the main window is hidden"
+
+msgid "帮助与文档"
+msgstr "Help & Docs"
+
+msgid "查看桌面端、命令行与排障手册"
+msgstr "Read the desktop, CLI, and troubleshooting guides"
+
+msgid "网络与代理"
+msgstr "Network & Proxy"
+
+msgid "应用分流、代理端口、DNS 接管与 PAC 自动分流规则"
+msgstr "Application routing, proxy port, DNS override, and PAC auto-routing rules"
+
+msgid "应用与端口"
+msgstr "Apps & Ports"
+
+msgid "HTTP 与 SOCKS5 共用监听端口"
+msgstr "Shared listener port for HTTP and SOCKS5 proxies"
+
+msgid "DNS 与协议"
+msgstr "DNS & Protocols"
+
+msgid "PAC 规则与更新"
+msgstr "PAC Rules & Updates"
+
+msgid "PAC 规则状态"
+msgstr "PAC status"
+
+msgid "点击读取当前 PAC 规则与生效状态"
+msgstr "Read the current PAC rule source and activation status"
+
+msgid "刷新状态"
+msgstr "Refresh status"
+
+msgid "读取状态"
+msgstr "Load status"
+
+msgid "立即更新"
+msgstr "Update now"
+
+msgid "规则来源"
+msgstr "Rule source"
+
+msgid "使用内置规则或从 HTTPS 订阅生成本机 PAC 脚本"
+msgstr "Use built-in rules or build a local PAC script from an HTTPS subscription"
+
+msgid "订阅预设"
+msgstr "Subscription preset"
+
+msgid "按设定周期后台拉取并热更新本机 PAC 脚本"
+msgstr "Periodically fetch and hot-reload the local PAC script in the background"
+
+msgid "PAC 自动更新周期"
+msgstr "PAC auto-update interval"
+
+msgid "0 表示暂停定时拉取，默认 360 分钟（6 小时）"
+msgstr "0 pauses scheduled fetches; default is 360 minutes (6 hours)"
+
+msgid "保存与验证"
+msgstr "Save & verify"
+
+msgid "保存后立即校验并切换来源，可在网络诊断测试域名决策"
+msgstr "Validate and switch the source immediately; test domain routing in Network Tools"
+
+msgid "测试决策"
+msgstr "Test routing"
+
+msgid "主题外观、强调色、界面缩放与窗口尺寸"
+msgstr "Theme style, accent color, text scale, and window dimensions"
+
+msgid "客户端版本更新与 Geo 地理数据库自动维护"
+msgstr "Application version updates and automatic Geo database maintenance"
+
+msgid "应用更新"
+msgstr "App Updates"
+
+msgid "定时查询新版本，0 表示关闭"
+msgstr "Check for new releases automatically; 0 disables"
+
+msgid "Geo 定时更新"
+msgstr "Geo auto-update"
+
+msgid "后台按周期校验并更新 GeoIP / GeoSite / Country / ASN，默认每日（1440 分钟）"
+msgstr "Periodically verify and update GeoIP / GeoSite / Country / ASN in the background; defaults to daily (1440 min)"
+
+msgid "统一配置订阅同步、节点测速、Geo 与版本自动更新频率"
+msgstr "Configure subscription sync, speed tests, Geo data, and app update intervals in one place"
+
+msgid "订阅与测速"
+msgstr "Subscriptions & Latency"
+
+msgid "定时刷新远程订阅，失败保留原配置，0 表示关闭"
+msgstr "Refresh remote subscriptions on a schedule while keeping existing profiles on failure; 0 disables"
+
+msgid "后台静默刷新节点延迟，0 表示关闭"
+msgstr "Silently refresh node latencies in the background; 0 disables"
+
+msgid "5 分钟"
+msgstr "5 min"
+
+msgid "15 分钟"
+msgstr "15 min"
+
+msgid "30 分钟"
+msgstr "30 min"
+
+msgid "数据与版本任务"
+msgstr "Data & Release Tasks"
+
+msgid "自动更新 Geo 数据，默认 1440 分钟（每日），0 表示关闭"
+msgstr "Automatically update Geo data; defaults to 1440 min (daily), 0 disables"
+
+msgid "自动检查客户端新版本，0 表示关闭"
+msgstr "Automatically check for new app versions; 0 disables"
+
+msgid "PAC 订阅自动更新"
+msgstr "PAC subscription auto-update"
+
+msgid "在网络设置中管理 PAC 来源与定时更新周期"
+msgstr "Manage the PAC source and update schedule in Network settings"
+
+msgid "当前使用内置 PAC 规则，无需定时拉取"
+msgstr "Using built-in PAC rules; no scheduled fetch required"
+
+msgid "已开启 · 每 {} 分钟自动更新"
+msgstr "Enabled · Updates every {} min"
+
+msgid "已关闭自动更新"
+msgstr "Auto-update disabled"
+
+msgid "前往配置"
+msgstr "Configure"
+
+msgid "备份与恢复"
+msgstr "Backup & Restore"
+
+msgid "导出本地归档或通过 WebDAV / Gist / Gitee 加密同步"
+msgstr "Export local archives or sync remotely via WebDAV, GitHub Gist, or Gitee"
+
+msgid "PAC 决策预览"
+msgstr "PAC Decision Preview"
+
+msgid "在设置中管理 PAC 规则"
+msgstr "Manage PAC rules in Settings"
+
+msgid "测试域名或网址"
+msgstr "Test domain or URL"
+
+msgid "备份文件地址（默认坚果云，可修改并持久保存）"
+msgstr "Backup file URL (defaults to Nutstore; editable and persisted)"
+
+msgid "默认坚果云"
+msgstr "Reset to Nutstore"
+
+msgid "保存地址"
+msgstr "Save URL"
+
+
+msgid "默认 360 分钟（6 小时），输入 0 可暂停定时拉取"
+msgstr "Default 360 minutes (6 hours); enter 0 to pause scheduled fetches"
+
+msgid "默认坚果云，可修改并持久保存"
+msgstr "Defaults to Nutstore; editable and saved persistently"
+
+msgid "WebDAV 保存的 ZIP 可能包含节点凭据，请确认备份地址与访问权限。"
+msgstr "The ZIP uploaded to WebDAV may contain node credentials; confirm the destination URL and permissions."

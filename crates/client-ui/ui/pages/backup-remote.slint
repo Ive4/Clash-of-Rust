@@ -1,6 +1,6 @@
 import { Theme } from "../theme/palette.slint";
 import { Intent, UiActions, UiData } from "../state.slint";
-import { ActionButton, Divider, Field, FormRow, ListPanel, Select, SettingsSection } from "../components/controls.slint";
+import { ActionButton, Divider, Field, FormRow, Label, ListPanel, Paragraph, Select, SettingsSection } from "../components/controls.slint";
 import { CopyButton } from "../components/desktop-copy.slint";
 
 export component BackupScopeSelect inherits Select {
@@ -14,9 +14,8 @@ export component BackupScopeSelect inherits Select {
 
 export component RemoteBackupSettings inherits SettingsSection {
     in property <bool> active: true;
-    property <bool> expanded;
+    property <bool> expanded: true;
     property <string> service: "webdav";
-    property <string> file;
     property <string> username;
     property <string> credential;
     property <string> passphrase;
@@ -26,7 +25,7 @@ export component RemoteBackupSettings inherits SettingsSection {
     property <bool> editable: root.active && UiData.backup-available;
     property <string> last-id: root.service == UiData.backup-remote-service ? UiData.backup-remote-id : "";
     property <string> restore-id: root.object-id == "" ? root.last-id : root.object-id;
-    property <bool> can-submit: root.editable && (root.webdav ? root.file != "" : root.credential != "" && root.passphrase != "");
+    property <bool> can-submit: root.editable && (root.webdav ? UiData.backup-webdav-url != "" : root.credential != "" && root.passphrase != "");
     property <length> field-width: 244px * Theme.text-scale;
 
     title: @tr("远端备份");
@@ -39,13 +38,13 @@ export component RemoteBackupSettings inherits SettingsSection {
         root.passphrase = "";
     }
     changed expanded => { if !root.expanded { root.clear-auth(); } }
-    changed active => { if !root.active { root.expanded = false; root.clear-auth(); } }
+    changed active => { if !root.active { root.clear-auth(); } }
     changed locked => { if root.locked { root.clear-auth(); } }
     changed service => { root.clear-auth(); root.object-id = ""; }
 
     function submit(preview: bool) {
         if root.can-submit && (!preview || root.webdav || root.restore-id != "") {
-            UiActions.submit-remote-backup(preview, root.service, root.webdav ? root.file : root.restore-id,
+            UiActions.submit-remote-backup(preview, root.service, root.webdav ? UiData.backup-webdav-url : root.restore-id,
                 root.username, root.credential, root.passphrase);
             root.clear-auth();
         }
@@ -57,7 +56,7 @@ export component RemoteBackupSettings inherits SettingsSection {
             ActionButton {
                 geometry-key: "backup-remote-toggle";
                 text: root.expanded ? @tr("收起备份设置") : @tr("展开备份设置");
-                compact: true;
+                compact: true; quiet: true;
                 enabled: root.active && !UiData.exiting;
                 clicked => { root.expanded = !root.expanded; }
             }
@@ -75,15 +74,46 @@ export component RemoteBackupSettings inherits SettingsSection {
                 selected(index, value) => { root.service = value; }
             }
         }
-        if root.expanded && root.webdav: FormRow {
-            title: @tr("备份文件地址");
+        if root.expanded && root.webdav: Divider { }
+        if root.expanded && root.webdav: VerticalLayout {
+            padding-left: Theme.card-padding; padding-right: Theme.card-padding;
+            padding-top: 13px; padding-bottom: 13px; spacing: 10px;
+            HorizontalLayout {
+                cross-axis-alignment: center; spacing: Theme.content-gap;
+                VerticalLayout {
+                    horizontal-stretch: 1; spacing: 3px;
+                    Label { text: @tr("备份文件地址"); font-weight: 500; }
+                    Paragraph { text: @tr("默认坚果云，可修改并持久保存"); color: Theme.secondary; font-size: Theme.detail-size; }
+                }
+                HorizontalLayout {
+                    spacing: Theme.content-gap; horizontal-stretch: 0; cross-axis-alignment: center;
+                    ActionButton {
+                        geometry-key: "backup-webdav-reset";
+                        text: @tr("默认坚果云"); compact: true; quiet: true;
+                        enabled: root.editable;
+                        clicked => {
+                            UiData.backup-webdav-url = "https://dav.jianguoyun.com/dav/clash-of-rust/backup.zip";
+                            UiActions.dispatch(Intent.save-backup-webdav-url, "https://dav.jianguoyun.com/dav/clash-of-rust/backup.zip", "");
+                        }
+                    }
+                    ActionButton {
+                        geometry-key: "backup-webdav-save";
+                        text: @tr("保存地址"); compact: true;
+                        enabled: root.editable && UiData.backup-webdav-url != "";
+                        clicked => { UiActions.dispatch(Intent.save-backup-webdav-url, "", ""); }
+                    }
+                }
+            }
             Field {
                 focus-id: "backup-webdav-file";
-                preferred-width: root.field-width; horizontal-stretch: 0;
-                placeholder: "https://example.invalid/backup.zip";
-                text <=> root.file; enabled: root.editable;
+                placeholder: "https://dav.jianguoyun.com/dav/clash-of-rust/backup.zip";
+                text <=> UiData.backup-webdav-url;
+                enabled: root.editable;
+                edited(value) => { UiActions.dispatch(Intent.backup-webdav-url, value, ""); }
+                accepted => { UiActions.dispatch(Intent.save-backup-webdav-url, "", ""); }
             }
         }
+        if root.expanded && root.webdav: Divider { }
         if root.expanded && root.webdav: FormRow {
             title: @tr("WebDAV 用户名");
             Field {
@@ -93,6 +123,7 @@ export component RemoteBackupSettings inherits SettingsSection {
                 text <=> root.username; enabled: root.editable;
             }
         }
+        if root.expanded: Divider { }
         if root.expanded: FormRow {
             title: root.webdav ? @tr("WebDAV 密码") : @tr("服务令牌");
             Field {
@@ -115,11 +146,11 @@ export component RemoteBackupSettings inherits SettingsSection {
         if root.expanded: FormRow {
             title: @tr("上传备份");
             hint: root.webdav
-                ? @tr("WebDAV 保存的 ZIP 可能包含节点凭据。请选择新的文件地址。")
+                ? @tr("WebDAV 保存的 ZIP 可能包含节点凭据，请确认备份地址与访问权限。")
                 : @tr("上传前用备份口令加密。恢复时需要同一口令。");
             ActionButton {
                 geometry-key: "backup-remote-upload";
-                text: @tr("上传"); compact: true;
+                text: @tr("上传"); compact: true; primary: true;
                 enabled: root.can-submit;
                 clicked => { root.submit(false); }
             }
@@ -145,10 +176,12 @@ export component RemoteBackupSettings inherits SettingsSection {
                 text <=> root.object-id; enabled: root.editable;
             }
         }
+        if root.expanded && !root.webdav: Divider { }
         if root.expanded: FormRow {
             title: @tr("恢复范围");
             BackupScopeSelect { geometry-key: "backup-remote-scope"; }
         }
+        if root.expanded: Divider { }
         if root.expanded: FormRow {
             title: @tr("恢复远端备份");
             hint: UiData.backup-busy ? @tr("正在处理备份…") : "";

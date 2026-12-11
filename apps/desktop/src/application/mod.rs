@@ -132,6 +132,17 @@ fn english_desktop_notice(message: &str) -> Option<String> {
         "请输入 0–10080 分钟，0 表示关闭订阅自动更新" => {
             return Some("Enter 0–10080 minutes; 0 disables automatic subscription updates".into());
         }
+        "请输入 0–43200 分钟，0 表示关闭 Geo 自动更新" => {
+            return Some("Enter 0–43200 minutes; 0 disables automatic Geo data updates".into());
+        }
+        "请输入 0–43200 分钟，0 表示关闭 PAC 自动更新" => {
+            return Some("Enter 0–43200 minutes; 0 disables automatic PAC updates".into());
+        }
+        "WebDAV 备份地址需要有效的 HTTPS URL，且不能包含用户名或密码" => {
+            return Some(
+                "Enter a valid HTTPS WebDAV backup URL without embedded credentials".into(),
+            );
+        }
         "请输入 0–1440 分钟，0 表示关闭定时测速" => {
             return Some("Enter 0–1440 minutes; 0 disables scheduled speed tests".into());
         }
@@ -462,6 +473,12 @@ enum Message {
     SaveSubscriptionInterval,
     UpdateIntervalInput(String),
     SaveUpdateInterval,
+    GeoIntervalInput(String),
+    SaveGeoInterval,
+    PacIntervalInput(String),
+    SavePacInterval,
+    BackupWebdavUrlInput(String),
+    SaveBackupWebdavUrl,
     FakeIpEditor(bool),
     FakeIpInput(String),
     FakeIpAdd,
@@ -608,6 +625,9 @@ struct App {
     interval_input: String,
     subscription_interval_input: String,
     update_interval_input: String,
+    geo_interval_input: String,
+    pac_interval_input: String,
+    backup_webdav_url_input: String,
     update_schedule: update::schedule::Schedule,
     fake_ip_editor: bool,
     fake_ip_input: String,
@@ -839,6 +859,9 @@ impl App {
             interval_input: settings.delay_interval_minutes.to_string(),
             subscription_interval_input: settings.subscription_update_interval_minutes.to_string(),
             update_interval_input: settings.update_check_interval_minutes.to_string(),
+            geo_interval_input: settings.geo_update_interval_minutes.to_string(),
+            pac_interval_input: settings.pac_update_interval_minutes.to_string(),
+            backup_webdav_url_input: settings.webdav_backup_url.clone(),
             update_schedule: update::schedule::Schedule::default(),
             fake_ip_editor: false,
             fake_ip_input: String::new(),
@@ -1597,6 +1620,11 @@ impl App {
                                 .to_string();
                             self.update_interval_input =
                                 self.settings.update_check_interval_minutes.to_string();
+                            self.geo_interval_input =
+                                self.settings.geo_update_interval_minutes.to_string();
+                            self.pac_interval_input =
+                                self.settings.pac_update_interval_minutes.to_string();
+                            self.backup_webdav_url_input = self.settings.webdav_backup_url.clone();
                             self.node_sort = self.settings.node_sort;
                         }
                         self.update_connection_session(false, false, false);
@@ -1883,7 +1911,7 @@ impl App {
                         self.open_application_rules_page(),
                     ]);
                 }
-                if page == Page::Tests && self.pac_settings.open {
+                if (page == Page::Tests && self.pac_settings.open) || page == Page::Settings {
                     return Task::batch([
                         close_extension,
                         refresh,
@@ -2514,12 +2542,49 @@ impl App {
             Message::IntervalInput(value) => self.interval_input = value,
             Message::SubscriptionIntervalInput(value) => self.subscription_interval_input = value,
             Message::UpdateIntervalInput(value) => self.update_interval_input = value,
+            Message::GeoIntervalInput(value) => self.geo_interval_input = value,
+            Message::PacIntervalInput(value) => self.pac_interval_input = value,
             Message::SaveUpdateInterval => match self.update_interval_input.trim().parse::<u32>() {
                 Ok(minutes) if minutes <= 10080 => {
                     return self.dispatch(Action::UpdateInterval(minutes));
                 }
                 _ => self.show_notice("请输入 0–10080 分钟，0 表示关闭自动检查更新".into(), true),
             },
+            Message::SaveGeoInterval => match self.geo_interval_input.trim().parse::<u32>() {
+                Ok(minutes)
+                    if minutes <= clash_client_core::config::MAX_GEO_UPDATE_INTERVAL_MINUTES =>
+                {
+                    return self.dispatch(Action::GeoInterval(minutes));
+                }
+                _ => self.show_notice("请输入 0–43200 分钟，0 表示关闭 Geo 自动更新".into(), true),
+            },
+            Message::SavePacInterval => match self.pac_interval_input.trim().parse::<u32>() {
+                Ok(minutes)
+                    if minutes <= clash_client_core::config::MAX_PAC_UPDATE_INTERVAL_MINUTES =>
+                {
+                    return self.dispatch(Action::PacInterval(minutes));
+                }
+                _ => self.show_notice("请输入 0–43200 分钟，0 表示关闭 PAC 自动更新".into(), true),
+            },
+            Message::BackupWebdavUrlInput(value) => self.backup_webdav_url_input = value,
+            Message::SaveBackupWebdavUrl => {
+                let trimmed = self.backup_webdav_url_input.trim().to_owned();
+                let valid = trimmed.len() <= 512
+                    && reqwest::Url::parse(&trimmed).is_ok_and(|url| {
+                        url.scheme() == "https"
+                            && url.host_str().is_some()
+                            && url.username().is_empty()
+                            && url.password().is_none()
+                    });
+                if valid {
+                    self.backup_webdav_url_input = trimmed.clone();
+                    return self.dispatch(Action::BackupWebDavUrl(trimmed));
+                }
+                self.show_notice(
+                    "WebDAV 备份地址需要有效的 HTTPS URL，且不能包含用户名或密码".into(),
+                    true,
+                );
+            }
             Message::SaveSubscriptionInterval => {
                 match self.subscription_interval_input.trim().parse::<u32>() {
                     Ok(minutes) if minutes <= 10080 => {
@@ -2883,7 +2948,10 @@ impl App {
                 // The console can start a stopped core or change preferences.
                 // A stopped owner returns metadata without querying the core.
                 let mut overview = self.overview_tick();
-                if self.visible && self.page == Page::Tests && self.pac_settings.open && !self.busy
+                if self.visible
+                    && (self.page == Page::Settings
+                        || (self.page == Page::Tests && self.pac_settings.open))
+                    && !self.busy
                 {
                     overview = Task::batch([overview, self.pac_poll()]);
                 }
@@ -3143,6 +3211,21 @@ impl App {
                 {
                     self.update_interval_input =
                         reply.settings.update_check_interval_minutes.to_string();
+                }
+                if self.geo_interval_input.trim().parse::<u32>()
+                    == Ok(self.settings.geo_update_interval_minutes)
+                {
+                    self.geo_interval_input =
+                        reply.settings.geo_update_interval_minutes.to_string();
+                }
+                if self.pac_interval_input.trim().parse::<u32>()
+                    == Ok(self.settings.pac_update_interval_minutes)
+                {
+                    self.pac_interval_input =
+                        reply.settings.pac_update_interval_minutes.to_string();
+                }
+                if self.backup_webdav_url_input.trim() == self.settings.webdav_backup_url {
+                    self.backup_webdav_url_input = reply.settings.webdav_backup_url.clone();
                 }
                 let update_channel_changed =
                     self.settings.update_prereleases != reply.settings.update_prereleases;

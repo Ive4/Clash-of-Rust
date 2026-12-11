@@ -98,6 +98,13 @@ pub fn subscription_rules_for(source: crate::geodata::GeoSource) -> [&'static st
     ]
 }
 
+pub const DEFAULT_GEO_UPDATE_INTERVAL_MINUTES: u32 = 1440;
+pub const MAX_GEO_UPDATE_INTERVAL_MINUTES: u32 = 43200;
+pub const DEFAULT_PAC_UPDATE_INTERVAL_MINUTES: u32 = 360;
+pub const MAX_PAC_UPDATE_INTERVAL_MINUTES: u32 = 43200;
+pub const DEFAULT_WEBDAV_BACKUP_URL: &str =
+    "https://dav.jianguoyun.com/dav/clash-of-rust/backup.zip";
+
 /// Settings exposed by `cor config get`, excluding the controller port that
 /// the runtime reserves itself.
 pub const READABLE_SETTINGS: &[&str] = &[
@@ -117,6 +124,9 @@ pub const READABLE_SETTINGS: &[&str] = &[
     "fake_ip_exclusions",
     "fake_ip_disabled_defaults",
     "geo_source",
+    "geo_update_interval_minutes",
+    "pac_update_interval_minutes",
+    "webdav_backup_url",
     "fake_ip_filter_preset",
     "ipv6",
     "udp",
@@ -154,6 +164,9 @@ pub const MUTABLE_SETTINGS: &[&str] = &[
     "fake_ip_exclusions",
     "fake_ip_disabled_defaults",
     "geo_source",
+    "geo_update_interval_minutes",
+    "pac_update_interval_minutes",
+    "webdav_backup_url",
     "fake_ip_filter_preset",
     "ipv6",
     "udp",
@@ -330,6 +343,9 @@ pub struct Settings {
     pub fake_ip_disabled_defaults: Vec<String>,
     #[serde(default)]
     pub geo_source: crate::geodata::GeoSource,
+    pub geo_update_interval_minutes: u32,
+    pub pac_update_interval_minutes: u32,
+    pub webdav_backup_url: String,
     #[serde(default)]
     pub fake_ip_filter_preset: FakeIpFilterPreset,
     pub ipv6: bool,
@@ -410,6 +426,9 @@ impl Default for Settings {
             fake_ip_exclusions: Vec::new(),
             fake_ip_disabled_defaults: Vec::new(),
             geo_source: crate::geodata::GeoSource::default(),
+            geo_update_interval_minutes: DEFAULT_GEO_UPDATE_INTERVAL_MINUTES,
+            pac_update_interval_minutes: DEFAULT_PAC_UPDATE_INTERVAL_MINUTES,
+            webdav_backup_url: DEFAULT_WEBDAV_BACKUP_URL.into(),
             fake_ip_filter_preset: FakeIpFilterPreset::default(),
             ipv6: true,
             udp: true,
@@ -644,6 +663,7 @@ impl Settings {
                 *group = normalized;
             }
         }
+        self.webdav_backup_url = self.webdav_backup_url.trim().to_owned();
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -679,6 +699,30 @@ impl Settings {
             self.subscription_update_interval_minutes <= 10080,
             "订阅更新间隔应为 0–10080 分钟，0 表示关闭"
         );
+        ensure!(
+            self.geo_update_interval_minutes <= MAX_GEO_UPDATE_INTERVAL_MINUTES,
+            "Geo 自动更新间隔应为 0–43200 分钟，0 表示关闭"
+        );
+        ensure!(
+            self.pac_update_interval_minutes <= MAX_PAC_UPDATE_INTERVAL_MINUTES,
+            "PAC 自动更新间隔应为 0–43200 分钟，0 表示关闭"
+        );
+        if !self.webdav_backup_url.is_empty() {
+            ensure!(
+                self.webdav_backup_url.len() <= 512,
+                "WebDAV 备份地址不能超过 512 个字符"
+            );
+            let url = reqwest::Url::parse(&self.webdav_backup_url)
+                .context("WebDAV 备份地址需要有效的 HTTPS URL")?;
+            ensure!(
+                url.scheme() == "https" && url.host_str().is_some(),
+                "WebDAV 备份地址需要有效的 HTTPS URL"
+            );
+            ensure!(
+                url.username().is_empty() && url.password().is_none(),
+                "WebDAV 备份地址不能包含用户名或密码"
+            );
+        }
         if self.controller_port == 0
             || self.mixed_port == 0
             || self.controller_port == self.mixed_port
@@ -1578,6 +1622,68 @@ mod tests {
         assert_eq!(
             store.load_settings().unwrap().update_check_interval_minutes,
             10080
+        );
+    }
+
+    #[test]
+    fn geo_pac_intervals_and_webdav_url_default_validate_and_persist() {
+        let legacy: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(
+            legacy.geo_update_interval_minutes,
+            DEFAULT_GEO_UPDATE_INTERVAL_MINUTES
+        );
+        assert_eq!(
+            legacy.pac_update_interval_minutes,
+            DEFAULT_PAC_UPDATE_INTERVAL_MINUTES
+        );
+        assert_eq!(legacy.webdav_backup_url, DEFAULT_WEBDAV_BACKUP_URL);
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::at(root.path().to_owned()).unwrap();
+        let custom = Settings {
+            geo_update_interval_minutes: 4320,
+            pac_update_interval_minutes: 1440,
+            webdav_backup_url: "https://dav.example.test/cor/backup.zip".into(),
+            ..legacy.clone()
+        };
+        store.save_settings(&custom).unwrap();
+        let loaded = store.load_settings().unwrap();
+        assert_eq!(loaded.geo_update_interval_minutes, 4320);
+        assert_eq!(loaded.pac_update_interval_minutes, 1440);
+        assert_eq!(
+            loaded.webdav_backup_url,
+            "https://dav.example.test/cor/backup.zip"
+        );
+        assert!(
+            store
+                .save_settings(&Settings {
+                    geo_update_interval_minutes: MAX_GEO_UPDATE_INTERVAL_MINUTES + 1,
+                    ..legacy.clone()
+                })
+                .is_err()
+        );
+        assert!(
+            store
+                .save_settings(&Settings {
+                    pac_update_interval_minutes: MAX_PAC_UPDATE_INTERVAL_MINUTES + 1,
+                    ..legacy.clone()
+                })
+                .is_err()
+        );
+        assert!(
+            store
+                .save_settings(&Settings {
+                    webdav_backup_url: "http://insecure.example.test/backup.zip".into(),
+                    ..legacy.clone()
+                })
+                .is_err()
+        );
+        assert!(
+            store
+                .save_settings(&Settings {
+                    webdav_backup_url: "https://user:pass@dav.example.test/backup.zip".into(),
+                    ..legacy
+                })
+                .is_err()
         );
     }
 

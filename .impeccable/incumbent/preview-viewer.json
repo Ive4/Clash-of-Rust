@@ -1,0 +1,6 @@
+{
+  "version": "slint-viewer 1.19.1",
+  "emoji_font": "resources/fonts/NotoColorEmoji-Regular.ttf",
+  "font_fallback": "bundled-first",
+  "mode": "headless"
+}

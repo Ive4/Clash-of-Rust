@@ -197,6 +197,18 @@ pub fn authorize_tun_for_user() -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn installed_authorized_status() -> Result<bool> {
+    installed_authorized()
+}
+
+pub(crate) fn deb_installed() -> bool {
+    Path::new(EXECUTABLE).is_file() && Path::new(LAUNCHER).is_file()
+}
+
+pub(crate) fn pkexec_available() -> bool {
+    Path::new("/usr/bin/pkexec").is_file()
+}
+
 fn installed_authorized() -> Result<bool> {
     let launcher = File::options()
         .read(true)

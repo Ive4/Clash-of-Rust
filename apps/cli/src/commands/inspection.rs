@@ -720,19 +720,32 @@ async fn logs(args: &Args) -> Result<()> {
     Ok(())
 }
 
+async fn doctor_summary(args: &Args) -> Value {
+    match super::doctor::context_from_args(args, true) {
+        Ok(ctx) => {
+            let report = clash_client_runtime::doctor::run(ctx).await;
+            serde_json::to_value(report.diagnose_summary())
+                .unwrap_or_else(|error| json!({ "error": format!("{error:#}") }))
+        }
+        Err(error) => json!({ "error": format!("{error:#}") }),
+    }
+}
+
 async fn diagnose(args: &Args) -> Result<()> {
     if args.path == "diagnose" {
         crate::diagnostics::validate_output(args)?;
         if args.flag("offline") {
-            let (report, routes) = tokio::join!(
+            let (report, routes, summary) = tokio::join!(
                 crate::diagnostics::collect(args),
-                crate::host_network::diagnose(args)
+                crate::host_network::diagnose(args),
+                doctor_summary(args)
             );
             let mut report = report?;
             report["offline"] = json!(true);
             report["connection_paths"] = clash_client_core::api::connection_paths(None).await;
             report["outbound_dial_failures"] = clash_client_core::api::dial_attempts(None);
             report["host_routes"] = routes;
+            report["doctor_summary"] = summary;
             return output::emit(args, report);
         }
     }
@@ -833,12 +846,13 @@ async fn diagnose(args: &Args) -> Result<()> {
             Ok(json!({}))
         }
     };
-    let (system, system_http, backend_result, routes, local) = tokio::join!(
+    let (system, system_http, backend_result, routes, local, summary) = tokio::join!(
         bounded_probe(clash_client_core::probe::dns(host.into())),
         bounded_probe(clash_client_core::probe::website_system_route(url.into())),
         backend_probes,
         crate::host_network::diagnose(args),
-        local
+        local,
+        doctor_summary(args)
     );
     let (backend, backend_error) = match backend_result {
         Ok(value) => (value, None),
@@ -870,7 +884,8 @@ async fn diagnose(args: &Args) -> Result<()> {
         "outbound_dial_failures":backend["outbound_dial_failures"],
         "measurements":backend["measurements"],
         "controller_timeouts":backend["controller_timeouts"],
-        "backend_error":backend_error
+        "backend_error":backend_error,
+        "doctor_summary":summary
     });
     match local {
         Ok(Value::Object(fields)) => report.as_object_mut().unwrap().extend(fields),
@@ -1234,5 +1249,40 @@ mod tests {
         current[0].start = "b".into();
         connection::sample_rates(&mut current, &previous, std::time::Duration::from_secs(2));
         assert!(current[0].rates.is_none());
+    }
+
+    #[tokio::test]
+    async fn offline_diagnose_embeds_sanitized_doctor_summary() {
+        let temp = tempfile::tempdir().unwrap();
+        let missing = temp.path().join("absent-diagnose-doctor");
+        let output_dir = tempfile::tempdir().unwrap();
+        let out_file = output_dir.path().join("diagnose-report.json");
+        let args = crate::args::parse([
+            "diagnose".to_owned(),
+            "--offline".to_owned(),
+            "--data-dir".to_owned(),
+            missing.to_string_lossy().into_owned(),
+            "--output".to_owned(),
+            out_file.to_string_lossy().into_owned(),
+            "--quiet".to_owned(),
+        ])
+        .unwrap();
+        diagnose(&args).await.unwrap();
+        assert!(!missing.exists());
+
+        let saved: Value = serde_json::from_slice(&std::fs::read(&out_file).unwrap()).unwrap();
+        let summary = &saved["data"]["doctor_summary"];
+        assert_eq!(summary["schema"], 1);
+        assert!(summary["overall"].is_string());
+        assert!(summary["counts"]["pass"].is_u64());
+        if let Some(issues) = summary["issues"].as_array() {
+            for issue in issues {
+                assert!(issue.get("id").is_some());
+                assert!(issue.get("category").is_some());
+                assert!(issue.get("status").is_some());
+                assert!(issue.get("remediation").is_none());
+                assert!(issue.get("evidence").is_none());
+            }
+        }
     }
 }

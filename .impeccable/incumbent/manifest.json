@@ -1,0 +1,28 @@
+{
+  "entry": "crates\\client-ui\\ui\\preview.slint",
+  "screenshots": [
+    {
+      "page": "settings",
+      "label": "设置",
+      "dialog": 0,
+      "theme": "light",
+      "file": "settings-light.png",
+      "width": 950,
+      "height": 1120
+    },
+    {
+      "page": "settings",
+      "label": "设置",
+      "dialog": 0,
+      "theme": "dark",
+      "file": "settings-dark.png",
+      "width": 950,
+      "height": 1120
+    }
+  ],
+  "overviews": [
+    "overview-light.png",
+    "overview-dark.png"
+  ],
+  "pairs": []
+}

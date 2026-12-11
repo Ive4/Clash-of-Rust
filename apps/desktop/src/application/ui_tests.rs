@@ -6675,8 +6675,8 @@ fn motion_overlays_reverse_on_reopen_release_content_and_leave_no_idle_clock() {
     let initial = motion_frame(&window, 0);
     // Saved dark appearance is already present in the first rendered frame.
     let canvas = (690 * 950 + 940) * 4;
-    // `content-area` paints `Theme.content-fill` (#1c212c -> #151923 in dark mode).
-    assert_eq!(&initial[canvas..canvas + 3], &[21, 25, 35]);
+    // `content-area` paints `Theme.content-fill` (#000000 in dark mode).
+    assert_eq!(&initial[canvas..canvas + 3], &[0, 0, 0]);
     motion_frame(&window, 250);
     assert!(
         motion.get_initialized(),

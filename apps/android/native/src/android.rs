@@ -1429,6 +1429,7 @@ async fn run_loop(
     let mut system_bars_state = None;
     let mut update_job: Option<tokio::task::JoinHandle<()>> = None;
     let mut update_schedule = core::update::schedule::Schedule::default();
+    let mut geo_schedule = core::geodata::Schedule::default();
     loop {
         let mut immediate = false;
         let mut refresh_requested = false;
@@ -2545,6 +2546,38 @@ async fn run_loop(
                     state.update_generation = state.update_generation.wrapping_add(1);
                     state.update_confirmation = None;
                     update_job=Some(start_update_check(state.session.settings.download_ports(),state.session.settings.update_prereleases,state.update_generation,updates.clone()));
+                }
+                let geo_now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs();
+                if state.session.running
+                    && !state.geo_updating
+                    && geo_job.is_none()
+                    && state.session.settings.claude_protection.is_none()
+                    && state.protection_change.is_none()
+                    && !state.saved_protection_recovery.is_active()
+                    && geo_schedule.due(&state.session.settings, &state.session.geo, geo_now)
+                    && let Some(ticket) = geo_gate.begin()
+                {
+                    state.geo_updating = true;
+                    let source = state.session.settings.geo_source;
+                    let runtime = state.session.store.runtime();
+                    let port = state.session.running.then_some(state.session.settings.download_ports());
+                    let send = updates.clone();
+                    geo_job = Some(tokio::spawn(async move {
+                        let result = async {
+                            let staged = tempfile::Builder::new()
+                                .prefix(".geo-download-")
+                                .tempdir_in(&runtime)?;
+                            let routes = core::network::download_routes(port, None);
+                            core::geodata::download_geo_for(source, staged.path(), &routes).await?;
+                            Ok::<_, anyhow::Error>(staged)
+                        }
+                        .await
+                        .map_err(|e| format!("{e:#}"));
+                        let _ = send.send(Update::Geo(ticket, result)).await;
+                    }));
                 }
                 let minutes=state.session.settings.delay_interval_minutes;
                 if state.session.running && minutes>0
@@ -4686,6 +4719,14 @@ async fn handle(state: &mut State, request: Request, updates: &mpsc::Sender<Upda
                 .text("自动检查更新间隔已保存", "Update check interval saved")
                 .into();
         }
+        MobileIntent::GeoInterval => {
+            let mut next = session.settings.clone();
+            next.geo_update_interval_minutes = a.trim().parse()?;
+            session.save_preferences(next)?;
+            state.notice = language
+                .text("Geo 自动更新间隔已保存", "Geo auto-update interval saved")
+                .into();
+        }
         MobileIntent::SystemNotification => {
             session
                 .native
@@ -6200,6 +6241,15 @@ fn apply(
     }
     if update_interval_saved {
         ui.global::<MobileView>().set_update_interval_dirty(false);
+    }
+    let geo_interval_saved = p.completed == Some(MobileIntent::GeoInterval)
+        && data.get_geo_interval().trim().parse::<u32>()
+            == Ok(p.settings.geo_update_interval_minutes);
+    if !ui.global::<MobileView>().get_geo_interval_dirty() || geo_interval_saved {
+        data.set_geo_interval(p.settings.geo_update_interval_minutes.to_string().into());
+    }
+    if geo_interval_saved {
+        ui.global::<MobileView>().set_geo_interval_dirty(false);
     }
     data.set_mode(
         match p

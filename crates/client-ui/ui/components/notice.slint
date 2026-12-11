@@ -30,7 +30,7 @@ export component DesktopNotice inherits Rectangle {
     visible: presence.mounted;
     opacity: presence.progress;
     if UiData.notice-modal: Rectangle {
-        width: parent.width; height: parent.height; background: Theme.dark ? #070b1475 : #0f172a45;
+        width: parent.width; height: parent.height; background: Theme.dark ? #000000a6 : #00000040;
         TouchArea { }
     }
     error-focus := FocusScope {
@@ -54,7 +54,7 @@ export component DesktopNotice inherits Rectangle {
             vertical-padding: UiData.notice-modal ? Theme.card-padding : 12px;
             border-radius: UiData.notice-modal ? 20px : 16px;
             border-color: Theme.line;
-            drop-shadow-blur: 26px; drop-shadow-offset-y: 6px; drop-shadow-color: Theme.dark ? #00000058 : #141c3026;
+            drop-shadow-blur: 26px; drop-shadow-offset-y: 6px; drop-shadow-color: Theme.dark ? #00000090 : #00000022;
             interactive: true;
             clicked => { if !UiData.notice-error { UiActions.dispatch(Intent.dismiss-notice, "", ""); } }
             if UiData.notice-error: HorizontalLayout { cross-axis-alignment: center; spacing: 10px;
