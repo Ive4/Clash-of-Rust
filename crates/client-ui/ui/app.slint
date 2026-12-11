@@ -240,16 +240,28 @@ export component AppWindow inherits Window {
             Rectangle { height: 1px; background: Theme.seasonal ? Theme.trim : Theme.line; }
             NavigationItem { compact: root.compact-sidebar; text: root.titles[9]; icon: root.icons[9]; selected: UiData.page == 9; clicked => { root.navigate(9); } }
             if !root.compact-sidebar || root.width >= 880px: Rectangle {
-                height: 32px;
-                if !root.compact-sidebar: Caption {
+                height: max(32px, UiData.core-version != "" ? 34px * Theme.text-scale : 32px);
+                if !root.compact-sidebar: VerticalLayout {
                     x: 13px; y: 0px; width: max(0px, parent.width - 52px); height: parent.height;
-                    text: UiData.version; font-size: 12px * Theme.text-scale; color: Theme.chrome-detail;
+                    alignment: center; spacing: 1px;
+                    Caption {
+                        text: UiData.version;
+                        font-size: 11.5px * Theme.text-scale;
+                        color: Theme.chrome-detail;
+                        wrap: no-wrap; overflow: elide;
+                    }
+                    if UiData.core-version != "": Caption {
+                        text: "meow " + UiData.core-version;
+                        font-size: 10px * Theme.text-scale;
+                        color: Theme.chrome-detail.with-alpha(0.75);
+                        wrap: no-wrap; overflow: elide;
+                    }
                 }
                 sidebar-toggle-btn := ActionButton {
                     geometry-key: "sidebar-toggle";
                     chrome: true;
                     x: root.compact-sidebar ? (parent.width - self.width) / 2 : parent.width - self.width - 4px;
-                    y: 0px; width: 32px; height: 32px;
+                    y: (parent.height - self.height) / 2; width: 32px; height: 32px;
                     border-radius: 8px;
                     compact: true; quiet: true;
                     visible: root.width >= 880px;

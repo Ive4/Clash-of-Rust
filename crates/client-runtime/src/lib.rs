@@ -28,5 +28,6 @@ mod subscription;
 pub mod update;
 
 pub const VERSION: &str = clash_client_core::VERSION;
+pub const MEOW_VERSION: &str = clash_client_core::MEOW_VERSION;
 pub mod control;
 pub mod tray_model;

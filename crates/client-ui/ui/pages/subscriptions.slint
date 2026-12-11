@@ -56,6 +56,16 @@ component MenuRow inherits Rectangle {
     }
 }
 
+component EllipsisDots inherits HorizontalLayout {
+    in property <color> fill: Theme.ink;
+    width: 15px;
+    height: 3px;
+    spacing: 3px;
+    Rectangle { width: 3px; height: 3px; border-radius: 1.5px; background: root.fill; }
+    Rectangle { width: 3px; height: 3px; border-radius: 1.5px; background: root.fill; }
+    Rectangle { width: 3px; height: 3px; border-radius: 1.5px; background: root.fill; }
+}
+
 component ProfileActions inherits HorizontalLayout {
     in property <ProfileItem> profile;
     in property <bool> menu-open;
@@ -67,12 +77,17 @@ component ProfileActions inherits HorizontalLayout {
     ActionButton { text: @tr("编辑"); geometry-key: "profile-edit:" + root.profile.id; compact: true; quiet: true; enabled: !root.profile.builtin && root.mutable; clicked => { UiActions.dispatch(Intent.edit-profile, root.profile.id, ""); } }
     Rectangle { horizontal-stretch: 1; min-width: 0px; }
     more-btn := ActionButton {
-        text: "⋯";
+        show-label: false;
         geometry-key: "profile-more:" + root.profile.id;
         width: max(30px, self.height);
         compact: true; quiet: !root.menu-open;
         selected: root.menu-open;
         accessible-label: @tr("更多操作");
+        EllipsisDots {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2 + parent.press-offset;
+            fill: root.menu-open ? Theme.accent : Theme.ink;
+        }
         clicked => {
             root.open-more(more-btn.absolute-position.x, more-btn.absolute-position.y, more-btn.width);
         }
@@ -207,12 +222,17 @@ export component SubscriptionsPage inherits PageSurface {
             ViewToggle { geometry-key: "profiles-view"; list-view <=> PageViews.profiles-list; }
             Field { placeholder: @tr("搜索名称或来源"); focus-id: "page-search"; text <=> UiData.query; edited(value) => { UiActions.dispatch(Intent.query, value, ""); } }
             toolbar-more-btn := ActionButton {
-                text: @tr("更多");
+                show-label: false;
                 geometry-key: "profile-more-menu";
-                dropdown: true;
-                expanded: root.toolbar-menu-open;
+                width: max(34px, self.height);
                 selected: root.toolbar-menu-open;
+                accessible-label: @tr("更多操作");
                 enabled: (UiData.ready || YamlDocument.available) && !UiData.exiting;
+                EllipsisDots {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2 + parent.press-offset;
+                    fill: root.toolbar-menu-open ? Theme.accent : Theme.ink;
+                }
                 clicked => {
                     root.card-menu-index = -1;
                     root.anchor-x = toolbar-more-btn.absolute-position.x;

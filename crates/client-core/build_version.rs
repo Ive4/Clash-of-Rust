@@ -20,3 +20,24 @@ pub fn resolve() -> String {
     );
     format!("{base}-f{revision}")
 }
+
+#[allow(dead_code)]
+pub fn resolve_meow() -> String {
+    println!("cargo:rerun-if-env-changed=CLASH_OF_RUST_MEOW_VERSION");
+    println!("cargo:rerun-if-changed=../../.github/build-versions.json");
+    if let Ok(version) = std::env::var("CLASH_OF_RUST_MEOW_VERSION") {
+        let version = version.trim();
+        assert!(!version.is_empty(), "CLASH_OF_RUST_MEOW_VERSION must not be empty");
+        return version.to_owned();
+    }
+
+    let versions: serde_json::Value =
+        serde_json::from_str(include_str!("../../.github/build-versions.json"))
+            .expect("build-versions.json must be valid JSON");
+    let version = versions["upstream"]["meow"]["version"]
+        .as_str()
+        .expect("build-versions.json must declare upstream.meow.version")
+        .trim();
+    assert!(!version.is_empty(), "upstream.meow.version must not be empty");
+    version.to_owned()
+}
