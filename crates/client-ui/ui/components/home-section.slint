@@ -13,9 +13,14 @@ export component HomeSectionHeader inherits HorizontalLayout {
     in property <string> title;
     in property <length> title-size: 14.5px * Theme.text-scale;
     in property <length> control-size: max(28px, Theme.body-size * 1.4 + 6px);
+    in property <bool> compact-heading: false;
     height: max(root.control-size, heading.preferred-height);
     vertical-stretch: 0; spacing: 8px; cross-axis-alignment: center;
-    heading := Heading { text: root.title; font-size: root.title-size; }
+    heading := Heading {
+        text: root.title; font-size: root.title-size;
+        min-width: min(self.text-width, 72px);
+        horizontal-stretch: root.compact-heading ? 0 : 1;
+    }
     @children
 }
 

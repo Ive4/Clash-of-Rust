@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 #[path = "overview/presentation.rs"]
 mod presentation;
-pub use presentation::{HostInfo, Item, Presentation, Probe, View};
+pub use presentation::{HostInfo, Item, Presentation, Probe, RuntimeSummary, View};
 
 pub struct Target {
     pub id: &'static str,

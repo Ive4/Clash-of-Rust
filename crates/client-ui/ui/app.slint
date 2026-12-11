@@ -36,6 +36,26 @@ import { AppDialog } from "dialogs/app-dialog.slint";
 import { YamlDocument, YamlDocumentPanel } from "components/yaml-document.slint";
 export { YamlDocument, YamlHighlight } from "components/yaml-document.slint";
 import "../../../resources/fonts/SourceHanSansCN-Regular.otf";
+component WindowCornerBorder inherits Rectangle {
+    in property <length> window-width;
+    in property <length> window-height;
+    in property <length> offset-x;
+    in property <length> offset-y;
+    in property <length> corner-radius;
+    in property <length> corner-border-width;
+    in property <color> corner-border-color;
+    clip: true;
+    Rectangle {
+        x: root.offset-x; y: root.offset-y;
+        width: root.window-width; height: root.window-height;
+        background: transparent;
+        border-width: root.corner-border-width;
+        border-radius: root.corner-radius;
+        border-color: root.corner-border-color;
+        animate border-color { duration: Motion.appearance; enabled: Motion.active; }
+    }
+}
+
 export component AppWindow inherits Window {
     MotionScope { }
     out property <bool> modal-mounted: dialog-host.mounted;
@@ -47,6 +67,9 @@ export component AppWindow inherits Window {
     no-frame: true;
     resize-border-width: root.maximized || root.full-screen ? 0px : 5px;
     in-out property <length> window-corner-radius: 0px;
+    in-out property <length> window-corner-border-width: self.window-corner-radius > 0px ? 2px : 0px;
+    in-out property <length> window-corner-clip-extent: max(0px, self.window-corner-radius - 1px);
+    property <bool> window-corner-reinforce: !root.maximized && !root.full-screen && root.window-corner-radius > 0px && root.window-corner-border-width > 0px && root.window-corner-clip-extent > 0px;
     preferred-width: 950px;
     preferred-height: 700px;
     background: Theme.sidebar;
@@ -465,6 +488,46 @@ export component AppWindow inherits Window {
         border-radius: root.window-corner-radius;
         border-color: Theme.window-border;
         animate border-color { duration: Motion.appearance; enabled: Motion.active; }
+    }
+    WindowCornerBorder {
+        x: 0px; y: 0px;
+        width: root.window-corner-clip-extent; height: root.window-corner-clip-extent;
+        visible: root.window-corner-reinforce;
+        window-width: root.width; window-height: root.height;
+        offset-x: 0px; offset-y: 0px;
+        corner-radius: root.window-corner-radius;
+        corner-border-width: root.window-corner-border-width;
+        corner-border-color: Theme.window-border;
+    }
+    WindowCornerBorder {
+        x: root.width - self.width; y: 0px;
+        width: root.window-corner-clip-extent; height: root.window-corner-clip-extent;
+        visible: root.window-corner-reinforce;
+        window-width: root.width; window-height: root.height;
+        offset-x: -self.x; offset-y: 0px;
+        corner-radius: root.window-corner-radius;
+        corner-border-width: root.window-corner-border-width;
+        corner-border-color: Theme.window-border;
+    }
+    WindowCornerBorder {
+        x: 0px; y: root.height - self.height;
+        width: root.window-corner-clip-extent; height: root.window-corner-clip-extent;
+        visible: root.window-corner-reinforce;
+        window-width: root.width; window-height: root.height;
+        offset-x: 0px; offset-y: -self.y;
+        corner-radius: root.window-corner-radius;
+        corner-border-width: root.window-corner-border-width;
+        corner-border-color: Theme.window-border;
+    }
+    WindowCornerBorder {
+        x: root.width - self.width; y: root.height - self.height;
+        width: root.window-corner-clip-extent; height: root.window-corner-clip-extent;
+        visible: root.window-corner-reinforce;
+        window-width: root.width; window-height: root.height;
+        offset-x: -self.x; offset-y: -self.y;
+        corner-radius: root.window-corner-radius;
+        corner-border-width: root.window-corner-border-width;
+        corner-border-color: Theme.window-border;
     }
     }
 }

@@ -602,7 +602,7 @@ pub fn run() -> anyhow::Result<()> {
     });
     let window = AppWindow::new()?;
     #[cfg(windows)]
-    window.set_window_corner_radius(activation::WINDOW_CORNER_RADIUS_LOGICAL);
+    activation::apply_corner_metrics(&window, activation::corner_metrics(1.0, false));
     window
         .global::<Theme>()
         .set_ui_font(clash_client_ui::fonts::preferred_ui_font());
@@ -702,13 +702,13 @@ pub fn run() -> anyhow::Result<()> {
                         #[cfg(windows)]
                         {
                             let dark = window.global::<Theme>().get_dark();
-                            let mut radius = None;
+                            let mut metrics = None;
                             let _ = native_window.with_winit_window(|native| {
-                                radius = Some(activation::apply_window_corners(native));
+                                metrics = Some(activation::apply_window_corners(native));
                                 activation::apply_window_dark_mode(native, dark);
                             });
-                            if let Some(radius) = radius {
-                                window.set_window_corner_radius(radius);
+                            if let Some(metrics) = metrics {
+                                activation::apply_corner_metrics(&window, metrics);
                             }
                         }
                         if let Some(theme) =
@@ -741,10 +741,10 @@ pub fn run() -> anyhow::Result<()> {
                 }
                 WindowEvent::Resized(size) => {
                     #[cfg(windows)]
-                    if let Some(radius) = native_window
-                        .with_winit_window(activation::apply_window_corners)
+                    if let Some(metrics) =
+                        native_window.with_winit_window(activation::apply_window_corners)
                     {
-                        window.set_window_corner_radius(radius);
+                        activation::apply_corner_metrics(&window, metrics);
                     }
                     let s = size.to_logical::<f32>(f64::from(native_window.scale_factor()));
                     repaint::resized(native_window, s.width, s.height);
@@ -763,10 +763,10 @@ pub fn run() -> anyhow::Result<()> {
                 WindowEvent::Moved(_) | WindowEvent::ThemeChanged(_) => geometry(&native, &window),
                 WindowEvent::ScaleFactorChanged { .. } => {
                     #[cfg(windows)]
-                    if let Some(radius) = native_window
-                        .with_winit_window(activation::apply_window_corners)
+                    if let Some(metrics) =
+                        native_window.with_winit_window(activation::apply_window_corners)
                     {
-                        window.set_window_corner_radius(radius);
+                        activation::apply_corner_metrics(&window, metrics);
                     }
                     geometry(&native, &window);
                     send(&native, UiEvent::Rescaled);

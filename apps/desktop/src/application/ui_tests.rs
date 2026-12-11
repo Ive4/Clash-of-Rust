@@ -2128,6 +2128,7 @@ fn home_overview_reports_host_exit_dns_and_each_service_without_overclaiming() {
     models.attach(&data);
     app.present_slint(&data, &mut models);
     let network = data.get_overview_network();
+    assert_eq!(network.row_count(), 6);
     let row = |index| network.row_data(index).unwrap();
     assert_eq!(
         (row(0).value.as_str(), row(0).detail.as_str()),
@@ -2139,7 +2140,17 @@ fn home_overview_reports_host_exit_dns_and_each_service_without_overclaiming() {
     assert_eq!(row(1).detail.as_str(), "德国");
     assert_eq!((row(1).delay.as_str(), row(1).delay_tone), ("188 ms", 1));
     assert_eq!(row(2).value.as_str(), "223.5.5.5");
-    assert!(row(3).detail.contains("Fake-IP"));
+    assert_eq!(row(3).value.as_str(), "198.18.0.9");
+    assert_eq!(row(3).detail.as_str(), "github.com · Fake-IP");
+    assert_eq!(row(4).id.as_str(), "port");
+    assert_eq!(
+        row(4).value.as_str(),
+        format!("127.0.0.1:{}", app.settings.mixed_port)
+    );
+    assert_eq!(row(4).detail.as_str(), "HTTP / SOCKS5");
+    assert_eq!(row(5).id.as_str(), "stack");
+    assert_eq!(row(5).value.as_str(), "IPv6 · UDP");
+    assert_eq!(row(5).detail.as_str(), "DNS 覆盖 · Fake-IP");
     let services = data.get_overview_services();
     let item = |index| services.row_data(index).unwrap();
     assert_eq!((item(0).tone, item(0).value.as_str()), (1, "142 ms"));
@@ -2170,9 +2181,19 @@ fn home_overview_reports_host_exit_dns_and_each_service_without_overclaiming() {
         data.get_overview_network().row_data(0).unwrap().value,
         first
     );
-    assert!(hidden.row_data(3).unwrap().fogged);
-    assert!(hidden.row_data(3).unwrap().value.contains("github.com"));
-    assert!(!hidden.row_data(3).unwrap().value.contains("198.18.0.9"));
+    let hidden_lookup = hidden.row_data(3).unwrap();
+    assert!(hidden_lookup.fogged);
+    assert!(hidden_lookup.detail.contains("github.com"));
+    assert!(hidden_lookup.detail.contains("Fake-IP"));
+    assert!(!hidden_lookup.value.contains("198.18.0.9"));
+    assert!(hidden_lookup.value.parse::<std::net::IpAddr>().is_ok());
+    assert!(!hidden.row_data(4).unwrap().fogged);
+    assert_eq!(
+        hidden.row_data(4).unwrap().value.as_str(),
+        format!("127.0.0.1:{}", app.settings.mixed_port)
+    );
+    assert!(!hidden.row_data(5).unwrap().fogged);
+    assert_eq!(hidden.row_data(5).unwrap().value.as_str(), "IPv6 · UDP");
     let _ = app.ui_intent(Intent::OverviewPrivacy, "", "");
     app.present_slint(&data, &mut models);
     assert!(!data.get_privacy_hidden());
@@ -2214,6 +2235,15 @@ fn home_overview_reports_host_exit_dns_and_each_service_without_overclaiming() {
             .as_str(),
         "启动内核后检测"
     );
+    assert_eq!(
+        data.get_overview_network()
+            .row_data(4)
+            .unwrap()
+            .detail
+            .as_str(),
+        "内核未运行"
+    );
+    assert_eq!(data.get_overview_network().row_data(5).unwrap().tone, 4);
 }
 
 #[test]

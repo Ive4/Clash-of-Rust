@@ -5590,7 +5590,11 @@ fn project(state: &mut State, appearance: config::appearance::Appearance) -> Pro
         data_root: s.store.root.clone(),
         language,
         application_policies: state.application_policies.view(s, language),
-        overview: state.overview.present_in(s.running, language),
+        overview: state.overview.present_in(
+            s.running,
+            core::overview::RuntimeSummary::from_settings(&s.settings),
+            language,
+        ),
         copied: state.copied.clone(),
         page: state.page,
         settings: s.settings.clone(),

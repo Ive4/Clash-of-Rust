@@ -28,27 +28,93 @@ pub(super) async fn show(window: &AppWindow) -> Result<(), slint::PlatformError>
     #[cfg(windows)]
     let dark = window.global::<clash_client_ui::Theme>().get_dark();
     #[cfg(windows)]
-    let mut corner_radius = None;
+    let mut corner_metrics = None;
     window.window().with_winit_window(|native| {
         native.set_minimized(false);
         native.set_visible(true);
         #[cfg(windows)]
         {
-            corner_radius = Some(reveal(native));
+            corner_metrics = Some(reveal(native));
             apply_window_dark_mode(native, dark);
         }
         native.focus_window();
     });
     #[cfg(windows)]
-    if let Some(radius) = corner_radius {
-        window.set_window_corner_radius(radius);
+    if let Some(metrics) = corner_metrics {
+        apply_corner_metrics(window, metrics);
     }
     repaint::invalidate(window.window());
     Ok(())
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 pub(super) const WINDOW_CORNER_RADIUS_LOGICAL: f32 = 22.0;
+
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct WindowCornerMetrics {
+    pub(super) radius: f32,
+    pub(super) border_width: f32,
+    pub(super) clip_extent: f32,
+}
+
+#[cfg(any(windows, test))]
+fn sanitized_scale(scale: f64) -> f64 {
+    if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    }
+}
+
+#[cfg(any(windows, test))]
+pub(super) fn corner_physical_radius(scale: f64) -> i32 {
+    let scale = sanitized_scale(scale);
+    ((f64::from(WINDOW_CORNER_RADIUS_LOGICAL) * scale).round() as i32).max(8)
+}
+
+#[cfg(any(windows, test))]
+pub(super) fn corner_metrics(scale: f64, unrounded: bool) -> WindowCornerMetrics {
+    if unrounded {
+        return WindowCornerMetrics {
+            radius: 0.0,
+            border_width: 0.0,
+            clip_extent: 0.0,
+        };
+    }
+    let scale = sanitized_scale(scale);
+    let radius_phys = corner_physical_radius(scale);
+    // Slint software renderer truncates `border-radius` and `border-width` via `as i16`;
+    // a quarter-pixel bias keeps physical values aligned with `CreateRoundRectRgn`.
+    let radius = ((f64::from(radius_phys) + 0.25) / scale) as f32;
+    let straight_border_phys = (1.0_f32 * (scale as f32)) as i32;
+    let (border_width, clip_extent) = if straight_border_phys < 2 {
+        (
+            ((2.0 + 0.25) / scale) as f32,
+            (f64::from(radius_phys.saturating_sub(1)) / scale) as f32,
+        )
+    } else {
+        (0.0, 0.0)
+    };
+    WindowCornerMetrics {
+        radius,
+        border_width,
+        clip_extent,
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn apply_corner_metrics(window: &AppWindow, metrics: WindowCornerMetrics) {
+    if window.get_window_corner_radius().to_bits() != metrics.radius.to_bits() {
+        window.set_window_corner_radius(metrics.radius);
+    }
+    if window.get_window_corner_border_width().to_bits() != metrics.border_width.to_bits() {
+        window.set_window_corner_border_width(metrics.border_width);
+    }
+    if window.get_window_corner_clip_extent().to_bits() != metrics.clip_extent.to_bits() {
+        window.set_window_corner_clip_extent(metrics.clip_extent);
+    }
+}
 
 #[cfg(any(windows, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -154,7 +220,9 @@ unsafe extern "system" {
 }
 
 #[cfg(windows)]
-pub(super) fn apply_window_corners(native: &slint::winit_030::winit::window::Window) -> f32 {
+pub(super) fn apply_window_corners(
+    native: &slint::winit_030::winit::window::Window,
+) -> WindowCornerMetrics {
     use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows_sys::Win32::Foundation::HWND;
     const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
@@ -162,16 +230,13 @@ pub(super) fn apply_window_corners(native: &slint::winit_030::winit::window::Win
 
     repaint::ensure_windows_subclass(native);
     let unrounded = native.is_maximized() || native.fullscreen().is_some();
-    let corner_radius = if unrounded {
-        0.0
-    } else {
-        WINDOW_CORNER_RADIUS_LOGICAL
-    };
+    let scale = native.scale_factor();
+    let metrics = corner_metrics(scale, unrounded);
     let Ok(handle) = native.window_handle() else {
-        return corner_radius;
+        return metrics;
     };
     let RawWindowHandle::Win32(handle) = handle.as_raw() else {
-        return corner_radius;
+        return metrics;
     };
     let hwnd_raw = handle.hwnd.get() as usize;
     let hwnd = hwnd_raw as HWND;
@@ -192,9 +257,8 @@ pub(super) fn apply_window_corners(native: &slint::winit_030::winit::window::Win
     }
     let size = native.inner_size();
     if !unrounded && (size.width == 0 || size.height == 0) {
-        return corner_radius;
+        return metrics;
     }
-    let scale = native.scale_factor();
     let key = CornerKey {
         hwnd: hwnd_raw,
         width: size.width,
@@ -203,14 +267,13 @@ pub(super) fn apply_window_corners(native: &slint::winit_030::winit::window::Win
         unrounded,
     };
     if !WINDOWS_STATE.with(|state| state.borrow().corners.needs_region(key)) {
-        return corner_radius;
+        return metrics;
     }
     let applied = if unrounded {
         // SAFETY: `hwnd` is live on the UI thread; passing null removes any prior window region.
         unsafe { SetWindowRgn(hwnd, core::ptr::null_mut(), 1) != 0 }
     } else {
-        let diameter =
-            ((f64::from(WINDOW_CORNER_RADIUS_LOGICAL) * scale).round() as i32 * 2).max(16);
+        let diameter = corner_physical_radius(scale) * 2;
         // SAFETY: `CreateRoundRectRgn` allocates a new GDI region; on non-zero `SetWindowRgn`
         // return, Windows takes ownership of the region handle so it must not be deleted here.
         unsafe {
@@ -235,7 +298,7 @@ pub(super) fn apply_window_corners(native: &slint::winit_030::winit::window::Win
     if applied {
         WINDOWS_STATE.with(|state| state.borrow_mut().corners.record_region(key));
     }
-    corner_radius
+    metrics
 }
 
 /// Applies Win11 dark-mode frame hint on the native window handle.
@@ -274,18 +337,18 @@ pub(super) fn apply_window_dark_mode(
 }
 
 #[cfg(windows)]
-fn reveal(native: &slint::winit_030::winit::window::Window) -> f32 {
+fn reveal(native: &slint::winit_030::winit::window::Window) -> WindowCornerMetrics {
     use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows_sys::Win32::{
         Foundation::HWND,
         UI::WindowsAndMessaging::{IsIconic, SW_RESTORE, SW_SHOW, ShowWindow},
     };
-    let corner_radius = apply_window_corners(native);
+    let metrics = apply_window_corners(native);
     let Ok(handle) = native.window_handle() else {
-        return corner_radius;
+        return metrics;
     };
     let RawWindowHandle::Win32(handle) = handle.as_raw() else {
-        return corner_radius;
+        return metrics;
     };
     let hwnd = handle.hwnd.get() as HWND;
     // Slint show() is a no-op when it already considers a window visible.
@@ -301,7 +364,7 @@ fn reveal(native: &slint::winit_030::winit::window::Window) -> f32 {
             },
         )
     };
-    corner_radius
+    metrics
 }
 
 #[cfg(test)]
@@ -342,5 +405,50 @@ mod tests {
         assert!(dark_mode.needs_update(1, false));
         assert!(!dark_mode.needs_update(1, false));
         assert!(dark_mode.needs_update(2, false));
+    }
+
+    #[test]
+    fn corner_metrics_align_physical_radius_and_reinforce_sub_2x_dpi() {
+        for scale in [1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 3.0] {
+            let sf = scale as f32;
+            let radius_phys = corner_physical_radius(scale);
+            let metrics = corner_metrics(scale, false);
+
+            assert_eq!(
+                (metrics.radius * sf) as i16,
+                radius_phys as i16,
+                "truncated Slint radius mismatch at scale {scale}"
+            );
+            if scale < 2.0 {
+                assert_eq!(
+                    (metrics.border_width * sf) as i16,
+                    2,
+                    "truncated corner border width mismatch at scale {scale}"
+                );
+                assert_eq!(
+                    (metrics.clip_extent * sf).round() as i32,
+                    radius_phys - 1,
+                    "rounded clip extent mismatch at scale {scale}"
+                );
+            } else {
+                assert_eq!(metrics.border_width, 0.0);
+                assert_eq!(metrics.clip_extent, 0.0);
+            }
+        }
+
+        assert_eq!(
+            corner_metrics(1.25, true),
+            WindowCornerMetrics {
+                radius: 0.0,
+                border_width: 0.0,
+                clip_extent: 0.0,
+            }
+        );
+        for invalid_scale in [0.0, -1.5, f64::NAN, f64::INFINITY] {
+            assert_eq!(
+                corner_metrics(invalid_scale, false),
+                corner_metrics(1.0, false)
+            );
+        }
     }
 }

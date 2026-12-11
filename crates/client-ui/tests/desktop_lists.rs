@@ -1643,6 +1643,7 @@ fn desktop_window_renders_subtle_outer_border_and_hides_it_when_maximized() {
     let pixels = frame(&adapter, 950, 700);
     assert_eq!(pixel_at(&pixels, 0, 0), dark_bg);
     assert_eq!(pixel_at(&pixels, 475, 0), dark_border);
+    assert_eq!(pixel_at(&pixels, 475, 1), dark_bg);
 
     window.window().set_maximized(true);
     let pixels = frame(&adapter, 950, 700);
@@ -1665,10 +1666,212 @@ fn desktop_window_renders_subtle_outer_border_and_hides_it_when_maximized() {
     let pixels = frame(&adapter, 950, 700);
     assert_eq!(pixel_at(&pixels, 0, 0), light_sidebar);
     assert_eq!(pixel_at(&pixels, 475, 0), light_border);
+    assert_eq!(pixel_at(&pixels, 475, 1), light_canvas);
 
     window.window().set_maximized(true);
     let pixels = frame(&adapter, 950, 700);
     assert_eq!(pixel_at(&pixels, 475, 0), light_canvas);
+
+    window.hide().unwrap();
+}
+
+#[test]
+fn desktop_window_rounded_corners_keep_continuous_border_across_dpi_scales() {
+    use clash_client_ui as desktop;
+
+    fn has_border_coverage(
+        pixel: slint::Rgb8Pixel,
+        bg: slint::Rgb8Pixel,
+        border: slint::Rgb8Pixel,
+        min_percent: i32,
+    ) -> bool {
+        let dr = i32::from(border.r) - i32::from(bg.r);
+        let dg = i32::from(border.g) - i32::from(bg.g);
+        let db = i32::from(border.b) - i32::from(bg.b);
+        let len_sq = dr * dr + dg * dg + db * db;
+        if len_sq == 0 {
+            return true;
+        }
+        let pr = i32::from(pixel.r) - i32::from(bg.r);
+        let pg = i32::from(pixel.g) - i32::from(bg.g);
+        let pb = i32::from(pixel.b) - i32::from(bg.b);
+        let dot = pr * dr + pg * dg + pb * db;
+        dot * 100 >= len_sq * min_percent
+    }
+
+    let (adapter, clock) = headless(950, 700);
+    let window = desktop::AppWindow::new().unwrap();
+    let data = window.global::<desktop::UiData>();
+    data.set_dark(true);
+    window.show().unwrap();
+    frame(&adapter, 950, 700);
+    advance(&clock, Duration::from_millis(250));
+
+    let dark_border = slint::Rgb8Pixel::new(0x26, 0x26, 0x2a);
+    let light_border = slint::Rgb8Pixel::new(0xd2, 0xd2, 0xd7);
+    let dark_bg = slint::Rgb8Pixel::new(0x00, 0x00, 0x00);
+    let light_sidebar = slint::Rgb8Pixel::new(0xef, 0xef, 0xf2);
+    let light_canvas = slint::Rgb8Pixel::new(0xf5, 0xf5, 0xf7);
+
+    for dark in [true, false] {
+        data.set_dark(dark);
+        let border = if dark { dark_border } else { light_border };
+        let left_bg = if dark { dark_bg } else { light_sidebar };
+        let right_bg = if dark { dark_bg } else { light_canvas };
+        advance(&clock, Duration::from_millis(250));
+
+        for scale in [1.0_f64, 1.25, 1.5, 1.75, 2.0] {
+            let w = (950.0 * scale).round() as usize;
+            let h = (700.0 * scale).round() as usize;
+            let radius_phys = (22.0 * scale).round().max(8.0) as i32;
+            let radius_logical = ((f64::from(radius_phys) + 0.25) / scale) as f32;
+            let straight_bw = ((1.0_f32 * (scale as f32)) as usize).max(1);
+            let (corner_bw, corner_clip) = if straight_bw < 2 {
+                (
+                    ((2.0 + 0.25) / scale) as f32,
+                    (f64::from(radius_phys.saturating_sub(1)) / scale) as f32,
+                )
+            } else {
+                (0.0, 0.0)
+            };
+
+            adapter
+                .window()
+                .dispatch_event(WindowEvent::ScaleFactorChanged {
+                    scale_factor: scale as f32,
+                });
+            adapter.set_size(slint::PhysicalSize::new(w as u32, h as u32));
+            window.set_window_corner_radius(radius_logical);
+            window.set_window_corner_border_width(corner_bw);
+            window.set_window_corner_clip_extent(corner_clip);
+
+            let pixels = frame(&adapter, w, h);
+            let pixel_at = |x: usize, y: usize| pixels[y * w + x];
+
+            assert_eq!(pixel_at(w / 2, 0), border, "top edge at {scale}x");
+            assert_eq!(
+                pixel_at(w / 2, straight_bw),
+                right_bg,
+                "top straight thickness at {scale}x"
+            );
+            assert_eq!(pixel_at(w / 2, h - 1), border, "bottom edge at {scale}x");
+            assert_eq!(
+                pixel_at(w / 2, h - 1 - straight_bw),
+                right_bg,
+                "bottom straight thickness at {scale}x"
+            );
+            assert_eq!(pixel_at(0, h / 2), border, "left edge at {scale}x");
+            assert_eq!(
+                pixel_at(straight_bw, h / 2),
+                left_bg,
+                "left straight thickness at {scale}x"
+            );
+            assert_eq!(pixel_at(w - 1, h / 2), border, "right edge at {scale}x");
+            assert_eq!(
+                pixel_at(w - 1 - straight_bw, h / 2),
+                right_bg,
+                "right straight thickness at {scale}x"
+            );
+
+            #[cfg(windows)]
+            {
+                #[link(name = "gdi32")]
+                unsafe extern "system" {
+                    fn CreateRoundRectRgn(
+                        x1: i32,
+                        y1: i32,
+                        x2: i32,
+                        y2: i32,
+                        w: i32,
+                        h: i32,
+                    ) -> *mut core::ffi::c_void;
+                    fn PtInRegion(hrgn: *mut core::ffi::c_void, x: i32, y: i32) -> i32;
+                    fn DeleteObject(ho: *mut core::ffi::c_void) -> i32;
+                }
+                struct RegionGuard(*mut core::ffi::c_void);
+                impl Drop for RegionGuard {
+                    fn drop(&mut self) {
+                        if !self.0.is_null() {
+                            // SAFETY: `self.0` was created by `CreateRoundRectRgn` and is uniquely owned.
+                            unsafe {
+                                DeleteObject(self.0);
+                            }
+                        }
+                    }
+                }
+                let diameter = radius_phys * 2;
+                // SAFETY: creates a temporary GDI region purely for pixel hit-testing.
+                let rgn = RegionGuard(unsafe {
+                    CreateRoundRectRgn(0, 0, w as i32 + 1, h as i32 + 1, diameter, diameter)
+                });
+                assert!(!rgn.0.is_null());
+                let corners = [
+                    ("TL", 0_i32, 0_i32, 1_i32, 1_i32, left_bg),
+                    ("TR", w as i32 - 1, 0_i32, -1_i32, 1_i32, right_bg),
+                    ("BL", 0_i32, h as i32 - 1, 1_i32, -1_i32, left_bg),
+                    ("BR", w as i32 - 1, h as i32 - 1, -1_i32, -1_i32, right_bg),
+                ];
+                for (name, ox, oy, sx, sy, bg) in corners {
+                    for dy in 1..=(radius_phys + 1) {
+                        for dx in 1..=(radius_phys + 1) {
+                            let x = ox + sx * dx;
+                            let y = oy + sy * dy;
+                            // SAFETY: `rgn.0` is a valid GDI region handle.
+                            let inside = unsafe { PtInRegion(rgn.0, x, y) != 0 };
+                            if !inside {
+                                continue;
+                            }
+                            // SAFETY: `rgn.0` is a valid GDI region handle.
+                            let is_boundary = unsafe {
+                                PtInRegion(rgn.0, x - 1, y) == 0
+                                    || PtInRegion(rgn.0, x + 1, y) == 0
+                                    || PtInRegion(rgn.0, x, y - 1) == 0
+                                    || PtInRegion(rgn.0, x, y + 1) == 0
+                            };
+                            if is_boundary {
+                                let px = pixel_at(x as usize, y as usize);
+                                assert!(
+                                    has_border_coverage(px, bg, border, 65),
+                                    "{name} corner perimeter pixel ({x}, {y}) missing border at dark={dark} scale={scale}: got {px:?}, expected near {border:?} over {bg:?}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+
+            #[cfg(not(windows))]
+            {
+                let arc_offset = ((radius_phys as f64) * (1.0 - core::f64::consts::FRAC_1_SQRT_2))
+                    .round() as usize;
+                let arc_points = [
+                    ("TL", arc_offset, arc_offset, left_bg),
+                    ("TR", w - 1 - arc_offset, arc_offset, right_bg),
+                    ("BL", arc_offset, h - 1 - arc_offset, left_bg),
+                    ("BR", w - 1 - arc_offset, h - 1 - arc_offset, right_bg),
+                ];
+                for (name, x, y, bg) in arc_points {
+                    let px = pixel_at(x, y);
+                    assert!(
+                        has_border_coverage(px, bg, border, 50),
+                        "{name} corner diagonal pixel ({x}, {y}) missing border at dark={dark} scale={scale}: got {px:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    // Maximizing removes both the straight border and all corner reinforcements even if corner metrics remain non-zero.
+    adapter
+        .window()
+        .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.25 });
+    let w = (950.0 * 1.25_f64).round() as usize;
+    let h = (700.0 * 1.25_f64).round() as usize;
+    adapter.set_size(slint::PhysicalSize::new(w as u32, h as u32));
+    window.window().set_maximized(true);
+    let pixels = frame(&adapter, w, h);
+    assert_eq!(pixels[w / 2], light_canvas);
+    assert_eq!(pixels[8 * w + 8], light_sidebar);
 
     window.hide().unwrap();
 }

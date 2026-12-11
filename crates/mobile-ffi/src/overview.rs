@@ -211,16 +211,26 @@ impl Monitor {
     }
 
     pub fn present(&self, running: bool) -> Presentation {
-        self.present_in(running, core::config::Language::SimplifiedChinese)
+        self.present_in(
+            running,
+            core::overview::RuntimeSummary::default(),
+            core::config::Language::SimplifiedChinese,
+        )
     }
 
-    pub fn present_in(&self, running: bool, language: core::config::Language) -> Presentation {
+    pub fn present_in(
+        &self,
+        running: bool,
+        runtime: core::overview::RuntimeSummary,
+        language: core::config::Language,
+    ) -> Presentation {
         View {
             running,
             busy: self.busy(),
             dirty: self.dirty,
             measured: self.started.is_some(),
             hidden: self.hidden,
+            runtime,
             host: &self.host,
             dns: &self.dns,
             exit: &self.exit,
@@ -280,6 +290,21 @@ mod tests {
         let view = monitor.present(false);
         assert_ne!(view.network[0].value, "192.168.1.9");
         assert!(view.network[0].fogged);
+        let configured = monitor.present_in(
+            true,
+            core::overview::RuntimeSummary {
+                mixed_port: 7897,
+                ipv6: true,
+                udp: true,
+                dns_override: true,
+                fake_ip: true,
+            },
+            core::config::Language::English,
+        );
+        assert_eq!(configured.network.len(), 6);
+        assert_eq!(configured.network[4].value, "127.0.0.1:7897");
+        assert!(!configured.network[4].fogged);
+        assert_eq!(configured.network[5].value, "IPv6 · UDP");
     }
 
     #[tokio::test]

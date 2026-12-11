@@ -11,14 +11,50 @@ import "../../../resources/fonts/NotoColorEmoji-Regular.ttf";
 export component Preview inherits AppWindow {
     in-out property <bool> preview-long-names;
     property <string> long-name: "🚀 这是一份用于检验超长配置名称不会挤压状态和操作按钮的订阅 · 日本东京专线 / IPv6 / VeryLongUnbrokenConfigurationName0123456789";
+    function apply-long-names() {
+        UiData.profile = root.long-name; UiData.node = root.long-name;
+        UiData.profiles[0].name = root.long-name;
+        UiData.groups[0].title = root.long-name;
+        UiData.groups[0].current = root.long-name;
+        UiData.groups[0].nodes = [{left: {group: "Proxy", name: root.long-name, kind: "AnyTLS", delay: "45 ms", tone: 1, selected: true, valid: true},
+            right: {group: "Proxy", name: "🇯🇵 日本 01", kind: "VLESS", delay: "28 ms", tone: 1, valid: true}}];
+        UiData.overview-status = "可访问 7 / 8 · 超长状态摘要用于验证不会挤压服务状态标题栏";
+        UiData.overview-network = [
+            {id: "lan", title: "内网 IP", value: "192.168.1.23, 2408:8207:1928:a3b0:1234:5678:9abc:def0", detail: "IPv4 + IPv6 · 默认物理网卡接口地址列表", tone: 0},
+            {id: "exit", title: "出口 IP", value: "2001:db8:85a3:0000:0000:8a2e:0370:7334", detail: "美利坚合众国 · 洛杉矶骨干节点出口线路", delay: "188 ms", delay-tone: 1, tone: 1, flag: "🇺🇸", flagged: true},
+            {id: "dns", title: "DNS 服务器", value: "223.5.5.5, 119.29.29.29, 8.8.8.8, 2400:3200::1", detail: "系统解析器配置 · 多网卡上游 DNS 列表", tone: 0},
+            {id: "lookup", title: "DNS 解析", value: "2606:4700:4700::1111", detail: "github.com · Fake-IP · 系统解析器测速详情", delay: "12 ms", delay-tone: 1, tone: 1},
+            {id: "port", title: "混合端口", value: "127.0.0.1:7897", detail: "HTTP / SOCKS5 · 本地混合代理监听端口", tone: 1},
+            {id: "stack", title: "DNS 与协议", value: "IPv6 · UDP", detail: "DNS override · Fake-IP · Full-Cone NAT", tone: 0}
+        ];
+        UiData.overview-services[0] = {id: "google", title: "Google", value: "142 ms", delay: "142 ms", delay-tone: 1, detail: "HTTP 204 · https://www.google.com/generate_204", tone: 1};
+        UiData.overview-services[3] = {id: "chatgpt", title: "ChatGPT", value: "Connection failed", detail: "HTTP 403 · Reachable (challenge required)", tone: 2};
+        UiData.overview-services[6] = {id: "telegram", title: "Telegram", value: "Timed out after 8000 ms", detail: "No response received from local proxy", tone: 3};
+    }
+    function apply-stopped-overview() {
+        UiData.overview-status = "内核未运行，仅显示本机信息";
+        UiData.overview-network = [
+            {id: "lan", title: "内网 IP", value: "192.168.1.23", detail: "仅 IPv4", tone: 0},
+            {id: "exit", title: "出口 IP", value: "—", detail: "启动内核后检测", tone: 4},
+            {id: "dns", title: "DNS 服务器", value: "223.5.5.5, 119.29.29.29", detail: "系统解析器配置", tone: 0},
+            {id: "lookup", title: "DNS 解析", value: "—", detail: "启动内核后检测", tone: 4},
+            {id: "port", title: "混合端口", value: "127.0.0.1:7897", detail: "内核未运行", tone: 4},
+            {id: "stack", title: "DNS 与协议", value: "IPv6 · UDP", detail: "DNS 覆盖 · Fake-IP", tone: 4}
+        ];
+        UiData.overview-services = [
+            {id: "google", title: "Google", value: "未检测", detail: "内核未运行", tone: 4},
+            {id: "youtube", title: "YouTube", value: "未检测", detail: "内核未运行", tone: 4},
+            {id: "github", title: "GitHub", value: "未检测", detail: "内核未运行", tone: 4},
+            {id: "chatgpt", title: "ChatGPT", value: "未检测", detail: "内核未运行", tone: 4},
+            {id: "claude", title: "Claude", value: "未检测", detail: "内核未运行", tone: 4},
+            {id: "gemini", title: "Gemini", value: "未检测", detail: "内核未运行", tone: 4},
+            {id: "telegram", title: "Telegram", value: "未检测", detail: "内核未运行", tone: 4},
+            {id: "x", title: "X", value: "未检测", detail: "内核未运行", tone: 4}
+        ];
+    }
     changed preview-long-names => {
         if root.preview-long-names {
-            UiData.profile = root.long-name; UiData.node = root.long-name;
-            UiData.profiles[0].name = root.long-name;
-            UiData.groups[0].title = root.long-name;
-            UiData.groups[0].current = root.long-name;
-            UiData.groups[0].nodes = [{left: {group: "Proxy", name: root.long-name, kind: "AnyTLS", delay: "45 ms", tone: 1, selected: true, valid: true},
-                right: {group: "Proxy", name: "🇯🇵 日本 01", kind: "VLESS", delay: "28 ms", tone: 1, valid: true}}];
+            root.apply-long-names();
         }
     }
     in-out property <string> preview-network-alert;
@@ -67,7 +103,12 @@ export component Preview inherits AppWindow {
     in-out property <bool> preview-notice-critical <=> UiData.notice-critical;
     in-out property <bool> preview-notice-recover-network <=> UiData.notice-recover-network;
     in-out property <bool> preview-core-running <=> UiData.running;
-    changed preview-core-running => { UiData.retry-core = !root.preview-core-running; }
+    changed preview-core-running => {
+        UiData.retry-core = !root.preview-core-running;
+        if !root.preview-core-running {
+            root.apply-stopped-overview();
+        }
+    }
     in-out property <string> preview-modal-error <=> UiData.modal-error;
     in-out property <float> preview-notice-elapsed <=> UiData.notice-elapsed;
     in-out property <bool> preview-protection-pending <=> UiData.protection-pending;
@@ -158,8 +199,10 @@ export component Preview inherits AppWindow {
         UiData.overview-network = [
             {id: "lan", title: "内网 IP", value: "192.168.1.23", detail: "仅 IPv4", tone: 0},
             {id: "exit", title: "出口 IP", value: "203.0.113.42", detail: "德国", delay: "188 ms", delay-tone: 1, tone: 1, flag: "🇩🇪", flagged: true},
-            {id: "dns", title: "DNS 服务器", value: "223.5.5.5  119.29.29.29", detail: "系统解析器配置", tone: 0},
-            {id: "lookup", title: "DNS 解析", value: "github.com → 198.18.0.12", detail: "Fake-IP", delay: "12 ms", delay-tone: 1, tone: 1}];
+            {id: "dns", title: "DNS 服务器", value: "223.5.5.5, 119.29.29.29", detail: "系统解析器配置", tone: 0},
+            {id: "lookup", title: "DNS 解析", value: "198.18.0.12", detail: "github.com · Fake-IP", delay: "12 ms", delay-tone: 1, tone: 1},
+            {id: "port", title: "混合端口", value: "127.0.0.1:7897", detail: "HTTP / SOCKS5", tone: 1},
+            {id: "stack", title: "DNS 与协议", value: "IPv6 · UDP", detail: "DNS 覆盖 · Fake-IP", tone: 0}];
         UiData.overview-services = [
             {id: "google", title: "Google", value: "142 ms", delay: "142 ms", delay-tone: 1, detail: "HTTP 204", tone: 1},
             {id: "youtube", title: "YouTube", value: "156 ms", delay: "156 ms", delay-tone: 1, detail: "HTTP 204", tone: 1},
@@ -299,5 +342,11 @@ export component Preview inherits AppWindow {
             {path: "C:\\Program Files\\Microsoft VS Code\\Code.exe", name: "Code.exe", match-scope: "C:\\Program Files\\Microsoft VS Code\\Code.exe", match-mode: 0, match-mode-label: "精确路径", match-directory: "", can-parent-dir: false, can-reset-dir: false, target-label: "策略组：AI 工具", reject-missing: false, group-id: "g1", group-name: "AI 工具", target-missing: false, passthrough: true, show-missing: true},
             {path: "C:\\Games\\Launcher\\GameClient.exe", name: "GameClient.exe", match-scope: "仅按进程名：GameClient.exe", match-mode: 2, match-mode-label: "仅进程名", match-directory: "", can-parent-dir: false, can-reset-dir: false, target-label: "DIRECT（直连）", reject-missing: true, group-id: "", group-name: "", target-missing: false, passthrough: false, show-missing: false}
         ];
+        if root.preview-long-names {
+            root.apply-long-names();
+        }
+        if !root.preview-core-running {
+            root.apply-stopped-overview();
+        }
     }
 }

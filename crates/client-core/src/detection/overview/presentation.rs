@@ -31,12 +31,34 @@ pub struct Presentation {
     pub hidden: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RuntimeSummary {
+    pub mixed_port: u16,
+    pub ipv6: bool,
+    pub udp: bool,
+    pub dns_override: bool,
+    pub fake_ip: bool,
+}
+
+impl RuntimeSummary {
+    pub fn from_settings(settings: &crate::config::Settings) -> Self {
+        Self {
+            mixed_port: settings.mixed_port,
+            ipv6: settings.ipv6,
+            udp: settings.udp || settings.claude_protection.is_some(),
+            dns_override: settings.dns_override,
+            fake_ip: settings.fake_ip_enabled(),
+        }
+    }
+}
+
 pub struct View<'a> {
     pub running: bool,
     pub busy: bool,
     pub dirty: bool,
     pub measured: bool,
     pub hidden: bool,
+    pub runtime: RuntimeSummary,
     pub host: &'a Probe<HostInfo>,
     pub dns: &'a Probe<(Vec<String>, u128)>,
     pub exit: &'a Probe<ip_check::CheckResult>,
@@ -124,7 +146,7 @@ impl View<'_> {
         ips.iter()
             .map(|ip| self.address(*ip))
             .collect::<Vec<_>>()
-            .join("  ")
+            .join(", ")
     }
 
     pub fn present(&self) -> Presentation {
@@ -252,14 +274,64 @@ impl View<'_> {
                 let mut entry = item(
                     "lookup",
                     lookup_title,
-                    &format!("github.com → {address}"),
-                    if fake { "Fake-IP" } else { "" },
+                    &address,
+                    if fake {
+                        "github.com · Fake-IP"
+                    } else {
+                        "github.com"
+                    },
                     1,
                 )
                 .with_delay(*millis);
                 entry.fogged = self.hidden && parsed.is_some();
                 entry
             }
+        };
+        let port = {
+            let value = if self.runtime.mixed_port > 0 {
+                format!("127.0.0.1:{}", self.runtime.mixed_port)
+            } else {
+                "—".into()
+            };
+            let detail = if self.runtime.mixed_port == 0 {
+                messages::overview_not_configured(language)
+            } else if !self.running {
+                messages::overview_core_stopped(language)
+            } else {
+                "HTTP / SOCKS5"
+            };
+            let tone = if self.running && self.runtime.mixed_port > 0 {
+                1
+            } else {
+                4
+            };
+            item(
+                "port",
+                messages::overview_mixed_port(language),
+                &value,
+                detail,
+                tone,
+            )
+        };
+        let stack = {
+            let value = match (self.runtime.ipv6, self.runtime.udp) {
+                (true, true) => "IPv6 · UDP",
+                (true, false) => "IPv6 · TCP",
+                (false, true) => "IPv4 · UDP",
+                (false, false) => "IPv4 · TCP",
+            };
+            let detail = match (self.runtime.dns_override, self.runtime.fake_ip) {
+                (true, true) => messages::overview_dns_fake_ip(language),
+                (true, false) => messages::overview_dns_redir_host(language),
+                (false, _) => messages::overview_dns_profile(language),
+            };
+            item(
+                "stack",
+                messages::overview_protocols_and_dns(language),
+                value,
+                detail,
+                if self.running { 0 } else { 4 },
+            )
         };
         let mut reachable = 0;
         let services = TARGETS
@@ -322,7 +394,7 @@ impl View<'_> {
             messages::overview_reachable_count(language, reachable, TARGETS.len())
         };
         Presentation {
-            network: vec![lan, exit, dns_servers, lookup],
+            network: vec![lan, exit, dns_servers, lookup, port, stack],
             services,
             status,
             busy: self.busy,
@@ -360,6 +432,7 @@ mod tests {
             dirty: false,
             measured: true,
             hidden: false,
+            runtime: RuntimeSummary::default(),
             host: &None,
             dns: &None,
             exit: &None,
@@ -404,6 +477,7 @@ mod tests {
             dirty: false,
             measured: true,
             hidden: false,
+            runtime: RuntimeSummary::default(),
             host: &host,
             dns: &None,
             exit: &exit,
@@ -435,6 +509,13 @@ mod tests {
             dirty: false,
             measured: true,
             hidden: true,
+            runtime: RuntimeSummary {
+                mixed_port: 7897,
+                ipv6: true,
+                udp: true,
+                dns_override: true,
+                fake_ip: true,
+            },
             host: &host,
             dns: &dns,
             exit: &None,
@@ -445,8 +526,103 @@ mod tests {
             assert!(report.network[index].fogged);
             assert!(!report.network[index].value.contains(address));
         }
+        assert!(report.network[3].detail.contains("github.com"));
         assert!(report.network[3].detail.contains("Fake-IP"));
+        assert!(!report.network[4].fogged);
+        assert_eq!(report.network[4].value, "127.0.0.1:7897");
+        assert!(!report.network[5].fogged);
         assert_eq!(report.network, view.present().network);
+    }
+
+    #[test]
+    fn network_overview_includes_six_items_with_port_and_protocol_stack() {
+        let host = Some(Ok(HostInfo {
+            addresses: vec![
+                "192.168.1.23".parse().unwrap(),
+                "2408:8000::5".parse().unwrap(),
+            ],
+            dns: vec![
+                "223.5.5.5".parse().unwrap(),
+                "119.29.29.29".parse().unwrap(),
+            ],
+        }));
+        let dns = Some(Ok((vec!["140.82.112.4".into()], 24)));
+        let runtime = RuntimeSummary {
+            mixed_port: 7897,
+            ipv6: true,
+            udp: true,
+            dns_override: true,
+            fake_ip: true,
+        };
+        let view = View {
+            running: true,
+            busy: false,
+            dirty: false,
+            measured: true,
+            hidden: false,
+            runtime,
+            host: &host,
+            dns: &dns,
+            exit: &None,
+            services: &[],
+        };
+        let zh = view.present();
+        let ids: Vec<_> = zh.network.iter().map(|item| item.id.as_str()).collect();
+        assert_eq!(ids, ["lan", "exit", "dns", "lookup", "port", "stack"]);
+        assert_eq!(zh.network[0].value, "192.168.1.23, 2408:8000::5");
+        assert_eq!(zh.network[2].value, "223.5.5.5, 119.29.29.29");
+        assert_eq!(zh.network[3].value, "140.82.112.4");
+        assert_eq!(zh.network[3].detail, "github.com");
+        assert_eq!(zh.network[4].title, "混合端口");
+        assert_eq!(zh.network[4].value, "127.0.0.1:7897");
+        assert_eq!(zh.network[4].detail, "HTTP / SOCKS5");
+        assert_eq!(zh.network[4].tone, 1);
+        assert_eq!(zh.network[5].title, "DNS 与协议");
+        assert_eq!(zh.network[5].value, "IPv6 · UDP");
+        assert_eq!(zh.network[5].detail, "DNS 覆盖 · Fake-IP");
+        assert_eq!(zh.network[5].tone, 0);
+
+        let en = view.present_in(Language::English);
+        assert_eq!(en.network[4].title, "Mixed port");
+        assert_eq!(en.network[5].title, "DNS & protocols");
+        assert_eq!(en.network[5].detail, "DNS override · Fake-IP");
+
+        let stopped = View {
+            running: false,
+            runtime: RuntimeSummary {
+                mixed_port: 0,
+                ipv6: false,
+                udp: false,
+                dns_override: false,
+                fake_ip: false,
+            },
+            ..view
+        }
+        .present();
+        assert_eq!(stopped.network[4].value, "—");
+        assert_eq!(stopped.network[4].detail, "未配置");
+        assert_eq!(stopped.network[4].tone, 4);
+        assert_eq!(stopped.network[5].value, "IPv4 · TCP");
+        assert_eq!(stopped.network[5].detail, "订阅自带 DNS");
+        assert_eq!(stopped.network[5].tone, 4);
+
+        let stopped_port = View {
+            running: false,
+            runtime: RuntimeSummary {
+                mixed_port: 7897,
+                ipv6: true,
+                udp: false,
+                dns_override: true,
+                fake_ip: false,
+            },
+            ..view
+        }
+        .present();
+        assert_eq!(stopped_port.network[4].value, "127.0.0.1:7897");
+        assert_eq!(stopped_port.network[4].detail, "内核未运行");
+        assert_eq!(stopped_port.network[4].tone, 4);
+        assert_eq!(stopped_port.network[5].value, "IPv6 · TCP");
+        assert_eq!(stopped_port.network[5].detail, "DNS 覆盖 · Redir-Host");
     }
 
     #[test]

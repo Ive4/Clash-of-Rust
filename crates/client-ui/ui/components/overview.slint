@@ -1,5 +1,7 @@
 import { OverviewItem } from "../models.slint";
 import { Theme } from "../theme/palette.slint";
+import { Motion, Entrance } from "motion.slint";
+import { ControlAccess } from "control-access.slint";
 import { HomeSection, HomeSectionHeader } from "home-section.slint";
 import { Label, Caption, Paragraph, ActionButton, Divider } from "controls.slint";
 
@@ -9,51 +11,243 @@ global OverviewTone {
     }
 }
 
-component InfoCell inherits Rectangle {
-    in property <OverviewItem> item;
-    in property <length> body-size;
-    in property <length> caption-size;
-    in property <length> detail-size;
+component OverviewTile inherits Rectangle {
+    in property <string> tile-title;
+    in property <string> tile-value;
+    in property <string> tile-detail;
+    in property <string> tile-delay;
+    in property <int> tile-tone;
+    in property <int> tile-delay-tone;
+    in property <brush> tile-value-color: Theme.ink;
+    in property <bool> has-overflow;
+    in property <bool> fogged;
+    in property <bool> enabled: true;
+    in property <bool> align-popup-end: false;
+    in property <bool> single-column: false;
+    in property <length> caption-size: 11.5px * Theme.text-scale;
+    in property <length> body-size: Theme.detail-size;
+    in property <length> detail-size: 11.5px * Theme.text-scale;
+    in property <length> tile-inner-width: 120px;
+    property <bool> interactive: !root.fogged && root.has-overflow && root.enabled && !ControlAccess.modal-blocked() && !ControlAccess.notice-blocked();
+    property <bool> keyboard-focus: false;
+    property <length> popup-width: root.single-column ? root.width : clamp(root.width + 64px, 220px, 320px);
+    changed interactive => { if !root.interactive { popup.close(); } }
     min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
-    height: content.preferred-height;
-    content := VerticalLayout {
-        spacing: 2px; alignment: start;
-        Caption { text: root.item.title; font-size: root.caption-size; color: Theme.muted; }
-        Paragraph {
-            text: root.item.fogged ? @tr("已隐藏") : root.item.value;
-            font-size: root.body-size; font-weight: 600;
-            color: root.item.fogged ? Theme.muted : root.item.tone == 3 || root.item.tone == 4 ? OverviewTone.color(root.item.tone) : Theme.ink;
+    min-height: tile-layout.preferred-height;
+    preferred-height: tile-layout.preferred-height;
+    vertical-stretch: 1;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: root.interactive && root.keyboard-focus && key-scope.has-focus ? Theme.ink
+        : root.interactive && area.has-hover ? Theme.line
+        : root.tile-tone == 3 ? Theme.danger.with-alpha(0.26)
+        : root.tile-tone == 2 ? Theme.warning.with-alpha(0.26)
+        : Theme.subtle-line;
+    background: root.interactive && area.has-hover ? Theme.glass-card-hover : Theme.glass-card;
+    clip: true;
+    animate background, border-color { duration: Motion.fast; enabled: Motion.active; }
+    accessible-role: button;
+    accessible-enabled: root.interactive;
+    accessible-label: root.tile-title + " · " + root.tile-value
+        + (root.tile-detail != "" ? " · " + root.tile-detail : "")
+        + (root.tile-delay != "" ? " · " + root.tile-delay : "");
+    accessible-action-default => { if root.interactive { popup.show(); } }
+    forward-focus: key-scope;
+    tile-layout := VerticalLayout {
+        alignment: center;
+        padding-left: 10px; padding-right: 10px;
+        padding-top: 8px; padding-bottom: 8px;
+        spacing: 3px;
+        @children
+    }
+    key-scope := FocusScope {
+        enabled: root.interactive;
+        focus-gained(reason) => { root.keyboard-focus = reason == FocusReason.tab-navigation; }
+        key-pressed(event) => {
+            root.keyboard-focus = true;
+            if event.text == "\n" || event.text == Key.Return || event.text == " " {
+                popup.show();
+                return accept;
+            }
+            return reject;
         }
-        Paragraph {
-            text: (root.item.flagged ? root.item.flag + " " : "") + root.item.detail;
-            color: Theme.secondary; font-size: root.detail-size;
+    }
+    area := TouchArea {
+        enabled: root.interactive;
+        mouse-cursor: root.interactive ? pointer : default;
+        clicked => {
+            root.keyboard-focus = false;
+            key-scope.focus();
+            popup.show();
         }
-        if root.item.delay != "": Caption {
-            text: root.item.delay; color: Theme.tone-color(root.item.delay-tone); font-size: root.detail-size;
+    }
+    popup := PopupWindow {
+        close-policy: close-on-click-outside;
+        x: root.align-popup-end ? root.width - root.popup-width : 0px;
+        y: root.height + 4px;
+        width: root.popup-width;
+        height: popup-body.preferred-height;
+        Rectangle {
+            entrance := Entrance { }
+            opacity: entrance.progress;
+            width: root.popup-width;
+            height: popup-body.preferred-height;
+            background: Theme.seasonal ? Theme.panel-fill : Theme.raised;
+            border-color: Theme.line;
+            border-width: 1px;
+            border-radius: 12px;
+            drop-shadow-blur: 22px;
+            drop-shadow-offset-y: 6px;
+            drop-shadow-color: Theme.dark ? #00000080 : #00000018;
+            popup-body := VerticalLayout {
+                width: root.popup-width;
+                padding: 12px;
+                spacing: 4px;
+                HorizontalLayout {
+                    spacing: 8px; cross-axis-alignment: center;
+                    Paragraph {
+                        text: root.tile-title;
+                        font-size: root.caption-size;
+                        color: Theme.muted;
+                        preferred-width: 0px;
+                    }
+                    if root.tile-delay != "": Caption {
+                        text: root.tile-delay;
+                        font-size: root.detail-size;
+                        font-weight: 500;
+                        color: Theme.tone-color(root.tile-delay-tone);
+                        horizontal-stretch: 0;
+                    }
+                }
+                Paragraph {
+                    text: root.tile-value;
+                    font-size: root.body-size;
+                    font-weight: 600;
+                    color: root.tile-value-color;
+                    wrap: char-wrap;
+                }
+                if root.tile-detail != "": Paragraph {
+                    text: root.tile-detail;
+                    font-size: root.detail-size;
+                    color: Theme.secondary;
+                }
+            }
         }
     }
 }
 
-component ServiceCell inherits HomeSection {
+component InfoCell inherits OverviewTile {
     in property <OverviewItem> item;
-    in property <length> body-size;
-    in property <length> detail-size;
-    horizontal-padding: 10px; vertical-padding: 8px; gap: 3px;
-    border-radius: 10px;
-    drop-shadow-blur: 0px;
-    border-color: Theme.subtle-line;
-    background: Theme.glass-card;
+    property <string> display-value: root.item.fogged ? @tr("已隐藏") : root.item.value;
+    property <string> display-detail: (root.item.flagged ? root.item.flag + " " : "") + root.item.detail;
+    tile-title: root.item.title;
+    tile-value: root.display-value;
+    tile-detail: root.display-detail;
+    tile-delay: root.item.delay;
+    tile-tone: root.item.tone;
+    tile-delay-tone: root.item.delay-tone;
+    tile-value-color: root.item.fogged ? Theme.muted
+        : root.item.tone == 2 || root.item.tone == 3 || root.item.tone == 4 ? OverviewTone.color(root.item.tone)
+        : Theme.ink;
+    fogged: root.item.fogged;
+    has-overflow: !root.item.fogged && (
+        title-label.text-width > title-label.width + 1px
+        || value-label.text-width > value-label.width + 1px
+        || detail-label.text-width > detail-label.width + 1px
+        || (delay-label.visible && delay-label.text-width > delay-label.width + 1px)
+    );
     HorizontalLayout {
-        spacing: 6px; cross-axis-alignment: center;
-        Rectangle { width: 7px; height: 7px; border-radius: 4px; background: OverviewTone.color(root.item.tone); }
-        Label { text: root.item.title; font-size: root.body-size; font-weight: 600; }
-        if Theme.text-scale <= 1.25: Label {
-            text: root.item.value; color: root.item.delay != "" ? Theme.tone-color(root.item.delay-tone) : OverviewTone.color(root.item.tone);
-            font-size: root.body-size; horizontal-stretch: 0; width: self.preferred-width;
+        cross-axis-alignment: center;
+        title-label := Caption {
+            text: root.item.title;
+            font-size: root.caption-size;
+            color: Theme.muted;
+            preferred-width: 0px;
+        }
+        Rectangle {
+            width: delay-label.visible ? 6px : 0px;
+            horizontal-stretch: 0;
+        }
+        delay-label := Caption {
+            visible: root.item.delay != "" && Theme.text-scale <= 1.25;
+            text: self.visible ? root.item.delay : "";
+            font-size: root.detail-size;
+            font-weight: 500;
+            color: Theme.tone-color(root.item.delay-tone);
+            horizontal-stretch: 0;
+            horizontal-alignment: right;
+            width: self.visible ? min(self.text-width, max(44px, root.tile-inner-width * 0.48)) : 0px;
         }
     }
-    if Theme.text-scale > 1.25: Paragraph { text: root.item.value; color: root.item.delay != "" ? Theme.tone-color(root.item.delay-tone) : OverviewTone.color(root.item.tone); font-size: root.body-size; }
-    Paragraph { text: root.item.detail; color: Theme.secondary; font-size: root.detail-size; }
+    value-label := Label {
+        text: root.display-value;
+        font-size: root.body-size;
+        font-weight: 600;
+        color: root.tile-value-color;
+        preferred-width: 0px;
+    }
+    detail-label := Caption {
+        text: Theme.text-scale > 1.25 && root.item.delay != ""
+            ? (root.display-detail != "" ? root.display-detail + " · " + root.item.delay : root.item.delay)
+            : root.display-detail;
+        color: Theme.secondary;
+        font-size: root.detail-size;
+        preferred-width: 0px;
+    }
+}
+
+component ServiceCell inherits OverviewTile {
+    in property <OverviewItem> item;
+    tile-title: root.item.title;
+    tile-value: root.item.value;
+    tile-detail: root.item.detail;
+    tile-tone: root.item.tone;
+    tile-value-color: root.item.delay != "" ? Theme.tone-color(root.item.delay-tone) : OverviewTone.color(root.item.tone);
+    has-overflow: title-label.text-width > title-label.width + 1px
+        || detail-label.text-width > detail-label.width + 1px
+        || (value-inline.visible
+            ? value-inline.text-width > value-inline.width + 1px
+            : value-inline.text-width > (root.width - 20px) + 1px);
+    HorizontalLayout {
+        cross-axis-alignment: center;
+        Rectangle {
+            width: 7px; height: 7px; border-radius: 4px;
+            horizontal-stretch: 0; vertical-stretch: 0;
+            background: OverviewTone.color(root.item.tone);
+        }
+        Rectangle { width: 6px; horizontal-stretch: 0; }
+        title-label := Label {
+            text: root.item.title;
+            font-size: root.body-size;
+            font-weight: 600;
+            preferred-width: 0px;
+        }
+        Rectangle {
+            width: value-inline.visible ? 6px : 0px;
+            horizontal-stretch: 0;
+        }
+        value-inline := Label {
+            visible: Theme.text-scale <= 1.25;
+            text: root.item.value;
+            color: root.tile-value-color;
+            font-size: root.body-size;
+            horizontal-stretch: 0;
+            horizontal-alignment: right;
+            width: self.visible ? min(self.text-width, max(48px, root.tile-inner-width * 0.44)) : 0px;
+        }
+    }
+    if Theme.text-scale > 1.25: Label {
+        text: root.item.value;
+        color: root.tile-value-color;
+        font-size: root.body-size;
+        preferred-width: 0px;
+    }
+    detail-label := Caption {
+        text: root.item.detail;
+        color: Theme.secondary;
+        font-size: root.detail-size;
+        preferred-width: 0px;
+    }
 }
 
 export component NetworkInfo inherits HomeSection {
@@ -63,12 +257,15 @@ export component NetworkInfo inherits HomeSection {
     in property <bool> hidden;
     in property <bool> busy;
     in property <bool> enabled: true;
-    in property <length> body-size: 14px * Theme.text-scale;
+    in property <bool> fill-height: false;
+    in property <length> body-size: Theme.detail-size;
     in property <length> caption-size: 11.5px * Theme.text-scale;
     in property <length> detail-size: 11.5px * Theme.text-scale;
     in property <length> title-size: 14.5px * Theme.text-scale;
     in property <length> control-size: max(28px, Theme.body-size * 1.4 + 6px);
-    property <int> columns: root.available-width / Theme.text-scale >= 860px ? 4 : root.available-width / Theme.text-scale >= 280px ? 2 : 1;
+    property <int> columns: root.available-width / Theme.text-scale >= 900px ? 3 : root.available-width / Theme.text-scale >= 280px ? 2 : 1;
+    property <length> tile-inner-width: max(80px, (root.available-width - 28px - (root.columns - 1) * 8px) / root.columns - 20px);
+    content-alignment: root.fill-height ? LayoutAlignment.stretch : LayoutAlignment.start;
     callback privacy-requested();
     callback refresh-requested();
     HomeSectionHeader {
@@ -97,12 +294,17 @@ export component NetworkInfo inherits HomeSection {
             clicked => { root.refresh-requested(); }
         }
     }
-    Divider { }
+    Divider { vertical-stretch: 0; }
     for row in ceil(root.items.length / root.columns): HorizontalLayout {
-        spacing: 12px; cross-axis-alignment: start;
+        spacing: 8px;
+        vertical-stretch: root.fill-height ? 1 : 0;
         for column in root.columns: InfoCell {
             item: root.items[row * root.columns + column];
             body-size: root.body-size; caption-size: root.caption-size; detail-size: root.detail-size;
+            tile-inner-width: root.tile-inner-width;
+            enabled: root.enabled && row * root.columns + column < root.items.length;
+            align-popup-end: column == root.columns - 1 && root.columns > 1;
+            single-column: root.columns == 1;
             visible: row * root.columns + column < root.items.length;
         }
     }
@@ -114,15 +316,24 @@ export component ServiceStatus inherits HomeSection {
     in property <length> available-width;
     in property <bool> busy;
     in property <bool> enabled: true;
+    in property <bool> fill-height: false;
     in property <length> body-size: Theme.detail-size;
     in property <length> detail-size: 11.5px * Theme.text-scale;
     in property <length> title-size: 14.5px * Theme.text-scale;
     in property <length> control-size: max(28px, Theme.body-size * 1.4 + 6px);
-    property <int> columns: root.available-width / Theme.text-scale >= 780px ? 4 : root.available-width / Theme.text-scale >= 280px ? 2 : 1;
+    property <int> columns: root.available-width / Theme.text-scale >= 900px ? 4 : root.available-width / Theme.text-scale >= 280px ? 2 : 1;
+    property <length> tile-inner-width: max(80px, (root.available-width - 28px - (root.columns - 1) * 8px) / root.columns - 20px);
+    content-alignment: root.fill-height ? LayoutAlignment.stretch : LayoutAlignment.start;
     callback refresh-requested();
     HomeSectionHeader {
         title: @tr("服务状态"); title-size: root.title-size; control-size: root.control-size;
-        if Theme.text-scale <= 1.25: Caption { text: root.status; font-size: root.body-size; horizontal-alignment: right; }
+        compact-heading: Theme.text-scale <= 1.25;
+        if Theme.text-scale <= 1.25: Caption {
+            text: root.status;
+            font-size: root.body-size;
+            horizontal-alignment: right;
+            preferred-width: 0px;
+        }
         ActionButton {
             geometry-key: "service-overview-refresh";
             quiet: true; compact: true; width: root.control-size; height: root.control-size;
@@ -135,13 +346,18 @@ export component ServiceStatus inherits HomeSection {
             clicked => { root.refresh-requested(); }
         }
     }
-    Divider { }
+    Divider { vertical-stretch: 0; }
     if Theme.text-scale > 1.25: Paragraph { text: root.status; font-size: root.body-size; color: Theme.secondary; }
     for row in ceil(root.items.length / root.columns): HorizontalLayout {
-        spacing: 8px; cross-axis-alignment: start;
+        spacing: 8px;
+        vertical-stretch: root.fill-height ? 1 : 0;
         for column in root.columns: ServiceCell {
             item: root.items[row * root.columns + column];
             body-size: root.body-size; detail-size: root.detail-size;
+            tile-inner-width: root.tile-inner-width;
+            enabled: root.enabled && row * root.columns + column < root.items.length;
+            align-popup-end: column == root.columns - 1 && root.columns > 1;
+            single-column: root.columns == 1;
             visible: row * root.columns + column < root.items.length;
         }
     }

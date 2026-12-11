@@ -46,6 +46,7 @@ export component Label {
     in property <TextOverflow> overflow: elide;
     in property <TextWrap> wrap: no-wrap;
     out property <FontMetrics> font-metrics: glyphs.font-metrics;
+    out property <length> text-width: glyphs.preferred-width;
     preferred-width: glyphs.preferred-width;
     min-width: 0px;
     preferred-height: glyphs.preferred-height;
@@ -113,6 +114,7 @@ export component ContentPanel inherits Panel {
     in property <length> gap: Theme.content-gap;
     in property <length> vertical-padding: Theme.card-padding;
     in property <length> horizontal-padding: Theme.card-padding;
+    in property <LayoutAlignment> content-alignment: LayoutAlignment.start;
     in property <bool> interactive: false;
     callback clicked();
     out property <length> content-height: content.preferred-height;
@@ -138,7 +140,7 @@ export component ContentPanel inherits Panel {
         clicked => { root.clicked(); }
     }
     content := VerticalLayout {
-        alignment: start;
+        alignment: root.content-alignment;
         padding-left: root.horizontal-padding; padding-right: root.horizontal-padding;
         padding-top: root.vertical-padding; padding-bottom: root.vertical-padding;
         spacing: root.gap;

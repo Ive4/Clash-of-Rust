@@ -174,6 +174,7 @@ impl App {
             dirty: overview.dirty,
             measured: overview.started.is_some(),
             hidden: self.privacy_hidden,
+            runtime: probes::RuntimeSummary::from_settings(&self.settings),
             host: &overview.host,
             dns: &overview.dns,
             exit: &overview.exit,

@@ -12,6 +12,7 @@ export component NetworkOverview inherits VerticalLayout {
         spacing: 10px;
         net-card := NetworkInfo {
             height: parent.symmetric-height;
+            fill-height: true;
             available-width: parent.col-width; items: UiData.overview-network;
             hidden: UiData.privacy-hidden; busy: UiData.overview-busy;
             enabled: !UiData.working && UiData.modal == 0 && !UiData.notice-modal;
@@ -20,6 +21,7 @@ export component NetworkOverview inherits VerticalLayout {
         }
         svc-card := ServiceStatus {
             height: parent.symmetric-height;
+            fill-height: true;
             available-width: parent.col-width; items: UiData.overview-services; status: UiData.overview-status;
             busy: UiData.overview-busy;
             enabled: !UiData.working && UiData.modal == 0 && !UiData.notice-modal;
