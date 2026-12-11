@@ -25,15 +25,97 @@ pub(super) async fn show(window: &AppWindow) -> Result<(), slint::PlatformError>
     }
     window.window().set_minimized(false);
     view_state::ensure_reachable(window);
+    #[cfg(windows)]
+    let dark = window.global::<clash_client_ui::Theme>().get_dark();
+    #[cfg(windows)]
+    let mut corner_radius = None;
     window.window().with_winit_window(|native| {
         native.set_minimized(false);
         native.set_visible(true);
         #[cfg(windows)]
-        reveal(native);
+        {
+            corner_radius = Some(reveal(native));
+            apply_window_dark_mode(native, dark);
+        }
         native.focus_window();
     });
+    #[cfg(windows)]
+    if let Some(radius) = corner_radius {
+        window.set_window_corner_radius(radius);
+    }
     repaint::invalidate(window.window());
     Ok(())
+}
+
+#[cfg(windows)]
+pub(super) const WINDOW_CORNER_RADIUS_LOGICAL: f32 = 22.0;
+
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CornerKey {
+    hwnd: usize,
+    width: u32,
+    height: u32,
+    scale_bits: u64,
+    unrounded: bool,
+}
+
+#[cfg(any(windows, test))]
+#[derive(Default)]
+struct CornerCache {
+    corner_preference_hwnd: usize,
+    applied: Option<CornerKey>,
+}
+
+#[cfg(any(windows, test))]
+impl CornerCache {
+    fn needs_corner_preference(&mut self, hwnd: usize) -> bool {
+        if self.corner_preference_hwnd == hwnd {
+            false
+        } else {
+            self.corner_preference_hwnd = hwnd;
+            true
+        }
+    }
+
+    fn needs_region(&self, key: CornerKey) -> bool {
+        self.applied != Some(key)
+    }
+
+    fn record_region(&mut self, key: CornerKey) {
+        self.applied = Some(key);
+    }
+}
+
+#[cfg(any(windows, test))]
+#[derive(Default)]
+struct DarkModeCache {
+    applied: Option<(usize, bool)>,
+}
+
+#[cfg(any(windows, test))]
+impl DarkModeCache {
+    fn needs_update(&mut self, hwnd: usize, dark: bool) -> bool {
+        if self.applied == Some((hwnd, dark)) {
+            false
+        } else {
+            self.applied = Some((hwnd, dark));
+            true
+        }
+    }
+}
+
+#[cfg(windows)]
+#[derive(Default)]
+struct WindowsWindowState {
+    corners: CornerCache,
+    dark_mode: DarkModeCache,
+}
+
+#[cfg(windows)]
+thread_local! {
+    static WINDOWS_STATE: std::cell::RefCell<WindowsWindowState> =
+        std::cell::RefCell::new(WindowsWindowState::default());
 }
 
 #[cfg(windows)]
@@ -72,58 +154,88 @@ unsafe extern "system" {
 }
 
 #[cfg(windows)]
-pub(super) fn apply_window_corners(native: &slint::winit_030::winit::window::Window) {
+pub(super) fn apply_window_corners(native: &slint::winit_030::winit::window::Window) -> f32 {
     use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows_sys::Win32::Foundation::HWND;
     const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
     const DWMWCP_DONOTROUND: u32 = 1;
-    const MAC_CORNER_RADIUS_LOGICAL: f64 = 22.0;
 
+    repaint::ensure_windows_subclass(native);
+    let unrounded = native.is_maximized() || native.fullscreen().is_some();
+    let corner_radius = if unrounded {
+        0.0
+    } else {
+        WINDOW_CORNER_RADIUS_LOGICAL
+    };
     let Ok(handle) = native.window_handle() else {
-        return;
+        return corner_radius;
     };
     let RawWindowHandle::Win32(handle) = handle.as_raw() else {
-        return;
+        return corner_radius;
     };
-    let hwnd = handle.hwnd.get() as HWND;
-    let preference = DWMWCP_DONOTROUND;
-    // SAFETY: `hwnd` is a live Win32 window handle borrowed from `native` on the
-    // UI event-loop thread, and `preference` is a valid, aligned `u32` whose exact
-    // byte size is passed as `cbattribute` for `DWMWA_WINDOW_CORNER_PREFERENCE`.
-    // Unsupported OS versions ignore the hint.
-    let _ = unsafe {
-        DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_WINDOW_CORNER_PREFERENCE,
-            (&raw const preference).cast(),
-            core::mem::size_of::<u32>() as u32,
-        )
-    };
-    if native.is_maximized() || native.fullscreen().is_some() {
-        // SAFETY: `hwnd` is live on the UI thread; passing null removes any prior window region.
-        let _ = unsafe { SetWindowRgn(hwnd, core::ptr::null_mut(), 1) };
-        return;
+    let hwnd_raw = handle.hwnd.get() as usize;
+    let hwnd = hwnd_raw as HWND;
+    if WINDOWS_STATE.with(|state| state.borrow_mut().corners.needs_corner_preference(hwnd_raw)) {
+        let preference = DWMWCP_DONOTROUND;
+        // SAFETY: `hwnd` is a live Win32 window handle borrowed from `native` on the
+        // UI event-loop thread, and `preference` is a valid, aligned `u32` whose exact
+        // byte size is passed as `cbattribute` for `DWMWA_WINDOW_CORNER_PREFERENCE`.
+        // Unsupported OS versions ignore the hint.
+        let _ = unsafe {
+            DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&raw const preference).cast(),
+                core::mem::size_of::<u32>() as u32,
+            )
+        };
     }
     let size = native.inner_size();
-    if size.width == 0 || size.height == 0 {
-        return;
+    if !unrounded && (size.width == 0 || size.height == 0) {
+        return corner_radius;
     }
-    let diameter = ((MAC_CORNER_RADIUS_LOGICAL * native.scale_factor()).round() as i32 * 2).max(16);
-    // SAFETY: `CreateRoundRectRgn` allocates a new GDI region; on non-zero `SetWindowRgn`
-    // return, Windows takes ownership of the region handle so it must not be deleted here.
-    unsafe {
-        let region = CreateRoundRectRgn(
-            0,
-            0,
-            size.width.saturating_add(1) as i32,
-            size.height.saturating_add(1) as i32,
-            diameter,
-            diameter,
-        );
-        if !region.is_null() && SetWindowRgn(hwnd, region, 1) == 0 {
-            DeleteObject(region);
+    let scale = native.scale_factor();
+    let key = CornerKey {
+        hwnd: hwnd_raw,
+        width: size.width,
+        height: size.height,
+        scale_bits: scale.to_bits(),
+        unrounded,
+    };
+    if !WINDOWS_STATE.with(|state| state.borrow().corners.needs_region(key)) {
+        return corner_radius;
+    }
+    let applied = if unrounded {
+        // SAFETY: `hwnd` is live on the UI thread; passing null removes any prior window region.
+        unsafe { SetWindowRgn(hwnd, core::ptr::null_mut(), 1) != 0 }
+    } else {
+        let diameter =
+            ((f64::from(WINDOW_CORNER_RADIUS_LOGICAL) * scale).round() as i32 * 2).max(16);
+        // SAFETY: `CreateRoundRectRgn` allocates a new GDI region; on non-zero `SetWindowRgn`
+        // return, Windows takes ownership of the region handle so it must not be deleted here.
+        unsafe {
+            let region = CreateRoundRectRgn(
+                0,
+                0,
+                size.width.saturating_add(1) as i32,
+                size.height.saturating_add(1) as i32,
+                diameter,
+                diameter,
+            );
+            if region.is_null() {
+                false
+            } else if SetWindowRgn(hwnd, region, 1) == 0 {
+                DeleteObject(region);
+                false
+            } else {
+                true
+            }
         }
+    };
+    if applied {
+        WINDOWS_STATE.with(|state| state.borrow_mut().corners.record_region(key));
     }
+    corner_radius
 }
 
 /// Applies Win11 dark-mode frame hint on the native window handle.
@@ -142,7 +254,11 @@ pub(super) fn apply_window_dark_mode(
     let RawWindowHandle::Win32(handle) = handle.as_raw() else {
         return;
     };
-    let hwnd = handle.hwnd.get() as HWND;
+    let hwnd_raw = handle.hwnd.get() as usize;
+    if !WINDOWS_STATE.with(|state| state.borrow_mut().dark_mode.needs_update(hwnd_raw, dark)) {
+        return;
+    }
+    let hwnd = hwnd_raw as HWND;
     let dark_flag: i32 = i32::from(dark);
     // SAFETY: `hwnd` is a live Win32 window handle borrowed from `native` on the
     // UI thread; `dark_flag` is a valid aligned `i32` matching `BOOL` size for
@@ -158,22 +274,23 @@ pub(super) fn apply_window_dark_mode(
 }
 
 #[cfg(windows)]
-fn reveal(native: &slint::winit_030::winit::window::Window) {
+fn reveal(native: &slint::winit_030::winit::window::Window) -> f32 {
     use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows_sys::Win32::{
         Foundation::HWND,
         UI::WindowsAndMessaging::{IsIconic, SW_RESTORE, SW_SHOW, ShowWindow},
     };
-    apply_window_corners(native);
+    let corner_radius = apply_window_corners(native);
     let Ok(handle) = native.window_handle() else {
-        return;
+        return corner_radius;
     };
     let RawWindowHandle::Win32(handle) = handle.as_raw() else {
-        return;
+        return corner_radius;
     };
     let hwnd = handle.hwnd.get() as HWND;
     // Slint show() is a no-op when it already considers a window visible.
     // Restore the actual Win32 window too, preserving a maximized window.
+    // SAFETY: `hwnd` is a live Win32 window handle on the UI event-loop thread.
     unsafe {
         ShowWindow(
             hwnd,
@@ -184,4 +301,46 @@ fn reveal(native: &slint::winit_030::winit::window::Window) {
             },
         )
     };
+    corner_radius
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn window_corner_and_dark_mode_caches_deduplicate_redundant_native_updates() {
+        let mut corners = CornerCache::default();
+        assert!(corners.needs_corner_preference(1));
+        assert!(!corners.needs_corner_preference(1));
+        assert!(corners.needs_corner_preference(2));
+
+        let key = CornerKey {
+            hwnd: 1,
+            width: 950,
+            height: 700,
+            scale_bits: 1.0_f64.to_bits(),
+            unrounded: false,
+        };
+        assert!(corners.needs_region(key));
+        corners.record_region(key);
+        assert!(!corners.needs_region(key));
+        assert!(corners.needs_region(CornerKey { width: 1000, ..key }));
+        assert!(corners.needs_region(CornerKey {
+            scale_bits: 1.25_f64.to_bits(),
+            ..key
+        }));
+        assert!(corners.needs_region(CornerKey {
+            unrounded: true,
+            ..key
+        }));
+        assert!(corners.needs_region(CornerKey { hwnd: 2, ..key }));
+
+        let mut dark_mode = DarkModeCache::default();
+        assert!(dark_mode.needs_update(1, true));
+        assert!(!dark_mode.needs_update(1, true));
+        assert!(dark_mode.needs_update(1, false));
+        assert!(!dark_mode.needs_update(1, false));
+        assert!(dark_mode.needs_update(2, false));
+    }
 }

@@ -1,7 +1,7 @@
 import { ControlAccess } from "components/control-access.slint";
 import { YamlDocument } from "components/yaml-document.slint";
-import { DetailItem, FakeIpExclusionItem, NodeItem, NodePair, GroupItem, LbGroupListItem, LbSourceCheckItem, LbMemberHealthItem, ProfileItem, ImportPluginItem, ConnectionItem, RuleItem, ApplicationRuleItem, RunningProcessItem, ApplicationCaptureItem, LogItem, ReportItem, OverviewItem, CategoryItem } from "models.slint";
-export { DetailItem, FakeIpExclusionItem, NodeItem, NodePair, GroupItem, LbGroupListItem, LbSourceCheckItem, LbMemberHealthItem, ProfileItem, ImportPluginItem, ConnectionItem, RuleItem, ApplicationRuleItem, RunningProcessItem, ApplicationCaptureItem, LogItem, ReportItem, OverviewItem, CategoryItem } from "models.slint";
+import { DetailItem, FakeIpExclusionItem, NodeItem, NodePair, GroupItem, LbGroupListItem, LbSourceCheckItem, LbMemberHealthItem, ProfileItem, ImportPluginItem, ConnectionItem, RuleItem, ApplicationRuleItem, RunningProcessItem, ApplicationCaptureItem, LogItem, ReportItem, OverviewItem, CategoryItem, DoctorCategoryItem, DoctorCheckItem, DoctorFixItem } from "models.slint";
+export { DetailItem, FakeIpExclusionItem, NodeItem, NodePair, GroupItem, LbGroupListItem, LbSourceCheckItem, LbMemberHealthItem, ProfileItem, ImportPluginItem, ConnectionItem, RuleItem, ApplicationRuleItem, RunningProcessItem, ApplicationCaptureItem, LogItem, ReportItem, OverviewItem, CategoryItem, DoctorCategoryItem, DoctorCheckItem, DoctorFixItem } from "models.slint";
 
 // Presentation values only. Rust owns validation, effects and saved settings.
 export enum Intent {
@@ -60,6 +60,9 @@ export enum Intent {
     lb-open, lb-action,
     group-health-open, group-health-retest, group-health-refresh, group-health-close,
     import-plugin-open, import-plugin-action,
+    doctor-open, doctor-run, doctor-online, doctor-category, doctor-only-issues,
+    doctor-toggle-item, doctor-fix-all, doctor-fix-preview, doctor-fix-one,
+    doctor-jump, doctor-dismiss-fix,
 }
 export struct Choice { id: string, label: string }
 export struct ConnectionRecordItem { id: string, host: string, detail: string, outcome: string, rule: string, policy: string, outbound: string }
@@ -463,4 +466,23 @@ export global UiData {
     in-out property <[ImportPluginItem]> import-plugins;
     in-out property <string> import-plugin-source;
     in-out property <bool> import-plugin-busy;
+    in-out property <bool> doctor-busy;
+    in-out property <bool> doctor-fixing;
+    in-out property <bool> doctor-online;
+    in-out property <bool> doctor-only-issues;
+    in-out property <bool> doctor-has-report;
+    in-out property <string> doctor-overall-label;
+    in-out property <int> doctor-overall-tone: 4;
+    in-out property <string> doctor-summary;
+    in-out property <string> doctor-meta;
+    in-out property <string> doctor-error;
+    in-out property <string> doctor-category;
+    in-out property <string> doctor-issue-count;
+    in-out property <int> doctor-safe-fix-count;
+    in-out property <[DoctorCategoryItem]> doctor-categories;
+    in-out property <[DoctorCheckItem]> doctor-checks;
+    in-out property <bool> doctor-fix-visible;
+    in-out property <bool> doctor-fix-dry-run;
+    in-out property <string> doctor-fix-summary;
+    in-out property <[DoctorFixItem]> doctor-fix-items;
 }

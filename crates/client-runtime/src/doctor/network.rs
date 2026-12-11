@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn find_free_port(start: u16) -> Option<u16> {
+pub(super) fn find_free_port(start: u16) -> Option<u16> {
     for offset in 1..=25u16 {
         let candidate = start.saturating_add(offset);
         if candidate >= 1024 && TcpListener::bind(("127.0.0.1", candidate)).is_ok() {

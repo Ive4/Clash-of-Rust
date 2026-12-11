@@ -2247,3 +2247,42 @@ msgstr "Defaults to Nutstore; editable and saved persistently"
 
 msgid "WebDAV 保存的 ZIP 可能包含节点凭据，请确认备份地址与访问权限。"
 msgstr "The ZIP uploaded to WebDAV may contain node credentials; confirm the destination URL and permissions."
+
+msgid "环境体检"
+msgstr "Doctor"
+
+msgid "重新体检"
+msgstr "Recheck"
+
+msgid "包含在线回环检测"
+msgstr "Include online loopback checks"
+
+msgid "仅看问题项"
+msgstr "Issues only"
+
+msgid "修复预览"
+msgstr "Fix preview"
+
+msgid "一键安全修复 ({})"
+msgstr "Safe auto-fix ({})"
+
+msgid "一键安全修复"
+msgstr "Safe auto-fix"
+
+msgid "修复结果"
+msgstr "Fix results"
+
+msgid "复制命令"
+msgstr "Copy command"
+
+msgid "检测本地安装、配置、内核状态、网络与代理、权限及可选的在线回环。"
+msgstr "Inspect installation, storage, core runtime, network/proxy, permissions, and optional online loopback."
+
+msgid "开始体检"
+msgstr "Run doctor"
+
+msgid "当前筛选条件下没有需要关注的项。"
+msgstr "No checks need attention under the current filter."
+
+msgid "显示全部项"
+msgstr "Show all"

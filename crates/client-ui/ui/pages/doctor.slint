@@ -1,0 +1,395 @@
+import { PageSurface, ProgressTrack } from "../components/motion.slint";
+import { DiagnosticActions } from "../components/notice.slint";
+import { Theme } from "../theme/palette.slint";
+import { UiData, UiActions, Intent } from "../state.slint";
+import { DoctorCategoryItem, DoctorCheckItem, DoctorFixItem } from "../models.slint";
+import { PageScroll, Label, Caption, Heading, Paragraph, ContentPanel, ActionButton, Badge, Toggle, Divider, Chevron } from "../components/controls.slint";
+import { ToolHeading, InsetResult } from "../components/sections.slint";
+
+component CategoryPill inherits ActionButton {
+    in property <DoctorCategoryItem> category;
+    geometry-key: category.id == "" ? "doctor-cat:all" : "doctor-cat:" + category.id;
+    compact: true;
+    selected: category.selected;
+    text: category.count != "" ? category.title + " " + category.count : category.title;
+    text-color: category.selected ? Theme.accent : category.tone == 3 ? Theme.danger : category.tone == 2 ? Theme.warning : Theme.ink;
+    clicked => { UiActions.dispatch(Intent.doctor-category, category.id, ""); }
+}
+
+export component DoctorPage inherits PageSurface {
+    callback open-page(int);
+    callback open-settings(int);
+    callback open-global-override();
+    callback open-network-tool(string);
+
+    property <bool> compact-toolbar: root.width < 660px * Theme.text-scale;
+    property <bool> wrap-categories: root.width < 720px * Theme.text-scale;
+
+    scroll := PageScroll {
+        content-key: UiData.doctor-category + "/" + (UiData.doctor-only-issues ? "1" : "0");
+        x: 0px;
+        width: parent.width + Theme.content-gap;
+        VerticalLayout {
+            alignment: start;
+            padding-right: Theme.content-gap;
+            spacing: Theme.page-gap;
+
+            ContentPanel {
+                HorizontalLayout {
+                    spacing: Theme.content-gap;
+                    cross-axis-alignment: center;
+                    if UiData.doctor-overall-label != "": Badge {
+                        text: UiData.doctor-overall-label;
+                        tone: UiData.doctor-overall-tone;
+                    }
+                    Heading {
+                        text: UiData.doctor-has-report ? UiData.doctor-summary : @tr("环境体检");
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                    }
+                    if UiData.doctor-meta != "": Caption {
+                        text: UiData.doctor-meta;
+                        horizontal-stretch: 0;
+                    }
+                }
+
+                if !root.compact-toolbar: HorizontalLayout {
+                    spacing: Theme.content-gap;
+                    cross-axis-alignment: center;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        cross-axis-alignment: center;
+                        horizontal-stretch: 0;
+                        Toggle {
+                            checked: UiData.doctor-online;
+                            enabled: !UiData.doctor-busy && !UiData.doctor-fixing && !UiData.exiting;
+                            toggled(value) => { UiActions.dispatch(Intent.doctor-online, value ? "true" : "false", ""); }
+                        }
+                        Caption { text: @tr("包含在线回环检测"); horizontal-stretch: 0; }
+                    }
+                    ActionButton {
+                        geometry-key: "doctor-only-issues";
+                        compact: true;
+                        selected: UiData.doctor-only-issues;
+                        text: @tr("仅看问题项");
+                        enabled: UiData.doctor-has-report;
+                        clicked => { UiActions.dispatch(Intent.doctor-only-issues, UiData.doctor-only-issues ? "false" : "true", ""); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    ActionButton {
+                        geometry-key: "doctor-fix-preview";
+                        compact: true;
+                        quiet: true;
+                        text: @tr("修复预览");
+                        enabled: UiData.ready && UiData.doctor-has-report && !UiData.doctor-busy && !UiData.doctor-fixing && !UiData.working && !UiData.exiting;
+                        clicked => { UiActions.dispatch(Intent.doctor-fix-preview, "", ""); }
+                    }
+                    ActionButton {
+                        geometry-key: "doctor-fix-all";
+                        compact: true;
+                        primary: true;
+                        spinner: UiData.doctor-fixing;
+                        text: UiData.doctor-safe-fix-count > 0 ? @tr("一键安全修复 ({})", UiData.doctor-safe-fix-count) : @tr("一键安全修复");
+                        enabled: UiData.ready && UiData.doctor-safe-fix-count > 0 && !UiData.doctor-busy && !UiData.doctor-fixing && !UiData.working && !UiData.protected && !UiData.protection-pending && !UiData.exiting;
+                        clicked => { UiActions.dispatch(Intent.doctor-fix-all, "", ""); }
+                    }
+                }
+
+                if root.compact-toolbar: VerticalLayout {
+                    spacing: Theme.content-gap;
+                    HorizontalLayout {
+                        spacing: Theme.content-gap;
+                        cross-axis-alignment: center;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            cross-axis-alignment: center;
+                            horizontal-stretch: 0;
+                            Toggle {
+                                checked: UiData.doctor-online;
+                                enabled: !UiData.doctor-busy && !UiData.doctor-fixing && !UiData.exiting;
+                                toggled(value) => { UiActions.dispatch(Intent.doctor-online, value ? "true" : "false", ""); }
+                            }
+                            Caption { text: @tr("包含在线回环检测"); horizontal-stretch: 0; }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        ActionButton {
+                            geometry-key: "doctor-only-issues";
+                            compact: true;
+                            selected: UiData.doctor-only-issues;
+                            text: @tr("仅看问题项");
+                            enabled: UiData.doctor-has-report;
+                            clicked => { UiActions.dispatch(Intent.doctor-only-issues, UiData.doctor-only-issues ? "false" : "true", ""); }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.content-gap;
+                        cross-axis-alignment: center;
+                        alignment: start;
+                        ActionButton {
+                            geometry-key: "doctor-fix-preview";
+                            compact: true;
+                            quiet: true;
+                            text: @tr("修复预览");
+                            enabled: UiData.ready && UiData.doctor-has-report && !UiData.doctor-busy && !UiData.doctor-fixing && !UiData.working && !UiData.exiting;
+                            clicked => { UiActions.dispatch(Intent.doctor-fix-preview, "", ""); }
+                        }
+                        ActionButton {
+                            geometry-key: "doctor-fix-all";
+                            compact: true;
+                            primary: true;
+                            spinner: UiData.doctor-fixing;
+                            text: UiData.doctor-safe-fix-count > 0 ? @tr("一键安全修复 ({})", UiData.doctor-safe-fix-count) : @tr("一键安全修复");
+                            enabled: UiData.ready && UiData.doctor-safe-fix-count > 0 && !UiData.doctor-busy && !UiData.doctor-fixing && !UiData.working && !UiData.protected && !UiData.protection-pending && !UiData.exiting;
+                            clicked => { UiActions.dispatch(Intent.doctor-fix-all, "", ""); }
+                        }
+                    }
+                }
+
+                if UiData.doctor-busy || UiData.doctor-fixing: ProgressTrack {
+                    indeterminate: true;
+                    track: Theme.subtle-line;
+                    fill: Theme.accent;
+                }
+
+                if UiData.doctor-error != "": VerticalLayout {
+                    spacing: Theme.content-gap;
+                    Paragraph { text: UiData.doctor-error; color: Theme.danger; }
+                    DiagnosticActions { context: UiData.doctor-error; }
+                }
+            }
+
+            if UiData.doctor-fix-visible: ContentPanel {
+                border-color: UiData.doctor-fix-dry-run ? Theme.accent.with-alpha(0.35) : Theme.line;
+                HorizontalLayout {
+                    spacing: Theme.content-gap;
+                    cross-axis-alignment: center;
+                    Badge {
+                        text: UiData.doctor-fix-dry-run ? @tr("修复预览") : @tr("修复结果");
+                        tone: UiData.doctor-fix-dry-run ? 0 : 1;
+                    }
+                    Label {
+                        text: UiData.doctor-fix-summary;
+                        font-weight: 600;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                    }
+                    ActionButton {
+                        geometry-key: "doctor-dismiss-fix";
+                        compact: true;
+                        quiet: true;
+                        text: @tr("关闭");
+                        clicked => { UiActions.dispatch(Intent.doctor-dismiss-fix, "", ""); }
+                    }
+                }
+                for fix[i] in UiData.doctor-fix-items: VerticalLayout {
+                    spacing: 6px;
+                    if i > 0: Divider { }
+                    HorizontalLayout {
+                        spacing: Theme.content-gap;
+                        cross-axis-alignment: center;
+                        Badge { text: fix.status-label; tone: fix.status-tone; }
+                        Label { text: fix.summary; wrap: word-wrap; horizontal-stretch: 1; }
+                        if fix.command != "": ActionButton {
+                            compact: true;
+                            quiet: true;
+                            text: @tr("复制命令");
+                            clicked => { UiActions.dispatch(Intent.copy, fix.command, ""); }
+                        }
+                    }
+                    if fix.detail != "": Paragraph {
+                        text: fix.detail;
+                        font-size: Theme.detail-size;
+                        color: Theme.secondary;
+                    }
+                }
+            }
+
+            if UiData.doctor-categories.length > 0 && !root.wrap-categories: HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                for category in UiData.doctor-categories: CategoryPill { category: category; }
+            }
+
+            if UiData.doctor-categories.length > 0 && root.wrap-categories: VerticalLayout {
+                spacing: 6px;
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    if UiData.doctor-categories.length > 0: CategoryPill { category: UiData.doctor-categories[0]; }
+                    if UiData.doctor-categories.length > 1: CategoryPill { category: UiData.doctor-categories[1]; }
+                    if UiData.doctor-categories.length > 2: CategoryPill { category: UiData.doctor-categories[2]; }
+                    if UiData.doctor-categories.length > 3: CategoryPill { category: UiData.doctor-categories[3]; }
+                }
+                if UiData.doctor-categories.length > 4: HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    if UiData.doctor-categories.length > 4: CategoryPill { category: UiData.doctor-categories[4]; }
+                    if UiData.doctor-categories.length > 5: CategoryPill { category: UiData.doctor-categories[5]; }
+                    if UiData.doctor-categories.length > 6: CategoryPill { category: UiData.doctor-categories[6]; }
+                }
+            }
+
+            ContentPanel {
+                if !UiData.doctor-has-report && !UiData.doctor-busy: VerticalLayout {
+                    spacing: Theme.page-gap;
+                    ToolHeading {
+                        title: @tr("环境体检");
+                        icon: @image-url("../icons/shield-check.svg");
+                    }
+                    Paragraph {
+                        text: @tr("检测本地安装、配置、内核状态、网络与代理、权限及可选的在线回环。");
+                        color: Theme.secondary;
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        ActionButton {
+                            geometry-key: "doctor-start";
+                            primary: true;
+                            text: @tr("开始体检");
+                            enabled: UiData.ready && !UiData.exiting;
+                            clicked => { UiActions.dispatch(Intent.doctor-run, "", ""); }
+                        }
+                    }
+                }
+
+                if UiData.doctor-has-report && UiData.doctor-checks.length == 0: VerticalLayout {
+                    spacing: Theme.content-gap;
+                    Paragraph {
+                        text: @tr("当前筛选条件下没有需要关注的项。");
+                        color: Theme.secondary;
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        ActionButton {
+                            geometry-key: "doctor-reset-filter";
+                            compact: true;
+                            text: @tr("显示全部项");
+                            clicked => {
+                                UiActions.dispatch(Intent.doctor-category, "", "");
+                                UiActions.dispatch(Intent.doctor-only-issues, "false", "");
+                            }
+                        }
+                    }
+                }
+
+                for item[i] in UiData.doctor-checks: VerticalLayout {
+                    spacing: 8px;
+                    if i > 0: Divider { }
+                    Rectangle {
+                        height: header-row.preferred-height;
+                        background: item-area.has-hover ? Theme.glass-card-hover : transparent;
+                        border-radius: 8px;
+                        accessible-role: button;
+                        accessible-label: item.title + " " + item.status-label;
+                        accessible-action-default => { UiActions.dispatch(Intent.doctor-toggle-item, item.id, ""); }
+                        item-area := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { UiActions.dispatch(Intent.doctor-toggle-item, item.id, ""); }
+                        }
+                        header-row := HorizontalLayout {
+                            padding-top: 4px;
+                            padding-bottom: 4px;
+                            padding-left: 4px;
+                            padding-right: 4px;
+                            spacing: Theme.content-gap;
+                            cross-axis-alignment: center;
+                            Badge { text: item.status-label; tone: item.status-tone; }
+                            Label {
+                                text: item.title;
+                                font-weight: 500;
+                                wrap: word-wrap;
+                                horizontal-stretch: 1;
+                            }
+                            if item.category-title != "": Caption {
+                                text: item.category-title;
+                                horizontal-stretch: 0;
+                            }
+                            if item.elapsed != "": Caption {
+                                text: item.elapsed;
+                                horizontal-stretch: 0;
+                            }
+                            Chevron { expanded: item.expanded; }
+                        }
+                    }
+
+                    if item.is-issue || item.expanded: Paragraph {
+                        text: item.summary;
+                        font-size: Theme.detail-size;
+                        color: item.is-issue ? Theme.ink : Theme.secondary;
+                    }
+
+                    if item.expanded: VerticalLayout {
+                        spacing: 6px;
+                        if item.evidence != "": InsetResult {
+                            Paragraph {
+                                text: item.evidence;
+                                font-size: Theme.detail-size;
+                                color: Theme.secondary;
+                            }
+                        }
+                        if item.remediation-summary != "": Paragraph {
+                            text: item.remediation-summary;
+                            font-size: Theme.detail-size;
+                        }
+                        if item.remediation-steps != "": Paragraph {
+                            text: item.remediation-steps;
+                            font-size: Theme.detail-size;
+                            color: Theme.secondary;
+                        }
+                        if item.blocked-reason != "": Paragraph {
+                            text: item.blocked-reason;
+                            font-size: Theme.detail-size;
+                            color: Theme.warning;
+                        }
+                    }
+
+                    if item.is-issue && (item.action-kind != 0 || item.command != ""): HorizontalLayout {
+                        spacing: Theme.content-gap;
+                        alignment: start;
+                        if item.action-kind != 0: ActionButton {
+                            geometry-key: "doctor-action:" + item.id;
+                            compact: true;
+                            primary: item.action-kind == 1;
+                            text: item.action-label;
+                            enabled: (item.action-kind == 1 || item.action-kind == 2)
+                                ? (item.can-act && UiData.ready && !UiData.doctor-busy && !UiData.doctor-fixing && !UiData.working && !UiData.protected && !UiData.protection-pending && !UiData.exiting)
+                                : !UiData.exiting;
+                            clicked => {
+                                if item.action-kind == 1 {
+                                    UiActions.dispatch(Intent.doctor-fix-one, item.fix-id, "");
+                                } else if item.action-kind == 2 {
+                                    UiActions.dispatch(Intent.doctor-fix-one, item.fix-id, "privileged");
+                                } else if item.action-kind == 3 {
+                                    root.open-global-override();
+                                } else if item.action-kind == 4 {
+                                    root.open-page(2);
+                                } else if item.action-kind == 5 {
+                                    root.open-page(4);
+                                } else if item.action-kind == 6 {
+                                    root.open-settings(1);
+                                } else if item.action-kind == 7 {
+                                    root.open-settings(3);
+                                } else if item.action-kind == 8 {
+                                    root.open-settings(0);
+                                } else if item.action-kind == 9 {
+                                    root.open-network-tool(item.action-target);
+                                } else if item.action-kind == 10 {
+                                    root.open-page(8);
+                                } else if item.action-kind == 11 {
+                                    UiActions.dispatch(Intent.copy, item.command, "");
+                                }
+                            }
+                        }
+                        if item.command != "" && item.action-kind != 11: ActionButton {
+                            geometry-key: "doctor-copy:" + item.id;
+                            compact: true;
+                            quiet: true;
+                            text: @tr("复制命令");
+                            clicked => { UiActions.dispatch(Intent.copy, item.command, ""); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -4,6 +4,7 @@ mod commands;
 mod connection_lookup;
 mod desktop_application_capture;
 mod desktop_application_rules;
+mod doctor;
 mod runtime;
 use commands::{Action, Reply, execute};
 mod bindings;
@@ -270,10 +271,11 @@ enum Page {
     Claude,
     Settings,
     ApplicationProxy,
+    Doctor,
 }
 
 impl Page {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 12] = [
         Self::Home,
         Self::Proxies,
         Self::Profiles,
@@ -285,6 +287,7 @@ impl Page {
         Self::Claude,
         Self::Settings,
         Self::ApplicationProxy,
+        Self::Doctor,
     ];
     fn scope(self) -> Scope {
         match self {
@@ -503,6 +506,19 @@ enum Message {
     ExitWindowState(Option<(desktop_runtime::Size, bool, Option<bool>)>),
     ExitFinished(Result<(), String>),
     ImportPluginInstalled(Result<clash_client_core::import_plugins::InstalledPlugin, String>),
+    DoctorOpen,
+    DoctorRun,
+    DoctorOnline(bool),
+    DoctorCategory(String),
+    DoctorOnlyIssues(bool),
+    DoctorToggleItem(String),
+    DoctorFixAll,
+    DoctorFixPreview,
+    DoctorFixOne(String, bool),
+    DoctorJump(String, String),
+    DoctorDismissFix,
+    DoctorLoaded(u64, Result<clash_client_core::doctor::DoctorReport, String>),
+    DoctorFixDone(u64, Result<clash_client_core::doctor::FixReport, String>),
 }
 
 enum NetworkResult {
@@ -581,6 +597,7 @@ struct App {
     rule_state: rules_view::State,
     rule_library: rule_library::State,
     claude: claude_view::State,
+    doctor: doctor::State,
     profiles: Vec<Profile>,
     snapshot: Snapshot,
     network_watch: network_watch::Watch,
@@ -855,6 +872,7 @@ impl App {
             },
             rule_library: rule_library::State::default(),
             claude: claude_view::State::default(),
+            doctor: doctor::State::default(),
             node_sort: settings.node_sort,
             interval_input: settings.delay_interval_minutes.to_string(),
             subscription_interval_input: settings.subscription_update_interval_minutes.to_string(),
@@ -1629,7 +1647,11 @@ impl App {
                         }
                         self.update_connection_session(false, false, false);
                         self.engine = Some(engine);
-                        return self.dispatch(Action::Start);
+                        let start = self.dispatch(Action::Start);
+                        if self.page == Page::Doctor && !self.doctor.busy && !self.doctor.fixing {
+                            return Task::batch([start, self.run_doctor()]);
+                        }
+                        return start;
                     }
                     Err(error) => {
                         self.core_failure = Some(error.clone());
@@ -1917,6 +1939,15 @@ impl App {
                         refresh,
                         self.pac_request(clash_of_rust::control::Command::PacStatus),
                     ]);
+                }
+                if page == Page::Doctor
+                    && self.engine.is_some()
+                    && !self.doctor.busy
+                    && !self.doctor.fixing
+                    && (self.doctor.report.is_none()
+                        || self.doctor.report_language != Some(self.presentation_language))
+                {
+                    return Task::batch([close_extension, refresh, self.run_doctor()]);
                 }
                 return Task::batch([close_extension, refresh]);
             }
@@ -3498,6 +3529,16 @@ impl App {
                 } else {
                     Task::none()
                 };
+                let doctor_refresh = if language_changed
+                    && self.page == Page::Doctor
+                    && self.doctor.report.is_some()
+                    && !self.doctor.busy
+                    && !self.doctor.fixing
+                {
+                    self.run_doctor()
+                } else {
+                    Task::none()
+                };
                 return Task::batch([
                     update_task,
                     next_task,
@@ -3505,6 +3546,7 @@ impl App {
                     connection_records,
                     application_rules,
                     application_capture,
+                    doctor_refresh,
                 ]);
             }
             Message::NetworkTool(index) => {
@@ -3674,6 +3716,53 @@ impl App {
             }
             Message::ImportPluginInstalled(result) => {
                 self.finish_import_plugin_install(result);
+            }
+            Message::DoctorOpen => return self.open_doctor(),
+            Message::DoctorRun => return self.run_doctor(),
+            Message::DoctorOnline(online) => {
+                if !self.doctor.busy && !self.doctor.fixing && self.doctor.online != online {
+                    self.doctor.online = online;
+                    if self.doctor.report.is_some() {
+                        return self.run_doctor();
+                    }
+                }
+            }
+            Message::DoctorCategory(category) => {
+                self.doctor.category = clash_client_core::doctor::Category::parse(&category);
+            }
+            Message::DoctorOnlyIssues(only_issues) => {
+                self.doctor.only_issues = only_issues;
+            }
+            Message::DoctorToggleItem(id) => {
+                if let Some(check) = self
+                    .doctor
+                    .report
+                    .as_ref()
+                    .and_then(|report| report.checks.iter().find(|item| item.id == id))
+                {
+                    let current = self
+                        .doctor
+                        .expanded_overrides
+                        .get(&id)
+                        .copied()
+                        .unwrap_or_else(|| check.status.is_issue());
+                    self.doctor.expanded_overrides.insert(id, !current);
+                }
+            }
+            Message::DoctorFixAll => return self.request_doctor_fix_all_safe(),
+            Message::DoctorFixPreview => {
+                return self.request_doctor_fix(Vec::new(), true, false);
+            }
+            Message::DoctorFixOne(fix_id, privileged) => {
+                return self.request_doctor_fix(vec![fix_id], false, privileged);
+            }
+            Message::DoctorJump(kind, target) => return self.doctor_jump(&kind, &target),
+            Message::DoctorDismissFix => self.doctor.fix_report = None,
+            Message::DoctorLoaded(generation, result) => {
+                self.accept_doctor_report(generation, result);
+            }
+            Message::DoctorFixDone(generation, result) => {
+                return self.accept_doctor_fix(generation, result);
             }
             Message::ExitFinished(result) => match result {
                 Ok(()) => {

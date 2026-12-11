@@ -9686,3 +9686,265 @@ fn auto_managed_groups_do_not_dispatch_select_node_and_active_route_is_marked() 
     );
     window.hide().unwrap();
 }
+
+fn sample_doctor_report(language: Language) -> clash_client_core::doctor::DoctorReport {
+    use clash_client_core::doctor::{
+        ActionKind, Category, CheckResult, DoctorReport, EvidenceEntry, FixTier, Remediation,
+        Status,
+    };
+    let checks = vec![
+        CheckResult::pass(
+            "install.resources",
+            Category::Install,
+            "内置资源目录",
+            "资源目录完整可用",
+            3,
+        ),
+        CheckResult::issue(
+            "network.proxy_drift",
+            Category::Network,
+            "系统代理一致性",
+            Status::Warn,
+            "系统代理端口与 mixed-port 不一致",
+            "proxy_port_mismatch",
+            9,
+        )
+        .with_evidence(vec![EvidenceEntry::new("expected_port", "7890")])
+        .with_remediation(Remediation {
+            tier: FixTier::SafeAuto,
+            fix_id: Some("network.repair_system_proxy".into()),
+            action: ActionKind::Fix,
+            action_target: None,
+            summary: "重新同步系统代理以对齐当前混合端口".into(),
+            steps: vec!["执行一键修复".into()],
+            command: Some("cor doctor --fix-id network.repair_system_proxy".into()),
+            blocked_reason: None,
+        }),
+        CheckResult::issue(
+            "privilege.tun_env",
+            Category::Privilege,
+            "TUN 权限准备",
+            Status::Fail,
+            "需要系统管理员权限配置 TUN",
+            "tun_privilege_required",
+            14,
+        )
+        .with_remediation(Remediation {
+            tier: FixTier::PrivilegedGuided,
+            fix_id: Some("privilege.tun_env".into()),
+            action: ActionKind::PrivilegedFix,
+            action_target: None,
+            summary: "申请系统管理员权限并设置 TUN 环境".into(),
+            steps: vec!["确认授权弹窗".into()],
+            command: Some("cor doctor --fix-id privilege.tun_env --allow-privileged".into()),
+            blocked_reason: None,
+        }),
+    ];
+    DoctorReport::from_checks(checks, false, 26, language)
+}
+
+#[test]
+fn doctor_page_projects_filters_toggles_and_sidebar_issue_badge() {
+    let mut app = fixture(Page::Home);
+    let _ = app.ui_intent(Intent::Navigate, "11", "");
+    assert_eq!(app.page, Page::Doctor);
+
+    let report = sample_doctor_report(Language::SimplifiedChinese);
+    let generation = app.doctor.generation.wrapping_add(1);
+    app.doctor.generation = generation;
+    app.doctor.busy = true;
+    let _ = app.update(Message::DoctorLoaded(generation, Ok(report)));
+
+    let data = clash_desktop_protocol::UiData::default();
+    let mut models = clash_desktop_protocol::models::ViewModels::default();
+    app.present(&data, &mut models);
+
+    assert_eq!(data.get_page(), 11);
+    assert!(!data.get_doctor_busy());
+    assert!(data.get_doctor_has_report());
+    assert_eq!(data.get_doctor_issue_count(), "2");
+    assert_eq!(data.get_doctor_safe_fix_count(), 1);
+    assert_eq!(data.get_doctor_checks().row_count(), 3);
+    assert!(data.get_doctor_categories().row_count() >= 4);
+
+    let first = data.get_doctor_checks().row_data(0).unwrap();
+    assert!(!first.is_issue && !first.expanded);
+    let second = data.get_doctor_checks().row_data(1).unwrap();
+    assert!(second.is_issue && second.expanded && second.can_act);
+    assert_eq!(second.action_kind, 1);
+
+    let _ = app.ui_intent(Intent::DoctorOnlyIssues, "true", "");
+    app.present(&data, &mut models);
+    assert_eq!(data.get_doctor_checks().row_count(), 2);
+
+    let _ = app.ui_intent(Intent::DoctorCategory, "network", "");
+    app.present(&data, &mut models);
+    assert_eq!(data.get_doctor_checks().row_count(), 1);
+    assert_eq!(
+        data.get_doctor_checks().row_data(0).unwrap().id,
+        "network.proxy_drift"
+    );
+
+    let _ = app.ui_intent(Intent::DoctorToggleItem, "network.proxy_drift", "");
+    app.present(&data, &mut models);
+    assert!(!data.get_doctor_checks().row_data(0).unwrap().expanded);
+}
+
+#[test]
+fn doctor_respects_claude_protection_while_allowing_readonly_and_dry_run_checks() {
+    use clash_client_core::protection::{Previous, Protection};
+    let mut app = fixture(Page::Doctor);
+    app.doctor.report = Some(sample_doctor_report(Language::SimplifiedChinese));
+    app.doctor.report_language = Some(Language::SimplifiedChinese);
+    app.settings.claude_protection = Some(Arc::new(Protection::new(
+        "fixture".into(),
+        "node".into(),
+        Previous {
+            mode: "rule".into(),
+            proxy_mode: ProxyMode::Off,
+            selectors: vec![],
+        },
+    )));
+
+    let data = clash_desktop_protocol::UiData::default();
+    let mut models = clash_desktop_protocol::models::ViewModels::default();
+    app.present(&data, &mut models);
+    assert_eq!(data.get_doctor_checks().row_count(), 3);
+    assert!(!data.get_doctor_checks().row_data(1).unwrap().can_act);
+    assert!(!data.get_doctor_checks().row_data(2).unwrap().can_act);
+
+    let _ = app.ui_intent(Intent::DoctorOnlyIssues, "true", "");
+    assert!(app.doctor.only_issues);
+    let _ = app.ui_intent(Intent::DoctorCategory, "privilege", "");
+    assert_eq!(
+        app.doctor.category,
+        Some(clash_client_core::doctor::Category::Privilege)
+    );
+
+    // Mutation fixes are ignored while protected and do not set fixing or open confirmation.
+    let _ = app.ui_intent(Intent::DoctorFixAll, "", "");
+    let _ = app.ui_intent(Intent::DoctorFixOne, "privilege.tun_env", "privileged");
+    assert!(!app.doctor.fixing);
+    assert!(app.confirmation.is_none());
+
+    // Read-only dry-run preview remains reachable (sets engine-unavailable error without an engine).
+    let _ = app.ui_intent(Intent::DoctorFixPreview, "", "");
+    assert!(app.doctor.error.is_some());
+}
+
+#[test]
+fn doctor_privileged_fix_requires_confirmation_before_dispatching() {
+    let mut app = fixture(Page::Doctor);
+    app.doctor.report = Some(sample_doctor_report(Language::SimplifiedChinese));
+    app.doctor.report_language = Some(Language::SimplifiedChinese);
+
+    let _ = app.ui_intent(Intent::DoctorFixOne, "privilege.tun_env", "privileged");
+    let confirmation = app
+        .confirmation
+        .as_ref()
+        .expect("privileged fix must open a confirmation modal first");
+    assert!(matches!(
+        confirmation.pending,
+        desktop_view::Pending::DoctorPrivilegedFix(ref id) if id == "privilege.tun_env"
+    ));
+
+    let data = clash_desktop_protocol::UiData::default();
+    let mut models = clash_desktop_protocol::models::ViewModels::default();
+    app.present(&data, &mut models);
+    assert_eq!(data.get_modal(), 1);
+    assert!(!data.get_modal_danger());
+
+    // Confirming consumes the pending modal and attempts privileged execution (which records engine unavailable on headless fixture).
+    let _ = app.ui_intent(Intent::Confirm, "", "");
+    assert!(app.confirmation.is_none());
+    assert!(app.doctor.error.is_some());
+}
+
+#[test]
+fn doctor_fix_result_updates_report_and_sanitized_diagnose_context() {
+    use clash_client_core::doctor::{
+        Category, CheckResult, DoctorReport, FixItemResult, FixItemStatus, FixReport, FixTier,
+    };
+    let mut app = fixture(Page::Doctor);
+    app.doctor.report = Some(sample_doctor_report(Language::SimplifiedChinese));
+
+    let resolved = DoctorReport::from_checks(
+        vec![CheckResult::pass(
+            "network.proxy_drift",
+            Category::Network,
+            "系统代理一致性",
+            "端口一致",
+            4,
+        )],
+        false,
+        12,
+        Language::SimplifiedChinese,
+    );
+    let fix_report = FixReport::new(
+        false,
+        false,
+        15,
+        vec![FixItemResult {
+            check_id: "network.proxy_drift".into(),
+            fix_id: "network.repair_system_proxy".into(),
+            tier: FixTier::SafeAuto,
+            status: FixItemStatus::Applied,
+            summary: "系统代理已重同步".into(),
+            detail: None,
+            command: None,
+            elapsed_ms: 15,
+        }],
+        resolved,
+    );
+    let generation = app.doctor.generation.wrapping_add(1);
+    app.doctor.generation = generation;
+    app.doctor.fixing = true;
+    let _ = app.update(Message::DoctorFixDone(generation, Ok(fix_report)));
+
+    let data = clash_desktop_protocol::UiData::default();
+    let mut models = clash_desktop_protocol::models::ViewModels::default();
+    app.present(&data, &mut models);
+
+    assert!(!data.get_doctor_fixing());
+    assert!(data.get_doctor_fix_visible());
+    assert_eq!(data.get_doctor_issue_count(), "");
+    assert_eq!(data.get_doctor_fix_items().row_count(), 1);
+
+    let context = app.diagnostic_context("doctor");
+    assert_eq!(context["doctor_summary"]["schema"], 1);
+    assert_eq!(context["doctor_summary"]["counts"]["pass"], 1);
+
+    let _ = app.ui_intent(Intent::DoctorDismissFix, "", "");
+    app.present(&data, &mut models);
+    assert!(!data.get_doctor_fix_visible());
+}
+
+#[test]
+fn diagnostic_notice_quick_doctor_button_and_network_tool_jump_work() {
+    ui_testing::initialize(950, 700);
+    let mut app = fixture(Page::Home);
+    app.show_notice("端口冲突测试".into(), true);
+
+    let window = AppWindow::new().unwrap();
+    let data = window.global::<UiData>();
+    let mut models = ViewModels::default();
+    models.attach(&data);
+    app.present_slint(&data, &mut models);
+    let events = pointer_events(&window);
+    window.show().unwrap();
+    let _ = window.window().take_snapshot().unwrap();
+    click_target(&window, "diagnostic-doctor");
+    assert_eq!(
+        events.borrow().as_slice(),
+        &[(Intent::DoctorOpen, "".into(), "".into())]
+    );
+    window.hide().unwrap();
+
+    let _ = app.ui_intent(Intent::DoctorOpen, "", "");
+    assert_eq!(app.page, Page::Doctor);
+    assert!(!app.notice_visible);
+
+    let _ = app.ui_intent(Intent::DoctorJump, "network-tool", "1");
+    assert_eq!(app.page, Page::Tests);
+    assert_eq!(app.network_tool, network_tools::Tool::Dns.index());
+}

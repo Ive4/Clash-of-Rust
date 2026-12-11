@@ -51,7 +51,7 @@ GUI 已运行时，CLI 通过带随机密钥的本机接口操作同一内核。
 
 状态说明、常用操作结果和表格跟随所选语言；尚未迁移的底层错误保留原始信息。节点列表区分策略组、节点与内置出站，空延迟和测速失败分别标注。速度和流量按 B、KiB、MiB 等单位显示，时间使用运行机器的本地时区。较窄终端会改用分条显示，保留完整名称和 ID；可通过 `COLUMNS` 指定显示宽度。脚本请使用 `--json` / `--jsonl`，字段与原有结构保持一致，不受界面语言影响。
 
-`status` 将运行状态和流量合并为几行摘要，不堆叠路由采样及多用户说明。实际观察到外部 TUN 时才单独显示网络提醒和下一步；Linux root 可用 `cor status --all-users` 显式读取跨用户 TUN 持有进程。完整证据用 `cor diagnose --output cor-diagnose.json` 保存，见[运行状态与故障反馈](cli/runtime.md)。
+`status` 将运行状态和流量合并为几行摘要，不堆叠路由采样及多用户说明。实际观察到外部 TUN 时才单独显示网络提醒和下一步；Linux root 可用 `cor status --all-users` 显式读取跨用户 TUN 持有进程。需要快速排查本地环境与运行状态时可运行 `cor doctor`（支持 `--online` 与分级修复 `--fix`）；完整证据用 `cor diagnose --output cor-diagnose.json` 保存，见[运行状态与故障反馈](cli/runtime.md)。
 
 | 通用选项 | 作用 |
 | --- | --- |
@@ -86,7 +86,7 @@ JSON 每行使用 `{"schema":1,"command":"命令","data":...}` 外层。`--json`
 | --- | --- |
 | 内核、后台、代理、环境变量、连接和日志 | [运行与代理](cli/runtime.md) |
 | 订阅增删更新、节点测速、规则编辑与排序 | [订阅、节点与规则](cli/profiles-and-rules.md) |
-| 配置、DNS/IP/A÷检测、Geo、客户端更新和自启 | [配置、检测与维护](cli/maintenance.md) |
+| 配置、环境体检、DNS/IP/A÷检测、Geo、客户端更新和自启 | [配置、检测与维护](cli/maintenance.md) · [环境体检](cli/runtime.md#环境体检cor-doctor) |
 
 ### 运行与代理
 

@@ -1,8 +1,9 @@
 use slint::{
     ComponentHandle, LogicalPosition, Model,
     platform::{
-        Platform, PlatformError, PointerEventButton, WindowAdapter, WindowEvent,
-        software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+        Platform, PlatformError, PointerEventButton, Renderer, WindowAdapter, WindowEvent,
+        WindowProperties,
+        software_renderer::{MinimalSoftwareWindow, RepaintBufferType, SoftwareRenderer},
     },
 };
 use std::{
@@ -1607,6 +1608,227 @@ fn auto_managed_proxy_group_cards_block_select_node_while_preserving_delay() {
     assert_eq!(
         events.borrow().as_slice(),
         &[(desktop::Intent::NodeDelay, "lb-node".into(), "".into())]
+    );
+    window.hide().unwrap();
+}
+
+#[test]
+fn desktop_window_renders_subtle_outer_border_and_hides_it_when_maximized() {
+    use clash_client_ui as desktop;
+
+    let (adapter, clock) = headless(950, 700);
+    let window = desktop::AppWindow::new().unwrap();
+    let data = window.global::<desktop::UiData>();
+    data.set_dark(true);
+    window.show().unwrap();
+    frame(&adapter, 950, 700);
+    advance(&clock, Duration::from_millis(250));
+
+    let pixel_at = |pixels: &[slint::Rgb8Pixel], x: usize, y: usize| pixels[y * 950 + x];
+
+    let dark_border = slint::Rgb8Pixel::new(0x26, 0x26, 0x2a);
+    let light_border = slint::Rgb8Pixel::new(0xd2, 0xd2, 0xd7);
+    let dark_bg = slint::Rgb8Pixel::new(0x00, 0x00, 0x00);
+    let light_sidebar = slint::Rgb8Pixel::new(0xef, 0xef, 0xf2);
+    let light_canvas = slint::Rgb8Pixel::new(0xf5, 0xf5, 0xf7);
+
+    let pixels = frame(&adapter, 950, 700);
+    assert_eq!(pixel_at(&pixels, 475, 0), dark_border);
+    assert_eq!(pixel_at(&pixels, 475, 699), dark_border);
+    assert_eq!(pixel_at(&pixels, 0, 350), dark_border);
+    assert_eq!(pixel_at(&pixels, 949, 350), dark_border);
+    assert_eq!(pixel_at(&pixels, 940, 690), dark_bg);
+
+    window.set_window_corner_radius(22.0);
+    let pixels = frame(&adapter, 950, 700);
+    assert_eq!(pixel_at(&pixels, 0, 0), dark_bg);
+    assert_eq!(pixel_at(&pixels, 475, 0), dark_border);
+
+    window.window().set_maximized(true);
+    let pixels = frame(&adapter, 950, 700);
+    assert_eq!(pixel_at(&pixels, 475, 0), dark_bg);
+
+    window.window().set_maximized(false);
+    window.set_window_corner_radius(0.0);
+    data.set_dark(false);
+    frame(&adapter, 950, 700);
+    advance(&clock, Duration::from_millis(250));
+
+    let pixels = frame(&adapter, 950, 700);
+    assert_eq!(pixel_at(&pixels, 475, 0), light_border);
+    assert_eq!(pixel_at(&pixels, 475, 699), light_border);
+    assert_eq!(pixel_at(&pixels, 0, 350), light_border);
+    assert_eq!(pixel_at(&pixels, 949, 350), light_border);
+    assert_eq!(pixel_at(&pixels, 940, 690), light_canvas);
+
+    window.set_window_corner_radius(22.0);
+    let pixels = frame(&adapter, 950, 700);
+    assert_eq!(pixel_at(&pixels, 0, 0), light_sidebar);
+    assert_eq!(pixel_at(&pixels, 475, 0), light_border);
+
+    window.window().set_maximized(true);
+    let pixels = frame(&adapter, 950, 700);
+    assert_eq!(pixel_at(&pixels, 475, 0), light_canvas);
+
+    window.hide().unwrap();
+}
+
+#[test]
+fn opening_desktop_dialogs_and_notices_does_not_retrigger_window_property_sync() {
+    use clash_client_ui as desktop;
+
+    struct TrackingWindowAdapter {
+        window: slint::Window,
+        renderer: SoftwareRenderer,
+        needs_redraw: Cell<bool>,
+        size: Cell<slint::PhysicalSize>,
+        property_updates: Cell<usize>,
+    }
+
+    impl TrackingWindowAdapter {
+        fn new() -> Rc<Self> {
+            Rc::new_cyclic(|weak: &std::rc::Weak<Self>| Self {
+                window: slint::Window::new(weak.clone()),
+                renderer: SoftwareRenderer::new_with_repaint_buffer_type(
+                    RepaintBufferType::NewBuffer,
+                ),
+                needs_redraw: Default::default(),
+                size: Default::default(),
+                property_updates: Default::default(),
+            })
+        }
+
+        fn draw_frame(&self, width: usize, height: usize) {
+            let mut pixels = vec![slint::Rgb8Pixel::default(); width * height];
+            self.window.request_redraw();
+            if self.needs_redraw.replace(false) {
+                self.renderer.render(&mut pixels, width);
+            }
+        }
+    }
+
+    impl WindowAdapter for TrackingWindowAdapter {
+        fn window(&self) -> &slint::Window {
+            &self.window
+        }
+
+        fn renderer(&self) -> &dyn Renderer {
+            &self.renderer
+        }
+
+        fn size(&self) -> slint::PhysicalSize {
+            self.size.get()
+        }
+
+        fn set_size(&self, size: slint::WindowSize) {
+            let sf = self.window.scale_factor();
+            self.size.set(size.to_physical(sf));
+            self.window.dispatch_event(WindowEvent::Resized {
+                size: size.to_logical(sf),
+            });
+        }
+
+        fn request_redraw(&self) {
+            self.needs_redraw.set(true);
+        }
+
+        fn update_window_properties(&self, properties: WindowProperties<'_>) {
+            self.property_updates.set(self.property_updates.get() + 1);
+            let _ = properties.title();
+            let _ = properties.is_fullscreen();
+            let _ = properties.is_maximized();
+            let _ = properties.is_minimized();
+            let _ = properties.layout_constraints();
+        }
+    }
+
+    struct TrackingPlatform(Rc<TrackingWindowAdapter>, Rc<Cell<Duration>>);
+
+    impl Platform for TrackingPlatform {
+        fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+            Ok(self.0.clone())
+        }
+
+        fn duration_since_start(&self) -> Duration {
+            self.1.get()
+        }
+    }
+
+    let adapter = TrackingWindowAdapter::new();
+    let clock = Rc::new(Cell::new(Duration::ZERO));
+    slint::platform::set_platform(Box::new(TrackingPlatform(adapter.clone(), clock.clone())))
+        .unwrap();
+    adapter.window.set_size(slint::PhysicalSize::new(950, 700));
+
+    let window = desktop::AppWindow::new().unwrap();
+    let data = window.global::<desktop::UiData>();
+    data.set_ready(true);
+    data.set_page(4);
+    data.set_rule_profile_id("profile-1".into());
+    data.set_rule_types(Rc::new(slint::VecModel::from(vec![slint::SharedString::from("DOMAIN")])).into());
+    data.set_shortcuts(
+        Rc::new(slint::VecModel::from(vec![
+            slint::SharedString::from("广告拦截"),
+            slint::SharedString::from("局域网直连"),
+        ]))
+        .into(),
+    );
+    data.set_shortcut_values(Rc::new(slint::VecModel::from(vec![true, false])).into());
+    data.set_shortcut_available(Rc::new(slint::VecModel::from(vec![true, true])).into());
+
+    window.show().unwrap();
+    adapter.draw_frame(950, 700);
+    advance(&clock, Duration::from_millis(250));
+    adapter.draw_frame(950, 700);
+
+    // Clear initial startup updates; dialog/notice presentation must not retrigger
+    // `update_window_properties` (which on Windows invokes `SetWindowTextW` -> `WM_SETTEXT`).
+    adapter.property_updates.set(0);
+
+    for kind in [1, 3, 10] {
+        data.set_modal_title("确认操作".into());
+        data.set_modal_description("打开对话框不应触发原生窗口属性同步。".into());
+        data.set_modal_accept(if kind == 10 { "".into() } else { "确定".into() });
+        data.set_modal(kind);
+        adapter.draw_frame(950, 700);
+        advance(&clock, Duration::from_millis(50));
+        adapter.draw_frame(950, 700);
+        advance(&clock, Duration::from_millis(200));
+        adapter.draw_frame(950, 700);
+
+        data.set_modal(0);
+        advance(&clock, Duration::from_millis(250));
+        adapter.draw_frame(950, 700);
+    }
+
+    for (critical, error) in [(false, false), (true, true)] {
+        data.set_notice("提示信息".into());
+        data.set_notice_critical(critical);
+        data.set_notice_error(error);
+        data.set_notice_revision(data.get_notice_revision() + 1);
+        adapter.draw_frame(950, 700);
+        advance(&clock, Duration::from_millis(250));
+        adapter.draw_frame(950, 700);
+
+        data.set_notice("".into());
+        data.set_notice_critical(false);
+        data.set_notice_error(false);
+        advance(&clock, Duration::from_millis(250));
+        adapter.draw_frame(950, 700);
+    }
+
+    window.set_rule_shortcuts_open(true);
+    adapter.draw_frame(950, 700);
+    advance(&clock, Duration::from_millis(250));
+    adapter.draw_frame(950, 700);
+    window.set_rule_shortcuts_open(false);
+    advance(&clock, Duration::from_millis(250));
+    adapter.draw_frame(950, 700);
+
+    assert_eq!(
+        adapter.property_updates.get(),
+        0,
+        "opening or closing dialogs and notices must not dirty AppWindow::layout_info"
     );
     window.hide().unwrap();
 }

@@ -109,6 +109,63 @@ pub(super) async fn execute(
     owner: Owner,
     disconnected: Option<watch::Receiver<bool>>,
 ) -> Result<Payload> {
+    execute_boxed(shared, operation, owner, disconnected).await
+}
+
+#[inline(never)]
+fn execute_boxed<'a>(
+    shared: &'a Arc<Mutex<Engine>>,
+    operation: Command,
+    owner: Owner,
+    disconnected: Option<watch::Receiver<bool>>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Payload>> + Send + 'a>> {
+    Box::pin(execute_inner(shared, operation, owner, disconnected))
+}
+
+#[inline(never)]
+fn dispatch_doctor<'a>(
+    shared: &'a Arc<Mutex<Engine>>,
+    operation: Command,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Payload>> + Send + 'a>> {
+    Box::pin(async move {
+        let (data_root, explicit_resources) = {
+            let engine = shared.lock().await;
+            (
+                engine.store.root.clone(),
+                Some(engine.resources_dir().to_path_buf()),
+            )
+        };
+        match operation {
+            Command::DoctorRun { options } => json_payload(
+                crate::doctor::run(crate::doctor::DoctorContext {
+                    data_root,
+                    explicit_resources,
+                    options,
+                })
+                .await,
+            ),
+            Command::DoctorFix { options, request } => json_payload(
+                crate::doctor::fix(
+                    crate::doctor::DoctorContext {
+                        data_root,
+                        explicit_resources,
+                        options,
+                    },
+                    request,
+                )
+                .await,
+            ),
+            _ => unreachable!("dispatch_doctor only handles DoctorRun and DoctorFix"),
+        }
+    })
+}
+
+async fn execute_inner(
+    shared: &Arc<Mutex<Engine>>,
+    operation: Command,
+    owner: Owner,
+    disconnected: Option<watch::Receiver<bool>>,
+) -> Result<Payload> {
     operation.check_protection(&shared.lock().await.settings)?;
     match &operation {
         Command::PacSetSource { source, expected } => {
@@ -137,6 +194,9 @@ pub(super) async fn execute(
         return json_payload(Engine::acquire_rule_set(shared, operation, disconnected).await?);
     }
     match operation {
+        Command::DoctorRun { .. } | Command::DoctorFix { .. } => {
+            return dispatch_doctor(shared, operation).await;
+        }
         Command::RuleSetImportPresets {
             keys,
             format,
@@ -174,155 +234,196 @@ pub(super) async fn execute(
         Command::RuleSetRefreshAll => {
             return json_payload(Engine::refresh_all_rule_sets(shared, disconnected).await?);
         }
-        operation => {
-            if let Command::SubscriptionSource { request } = operation {
+        operation => match operation {
+            Command::SubscriptionSource { request } => {
                 return json_payload(
                     Engine::subscription_source(shared, request, disconnected).await?,
                 );
             }
-            return execute_remaining(shared, operation, owner, disconnected).await;
-        }
+            Command::RecoverUnreachable
+            | Command::ConnectionHistory { .. }
+            | Command::ConnectionDiagnostic { .. }
+            | Command::DnsCache { .. }
+            | Command::Delay { .. }
+            | Command::GroupHealth { .. }
+            | Command::GroupHealthRetest { .. }
+            | Command::GeoUpdate
+            | Command::GeoUpdateSource { .. }
+            | Command::FakeIpFilterPresetSet { .. } => {
+                return dispatch_unlocked_queries(shared, operation, disconnected).await;
+            }
+            Command::UpdateInstall
+            | Command::UpdatePrepareTerminal
+            | Command::UpdateSelected { .. }
+            | Command::Import { .. }
+            | Command::ImportWithAge { .. }
+            | Command::ProfileExtensionPreview { .. }
+            | Command::ProfileScriptFetch { .. }
+            | Command::BackupCreate { .. }
+            | Command::BackupPreview { .. }
+            | Command::BackupRemoteUpload { .. }
+            | Command::BackupRemotePreview { .. } => {
+                return dispatch_transfers_and_updates(shared, operation, disconnected).await;
+            }
+            other => {
+                return dispatch_locked(shared, other, owner).await;
+            }
+        },
     }
 }
 
-async fn execute_remaining(
-    shared: &Arc<Mutex<Engine>>,
+#[inline(never)]
+fn dispatch_unlocked_queries<'a>(
+    shared: &'a Arc<Mutex<Engine>>,
     operation: Command,
-    owner: Owner,
     disconnected: Option<watch::Receiver<bool>>,
-) -> Result<Payload> {
-    if matches!(&operation, Command::RecoverUnreachable) {
-        return json_payload(Engine::recover_unreachable_cancellable(shared, disconnected).await?);
-    }
-    if matches!(
-        &operation,
-        Command::ConnectionHistory { .. }
-            | Command::ConnectionDiagnostic { .. }
-            | Command::DnsCache { .. }
-    ) {
-        return read_request_diagnostics(shared, operation).await;
-    }
-    if let Command::Delay { name, group } = &operation {
-        let api = {
-            let mut engine = shared.lock().await;
-            start(&mut engine).await?;
-            engine.api.clone()
-        };
-        let result = match name {
-            Some(name) if *group => api.delay_group(name).await?,
-            Some(name) => api.delay_node(name).await?,
-            None => api.delay_all_nodes().await?,
-        };
-        if (name.is_none() || *group)
-            && !result.is_empty()
-            && result.values().all(|delay| *delay == 0)
-            && let Err(error) = Engine::recover_unreachable_cancellable(shared, disconnected).await
-        {
-            shared
-                .lock()
-                .await
-                .record_failure(&format!("节点状态复测未完成，已保留网络设置：{error:#}"));
-        }
-        return json_payload(result);
-    }
-    if let Command::GroupHealth { group } = &operation {
-        let api = {
-            let engine = shared.lock().await;
-            if !engine.running() {
-                return json_payload(Option::<clash_client_core::api::GroupHealthSnapshot>::None);
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Payload>> + Send + 'a>> {
+    Box::pin(async move {
+        match operation {
+            Command::RecoverUnreachable => {
+                json_payload(Engine::recover_unreachable_cancellable(shared, disconnected).await?)
             }
-            engine.api.clone()
-        };
-        return json_payload(api.group_health(group).await?);
-    }
-    if let Command::GroupHealthRetest {
-        group,
-        source,
-        member,
-    } = &operation
-    {
-        let api = {
-            let engine = shared.lock().await;
-            anyhow::ensure!(engine.running(), "请先启动内核后再复测负载均衡组健康状态");
-            engine.api.clone()
-        };
-        return json_payload(
-            api.retest_group_health(group, source.as_deref().zip(member.as_deref()))
-                .await?,
-        );
-    }
-    if matches!(&operation, Command::GeoUpdate) {
-        Engine::update_geo_cancellable(shared, disconnected).await?;
-        return Ok(Value::Null.into());
-    }
-    if let Command::GeoUpdateSource { source } = &operation {
-        Engine::update_geo_source_cancellable(shared, *source, disconnected).await?;
-        return Ok(Value::Null.into());
-    }
-    if let Command::FakeIpFilterPresetSet { preset } = &operation {
-        Engine::set_fake_ip_filter_preset(shared, *preset, disconnected).await?;
-        return Ok(Value::Null.into());
-    }
-    if matches!(&operation, Command::UpdateInstall) {
-        return install_update(shared, disconnected, false, false, None)
+            Command::ConnectionHistory { .. }
+            | Command::ConnectionDiagnostic { .. }
+            | Command::DnsCache { .. } => read_request_diagnostics(shared, operation).await,
+            Command::Delay { name, group } => {
+                let api = {
+                    let mut engine = shared.lock().await;
+                    start(&mut engine).await?;
+                    engine.api.clone()
+                };
+                let result = match name.as_deref() {
+                    Some(name) if group => api.delay_group(name).await?,
+                    Some(name) => api.delay_node(name).await?,
+                    None => api.delay_all_nodes().await?,
+                };
+                if (name.is_none() || group)
+                    && !result.is_empty()
+                    && result.values().all(|delay| *delay == 0)
+                    && let Err(error) =
+                        Engine::recover_unreachable_cancellable(shared, disconnected).await
+                {
+                    shared
+                        .lock()
+                        .await
+                        .record_failure(&format!("节点状态复测未完成，已保留网络设置：{error:#}"));
+                }
+                json_payload(result)
+            }
+            Command::GroupHealth { group } => {
+                let api = {
+                    let engine = shared.lock().await;
+                    if !engine.running() {
+                        return json_payload(
+                            Option::<clash_client_core::api::GroupHealthSnapshot>::None,
+                        );
+                    }
+                    engine.api.clone()
+                };
+                json_payload(api.group_health(&group).await?)
+            }
+            Command::GroupHealthRetest {
+                group,
+                source,
+                member,
+            } => {
+                let api = {
+                    let engine = shared.lock().await;
+                    anyhow::ensure!(engine.running(), "请先启动内核后再复测负载均衡组健康状态");
+                    engine.api.clone()
+                };
+                json_payload(
+                    api.retest_group_health(&group, source.as_deref().zip(member.as_deref()))
+                        .await?,
+                )
+            }
+            Command::GeoUpdate => {
+                Engine::update_geo_cancellable(shared, disconnected).await?;
+                Ok(Value::Null.into())
+            }
+            Command::GeoUpdateSource { source } => {
+                Engine::update_geo_source_cancellable(shared, source, disconnected).await?;
+                Ok(Value::Null.into())
+            }
+            Command::FakeIpFilterPresetSet { preset } => {
+                Engine::set_fake_ip_filter_preset(shared, preset, disconnected).await?;
+                Ok(Value::Null.into())
+            }
+            _ => unreachable!("unexpected command in dispatch_unlocked_queries"),
+        }
+    })
+}
+
+#[inline(never)]
+fn dispatch_transfers_and_updates<'a>(
+    shared: &'a Arc<Mutex<Engine>>,
+    operation: Command,
+    disconnected: Option<watch::Receiver<bool>>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Payload>> + Send + 'a>> {
+    Box::pin(async move {
+        match operation {
+            Command::UpdateInstall => install_update(shared, disconnected, false, false, None)
+                .await
+                .map(Payload::from),
+            Command::UpdatePrepareTerminal => {
+                install_update(shared, disconnected, true, false, None)
+                    .await
+                    .map(Payload::from)
+            }
+            Command::UpdateSelected {
+                version,
+                preview,
+                terminal,
+                start_after_install,
+            } => install_update(
+                shared,
+                disconnected,
+                terminal,
+                start_after_install,
+                Some((version, preview)),
+            )
             .await
-            .map(Payload::from);
-    }
-    if matches!(&operation, Command::UpdatePrepareTerminal) {
-        return install_update(shared, disconnected, true, false, None)
-            .await
-            .map(Payload::from);
-    }
-    if let Command::UpdateSelected {
-        version,
-        preview,
-        terminal,
-        start_after_install,
-    } = &operation
-    {
-        return install_update(
-            shared,
-            disconnected,
-            *terminal,
-            *start_after_install,
-            Some((version.clone(), *preview)),
-        )
-        .await
-        .map(Payload::from);
-    }
-    let import = match &operation {
-        Command::Import {
-            name,
-            source,
-            id,
-            expect_current,
-        } => Some(SubscriptionImport {
-            name: name.clone(),
-            source: source.clone(),
-            existing: id.clone(),
-            expect_current: *expect_current,
-            age_key: None,
-        }),
-        Command::ImportWithAge { name, source, key } => Some(SubscriptionImport {
-            name: name.clone(),
-            source: source.clone(),
-            existing: None,
-            expect_current: false,
-            age_key: Some(key.clone()),
-        }),
-        _ => None,
-    };
-    if let Some(import) = import {
-        let imported = Engine::import_cancellable(shared, import, disconnected).await?;
-        return Ok(json!(imported).into());
-    }
-    match operation {
-        Command::ProfileExtensionPreview {
-            profile_id,
-            draft,
-            expected,
-        } => {
-            return json_payload(
+            .map(Payload::from),
+            Command::Import {
+                name,
+                source,
+                id,
+                expect_current,
+            } => {
+                let imported = Engine::import_cancellable(
+                    shared,
+                    SubscriptionImport {
+                        name,
+                        source,
+                        existing: id,
+                        expect_current,
+                        age_key: None,
+                    },
+                    disconnected,
+                )
+                .await?;
+                Ok(json!(imported).into())
+            }
+            Command::ImportWithAge { name, source, key } => {
+                let imported = Engine::import_cancellable(
+                    shared,
+                    SubscriptionImport {
+                        name,
+                        source,
+                        existing: None,
+                        expect_current: false,
+                        age_key: Some(key),
+                    },
+                    disconnected,
+                )
+                .await?;
+                Ok(json!(imported).into())
+            }
+            Command::ProfileExtensionPreview {
+                profile_id,
+                draft,
+                expected,
+            } => json_payload(
                 Engine::preview_profile_extension(
                     shared,
                     profile_id,
@@ -331,40 +432,50 @@ async fn execute_remaining(
                     disconnected,
                 )
                 .await?,
-            );
-        }
-        Command::ProfileScriptFetch { url, script_id } => {
-            let url =
-                reqwest::Url::parse(&url).map_err(|_| anyhow::anyhow!("订阅脚本 URL 无效"))?;
-            return json_payload(
-                Engine::fetch_profile_script(shared, url, script_id, disconnected).await?,
-            );
-        }
-        Command::BackupCreate { path } => {
-            Engine::create_backup_file(shared, path).await?;
-            return Ok(Value::Null.into());
-        }
-        Command::BackupPreview { path, scope } => {
-            return json_payload(
-                Engine::preview_backup_file(shared, path, scope, disconnected).await?,
-            );
-        }
-        Command::BackupRemoteUpload { destination, auth } => {
-            return json_payload(
+            ),
+            Command::ProfileScriptFetch { url, script_id } => {
+                let url =
+                    reqwest::Url::parse(&url).map_err(|_| anyhow::anyhow!("订阅脚本 URL 无效"))?;
+                json_payload(
+                    Engine::fetch_profile_script(shared, url, script_id, disconnected).await?,
+                )
+            }
+            Command::BackupCreate { path } => {
+                Engine::create_backup_file(shared, path).await?;
+                Ok(Value::Null.into())
+            }
+            Command::BackupPreview { path, scope } => {
+                json_payload(Engine::preview_backup_file(shared, path, scope, disconnected).await?)
+            }
+            Command::BackupRemoteUpload { destination, auth } => json_payload(
                 Engine::upload_remote_backup(shared, destination, auth, disconnected).await?,
-            );
-        }
-        Command::BackupRemotePreview {
-            receipt,
-            scope,
-            auth,
-        } => {
-            return json_payload(
+            ),
+            Command::BackupRemotePreview {
+                receipt,
+                scope,
+                auth,
+            } => json_payload(
                 Engine::preview_remote_backup(shared, receipt, scope, auth, disconnected).await?,
-            );
+            ),
+            _ => unreachable!("unexpected command in dispatch_transfers_and_updates"),
         }
-        _ => {}
-    }
+    })
+}
+
+#[inline(never)]
+fn dispatch_locked<'a>(
+    shared: &'a Arc<Mutex<Engine>>,
+    operation: Command,
+    owner: Owner,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Payload>> + Send + 'a>> {
+    Box::pin(dispatch_locked_inner(shared, operation, owner))
+}
+
+async fn dispatch_locked_inner(
+    shared: &Arc<Mutex<Engine>>,
+    operation: Command,
+    owner: Owner,
+) -> Result<Payload> {
     // GUI actions already return their fresh models. Console mutations also
     // invalidate attached views, without copying full lists on every tick.
     let changes_view = matches!(
@@ -729,7 +840,9 @@ async fn execute_remaining(
         Command::GlobalOverrideDocument => {
             return json_payload(engine.global_override_document().await?);
         }
-        Command::SubscriptionSource { .. } => unreachable!("handled before locking the owner"),
+        Command::SubscriptionSource { .. }
+        | Command::DoctorRun { .. }
+        | Command::DoctorFix { .. } => unreachable!("handled before locking the owner"),
         Command::SaveGlobalOverride { change } => engine.save_global_override(change).await?,
         Command::CheckGlobalOverride { change } => engine.check_global_override(change).await?,
         Command::CheckConfig => {

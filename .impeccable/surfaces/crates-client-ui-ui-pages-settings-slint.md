@@ -16,7 +16,7 @@ related_targets: ["crates/client-ui/ui/pages/network.slint","crates/client-ui/ui
 
 THESIS: Replace the monolithic 8-section vertical settings scroll and orphaned Network-Tools PAC panel with a clean category-tabbed settings workspace anchored directly on the `设置` header row (no crowded left secondary rail), bringing PAC rules, Geo scheduled updates, and Nutstore WebDAV backup under one roof.
 
-OWN-WORLD: Clash of Rust's Linear-inspired soft-gray surface hierarchy (`Theme.canvas`, `Theme.panel-fill`, `Theme.inset`, `Theme.subtle-line`), steel-blue accent (`Theme.accent`, `Theme.accent-wash`, `Theme.primary`) with semantic status colors, Lucide 14-16px stroke icons, and constrained `<= 780px` form rows inside hairline-divided `ListPanel` groups.
+OWN-WORLD: Clash of Rust's Linear-inspired flat neutral surface hierarchy (light `#f5f5f7`/`#efeff2`/`#ffffff`, dark pure-black `#000000`/`#0e0e10` with hairline borders and no dark card shadows; `Theme.canvas`, `Theme.panel-fill`, `Theme.inset`, `Theme.subtle-line`), Azure default accent (`#0066cc`/`#096ee5`, `Theme.accent`, `Theme.accent-wash`, `Theme.primary`) with independent semantic status colors, Lucide 14-16px stroke icons, and constrained `<= 780px` form rows inside hairline-divided `ListPanel` groups.
 
 STORY: Users land on General preferences immediately without a Help banner pushing content down, switch cleanly across 6 focused categories in the `设置` header row (General, Network, Appearance, Updates & Data, Scheduled Tasks, Backup), configure PAC source/auto-update right inside Network, tune Geo scheduled updates with presets or custom minutes in one click, and use a persistent Nutstore-default WebDAV backup URL in Backup.
 

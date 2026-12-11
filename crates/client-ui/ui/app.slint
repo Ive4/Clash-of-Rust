@@ -10,7 +10,7 @@ export { UiGeometry } from "components/geometry.slint";
 export { NetworkTools } from "components/network-tools.slint";
 export { IpStatusText } from "components/ip-status.slint";
 export { LanguageOptions } from "components/language-options.slint";
-export { UiData, UiActions, Intent, Choice, DetailItem, FakeIpExclusionItem, NodeItem, NodePair, GroupItem, ProfileItem, ImportPluginItem, ConnectionItem, ConnectionRecordItem, DnsCacheItem, RuleItem, LogItem, ReportItem, OverviewItem, CategoryItem } from "state.slint";
+export { UiData, UiActions, Intent, Choice, DetailItem, FakeIpExclusionItem, NodeItem, NodePair, GroupItem, ProfileItem, ImportPluginItem, ConnectionItem, ConnectionRecordItem, DnsCacheItem, RuleItem, LogItem, ReportItem, OverviewItem, CategoryItem, DoctorCategoryItem, DoctorCheckItem, DoctorFixItem } from "state.slint";
 import { PageScroll, Label, Caption, ContentPanel, Panel, ActionButton, Paragraph } from "components/controls.slint";
 import { NavigationItem } from "components/navigation.slint";
 import { BrandIcon, Wordmark } from "components/brand.slint";
@@ -29,6 +29,7 @@ import { LogsPage } from "pages/logs.slint";
 import { NetworkPage } from "pages/network.slint";
 import { IpCheckPage } from "pages/ip-check.slint";
 import { AiCheckPage } from "pages/ai-check.slint";
+import { DoctorPage } from "pages/doctor.slint";
 import { SettingsPage, SettingsNavigation } from "pages/settings.slint";
 import { ThemeManager } from "components/theme-manager.slint";
 import { AppDialog } from "dialogs/app-dialog.slint";
@@ -45,6 +46,7 @@ export component AppWindow inherits Window {
     title: root.app-title;
     no-frame: true;
     resize-border-width: root.maximized || root.full-screen ? 0px : 5px;
+    in-out property <length> window-corner-radius: 0px;
     preferred-width: 950px;
     preferred-height: 700px;
     background: Theme.sidebar;
@@ -97,10 +99,10 @@ export component AppWindow inherits Window {
         else { root.maximized = !root.maximized; }
     }
     changed accent => { Theme.accent-index = root.accent; }
-    property <[string]> titles: [@tr("首页"), @tr("代理"), @tr("订阅"), @tr("连接"), @tr("规则"), @tr("日志"), @tr("网络诊断"), @tr("IP 检测"), @tr("A÷检测"), @tr("设置"), @tr("nav" => "应用")];
+    property <[string]> titles: [@tr("首页"), @tr("代理"), @tr("订阅"), @tr("连接"), @tr("规则"), @tr("日志"), @tr("网络诊断"), @tr("IP 检测"), @tr("A÷检测"), @tr("设置"), @tr("nav" => "应用"), @tr("环境体检")];
     out property <string> page-title: root.titles[UiData.page];
-    property <[int]> sidebar-pages: [0, 1, 2, 4, 10, 3, 5, 6, 7, 8];
-    property <[image]> icons: [@image-url("icons/home.svg"), @image-url("icons/proxies.svg"), @image-url("icons/subscriptions.svg"), @image-url("icons/connections.svg"), @image-url("icons/rules.svg"), @image-url("icons/logs.svg"), @image-url("icons/network.svg"), @image-url("icons/ip.svg"), @image-url("icons/ai.svg"), @image-url("icons/settings.svg"), @image-url("icons/split.svg")];
+    property <[int]> sidebar-pages: [0, 1, 2, 4, 10, 3, 5, 11, 6, 7, 8];
+    property <[image]> icons: [@image-url("icons/home.svg"), @image-url("icons/proxies.svg"), @image-url("icons/subscriptions.svg"), @image-url("icons/connections.svg"), @image-url("icons/rules.svg"), @image-url("icons/logs.svg"), @image-url("icons/network.svg"), @image-url("icons/ip.svg"), @image-url("icons/ai.svg"), @image-url("icons/settings.svg"), @image-url("icons/split.svg"), @image-url("icons/shield-check.svg")];
     forward-focus: keys;
     keys := FocusScope {
         width: parent.width; height: parent.height;
@@ -204,8 +206,8 @@ export component AppWindow inherits Window {
             VerticalLayout { alignment: start; padding-left: 10px; padding-right: 10px; spacing: 2px;
                 for route-id in root.sidebar-pages: VerticalLayout {
                     spacing: 4px;
-                    if route-id == 6 && !root.compact-sidebar: Caption { text: @tr("工具"); height: 24px; font-size: 12px * Theme.text-scale; color: Theme.chrome-detail; }
-                    NavigationItem { compact: root.compact-sidebar; text: root.titles[route-id]; icon: root.icons[route-id]; trailing: route-id == 3 ? UiData.connection-count : ""; selected: UiData.page == route-id; clicked => { root.navigate(route-id); } }
+                    if route-id == 11 && !root.compact-sidebar: Caption { text: @tr("工具"); height: 24px; font-size: 12px * Theme.text-scale; color: Theme.chrome-detail; }
+                    NavigationItem { compact: root.compact-sidebar; text: root.titles[route-id]; icon: root.icons[route-id]; trailing: route-id == 3 ? UiData.connection-count : route-id == 11 ? UiData.doctor-issue-count : ""; selected: UiData.page == route-id; clicked => { root.navigate(route-id); } }
                 }
             }
         }
@@ -307,6 +309,8 @@ export component AppWindow inherits Window {
                     if UiData.page == 7: ActionButton { text: UiData.sites-busy ? @tr("取消") : UiData.sites-started ? @tr("重测") : @tr("一键检测"); compact: true; enabled: UiData.running && !UiData.working; clicked => { UiActions.dispatch(UiData.sites-busy ? Intent.site-cancel : Intent.site-all, "", ""); } }
                     if UiData.page == 8: ActionButton { text: @tr("导出报告"); quiet: true; compact: true; enabled: UiData.ready; clicked => { UiActions.dispatch(Intent.claude-export, "", ""); } }
                     if UiData.page == 8: ActionButton { text: @tr("补充采样"); quiet: true; compact: true; clicked => { UiActions.dispatch(Intent.claude-guide, "supplement", ""); } }
+                    if UiData.page == 11: ActionButton { text: @tr("导出诊断"); quiet: true; compact: true; enabled: !UiData.diagnosing; clicked => { UiActions.dispatch(Intent.export-diagnostics, "", ""); } }
+                    if UiData.page == 11: ActionButton { geometry-key: "doctor-header-run"; text: @tr("重新体检"); compact: true; primary: true; spinner: UiData.doctor-busy; enabled: UiData.ready && !UiData.doctor-busy && !UiData.doctor-fixing && !UiData.exiting; clicked => { UiActions.dispatch(Intent.doctor-run, "", ""); } }
                     if UiData.protection-health > 0: ProtectionBadge {
                         health: UiData.protection-health;
                         enabled: UiData.modal == 0 && !UiData.notice-modal;
@@ -384,6 +388,20 @@ export component AppWindow inherits Window {
                 }
                 if UiData.page == 7: IpCheckPage { }
                 if UiData.page == 8: AiCheckPage { }
+                if UiData.page == 11: DoctorPage {
+                    open-page(destination) => { root.navigate(destination); }
+                    open-settings(section) => {
+                        root.settings-navigation-request = section;
+                        root.navigate(9);
+                    }
+                    open-global-override => {
+                        if YamlDocument.available { YamlDocument.open(1, ""); }
+                        else { root.navigate(4); }
+                    }
+                    open-network-tool(target) => {
+                        UiActions.dispatch(Intent.doctor-jump, "network-tool", target);
+                    }
+                }
                 if UiData.page == 9: SettingsPage {
                     visible: !root.theme-manager-open;
                     inline-navigation: !root.settings-header-navigation;
@@ -411,9 +429,9 @@ export component AppWindow inherits Window {
             }
         }
     }
-    dialog-host := AppDialog { }
+    dialog-host := AppDialog { x: 0px; y: 0px; width: root.width; height: root.height; }
     notice-host := DesktopNotice {
-        width: parent.width; available-height: root.height;
+        x: 0px; y: 0px; width: root.width; height: root.height; available-height: root.height;
     }
     RuleShortcutsDialog {
         x: 0px; y: 0px; width: root.width; height: root.height;
@@ -427,6 +445,7 @@ export component AppWindow inherits Window {
         toggled(index, value) => { UiActions.dispatch(Intent.rule-toggle, "" + index, value ? "true" : "false"); }
     }
     SeasonalGreeting {
+        x: 0px; y: 0px; width: root.width; height: root.height;
         blocked: !UiData.ready || UiData.exiting || UiData.modal != 0 || UiData.notice-modal
             || root.rule-shortcuts-open || root.theme-manager-open || YamlDocument.mode != 0;
         dismissed(hide-future) => { UiActions.dispatch(Intent.dismiss-seasonal-greeting, hide-future ? "true" : "false", ""); }
@@ -437,6 +456,15 @@ export component AppWindow inherits Window {
         x: root.width - 24px - self.width;
         y: (content-header.height - self.height) / 2;
         clicked => { root.close(); }
+    }
+    Rectangle {
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        visible: !root.maximized && !root.full-screen;
+        background: transparent;
+        border-width: 1px;
+        border-radius: root.window-corner-radius;
+        border-color: Theme.window-border;
+        animate border-color { duration: Motion.appearance; enabled: Motion.active; }
     }
     }
 }

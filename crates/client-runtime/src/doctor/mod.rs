@@ -1,4 +1,5 @@
 //! Desktop and CLI runtime doctor probes and concurrent runner.
+mod fix;
 mod install;
 mod network;
 mod online;
@@ -7,6 +8,7 @@ mod runtime;
 mod storage;
 
 pub use clash_client_core::doctor::*;
+pub use fix::{fix, fix_with_callback};
 
 use std::{path::PathBuf, time::Instant};
 use tokio::sync::mpsc;
@@ -453,5 +455,208 @@ mod tests {
             .unwrap();
         assert_eq!(dns.status, Status::Skipped);
         assert_eq!(dns.code.as_deref(), Some("protection_restricted"));
+    }
+
+    #[tokio::test]
+    async fn fix_dry_run_makes_zero_mutations_and_plans_clean_stale_endpoint() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        let control = root.join("control.json");
+        let bytes = serde_json::to_vec(&serde_json::json!({
+            "protocol": crate::control::PROTOCOL,
+            "port": 65531,
+            "pid": 999_999,
+            "owner": "daemon",
+            "token": "0".repeat(64)
+        }))
+        .unwrap();
+        std::fs::write(&control, &bytes).unwrap();
+
+        let report = fix(
+            DoctorContext {
+                data_root: root.to_path_buf(),
+                explicit_resources: None,
+                options: DoctorOptions {
+                    categories: Some(vec![Category::Runtime]),
+                    language: Language::English,
+                    ..Default::default()
+                },
+            },
+            FixRequest {
+                fix_ids: vec![],
+                dry_run: true,
+                allow_privileged: false,
+            },
+        )
+        .await;
+
+        assert!(report.dry_run);
+        assert!(control.exists());
+        assert_eq!(std::fs::read(&control).unwrap(), bytes);
+        assert!(report.counts.planned >= 1);
+        let item = report
+            .items
+            .iter()
+            .find(|i| i.fix_id == "runtime.clean_stale_endpoint")
+            .unwrap();
+        assert_eq!(item.status, FixItemStatus::Planned);
+    }
+
+    #[tokio::test]
+    async fn fix_cleans_stale_endpoint_and_post_report_passes() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        let control = root.join("control.json");
+        std::fs::write(
+            &control,
+            serde_json::to_vec(&serde_json::json!({
+                "protocol": crate::control::PROTOCOL,
+                "port": 65531,
+                "pid": 999_999,
+                "owner": "daemon",
+                "token": "0".repeat(64)
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let result = fix(
+            DoctorContext {
+                data_root: root.to_path_buf(),
+                explicit_resources: None,
+                options: DoctorOptions {
+                    categories: Some(vec![Category::Runtime]),
+                    language: Language::English,
+                    ..Default::default()
+                },
+            },
+            FixRequest::default(),
+        )
+        .await;
+
+        assert!(!result.dry_run);
+        assert!(!control.exists());
+        assert!(result.counts.applied >= 1);
+        let backend = result
+            .report
+            .checks
+            .iter()
+            .find(|c| c.id == "runtime.backend")
+            .unwrap();
+        assert_eq!(backend.status, Status::Pass);
+    }
+
+    #[tokio::test]
+    async fn fix_switches_occupied_mixed_port_when_unlocked_and_blocks_under_claude_protection() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let occupied = listener.local_addr().unwrap().port();
+
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        let store = crate::config::Store::at(root.to_path_buf()).unwrap();
+        let profile_id = uuid::Uuid::new_v4().to_string();
+        let locked_settings = Settings {
+            mixed_port: occupied,
+            active_profile: Some(profile_id.clone()),
+            claude_protection: Some(Arc::new(Protection::new(
+                profile_id,
+                "node".into(),
+                Previous {
+                    mode: "rule".into(),
+                    proxy_mode: ProxyMode::Off,
+                    selectors: Default::default(),
+                },
+            ))),
+            ..Default::default()
+        };
+        store.save_settings(&locked_settings).unwrap();
+
+        let blocked = fix(
+            DoctorContext {
+                data_root: root.to_path_buf(),
+                explicit_resources: None,
+                options: DoctorOptions {
+                    categories: Some(vec![Category::Network]),
+                    language: Language::English,
+                    ..Default::default()
+                },
+            },
+            FixRequest {
+                fix_ids: vec!["network.switch_mixed_port".into()],
+                dry_run: false,
+                allow_privileged: false,
+            },
+        )
+        .await;
+        assert_eq!(blocked.counts.blocked, 1);
+        assert_eq!(store.read_settings().unwrap().mixed_port, occupied);
+
+        let unlocked_settings = Settings {
+            mixed_port: occupied,
+            ..Default::default()
+        };
+        store.save_settings(&unlocked_settings).unwrap();
+
+        let applied = fix(
+            DoctorContext {
+                data_root: root.to_path_buf(),
+                explicit_resources: None,
+                options: DoctorOptions {
+                    categories: Some(vec![Category::Network]),
+                    language: Language::English,
+                    ..Default::default()
+                },
+            },
+            FixRequest {
+                fix_ids: vec!["network.switch_mixed_port".into()],
+                dry_run: false,
+                allow_privileged: false,
+            },
+        )
+        .await;
+        drop(listener);
+
+        assert_eq!(applied.counts.applied, 1);
+        let new_port = store.read_settings().unwrap().mixed_port;
+        assert_ne!(new_port, occupied);
+        let mixed = applied
+            .report
+            .checks
+            .iter()
+            .find(|c| c.id == "network.mixed_port")
+            .unwrap();
+        assert_eq!(mixed.status, Status::Pass);
+    }
+
+    #[tokio::test]
+    async fn fix_never_runs_privileged_tun_env_without_allow_privileged() {
+        let temporary = tempfile::tempdir().unwrap();
+        let report = fix(
+            DoctorContext {
+                data_root: temporary.path().to_path_buf(),
+                explicit_resources: None,
+                options: DoctorOptions {
+                    categories: Some(vec![Category::Privilege]),
+                    language: Language::English,
+                    ..Default::default()
+                },
+            },
+            FixRequest {
+                fix_ids: vec!["privilege.tun_env".into()],
+                dry_run: false,
+                allow_privileged: false,
+            },
+        )
+        .await;
+        assert_eq!(report.counts.applied, 0);
+        let item = report
+            .items
+            .iter()
+            .find(|i| i.fix_id == "privilege.tun_env")
+            .unwrap();
+        assert!(matches!(
+            item.status,
+            FixItemStatus::Blocked | FixItemStatus::Skipped
+        ));
     }
 }

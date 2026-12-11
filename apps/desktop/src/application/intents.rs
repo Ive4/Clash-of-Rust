@@ -112,6 +112,15 @@ fn allowed_during_protection(intent: Intent, value: &str) -> bool {
             | Intent::OpenWebsite
             | Intent::OverviewRefresh
             | Intent::OverviewPrivacy
+            | Intent::DoctorOpen
+            | Intent::DoctorRun
+            | Intent::DoctorOnline
+            | Intent::DoctorCategory
+            | Intent::DoctorOnlyIssues
+            | Intent::DoctorToggleItem
+            | Intent::DoctorFixPreview
+            | Intent::DoctorJump
+            | Intent::DoctorDismissFix
     ) || (intent == Intent::ClaudeProtection && value == "false")
 }
 
@@ -729,6 +738,17 @@ impl App {
             }
             Intent::ImportPluginOpen => return self.open_import_plugins(),
             Intent::ImportPluginAction => return self.handle_import_plugin_action(a, b),
+            Intent::DoctorOpen => Message::DoctorOpen,
+            Intent::DoctorRun => Message::DoctorRun,
+            Intent::DoctorOnline => Message::DoctorOnline(boolean(a)),
+            Intent::DoctorCategory => Message::DoctorCategory(a.into()),
+            Intent::DoctorOnlyIssues => Message::DoctorOnlyIssues(boolean(a)),
+            Intent::DoctorToggleItem => Message::DoctorToggleItem(a.into()),
+            Intent::DoctorFixAll => Message::DoctorFixAll,
+            Intent::DoctorFixPreview => Message::DoctorFixPreview,
+            Intent::DoctorFixOne => Message::DoctorFixOne(a.into(), b == "privileged"),
+            Intent::DoctorJump => Message::DoctorJump(a.into(), b.into()),
+            Intent::DoctorDismissFix => Message::DoctorDismissFix,
             Intent::Copy => Message::Copy(a.into()),
             Intent::Quit => return self.request_exit(),
             Intent::FocusSearch => Message::Key(runtime::keyboard::Event::KeyPressed {

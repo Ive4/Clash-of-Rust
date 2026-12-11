@@ -779,6 +779,10 @@ impl ValidationContext {
 }
 
 impl Engine {
+    pub(crate) fn resources_dir(&self) -> &std::path::Path {
+        &self.resources
+    }
+
     async fn healthy(&self) -> Result<String> {
         let version: Value = self.api.get("version").await?;
         Ok(version["version"].as_str().unwrap_or("未知").to_owned())

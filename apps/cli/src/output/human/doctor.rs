@@ -1,7 +1,7 @@
 use super::fields::clean;
 use anyhow::Result;
 use clash_client_core::config::Language;
-use clash_client_core::doctor::{CategorySummary, DoctorReport, Status};
+use clash_client_core::doctor::{CategorySummary, DoctorReport, FixReport, Status};
 use serde_json::Value;
 use std::io::Write;
 
@@ -35,8 +35,7 @@ fn write_category_header(
     Ok(())
 }
 
-pub(super) fn write(out: &mut dyn Write, value: &Value, language: Language) -> Result<()> {
-    let report: DoctorReport = serde_json::from_value(value.clone())?;
+fn write_report(out: &mut dyn Write, report: &DoctorReport, language: Language) -> Result<()> {
     let mode = if report.online {
         language.text("本地 + 在线回环", "Local + online loopback")
     } else {
@@ -165,11 +164,123 @@ pub(super) fn write(out: &mut dyn Write, value: &Value, language: Language) -> R
     Ok(())
 }
 
+fn write_fix_report(out: &mut dyn Write, fix_report: &FixReport, language: Language) -> Result<()> {
+    let heading = if fix_report.dry_run {
+        language.text("修复预览 (dry-run)", "Remediation Plan (dry-run)")
+    } else {
+        language.text("自动修复结果", "Remediation Results")
+    };
+    let scope = if fix_report.allow_privileged {
+        language.text("含特权引导", "With privileged fixes")
+    } else {
+        language.text("仅安全自动修复", "Safe automatic fixes only")
+    };
+    writeln!(
+        out,
+        "{heading}  ·  {scope}  ·  {} ms",
+        fix_report.elapsed_ms
+    )?;
+
+    if fix_report.items.is_empty() {
+        writeln!(
+            out,
+            "  {}",
+            language.text(
+                "未发现可执行或匹配的修复项。",
+                "No applicable or matching remediation items found.",
+            )
+        )?;
+    } else {
+        for item in &fix_report.items {
+            if item.check_id.is_empty() {
+                writeln!(
+                    out,
+                    "  [{}] {} — {}",
+                    item.status.tag(),
+                    clean(&item.fix_id),
+                    item.status.label(language),
+                )?;
+            } else {
+                writeln!(
+                    out,
+                    "  [{}] {} ({}) — {}",
+                    item.status.tag(),
+                    clean(&item.fix_id),
+                    clean(&item.check_id),
+                    item.status.label(language),
+                )?;
+            }
+            writeln!(out, "    {}", clean(&item.summary))?;
+            if let Some(detail) = &item.detail {
+                writeln!(
+                    out,
+                    "    {}{}",
+                    language.text("详情：", "Detail: "),
+                    clean(detail),
+                )?;
+            }
+            if let Some(command) = &item.command {
+                writeln!(
+                    out,
+                    "    {}{}",
+                    language.text("命令：", "Command: "),
+                    clean(command),
+                )?;
+            }
+        }
+    }
+
+    writeln!(out)?;
+    writeln!(
+        out,
+        "{}",
+        match language {
+            Language::SimplifiedChinese => format!(
+                "修复汇总：待执行 {} · 已修复 {} · 已跳过 {} · 受限 {} · 失败 {}",
+                fix_report.counts.planned,
+                fix_report.counts.applied,
+                fix_report.counts.skipped,
+                fix_report.counts.blocked,
+                fix_report.counts.failed,
+            ),
+            _ => format!(
+                "Fix Summary: Planned {} · Applied {} · Skipped {} · Blocked {} · Failed {}",
+                fix_report.counts.planned,
+                fix_report.counts.applied,
+                fix_report.counts.skipped,
+                fix_report.counts.blocked,
+                fix_report.counts.failed,
+            ),
+        }
+    )?;
+    writeln!(out)?;
+    writeln!(
+        out,
+        "--- {} ---",
+        if fix_report.dry_run {
+            language.text("当前体检状态", "Current Environment State")
+        } else {
+            language.text("修复后体检结果", "Post-Fix Verification")
+        }
+    )?;
+    write_report(out, &fix_report.report, language)
+}
+
+pub(super) fn write(out: &mut dyn Write, value: &Value, language: Language) -> Result<()> {
+    if value.get("items").is_some() && value.get("report").is_some() {
+        let fix_report: FixReport = serde_json::from_value(value.clone())?;
+        return write_fix_report(out, &fix_report, language);
+    }
+    let report: DoctorReport = serde_json::from_value(value.clone())?;
+    write_report(out, &report, language)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use clash_client_core::doctor::{
-        ActionKind, Category, CheckResult, EvidenceEntry, FixTier, Remediation,
+        ActionKind, Category, CheckResult, EvidenceEntry, FixItemResult, FixItemStatus, FixTier,
+        Remediation,
     };
 
     fn sample_report(language: Language) -> DoctorReport {
@@ -252,6 +363,101 @@ mod tests {
             ),
         ] {
             let value = serde_json::to_value(sample_report(language)).unwrap();
+            let mut buffer = Vec::new();
+            write(&mut buffer, &value, language).unwrap();
+            let rendered = String::from_utf8(buffer).unwrap();
+            assert!(
+                !rendered.contains('\x1b'),
+                "unexpected ANSI escape: {rendered}"
+            );
+            for fragment in expected_fragments {
+                assert!(
+                    rendered.contains(fragment),
+                    "missing `{fragment}` in:\n{rendered}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn renders_doctor_fix_report_cleanly_in_chinese_and_english() {
+        for (language, dry_run, expected_fragments) in [
+            (
+                Language::SimplifiedChinese,
+                true,
+                vec![
+                    "修复预览 (dry-run)",
+                    "[PLAN] runtime.clean_stale_endpoint (runtime.backend) — 待执行",
+                    "[BLOCKED] privilege.tun_env (privilege.tun_env) — 受限",
+                    "修复汇总：待执行 1 · 已修复 0 · 已跳过 0 · 受限 1 · 失败 0",
+                    "当前体检状态",
+                ],
+            ),
+            (
+                Language::English,
+                false,
+                vec![
+                    "Remediation Results",
+                    "[FIXED] runtime.clean_stale_endpoint (runtime.backend) — Applied",
+                    "[FAIL] network.repair_system_proxy (network.proxy_drift) — Failed",
+                    "Fix Summary: Planned 0 · Applied 1 · Skipped 0 · Blocked 0 · Failed 1",
+                    "Post-Fix Verification",
+                ],
+            ),
+        ] {
+            let items = if dry_run {
+                vec![
+                    FixItemResult {
+                        check_id: "runtime.backend".into(),
+                        fix_id: "runtime.clean_stale_endpoint".into(),
+                        tier: FixTier::SafeAuto,
+                        status: FixItemStatus::Planned,
+                        summary: language.text("待清理。", "Planned.").to_owned(),
+                        detail: None,
+                        command: None,
+                        elapsed_ms: 0,
+                    },
+                    FixItemResult {
+                        check_id: "privilege.tun_env".into(),
+                        fix_id: "privilege.tun_env".into(),
+                        tier: FixTier::PrivilegedGuided,
+                        status: FixItemStatus::Blocked,
+                        summary: language.text("受限。", "Blocked.").to_owned(),
+                        detail: Some(
+                            language
+                                .text("需管理员授权。", "Requires admin.")
+                                .to_owned(),
+                        ),
+                        command: Some("cor proxy tun".into()),
+                        elapsed_ms: 0,
+                    },
+                ]
+            } else {
+                vec![
+                    FixItemResult {
+                        check_id: "runtime.backend".into(),
+                        fix_id: "runtime.clean_stale_endpoint".into(),
+                        tier: FixTier::SafeAuto,
+                        status: FixItemStatus::Applied,
+                        summary: language.text("已清理。", "Removed.").to_owned(),
+                        detail: None,
+                        command: None,
+                        elapsed_ms: 1,
+                    },
+                    FixItemResult {
+                        check_id: "network.proxy_drift".into(),
+                        fix_id: "network.repair_system_proxy".into(),
+                        tier: FixTier::SafeAuto,
+                        status: FixItemStatus::Failed,
+                        summary: language.text("失败。", "Failed.").to_owned(),
+                        detail: Some("io error".into()),
+                        command: Some("cor proxy off".into()),
+                        elapsed_ms: 2,
+                    },
+                ]
+            };
+            let fix_report = FixReport::new(dry_run, false, 10, items, sample_report(language));
+            let value = serde_json::to_value(&fix_report).unwrap();
             let mut buffer = Vec::new();
             write(&mut buffer, &value, language).unwrap();
             let rendered = String::from_utf8(buffer).unwrap();

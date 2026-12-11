@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="launch_canvas">#f6f8fb</color>
+    <color name="launch_canvas">#f5f5f7</color>
     <bool name="launch_light_bars">true</bool>
     <style name="ClientBase" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/launch_canvas</item>
@@ -13,15 +13,15 @@
     </style>
     <style name="ClientTheme" parent="ClientBase" />
     <style name="ClientDarkBase" parent="android:style/Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#111923</item>
-        <item name="android:colorBackground">#111923</item>
+        <item name="android:windowBackground">#000000</item>
+        <item name="android:colorBackground">#000000</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowActionModeOverlay">true</item>
         <item name="android:windowDisablePreview">true</item>
     </style>
     <style name="ClientDark" parent="ClientDarkBase" />
     <style name="ClientLight" parent="ClientTheme">
-        <item name="android:windowBackground">#f6f8fb</item>
-        <item name="android:colorBackground">#f6f8fb</item>
+        <item name="android:windowBackground">#f5f5f7</item>
+        <item name="android:colorBackground">#f5f5f7</item>
     </style>
 </resources>

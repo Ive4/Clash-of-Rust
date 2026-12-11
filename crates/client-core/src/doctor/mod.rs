@@ -5,8 +5,9 @@ pub mod rules;
 
 pub use model::{
     ActionKind, Category, CategorySummary, CheckResult, DiagnoseIssue, DiagnoseSummary,
-    DoctorOptions, DoctorReport, EvidenceEntry, FixTier, HostCheckProvider, Remediation,
-    ReportCounts, SCHEMA, Status,
+    DoctorOptions, DoctorReport, EvidenceEntry, FixCounts, FixItemResult, FixItemStatus, FixReport,
+    FixRequest, FixTier, HostCheckProvider, KNOWN_FIX_IDS, PlannedFix, Remediation, ReportCounts,
+    SCHEMA, Status, is_known_fix_id, plan_fixes,
 };
 
 #[cfg(test)]
@@ -248,5 +249,159 @@ mod tests {
             controller.code.as_deref(),
             Some("measurement_controller_error")
         );
+    }
+
+    #[test]
+    fn doctor_options_serde_roundtrip_preserves_language() {
+        let options = DoctorOptions {
+            online: true,
+            categories: Some(vec![Category::Network, Category::Runtime]),
+            language: Language::English,
+            all_users: true,
+        };
+        let encoded = serde_json::to_value(&options).unwrap();
+        assert_eq!(encoded["language"], "en");
+        let decoded: DoctorOptions = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, options);
+    }
+
+    #[test]
+    fn plan_fixes_deduplicates_respects_tiers_and_skips_unmatched_ids() {
+        let rem = |tier: FixTier, fix_id: &str, blocked: Option<&str>| Remediation {
+            tier,
+            fix_id: Some(fix_id.into()),
+            action: ActionKind::Fix,
+            action_target: None,
+            summary: format!("fix {fix_id}"),
+            steps: vec![],
+            command: None,
+            blocked_reason: blocked.map(str::to_owned),
+        };
+        let checks = vec![
+            CheckResult::issue(
+                "runtime.service",
+                Category::Runtime,
+                "Service",
+                Status::Warn,
+                "mismatch",
+                "service_path_mismatch",
+                1,
+            )
+            .with_remediation(rem(FixTier::SafeAuto, "integration.sync_service", None)),
+            CheckResult::issue(
+                "integration.autostart",
+                Category::Privilege,
+                "Autostart",
+                Status::Warn,
+                "mismatch",
+                "autostart_path_mismatch",
+                1,
+            )
+            .with_remediation(rem(FixTier::SafeAuto, "integration.sync_service", None)),
+            CheckResult::issue(
+                "network.mixed_port",
+                Category::Network,
+                "Mixed port",
+                Status::Fail,
+                "in use",
+                "mixed_port_in_use",
+                1,
+            )
+            .with_remediation(rem(
+                FixTier::SafeAuto,
+                "network.switch_mixed_port",
+                Some("locked"),
+            )),
+            CheckResult::issue(
+                "privilege.tun_env",
+                Category::Privilege,
+                "TUN",
+                Status::Warn,
+                "unauthorized",
+                "tun_unauthorized",
+                1,
+            )
+            .with_remediation(rem(
+                FixTier::PrivilegedGuided,
+                "privilege.tun_env",
+                None,
+            )),
+            CheckResult::issue(
+                "storage.core_files",
+                Category::Storage,
+                "Core files",
+                Status::Fail,
+                "corrupted",
+                "settings_corrupted",
+                1,
+            )
+            .with_remediation(rem(
+                FixTier::DestructiveManual,
+                "storage.reset_settings",
+                None,
+            )),
+        ];
+        let report = DoctorReport::from_checks(checks, false, 5, Language::English);
+
+        let restricted = plan_fixes(&report, &FixRequest::default(), Language::English);
+        assert_eq!(restricted.len(), 4);
+        assert_eq!(
+            restricted
+                .iter()
+                .filter(|p| p.fix_id == "integration.sync_service")
+                .count(),
+            1
+        );
+        let by_id = |id: &str| restricted.iter().find(|p| p.fix_id == id).unwrap();
+        assert_eq!(
+            by_id("integration.sync_service").pre_status,
+            FixItemStatus::Planned
+        );
+        assert_eq!(
+            by_id("network.switch_mixed_port").pre_status,
+            FixItemStatus::Blocked
+        );
+        assert_eq!(
+            by_id("network.switch_mixed_port").detail.as_deref(),
+            Some("locked")
+        );
+        assert_eq!(
+            by_id("privilege.tun_env").pre_status,
+            FixItemStatus::Blocked
+        );
+        assert_eq!(
+            by_id("storage.reset_settings").pre_status,
+            FixItemStatus::Blocked
+        );
+
+        let privileged = plan_fixes(
+            &report,
+            &FixRequest {
+                fix_ids: vec![
+                    "privilege.tun_env".into(),
+                    "runtime.clean_stale_endpoint".into(),
+                    "storage.reset_settings".into(),
+                ],
+                dry_run: true,
+                allow_privileged: true,
+            },
+            Language::English,
+        );
+        assert_eq!(privileged.len(), 3);
+        let tun = privileged
+            .iter()
+            .find(|p| p.fix_id == "privilege.tun_env")
+            .unwrap();
+        assert_eq!(tun.pre_status, FixItemStatus::Planned);
+        let reset = privileged
+            .iter()
+            .find(|p| p.fix_id == "storage.reset_settings")
+            .unwrap();
+        assert_eq!(reset.pre_status, FixItemStatus::Blocked);
+        let stale = privileged
+            .iter()
+            .find(|p| p.fix_id == "runtime.clean_stale_endpoint")
+            .unwrap();
+        assert_eq!(stale.pre_status, FixItemStatus::Skipped);
     }
 }

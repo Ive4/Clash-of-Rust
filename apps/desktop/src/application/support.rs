@@ -108,6 +108,7 @@ impl App {
             "site_results":clash_client_core::support::ip_results(&self.site_results),
             "claude_status":claude_status.as_ref(),
             "geo_status":self.geo_status,
+            "doctor_summary":self.doctor_diagnose_summary(),
             "events":self.issue_events,
             "desktop_startup":self.startup_diagnostics(),
         })

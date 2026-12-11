@@ -1,6 +1,6 @@
 use crate::{config::Language, messages};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const SCHEMA: u32 = 1;
 
@@ -333,11 +333,277 @@ pub struct DiagnoseSummary {
     pub issues: Vec<DiagnoseIssue>,
 }
 
-#[derive(Debug, Clone)]
+mod language_serde {
+    use crate::config::Language;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S>(language: &Language, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_str(language.tag())
+    }
+
+    pub fn default_value() -> Language {
+        Language::SimplifiedChinese
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<Language, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = Option::<String>::deserialize(deserializer)?;
+        Ok(raw
+            .as_deref()
+            .and_then(Language::from_tag)
+            .unwrap_or(Language::SimplifiedChinese))
+    }
+}
+
+pub const KNOWN_FIX_IDS: &[&str] = &[
+    "runtime.clean_stale_endpoint",
+    "network.switch_mixed_port",
+    "network.repair_system_proxy",
+    "install.refresh_geo",
+    "runtime.restart_core",
+    "integration.resolve_autostart",
+    "integration.sync_service",
+    "privilege.tun_env",
+];
+
+pub fn is_known_fix_id(id: &str) -> bool {
+    KNOWN_FIX_IDS.contains(&id)
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FixRequest {
+    #[serde(default)]
+    pub fix_ids: Vec<String>,
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub allow_privileged: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FixItemStatus {
+    Planned,
+    Applied,
+    Skipped,
+    Blocked,
+    Failed,
+}
+
+impl FixItemStatus {
+    pub fn tag(self) -> &'static str {
+        match self {
+            Self::Planned => "PLAN",
+            Self::Applied => "FIXED",
+            Self::Skipped => "SKIP",
+            Self::Blocked => "BLOCKED",
+            Self::Failed => "FAIL",
+        }
+    }
+
+    pub fn label(self, language: Language) -> &'static str {
+        match self {
+            Self::Planned => messages::doctor_fix_status_planned(language),
+            Self::Applied => messages::doctor_fix_status_applied(language),
+            Self::Skipped => messages::doctor_fix_status_skipped(language),
+            Self::Blocked => messages::doctor_fix_status_blocked(language),
+            Self::Failed => messages::doctor_fix_status_failed(language),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FixItemResult {
+    pub check_id: String,
+    pub fix_id: String,
+    pub tier: FixTier,
+    pub status: FixItemStatus,
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    pub elapsed_ms: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FixCounts {
+    pub planned: usize,
+    pub applied: usize,
+    pub skipped: usize,
+    pub blocked: usize,
+    pub failed: usize,
+}
+
+impl FixCounts {
+    pub fn add(&mut self, status: FixItemStatus) {
+        match status {
+            FixItemStatus::Planned => self.planned += 1,
+            FixItemStatus::Applied => self.applied += 1,
+            FixItemStatus::Skipped => self.skipped += 1,
+            FixItemStatus::Blocked => self.blocked += 1,
+            FixItemStatus::Failed => self.failed += 1,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FixReport {
+    pub schema: u32,
+    pub dry_run: bool,
+    pub allow_privileged: bool,
+    pub elapsed_ms: u64,
+    pub counts: FixCounts,
+    pub items: Vec<FixItemResult>,
+    pub report: DoctorReport,
+}
+
+impl FixReport {
+    pub fn new(
+        dry_run: bool,
+        allow_privileged: bool,
+        elapsed_ms: u64,
+        items: Vec<FixItemResult>,
+        report: DoctorReport,
+    ) -> Self {
+        let mut counts = FixCounts::default();
+        for item in &items {
+            counts.add(item.status);
+        }
+        Self {
+            schema: SCHEMA,
+            dry_run,
+            allow_privileged,
+            elapsed_ms,
+            counts,
+            items,
+            report,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlannedFix {
+    pub check_id: String,
+    pub check_code: Option<String>,
+    pub fix_id: String,
+    pub tier: FixTier,
+    pub action_target: Option<String>,
+    pub summary: String,
+    pub command: Option<String>,
+    pub pre_status: FixItemStatus,
+    pub detail: Option<String>,
+}
+
+pub fn plan_fixes(
+    report: &DoctorReport,
+    request: &FixRequest,
+    language: Language,
+) -> Vec<PlannedFix> {
+    let mut seen = BTreeSet::new();
+    let mut planned = Vec::new();
+    for check in &report.checks {
+        if !check.status.is_issue() {
+            continue;
+        }
+        let Some(remediation) = &check.remediation else {
+            continue;
+        };
+        let Some(fix_id) = remediation.fix_id.as_deref() else {
+            continue;
+        };
+        if !request.fix_ids.is_empty() && !request.fix_ids.iter().any(|id| id == fix_id) {
+            continue;
+        }
+        if !seen.insert(fix_id.to_owned()) {
+            continue;
+        }
+        let (pre_status, detail) = if let Some(reason) = &remediation.blocked_reason {
+            (FixItemStatus::Blocked, Some(reason.clone()))
+        } else if matches!(
+            remediation.tier,
+            FixTier::Manual | FixTier::DestructiveManual
+        ) {
+            (
+                FixItemStatus::Blocked,
+                Some(
+                    language
+                        .text(
+                            "仅支持人工排查或破坏性操作，自动修复不会执行。",
+                            "Manual or destructive remediation is never executed automatically.",
+                        )
+                        .to_owned(),
+                ),
+            )
+        } else if remediation.tier == FixTier::PrivilegedGuided && !request.allow_privileged {
+            (
+                FixItemStatus::Blocked,
+                Some(
+                    language
+                        .text(
+                            "该修复项需要管理员权限；传入 --allow-privileged 并确认后方可执行。",
+                            "This fix requires administrator privileges; pass --allow-privileged and confirm to run.",
+                        )
+                        .to_owned(),
+                ),
+            )
+        } else {
+            (FixItemStatus::Planned, None)
+        };
+        planned.push(PlannedFix {
+            check_id: check.id.clone(),
+            check_code: check.code.clone(),
+            fix_id: fix_id.to_owned(),
+            tier: remediation.tier,
+            action_target: remediation.action_target.clone(),
+            summary: remediation.summary.clone(),
+            command: remediation.command.clone(),
+            pre_status,
+            detail,
+        });
+    }
+    for requested in &request.fix_ids {
+        if !seen.insert(requested.clone()) {
+            continue;
+        }
+        planned.push(PlannedFix {
+            check_id: String::new(),
+            check_code: None,
+            fix_id: requested.clone(),
+            tier: if requested == "privilege.tun_env" {
+                FixTier::PrivilegedGuided
+            } else {
+                FixTier::SafeAuto
+            },
+            action_target: None,
+            summary: language
+                .text(
+                    "当前检测未发现对应问题，无需修复。",
+                    "No matching issue detected; fix skipped.",
+                )
+                .to_owned(),
+            command: None,
+            pre_status: FixItemStatus::Skipped,
+            detail: None,
+        });
+    }
+    planned
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DoctorOptions {
+    #[serde(default)]
     pub online: bool,
+    #[serde(default)]
     pub categories: Option<Vec<Category>>,
+    #[serde(default = "language_serde::default_value", with = "language_serde")]
     pub language: Language,
+    #[serde(default)]
     pub all_users: bool,
 }
 

@@ -1359,6 +1359,7 @@ impl App {
         }
         self.present_application_rules(data);
         self.present_application_capture(data);
+        self.present_doctor(data);
         self.present_dialog(data);
     }
 
@@ -1854,6 +1855,7 @@ impl App {
                 desktop_view::Pending::NotificationSettings
                     | desktop_view::Pending::InstallUpdate(_)
                     | desktop_view::Pending::OpenReferencingLb(..)
+                    | desktop_view::Pending::DoctorPrivilegedFix(_)
             ));
         } else if let Some(editor) = &self.lb_editor {
             kind = 20;
@@ -2376,15 +2378,22 @@ impl App {
             });
         } else if let Some(conflict) = &self.subscription_conflict {
             kind = 23;
-            let groups = conflict.conflicts.join(if matches!(language, Language::SimplifiedChinese) {
-                "、"
-            } else {
-                ", "
-            });
+            let groups =
+                conflict
+                    .conflicts
+                    .join(if matches!(language, Language::SimplifiedChinese) {
+                        "、"
+                    } else {
+                        ", "
+                    });
             data.set_modal_title(messages::subscription_conflict_title(language).into());
             data.set_modal_description(
-                messages::subscription_conflict_description(language, &groups, &conflict.profile_name)
-                    .into(),
+                messages::subscription_conflict_description(
+                    language,
+                    &groups,
+                    &conflict.profile_name,
+                )
+                .into(),
             );
             data.set_modal_can_accept(!self.subscription_busy && !self.working && !self.exiting);
             data.set_modal_accept(
@@ -2507,7 +2516,11 @@ fn profile_detail_summary(profile: &Profile, language: Language) -> String {
     if profile.is_local() {
         shared_messages::subscription_local_configuration(language).into()
     } else {
-        clash_client_core::subscription::summary(profile.usage.as_deref(), profile.updated, language)
+        clash_client_core::subscription::summary(
+            profile.usage.as_deref(),
+            profile.updated,
+            language,
+        )
     }
 }
 

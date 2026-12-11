@@ -217,3 +217,13 @@ Android 文档选择、导出和导入失败另外在应用日志中记录 `DOCU
 核对错误与采集时间、内核及 VPN 状态。稍后导出的报告不一定保留故障发生时的网络条件；DIRECT 拨号拒绝、IPv4/IPv6 超时不能代替逐节点测速状态和套接字保护结果，`pending` 也不能当作检测失败。
 
 测速保留 HTTP 错误分类。Android 由 [Meow 原生桥](../apps/android/native/src/mobile_core.rs)把出站套接字交给当前 VPN 服务的保护回调。排查时核对同一次请求的阶段、HTTP 状态、VPN 和保护计数。
+
+## 环境体检（Doctor）
+
+`cor doctor` 与桌面端「环境体检」共用同一套检测模型与规则（`schema=1`），分为 `install`、`storage`、`runtime`、`network`、`privilege` 与可选的 `online` 六类。单次检测结果包含状态（`pass` / `warn` / `fail` / `unknown` / `skipped`）、受限结构化证据（不保存订阅 URL 凭据、节点密码或控制密钥）及分级修复建议：
+
+- **安全自动修复（`safe_auto`）**：如清理失效控制端点、避让端口冲突、同步系统代理、更新损坏 Geo 数据或按保护约束重启内核。
+- **提权引导修复（`privileged_guided`）**：如触发本机授权以开启 TUN；桌面端必须经由独立确认弹窗二次确认，CLI 必须显式传入 `--allow-privileged`。
+- **人工或跳转排查（`manual` / `destructive_manual`）**：只给出跳转设置/订阅/覆写/网络诊断入口或复制命令，绝不擅自改写用户规则、删除订阅、放宽文件权限或解除 Claude 保护。
+
+`cor diagnose`（位于顶层）及桌面诊断导出（位于 `data.context.doctor_summary`）仅嵌入脱敏摘要 `doctor_summary`（`schema`、`overall`、`counts` 及异常项的 `id` / `category` / `status` / `code`），不含本地路径或凭据。

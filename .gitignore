@@ -8,6 +8,7 @@
 /dependency-snapshot/
 /tools/
 /.local-tools/
+/.impeccable/incumbent/
 /todo/
 
 # Temporary downloads and local diagnostics

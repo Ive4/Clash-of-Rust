@@ -103,10 +103,15 @@ export component NetworkPage inherits PageSurface {
                     }
                 }
                 if UiData.network-results.length > 0: HorizontalLayout {
-                    alignment: start;
+                    alignment: start; spacing: Theme.content-gap;
                     ActionButton {
                         text: @tr("导出诊断");
                         clicked => { UiActions.dispatch(Intent.export-diagnostics, "网络工具检查", ""); }
+                    }
+                    ActionButton {
+                        geometry-key: "network-open-doctor"; quiet: true;
+                        text: @tr("环境体检");
+                        clicked => { UiActions.dispatch(Intent.doctor-open, "", ""); }
                     }
                 }
                 if UiData.network-tool == 0 && UiData.network-results.length > 0: GridLayout {

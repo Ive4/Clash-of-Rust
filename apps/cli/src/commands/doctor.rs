@@ -1,7 +1,9 @@
 use crate::{args::Args, backend, diagnostics, output};
 use anyhow::Result;
-use clash_client_core::doctor::{Category, DoctorOptions, DoctorReport, SCHEMA};
-use clash_client_runtime::doctor::{DoctorContext, run, run_with_callback};
+use clash_client_core::doctor::{
+    Category, DoctorOptions, DoctorReport, FixReport, FixRequest, SCHEMA,
+};
+use clash_client_runtime::doctor::{DoctorContext, fix, fix_with_callback, run, run_with_callback};
 use serde_json::{Value, json};
 use std::io::Write;
 
@@ -17,6 +19,19 @@ fn parse_categories(args: &Args) -> Option<Vec<Category>> {
         }
         selected
     })
+}
+
+fn parse_fix_ids(args: &Args) -> Vec<String> {
+    let mut selected = Vec::new();
+    if let Some(raw) = args.get("fix-id") {
+        for token in raw.split(',') {
+            let id = token.trim();
+            if !id.is_empty() && !selected.iter().any(|existing| existing == id) {
+                selected.push(id.to_owned());
+            }
+        }
+    }
+    selected
 }
 
 pub(crate) fn context_from_args(args: &Args, force_local_only: bool) -> Result<DoctorContext> {
@@ -86,9 +101,100 @@ async fn run_jsonl_to(
     Ok(report)
 }
 
+async fn run_fix_jsonl_to(
+    ctx: DoctorContext,
+    request: FixRequest,
+    show_secrets: bool,
+    out: &mut dyn Write,
+) -> Result<FixReport> {
+    let mut write_error: Option<std::io::Error> = None;
+    let fix_report = fix_with_callback(ctx, request, |item| {
+        if write_error.is_some() {
+            return;
+        }
+        if let Ok(item_value) = serde_json::to_value(item) {
+            let record = json!({
+                "schema": SCHEMA,
+                "command": "doctor",
+                "data": {
+                    "event": "fix",
+                    "item": sanitize(item_value, show_secrets),
+                }
+            });
+            if let Err(error) = writeln!(out, "{record}") {
+                write_error = Some(error);
+            }
+        }
+    })
+    .await;
+
+    if let Some(error) = write_error {
+        return Err(error.into());
+    }
+
+    let summary_record = json!({
+        "schema": SCHEMA,
+        "command": "doctor",
+        "data": {
+            "event": "fix_summary",
+            "fix_report": sanitize(serde_json::to_value(&fix_report)?, show_secrets),
+        }
+    });
+    writeln!(out, "{summary_record}")?;
+    Ok(fix_report)
+}
+
 pub(super) async fn execute(args: &Args) -> Result<()> {
     diagnostics::validate_output(args)?;
     let ctx = context_from_args(args, false)?;
+    let fix_mode = args.flag("fix") || args.get("fix-id").is_some();
+
+    if fix_mode {
+        let request = FixRequest {
+            fix_ids: parse_fix_ids(args),
+            dry_run: args.flag("dry-run"),
+            allow_privileged: args.flag("allow-privileged"),
+        };
+        if request.allow_privileged && !request.dry_run {
+            output::confirm(
+                args,
+                args.language().text(
+                    "即将执行需要管理员权限的修复项（可能弹出系统授权窗口），继续？",
+                    "About to run privileged remediation (may prompt for administrator authorization). Continue?",
+                ),
+            )
+            .await?;
+        }
+        let fix_report = if args.flag("jsonl") && args.get("output").is_none() {
+            let mut stdout = std::io::stdout().lock();
+            let result =
+                run_fix_jsonl_to(ctx, request, args.flag("show-secrets"), &mut stdout).await?;
+            drop(stdout);
+            if result.counts.failed > 0 || result.report.counts.fail > 0 {
+                diagnostics::failure_hint(Some(args));
+            }
+            result
+        } else {
+            let result = fix(ctx, request).await;
+            output::emit(args, serde_json::to_value(&result)?)?;
+            result
+        };
+
+        let strict_warn_or_unknown = args.flag("strict")
+            && (fix_report.report.counts.warn + fix_report.report.counts.unknown) > 0;
+        let failed = if fix_report.dry_run {
+            args.flag("strict") && (fix_report.report.counts.fail > 0 || strict_warn_or_unknown)
+        } else {
+            fix_report.counts.failed > 0
+                || fix_report.report.counts.fail > 0
+                || strict_warn_or_unknown
+        };
+        if failed {
+            return Err(crate::commands::DoctorFailed.into());
+        }
+        return Ok(());
+    }
+
     let report = if args.flag("jsonl") && args.get("output").is_none() {
         let mut stdout = std::io::stdout().lock();
         let report = run_jsonl_to(ctx, args.flag("show-secrets"), &mut stdout).await?;
@@ -115,6 +221,23 @@ pub(super) async fn execute(args: &Args) -> Result<()> {
 mod tests {
     use super::*;
     use crate::args::parse;
+
+    fn write_stale_control_endpoint(root: &std::path::Path) -> std::path::PathBuf {
+        let control = root.join("control.json");
+        std::fs::write(
+            &control,
+            serde_json::to_vec(&json!({
+                "protocol": clash_client_runtime::control::PROTOCOL,
+                "port": 65531,
+                "pid": 999_999,
+                "owner": "daemon",
+                "token": "0".repeat(64)
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        control
+    }
 
     #[tokio::test]
     async fn doctor_rejects_output_inside_data_directory_before_writing() {
@@ -213,6 +336,126 @@ mod tests {
                 .unwrap()
                 .len(),
             report.checks.len()
+        );
+    }
+
+    #[tokio::test]
+    async fn doctor_fix_dry_run_preserves_stale_endpoint_and_emits_plan() {
+        let temp = tempfile::tempdir().unwrap();
+        let control = write_stale_control_endpoint(temp.path());
+        let output_dir = tempfile::tempdir().unwrap();
+        let out_file = output_dir.path().join("fix-dry-run.json");
+        let parsed = parse([
+            "doctor".to_owned(),
+            "--data-dir".to_owned(),
+            temp.path().to_string_lossy().into_owned(),
+            "--category".to_owned(),
+            "runtime".to_owned(),
+            "--fix".to_owned(),
+            "--dry-run".to_owned(),
+            "--output".to_owned(),
+            out_file.to_string_lossy().into_owned(),
+            "--lang".to_owned(),
+            "en".to_owned(),
+            "--quiet".to_owned(),
+        ])
+        .unwrap();
+
+        execute(&parsed).await.unwrap();
+        assert!(control.exists());
+        let saved: Value = serde_json::from_slice(&std::fs::read(&out_file).unwrap()).unwrap();
+        assert_eq!(saved["schema"], 1);
+        assert_eq!(saved["command"], "doctor");
+        assert_eq!(saved["data"]["schema"], 1);
+        assert_eq!(saved["data"]["dry_run"], true);
+        assert!(saved["data"]["counts"]["planned"].as_u64().unwrap() >= 1);
+    }
+
+    #[tokio::test]
+    async fn doctor_fix_removes_stale_endpoint_and_reports_pass() {
+        let temp = tempfile::tempdir().unwrap();
+        let control = write_stale_control_endpoint(temp.path());
+        let output_dir = tempfile::tempdir().unwrap();
+        let out_file = output_dir.path().join("fix-apply.json");
+        let parsed = parse([
+            "doctor".to_owned(),
+            "--data-dir".to_owned(),
+            temp.path().to_string_lossy().into_owned(),
+            "--category".to_owned(),
+            "runtime".to_owned(),
+            "--fix".to_owned(),
+            "--output".to_owned(),
+            out_file.to_string_lossy().into_owned(),
+            "--lang".to_owned(),
+            "en".to_owned(),
+            "--quiet".to_owned(),
+        ])
+        .unwrap();
+
+        execute(&parsed).await.unwrap();
+        assert!(!control.exists());
+        let saved: Value = serde_json::from_slice(&std::fs::read(&out_file).unwrap()).unwrap();
+        assert!(saved["data"]["counts"]["applied"].as_u64().unwrap() >= 1);
+        let backend = saved["data"]["report"]["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == "runtime.backend")
+            .unwrap();
+        assert_eq!(backend["status"], "pass");
+    }
+
+    #[tokio::test]
+    async fn doctor_fix_jsonl_streams_fix_events_then_fix_summary() {
+        let temp = tempfile::tempdir().unwrap();
+        let control = write_stale_control_endpoint(temp.path());
+        let parsed = parse([
+            "doctor".to_owned(),
+            "--data-dir".to_owned(),
+            temp.path().to_string_lossy().into_owned(),
+            "--category".to_owned(),
+            "runtime".to_owned(),
+            "--fix-id".to_owned(),
+            "runtime.clean_stale_endpoint".to_owned(),
+            "--jsonl".to_owned(),
+            "--lang".to_owned(),
+            "en".to_owned(),
+        ])
+        .unwrap();
+        let ctx = context_from_args(&parsed, false).unwrap();
+        let request = FixRequest {
+            fix_ids: parse_fix_ids(&parsed),
+            dry_run: false,
+            allow_privileged: false,
+        };
+        let mut buffer = Vec::new();
+        let fix_report = run_fix_jsonl_to(ctx, request, false, &mut buffer)
+            .await
+            .unwrap();
+        assert!(!control.exists());
+
+        let text = String::from_utf8(buffer).unwrap();
+        let lines: Vec<Value> = text
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .collect();
+        assert!(lines.len() >= 2);
+        for item_line in &lines[..lines.len() - 1] {
+            assert_eq!(item_line["schema"], 1);
+            assert_eq!(item_line["command"], "doctor");
+            assert_eq!(item_line["data"]["event"], "fix");
+            assert!(item_line["data"]["item"]["fix_id"].is_string());
+        }
+        let summary_line = lines.last().unwrap();
+        assert_eq!(summary_line["schema"], 1);
+        assert_eq!(summary_line["command"], "doctor");
+        assert_eq!(summary_line["data"]["event"], "fix_summary");
+        assert_eq!(
+            summary_line["data"]["fix_report"]["items"]
+                .as_array()
+                .unwrap()
+                .len(),
+            fix_report.items.len()
         );
     }
 }

@@ -633,10 +633,10 @@ pub static COMMANDS: &[Spec] = &[
     command!(
         "doctor",
         help_describe_doctor,
-        "doctor [--online] [--category LIST] [--strict] [--output FILE] [--all-users]",
+        "doctor [--online] [--category LIST] [--strict] [--fix] [--fix-id LIST] [--dry-run] [--allow-privileged] [--output FILE] [--all-users]",
         0,
         0,
-        "online category strict output all-users"
+        "online category strict fix fix-id dry-run allow-privileged output all-users"
     ),
     command!(
         "dns",
@@ -955,7 +955,7 @@ pub static COMMANDS: &[Spec] = &[
 
 const GLOBAL: &str =
     "help version json jsonl timeout data-dir resources user yes show-secrets quiet no-color lang";
-pub(crate) const VALUES: &str = "timeout data-dir resources user lang filter name source age-key-file output sort limit offset group profile position interval level shell url host category count interval-ms seconds max-bytes max-hops type method view revision state format behavior target scope input fields-json event preset proxy direct reject";
+pub(crate) const VALUES: &str = "timeout data-dir resources user lang filter name source age-key-file output sort limit offset group profile position interval level shell url host category fix-id count interval-ms seconds max-bytes max-hops type method view revision state format behavior target scope input fields-json event preset proxy direct reject";
 
 #[derive(Debug)]
 pub struct Usage(pub String);
@@ -1161,6 +1161,57 @@ fn validate(args: &Args) -> Result<()> {
                             _ => format!(
                                 "Invalid doctor category '{token}'; valid categories: install, storage, runtime, network, privilege, online"
                             ),
+                        }
+                    );
+                }
+            }
+            let fix_mode = args.flag("fix") || args.get("fix-id").is_some();
+            ensure!(
+                fix_mode || !args.flag("dry-run"),
+                "{}",
+                language.text(
+                    "--dry-run 须与 --fix 或 --fix-id 搭配使用",
+                    "--dry-run requires --fix or --fix-id",
+                )
+            );
+            ensure!(
+                fix_mode || !args.flag("allow-privileged"),
+                "{}",
+                language.text(
+                    "--allow-privileged 须与 --fix 或 --fix-id 搭配使用",
+                    "--allow-privileged requires --fix or --fix-id",
+                )
+            );
+            ensure!(
+                !(fix_mode && args.flag("all-users")),
+                "{}",
+                language.text(
+                    "--all-users 仅支持只读观察，不能与 --fix 或 --fix-id 同时使用",
+                    "--all-users is read-only and cannot be combined with --fix or --fix-id",
+                )
+            );
+            if let Some(raw) = args.get("fix-id") {
+                let known = clash_client_core::doctor::KNOWN_FIX_IDS.join(", ");
+                ensure!(
+                    !raw.trim().is_empty(),
+                    "{}",
+                    match language {
+                        Language::SimplifiedChinese => {
+                            format!("doctor --fix-id 不能为空；可选：{known}")
+                        }
+                        _ => format!("doctor --fix-id cannot be empty; valid IDs: {known}"),
+                    }
+                );
+                for token in raw.split(',') {
+                    let id = token.trim();
+                    ensure!(
+                        !id.is_empty() && clash_client_core::doctor::is_known_fix_id(id),
+                        "{}",
+                        match language {
+                            Language::SimplifiedChinese => {
+                                format!("无效的 doctor 修复项“{token}”；可选：{known}")
+                            }
+                            _ => format!("Invalid doctor fix ID '{token}'; valid IDs: {known}"),
                         }
                     );
                 }
@@ -1604,6 +1655,10 @@ fn option_help(key: &str, command: &str, language: Language) -> String {
         "offline" => messages::help_option_offline(language),
         "online" => messages::help_option_online(language),
         "strict" => messages::help_option_strict(language),
+        "fix" => messages::help_option_fix(language),
+        "fix-id" => messages::help_option_fix_id(language),
+        "dry-run" => messages::help_option_dry_run(language),
+        "allow-privileged" => messages::help_option_allow_privileged(language),
         "open" => messages::help_option_open(language),
         _ => messages::help_option_generic(language),
     };
@@ -1808,6 +1863,7 @@ pub(crate) fn option_values(path: &str, option: &str) -> &'static [&'static str]
             "privilege",
             "online",
         ],
+        "fix-id" if path == "doctor" => clash_client_core::doctor::KNOWN_FIX_IDS,
         "source" if path == "geo update" => &["metacubex", "dustinwin-all", "dustinwin-lite"],
         "format" if path == "rule-set import" => &["yaml", "text", "mrs"],
         "format" if path == "rule-set apply-scheme" => &["mrs", "text"],
@@ -2165,11 +2221,31 @@ mod tests {
         assert!(parsed.flag("strict"));
         assert_eq!(parsed.get("category"), Some("install,network"));
 
+        let fixed = check(
+            "doctor --fix --dry-run --allow-privileged --fix-id runtime.clean_stale_endpoint,network.switch_mixed_port",
+        )
+        .unwrap();
+        assert!(fixed.flag("fix"));
+        assert!(fixed.flag("dry-run"));
+        assert!(fixed.flag("allow-privileged"));
+        assert_eq!(
+            fixed.get("fix-id"),
+            Some("runtime.clean_stale_endpoint,network.switch_mixed_port")
+        );
+        assert!(check("doctor --fix-id runtime.clean_stale_endpoint").is_ok());
+
         for invalid in [
             "doctor --category=",
             "doctor --category install,",
             "doctor --category bogus",
             "doctor --all-users --data-dir /tmp/data",
+            "doctor --dry-run",
+            "doctor --allow-privileged",
+            "doctor --fix --all-users",
+            "doctor --fix-id runtime.clean_stale_endpoint --all-users",
+            "doctor --fix-id=",
+            "doctor --fix-id runtime.clean_stale_endpoint,",
+            "doctor --fix-id bogus",
         ] {
             assert!(check(invalid).is_err(), "{invalid}");
         }
@@ -2179,6 +2255,10 @@ mod tests {
             "--online",
             "--category",
             "--strict",
+            "--fix",
+            "--fix-id",
+            "--dry-run",
+            "--allow-privileged",
             "--output",
             "--all-users",
         ] {
@@ -2187,6 +2267,10 @@ mod tests {
         assert_eq!(
             complete(&["doctor".into(), "--category".into(), "".into()]),
             "install\nnetwork\nonline\nprivilege\nruntime\nstorage\n"
+        );
+        assert_eq!(
+            complete(&["doctor".into(), "--fix-id".into(), "".into()]),
+            "install.refresh_geo\nintegration.resolve_autostart\nintegration.sync_service\nnetwork.repair_system_proxy\nnetwork.switch_mixed_port\nprivilege.tun_env\nruntime.clean_stale_endpoint\nruntime.restart_core\n"
         );
     }
 }

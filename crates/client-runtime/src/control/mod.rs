@@ -469,6 +469,16 @@ pub enum Command {
     UpdateCommitTerminal {
         directory: PathBuf,
     },
+    DoctorRun {
+        #[serde(default)]
+        options: clash_client_core::doctor::DoctorOptions,
+    },
+    DoctorFix {
+        #[serde(default)]
+        options: clash_client_core::doctor::DoctorOptions,
+        #[serde(default)]
+        request: clash_client_core::doctor::FixRequest,
+    },
 }
 
 /// Use the owner directly in the desktop process, or its authenticated control socket
@@ -583,6 +593,20 @@ pub async fn desktop_backup_request(
     }
 }
 
+pub async fn desktop_doctor_request<T: serde::de::DeserializeOwned + Send + 'static>(
+    shared: &std::sync::Arc<tokio::sync::Mutex<crate::engine::Engine>>,
+    operation: Command,
+) -> anyhow::Result<T> {
+    anyhow::ensure!(
+        matches!(
+            operation,
+            Command::DoctorRun { .. } | Command::DoctorFix { .. }
+        ),
+        "not a doctor control operation"
+    );
+    desktop_json_request(shared, operation).await
+}
+
 impl Command {
     pub(crate) fn check_protection(&self, settings: &Settings) -> anyhow::Result<()> {
         match self {
@@ -626,7 +650,9 @@ impl Command {
             | Self::EffectiveConfig
             | Self::Notify { .. }
             | Self::Autostart { enabled: None }
-            | Self::Protect { enabled: false } => Ok(()),
+            | Self::Protect { enabled: false }
+            | Self::DoctorRun { .. }
+            | Self::DoctorFix { .. } => Ok(()),
             Self::Stop
             | Self::Restart
             | Self::RecoverNetwork
@@ -1189,5 +1215,73 @@ mod tests {
             saved
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), included);
+    }
+
+    #[tokio::test]
+    async fn doctor_commands_roundtrip_and_dispatch_without_mutating_dry_run() {
+        use clash_client_core::claude_check::protection::{Previous, Protection};
+        use clash_client_core::config::Language;
+        use clash_client_core::doctor::{
+            Category, DoctorOptions, DoctorReport, FixReport, FixRequest,
+        };
+        use std::sync::Arc;
+        use tokio::sync::Mutex;
+
+        let run_cmd = Command::DoctorRun {
+            options: DoctorOptions {
+                online: false,
+                categories: Some(vec![Category::Storage]),
+                language: Language::English,
+                all_users: false,
+            },
+        };
+        let encoded_run = serde_json::to_value(&run_cmd).unwrap();
+        let decoded_run: Command = serde_json::from_value(encoded_run).unwrap();
+        assert!(matches!(decoded_run, Command::DoctorRun { .. }));
+
+        let fix_cmd = Command::DoctorFix {
+            options: DoctorOptions {
+                online: false,
+                categories: Some(vec![Category::Runtime]),
+                language: Language::English,
+                all_users: false,
+            },
+            request: FixRequest {
+                fix_ids: vec!["runtime.clean_stale_endpoint".into()],
+                dry_run: true,
+                allow_privileged: false,
+            },
+        };
+        let encoded_fix = serde_json::to_value(&fix_cmd).unwrap();
+        let decoded_fix: Command = serde_json::from_value(encoded_fix).unwrap();
+        assert!(matches!(decoded_fix, Command::DoctorFix { .. }));
+
+        let directory = tempfile::tempdir().unwrap();
+        let store = crate::config::Store::at(directory.path().into()).unwrap();
+        let mut engine = crate::engine::test_support::fixture(store.clone());
+        let profile_id = uuid::Uuid::new_v4().to_string();
+        engine.settings.active_profile = Some(profile_id.clone());
+        engine.settings.claude_protection = Some(Arc::new(Protection::new(
+            profile_id,
+            "node".into(),
+            Previous {
+                mode: "rule".into(),
+                proxy_mode: ProxyMode::Off,
+                selectors: Default::default(),
+            },
+        )));
+        assert!(decoded_run.check_protection(&engine.settings).is_ok());
+        assert!(decoded_fix.check_protection(&engine.settings).is_ok());
+
+        let stale = store.root.join("control.json");
+        std::fs::write(&stale, b"{invalid").unwrap();
+        let shared = Arc::new(Mutex::new(engine));
+
+        let report: DoctorReport = desktop_doctor_request(&shared, decoded_run).await.unwrap();
+        assert_eq!(report.schema, clash_client_core::doctor::SCHEMA);
+
+        let dry: FixReport = desktop_doctor_request(&shared, decoded_fix).await.unwrap();
+        assert!(dry.dry_run);
+        assert!(stale.exists());
     }
 }

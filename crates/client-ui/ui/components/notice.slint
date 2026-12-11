@@ -14,6 +14,11 @@ export component DiagnosticActions inherits HorizontalLayout {
     ActionButton { modal-control: true; notice-control: root.notice-control; compact: true; quiet: true; text: @tr("新建 Issue"); enabled: !UiData.diagnosing;
         clicked => { UiActions.dispatch(Intent.report-issue, root.context, ""); }
     }
+    if UiData.page != 11 && UiData.modal == 0: ActionButton {
+        geometry-key: "diagnostic-doctor"; modal-control: true; notice-control: root.notice-control; compact: true; quiet: true;
+        text: @tr("环境体检"); enabled: !UiData.exiting;
+        clicked => { UiActions.dispatch(Intent.doctor-open, "", ""); }
+    }
     @children
 }
 

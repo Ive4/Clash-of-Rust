@@ -43,6 +43,7 @@ pub(crate) enum Pending {
     Exit,
     NotificationSettings,
     InstallUpdate(String),
+    DoctorPrivilegedFix(String),
 }
 
 #[derive(Clone, Debug)]
@@ -442,6 +443,13 @@ impl App {
                 match self.confirmation.take().map(|c| c.pending) {
                     Some(Pending::InstallUpdate(version)) => {
                         self.update(Message::InstallUpdateConfirmed(version))
+                    }
+                    Some(Pending::DoctorPrivilegedFix(fix_id)) => {
+                        self.execute_doctor_fix(clash_client_core::doctor::FixRequest {
+                            fix_ids: vec![fix_id],
+                            dry_run: false,
+                            allow_privileged: true,
+                        })
                     }
                     Some(Pending::RemoveRuleSet(id, expected)) => {
                         self.dispatch(Action::RuleLibrary(Box::new(

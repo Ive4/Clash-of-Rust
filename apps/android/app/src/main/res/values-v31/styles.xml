@@ -8,7 +8,7 @@
     </style>
     <style name="ClientDark" parent="ClientDarkBase">
         <item name="android:windowLightNavigationBar">false</item>
-        <item name="android:windowSplashScreenBackground">#111923</item>
+        <item name="android:windowSplashScreenBackground">#000000</item>
         <item name="android:windowDisablePreview">false</item>
         <item name="android:forceDarkAllowed">false</item>
     </style>
