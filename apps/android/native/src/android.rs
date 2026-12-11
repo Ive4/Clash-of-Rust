@@ -22,7 +22,7 @@ use crate::{
         VpnBaseline, VpnStartTimeout, VpnTransition,
     },
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use clash_mobile_runtime::{NativeHost, Session, Snapshot, core};
 use core::{api, config, model::contains_query, proxy_order, rule_manager};
@@ -474,7 +474,7 @@ struct State {
     update_path: PathBuf,
     update_generation: u64,
     update_confirmation: Option<core::update::channel::Consent>,
-    subscription_conflict: Option<mobile_ffi::PendingMobileSubscriptionConflict>,
+    subscription_conflict: Option<clash_mobile_runtime::PendingMobileSubscriptionConflict>,
     profile_picker: ProfilePicker,
     theme_picker: Option<i32>,
     rule_set_picker: Option<rule_sets::Pick>,
@@ -2557,7 +2557,11 @@ async fn run_loop(
                     && state.session.settings.claude_protection.is_none()
                     && state.protection_change.is_none()
                     && !state.saved_protection_recovery.is_active()
-                    && geo_schedule.due(&state.session.settings, &state.session.geo, geo_now)
+                    && core::geodata::read_manifest(&state.session.store.runtime())
+                        .ok()
+                        .is_some_and(|manifest| {
+                            geo_schedule.due(&state.session.settings, &manifest, geo_now)
+                        })
                     && let Some(ticket) = geo_gate.begin()
                 {
                     state.geo_updating = true;
@@ -4248,10 +4252,10 @@ async fn handle(state: &mut State, request: Request, updates: &mpsc::Sender<Upda
             .into();
         }
         MobileIntent::UpdateProfile => match session.update_profile_interactive(&a).await? {
-            mobile_ffi::MobileSubscriptionUpdateOutcome::Updated => {
+            clash_mobile_runtime::MobileSubscriptionUpdateOutcome::Updated => {
                 state.notice = language.text("订阅已更新", "Subscription updated").into();
             }
-            mobile_ffi::MobileSubscriptionUpdateOutcome::Conflict(pending) => {
+            clash_mobile_runtime::MobileSubscriptionUpdateOutcome::Conflict(pending) => {
                 state.subscription_conflict = Some(pending);
             }
         },
@@ -4260,7 +4264,10 @@ async fn handle(state: &mut State, request: Request, updates: &mpsc::Sender<Upda
                 state.subscription_conflict = None;
             } else if let Some(conflict) = state.subscription_conflict.take() {
                 let Some(policy) = config::SubscriptionGroupConflictPolicy::parse(&a) else {
-                    bail!(language.text("无效的策略组冲突策略", "Invalid group conflict policy"));
+                    bail!(
+                        "{}",
+                        language.text("无效的策略组冲突策略", "Invalid group conflict policy")
+                    );
                 };
                 session.resolve_subscription_conflict(conflict, policy)?;
                 state.notice = language.text("订阅已更新", "Subscription updated").into();
@@ -4692,10 +4699,13 @@ async fn handle(state: &mut State, request: Request, updates: &mpsc::Sender<Upda
                     .into_iter()
                     .find(|candidate| {
                         candidate.label(language) == a
-                            || candidate.label(Language::SimplifiedChinese) == a
+                            || candidate.label(config::Language::SimplifiedChinese) == a
                     })
             }) else {
-                bail!(language.text("无效的策略组冲突策略", "Invalid group conflict policy"));
+                bail!(
+                    "{}",
+                    language.text("无效的策略组冲突策略", "Invalid group conflict policy")
+                );
             };
             if policy != session.settings.subscription_group_conflict_policy {
                 let mut next = session.settings.clone();
@@ -5684,12 +5694,14 @@ fn project(state: &mut State, appearance: config::appearance::Appearance) -> Pro
             .subscription_conflict
             .as_ref()
             .map_or_else(String::new, |conflict| {
-                let groups = conflict.conflicts.join(if matches!(language, Language::SimplifiedChinese) {
-                    "、"
-                } else {
-                    ", "
-                });
-                if matches!(language, Language::SimplifiedChinese) {
+                let groups = conflict.conflicts.join(
+                    if matches!(language, config::Language::SimplifiedChinese) {
+                        "、"
+                    } else {
+                        ", "
+                    },
+                );
+                if matches!(language, config::Language::SimplifiedChinese) {
                     format!(
                         "更新订阅「{}」时检测到以下同名策略组冲突：{groups}。\n\n选择「以本地为主」将保留本地策略组，其余部分采用更新后的订阅；选择「覆盖（以更新为主）」将采用更新后的订阅策略组。",
                         conflict.profile_name
@@ -6489,6 +6501,9 @@ fn apply(
                         current: group.now.as_str().into(),
                         expanded,
                         testing,
+                        health_available: false,
+                        auto_managed: false,
+                        active_route: false,
                         nodes: stable(
                             previous_groups
                                 .iter()
@@ -6548,6 +6563,7 @@ fn apply(
                         .into(),
                     up: format!("{}/s", bytes(c.rates.map(|r| r.upload).unwrap_or(0))).into(),
                     down: format!("{}/s", bytes(c.rates.map(|r| r.download).unwrap_or(0))).into(),
+                    process: c.metadata.process.to_string().into(),
                     upload: bytes(c.upload).into(),
                     download: bytes(c.download).into(),
                 })

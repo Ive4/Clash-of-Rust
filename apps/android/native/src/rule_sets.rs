@@ -892,13 +892,13 @@ pub(super) fn action(
             } else {
                 RuleSetSource::Https(url.parse()?)
             },
-            format: match *format {
+            format: match format {
                 "yaml" => Format::Yaml,
                 "text" => Format::Text,
                 "mrs" => Format::Mrs,
                 _ => anyhow::bail!("Invalid rule set format"),
             },
-            behavior: match *behavior {
+            behavior: match behavior {
                 "domain" => Behavior::Domain,
                 "ipcidr" => Behavior::IpCidr,
                 "classical" => Behavior::Classical,

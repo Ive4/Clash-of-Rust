@@ -588,7 +588,7 @@ pub(super) async fn check_tun_routes(
             .with_evidence(evidence);
         }
 
-        return CheckResult::pass(
+        CheckResult::pass(
             "network.tun_routes",
             Category::Network,
             title,
@@ -598,7 +598,7 @@ pub(super) async fn check_tun_routes(
             ),
             started.elapsed().as_millis() as u64,
         )
-        .with_evidence(evidence);
+        .with_evidence(evidence)
     }
 
     #[cfg(not(target_os = "linux"))]

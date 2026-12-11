@@ -146,7 +146,7 @@ pub(super) async fn check_tun_privilege(
     #[cfg(target_os = "linux")]
     {
         let _ = resources;
-        return tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || {
             if let Err(error) = platform::check_tun_environment() {
                 return CheckResult::issue(
                     "privilege.tun_env",
@@ -291,13 +291,13 @@ pub(super) async fn check_tun_privilege(
                 "tun_privilege_check_failed",
                 started.elapsed().as_millis() as u64,
             )
-        });
+        })
     }
 
     #[cfg(target_os = "macos")]
     {
         let _ = resources;
-        return tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || {
             let log_exists = platform::network_helper_log().is_some_and(|p| p.is_file());
             match platform::macos::service::probe_status() {
                 Ok((protocol, true)) if protocol == 11 => CheckResult::pass(
@@ -391,7 +391,7 @@ pub(super) async fn check_tun_privilege(
                 "macos_helper_check_failed",
                 started.elapsed().as_millis() as u64,
             )
-        });
+        })
     }
 
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]

@@ -64,6 +64,7 @@ pub use linux_tun::{
 #[cfg(target_os = "linux")]
 pub(crate) use linux_tun::{deb_installed, installed_authorized_status, pkexec_available};
 #[cfg(target_os = "linux")]
+#[allow(dead_code)]
 pub(crate) fn linux_desktop_startup_path() -> Result<std::path::PathBuf> {
     linux::startup_path()
 }
