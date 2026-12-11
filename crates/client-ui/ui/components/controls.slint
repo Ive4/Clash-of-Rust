@@ -120,6 +120,7 @@ export component ContentPanel inherits Panel {
     in property <length> horizontal-padding: Theme.card-padding;
     in property <bool> interactive: false;
     callback clicked();
+    out property <length> content-height: content.preferred-height;
     vertical-stretch: 0;
     height: content.preferred-height;
     if Theme.seasonal && root.postal-envelope: PostalAirmail {
@@ -153,6 +154,7 @@ export component ContentPanel inherits Panel {
 export component RowPanel inherits Panel {
     in property <bool> interactive: false;
     callback clicked();
+    out property <length> content-height: content.preferred-height;
     vertical-stretch: 0;
     height: content.preferred-height;
     if root.interactive: TouchArea {

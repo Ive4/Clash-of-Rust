@@ -1,6 +1,9 @@
-//! Compiles the supported AutoProxy syntax to data used by the preview and PAC.
+//! Compiles PAC subscriptions to data used by the preview and PAC.
+mod domain;
+
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use domain::DomainRules;
 use serde::{Deserialize, Serialize};
 
 const MAX_INPUT: usize = 1024 * 1024;
@@ -16,8 +19,18 @@ pub enum Decision {
     Proxy,
 }
 
+#[derive(Debug)]
+pub struct Rules(CompiledRules);
+
 #[derive(Debug, Serialize)]
-pub struct Rules {
+#[serde(untagged)]
+enum CompiledRules {
+    AutoProxy(AutoProxyRules),
+    Domains(DomainRules),
+}
+
+#[derive(Debug, Default, Serialize)]
+struct AutoProxyRules {
     exceptions: Vec<Rule>,
     proxies: Vec<Rule>,
 }
@@ -42,6 +55,12 @@ enum Rule {
 impl Rules {
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         ensure!(bytes.len() <= MAX_INPUT, "PAC input exceeds 1 MiB");
+        if let Ok(text) = std::str::from_utf8(bytes) {
+            let text = text.trim_start_matches('\u{feff}');
+            if DomainRules::recognizes(text) {
+                return Ok(Self(CompiledRules::Domains(DomainRules::parse(text)?)));
+            }
+        }
         let decoded;
         let input = if bytes.starts_with(b"[") || bytes.starts_with(b"\xef\xbb\xbf") {
             bytes
@@ -65,10 +84,7 @@ impl Rules {
             lines.next().map(str::trim) == Some(HEADER),
             "Invalid AutoProxy header on line 1"
         );
-        let mut rules = Self {
-            exceptions: Vec::new(),
-            proxies: Vec::new(),
-        };
+        let mut rules = AutoProxyRules::default();
         for (index, line) in lines.enumerate() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('!') {
@@ -82,15 +98,18 @@ impl Rules {
                 .with_context(|| format!("Unsupported AutoProxy rule on line {}", index + 2))?;
             destination.push(rule);
         }
-        Ok(rules)
+        Ok(Self(CompiledRules::AutoProxy(rules)))
     }
 
     /// Returns the total number of filters and the number of exception filters.
     pub fn counts(&self) -> (usize, usize) {
-        (
-            self.exceptions.len() + self.proxies.len(),
-            self.exceptions.len(),
-        )
+        match &self.0 {
+            CompiledRules::AutoProxy(rules) => (
+                rules.exceptions.len() + rules.proxies.len(),
+                rules.exceptions.len(),
+            ),
+            CompiledRules::Domains(rules) => (rules.len(), 0),
+        }
     }
 
     pub fn decide(&self, url: &str, host: &str) -> Decision {
@@ -99,10 +118,16 @@ impl Rules {
         if is_local(host) {
             return Decision::Direct;
         }
-        let url = url.to_ascii_lowercase();
-        let (authority, path, tail) = url_parts(&url);
-        let matches = |rule: &Rule| rule.matches(&url, host, authority, path, tail);
-        if !self.exceptions.iter().any(matches) && self.proxies.iter().any(matches) {
+        let proxied = match &self.0 {
+            CompiledRules::AutoProxy(rules) => {
+                let url = url.to_ascii_lowercase();
+                let (authority, path, tail) = url_parts(&url);
+                let matches = |rule: &Rule| rule.matches(&url, host, authority, path, tail);
+                !rules.exceptions.iter().any(matches) && rules.proxies.iter().any(matches)
+            }
+            CompiledRules::Domains(rules) => rules.matches(host),
+        };
+        if proxied {
             Decision::Proxy
         } else {
             Decision::Direct
@@ -111,7 +136,7 @@ impl Rules {
 
     pub fn render(&self, mixed_port: u16) -> Result<String> {
         ensure!(mixed_port != 0, "Invalid PAC proxy port");
-        let rules = serde_json::to_string(self)?;
+        let rules = serde_json::to_string(&self.0)?;
         Ok(format!(
             "var corPacRules = {rules};\nvar corPacProxy = \"PROXY 127.0.0.1:{mixed_port}\";\n{PAC_JS}"
         ))
@@ -586,11 +611,31 @@ function corPacMatch(rule, url, host, authority, path, tail) {
     return !path && hostname === authority && /\.xn--ngstr-lra8j\.com$/.test(hostname) &&
         /2x3|ni5|j5o/.test(hostname);
 }
+function corPacSortedContains(entries, host) {
+    var lo = 0, hi = entries.length;
+    while (lo < hi) {
+        var mid = Math.floor((lo + hi) / 2);
+        if (entries[mid] === host) return true;
+        if (entries[mid] < host) lo = mid + 1;
+        else hi = mid;
+    }
+    return false;
+}
+function corPacDomainListMatches(host, domains) {
+    if (corPacSortedContains(domains.exact, host)) return true;
+    while (true) {
+        if (corPacSortedContains(domains.suffixes, host)) return true;
+        var dot = host.indexOf(".");
+        if (dot < 0) return false;
+        host = host.slice(dot + 1);
+    }
+}
 function FindProxyForURL(url, host) {
     host = corPacFold(host).replace(/\.$/, "");
     if (host === "::1" || host === "[::1]" ||
         (host.indexOf(":") < 0 && host.indexOf(".") < 0) ||
         host.slice(-10) === ".localhost" || /^127(?:\.[0-9]{1,3}){3}$/.test(host)) return "DIRECT";
+    if (corPacRules.suffixes) return corPacDomainListMatches(host, corPacRules) ? corPacProxy : "DIRECT";
     url = corPacFold(url);
     var parts = /^https?:\/\/([^\/?#]*)([\s\S]*)$/.exec(url);
     var authority = parts ? parts[1] : null;
@@ -1053,6 +1098,100 @@ needle.test
             rules.decide("https://boundary.test/p_", "boundary.test"),
             Decision::Direct
         );
+        Ok(())
+    }
+
+    #[test]
+    fn clash_domain_payload_keeps_exact_and_suffix_semantics() -> Result<()> {
+        let raw = "\u{feff}# Domain provider\n---\npayload:\n  - 'one.example.test'\n  - '+.two.example.test'\n  - '+.TWO.EXAMPLE.TEST.'\n  - '+.localhost'\n";
+        let rules = Rules::parse(raw.as_bytes())?;
+        assert_eq!(rules.counts(), (3, 0));
+        let cases = [
+            (
+                "https://one.example.test/",
+                "ONE.EXAMPLE.TEST.",
+                Decision::Proxy,
+            ),
+            (
+                "https://sub.one.example.test/",
+                "sub.one.example.test",
+                Decision::Direct,
+            ),
+            (
+                "https://two.example.test/",
+                "two.example.test",
+                Decision::Proxy,
+            ),
+            (
+                "https://a.b.two.example.test/",
+                "a.b.two.example.test",
+                Decision::Proxy,
+            ),
+            (
+                "https://not-two.example.test/",
+                "not-two.example.test",
+                Decision::Direct,
+            ),
+            (
+                "https://two.example.test.evil.test/",
+                "two.example.test.evil.test",
+                Decision::Direct,
+            ),
+            ("https://a.localhost/", "a.localhost", Decision::Direct),
+        ];
+        for (url, host, expected) in cases {
+            assert_eq!(rules.decide(url, host), expected, "{host}");
+        }
+        if let Some(node) = env::var_os("COR_PAC_NODE") {
+            run_node(&node, &rules, &cases)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn clash_domain_payload_rejects_data_outside_the_supported_subset() {
+        for input in [
+            "payload: []",
+            "payload: [null]",
+            "payload: ['+.']",
+            "payload: ['*.example.test']",
+            "payload: ['.example.test']",
+            "payload: ['DOMAIN-SUFFIX,example.test']",
+            "payload: ['192.0.2.0/24']",
+            "payload: ['https://example.test/path']",
+            "payload: [example.test]\nproxies: []",
+        ] {
+            assert!(Rules::parse(input.as_bytes()).is_err(), "{input}");
+        }
+    }
+
+    #[test]
+    fn loyalsoldier_fixture_fits_the_browser_script_limit() -> Result<()> {
+        let Some(path) = env::var_os("COR_PAC_LOYALSOLDIER_FIXTURE") else {
+            return Ok(());
+        };
+        let input = fs::read(path)?;
+        let rules = Rules::parse(&input)?;
+        let script_len = rules.render(u16::MAX)?.len();
+        let (count, exceptions) = rules.counts();
+        assert!(count > 20_000);
+        assert_eq!(exceptions, 0);
+        assert!(script_len <= 1024 * 1024);
+        println!(
+            "Loyalsoldier: {count} entries, {} input bytes, {script_len} PAC bytes",
+            input.len()
+        );
+        let cases = [
+            ("https://cursor.com/", "cursor.com", Decision::Proxy),
+            ("https://www.figma.com/", "www.figma.com", Decision::Proxy),
+            ("https://example.test/", "example.test", Decision::Direct),
+        ];
+        for (url, host, expected) in cases {
+            assert_eq!(rules.decide(url, host), expected, "{host}");
+        }
+        if let Some(node) = env::var_os("COR_PAC_NODE") {
+            run_node(&node, &rules, &cases)?;
+        }
         Ok(())
     }
 

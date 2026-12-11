@@ -1,7 +1,7 @@
 import { PageSurface } from "../components/motion.slint";
 import { UiData, UiActions, Intent } from "../state.slint";
 import { Theme } from "../theme/palette.slint";
-import { PageScroll, ContentPanel, ActionButton, Field, Paragraph, Caption, Divider, SettingRow } from "../components/controls.slint";
+import { PageScroll, ContentPanel, ActionButton, Field, Paragraph, Caption, Divider, Select, SettingRow } from "../components/controls.slint";
 import { NetworkTools, NetworkToolMenu, NetworkToolHeading, NetworkToolOptions } from "../components/network-tools.slint";
 import { GeometryTarget } from "../components/geometry.slint";
 
@@ -64,6 +64,19 @@ export component NetworkPage inherits PageSurface {
                 }
                 if UiData.pac-loaded && UiData.pac-subscription: VerticalLayout {
                     spacing: Theme.content-gap;
+                    Select {
+                        geometry-key: "pac:subscription-preset";
+                        enabled: UiData.pac-mutable && !UiData.pac-busy;
+                        options: ["loyalsoldier", "gfwlist", "custom"];
+                        value: UiData.pac-preset;
+                        popup-context: UiData.pac-preset;
+                        display-value(value) => {
+                            value == "loyalsoldier" ? @tr("Loyalsoldier（推荐，覆盖更广）")
+                            : value == "gfwlist" ? @tr("GFWList（官方原版）")
+                            : @tr("自定义 HTTPS 地址")
+                        }
+                        selected(index, value) => { UiActions.dispatch(Intent.pac-source, value, ""); }
+                    }
                     Field {
                         placeholder: @tr("PAC 订阅 HTTPS 地址"); text <=> UiData.pac-url;
                         enabled: UiData.pac-mutable && !UiData.pac-busy;

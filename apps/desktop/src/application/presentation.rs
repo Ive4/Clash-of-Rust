@@ -995,6 +995,7 @@ impl App {
             ))
         );
         text!(get_pac_url, set_pac_url, &pac.url);
+        text!(get_pac_preset, set_pac_preset, pac.preset_key());
         text!(get_pac_target, set_pac_target, &pac.target);
         text!(get_pac_error, set_pac_error, pac.error_in(language));
         let preview = pac

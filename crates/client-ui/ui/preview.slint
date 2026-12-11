@@ -40,7 +40,6 @@ export component Preview inherits AppWindow {
     changed preview-proxy-tun => { UiData.proxy-tun = root.preview-proxy-tun; }
     in-out property <bool> preview-proxy-pac;
     changed preview-proxy-pac => { UiData.proxy-pac = root.preview-proxy-pac; }
-    in-out property <bool> preview-proxy-drawer <=> root.proxy-drawer-open;
     in-out property <int> preview-page <=> UiData.page;
     in-out property <int> preview-network-tool <=> UiData.network-tool;
     changed preview-network-tool => {

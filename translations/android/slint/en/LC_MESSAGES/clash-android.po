@@ -649,6 +649,12 @@ msgstr "Check network again"
 msgid "服务状态"
 msgstr "Service status"
 
+msgid "服务检测中"
+msgstr "Checking services"
+
+msgid "重新检测服务状态"
+msgstr "Check services again"
+
 msgid "活跃连接"
 msgstr "Active connections"
 

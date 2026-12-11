@@ -647,7 +647,7 @@
   "output_value_pending_restart": "待重启内核生效",
   "output_value_minutes": "{minutes} 分钟",
   "help_describe_pac_status": "查看当前 PAC 来源和生效版本",
-  "help_describe_pac_set": "验证并保存 HTTPS PAC 订阅",
+  "help_describe_pac_set": "验证并保存预设或自定义 HTTPS PAC 订阅",
   "help_describe_pac_refresh": "立即检查 PAC 订阅更新",
   "help_describe_pac_test": "预览生效 PAC 对域名或 HTTP(S) URL 的决策",
   "help_describe_pac_builtin": "改用内置 PAC",

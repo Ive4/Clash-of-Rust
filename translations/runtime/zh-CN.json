@@ -165,6 +165,7 @@
   "pac_error_download_route": "没有可用的 PAC 下载路由",
   "pac_error_download_http": "PAC 订阅返回 HTTP",
   "pac_error_input_large": "PAC 输入超过 1 MiB",
+  "pac_error_script_large": "生成的 PAC 脚本超过浏览器 1 MiB 上限",
   "pac_error_disconnected": "请求已断开，更新已取消",
   "pac_error_stopped": "内核已停止，更新已取消",
   "pac_error_cache_unreadable": "无法读取 PAC 缓存，当前使用内置默认",

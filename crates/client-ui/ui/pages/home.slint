@@ -10,62 +10,59 @@ import { ChoiceBar } from "../components/sections.slint";
 import { NetworkOverview } from "../components/desktop-overview.slint";
 import { HomeConnections } from "../components/home-section.slint";
 
-component ProxyStatusChip inherits Rectangle {
-    in property <string> text;
+component ProxyMethodIndicator inherits Rectangle {
+    in property <string> label;
     in property <bool> active;
-    min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
-    border-radius: 7px;
-    border-width: 1px;
-    border-color: root.active ? Theme.accent.with-alpha(0.55) : transparent;
-    background: root.active ? Theme.accent-wash : transparent;
-    animate background, border-color { duration: Motion.fast; enabled: Motion.active; }
-    Label {
-        width: parent.width - 8px;
-        height: parent.height;
-        text: root.text;
-        font-size: Theme.detail-size;
-        font-weight: root.active ? 600 : 400;
-        color: root.active ? Theme.accent : Theme.secondary;
-        horizontal-alignment: center;
-    }
-}
-
-component ProxyStatusTrigger inherits Rectangle {
-    in property <bool> system-active;
-    in property <bool> tun-active;
-    in property <bool> pac-active;
-    in property <bool> drawer-open;
+    in property <bool> error;
     in property <bool> enabled: true;
-    in property <length> available-width: 220px;
+    in property <string> geometry-key;
     callback clicked();
     property <bool> interactive: root.enabled && !ControlAccess.modal-blocked() && !ControlAccess.notice-blocked();
     property <bool> keyboard-focus: false;
     property <bool> pressed: root.interactive && area.pressed;
     property <length> press-offset: root.pressed ? 1px : 0px;
     animate press-offset { duration: Motion.fast; easing: ease-out; enabled: Motion.active; }
-    if UiGeometry.enabled: GeometryTarget {
-        key: "proxy-drawer-trigger";
+    if UiGeometry.enabled && root.geometry-key != "": GeometryTarget {
+        key: root.geometry-key;
         bounds: [root.absolute-position.x, root.absolute-position.y, root.width, root.height];
     }
-    accessible-role: button;
-    accessible-label: @tr("代理方式");
+    accessible-role: checkbox;
+    accessible-checked: root.active;
+    accessible-label: root.label;
     accessible-action-default => { if root.interactive { root.clicked(); } }
     forward-focus: key-scope;
-    width: root.available-width;
-    height: Theme.control-height;
-    border-radius: 10px;
+    min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
+    border-radius: 7px;
     border-width: 1px;
     border-color: root.interactive && root.keyboard-focus && key-scope.has-focus ? Theme.ink
-        : root.drawer-open || (root.interactive && area.has-hover) ? Theme.accent : Theme.subtle-line;
-    background: Theme.inset;
+        : root.error ? Theme.danger.with-alpha(0.45)
+        : root.active ? Theme.success.with-alpha(0.42)
+        : root.interactive && area.has-hover ? Theme.line : transparent;
+    background: root.error ? Theme.danger-wash
+        : root.active ? Theme.success-wash
+        : root.interactive && area.has-hover ? Theme.chrome-hover : transparent;
     opacity: root.enabled ? 1 : 0.55;
-    animate border-color, opacity { duration: Motion.fast; enabled: Motion.active; }
+    animate background, border-color, opacity { duration: Motion.fast; enabled: Motion.active; }
     HorizontalLayout {
         x: 0px; y: root.press-offset; width: parent.width; height: parent.height;
-        padding: 3px; spacing: 2px; cross-axis-alignment: center;
-        ProxyStatusChip { height: parent.height - 6px; text: @tr("系统代理"); active: root.system-active; }
-        ProxyStatusChip { height: parent.height - 6px; text: "TUN"; active: root.tun-active; }
-        ProxyStatusChip { height: parent.height - 6px; text: "PAC"; active: root.pac-active; }
+        padding-left: 5px; padding-right: 5px;
+        spacing: 5px; alignment: center; cross-axis-alignment: center;
+        Rectangle {
+            width: 7px; height: 7px; border-radius: 3.5px;
+            horizontal-stretch: 0; vertical-stretch: 0;
+            background: root.error ? Theme.danger
+                : root.active ? Theme.success
+                : Theme.muted.with-alpha(0.45);
+            animate background { duration: Motion.fast; enabled: Motion.active; }
+        }
+        Label {
+            text: root.label;
+            font-size: Theme.detail-size;
+            font-weight: root.active || root.error ? 600 : 400;
+            color: root.error ? Theme.danger
+                : root.active ? Theme.ink
+                : Theme.secondary;
+        }
     }
     key-scope := FocusScope {
         enabled: root.interactive;
@@ -83,6 +80,49 @@ component ProxyStatusTrigger inherits Rectangle {
             root.keyboard-focus = false;
             key-scope.focus();
             root.clicked();
+        }
+    }
+}
+
+component ProxyMethodBar inherits Rectangle {
+    in property <bool> system-active;
+    in property <bool> tun-active;
+    in property <bool> pac-active;
+    in property <bool> system-error;
+    in property <bool> tun-error;
+    in property <bool> pac-error;
+    in property <bool> enabled: true;
+    in property <length> available-width: 220px;
+    callback toggled(string);
+    if UiGeometry.enabled: GeometryTarget {
+        key: "proxy-method-bar";
+        bounds: [root.absolute-position.x, root.absolute-position.y, root.width, root.height];
+    }
+    width: root.available-width;
+    height: Theme.control-height;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: Theme.subtle-line;
+    background: Theme.inset;
+    HorizontalLayout {
+        padding: 3px; spacing: 3px; cross-axis-alignment: center;
+        ProxyMethodIndicator {
+            height: parent.height - 6px; label: @tr("系统代理");
+            geometry-key: "proxy-toggle:system";
+            active: root.system-active; error: root.system-error; enabled: root.enabled;
+            clicked => { root.toggled("system"); }
+        }
+        ProxyMethodIndicator {
+            height: parent.height - 6px; label: "TUN";
+            geometry-key: "proxy-toggle:tun";
+            active: root.tun-active; error: root.tun-error; enabled: root.enabled;
+            clicked => { root.toggled("tun"); }
+        }
+        ProxyMethodIndicator {
+            height: parent.height - 6px; label: "PAC";
+            geometry-key: "proxy-toggle:pac";
+            active: root.pac-active; error: root.pac-error; enabled: root.enabled;
+            clicked => { root.toggled("pac"); }
         }
     }
 }
@@ -114,18 +154,23 @@ component TelemetryCell inherits Rectangle {
 }
 
 export component HomePage inherits PageSurface {
-    in-out property <bool> proxy-drawer-open;
     property <bool> any-proxy: UiData.proxy-system || UiData.proxy-tun || UiData.proxy-pac;
     property <bool> combined-proxy: UiData.proxy-tun && (UiData.proxy-system || UiData.proxy-pac);
     property <bool> controls-enabled: UiData.running && !UiData.working && !UiData.protected && !UiData.protection-pending;
+    property <bool> system-error: UiData.retry-core || (UiData.proxy-system && (!UiData.running || UiData.network-alert != ""));
+    property <bool> tun-error: UiData.retry-core || (UiData.proxy-tun && (!UiData.running || UiData.network-alert != ""));
+    property <bool> pac-error: UiData.retry-core || (UiData.proxy-pac && (UiData.pac-error != "" || !UiData.running || UiData.network-alert != ""));
     property <bool> split-hero: root.width >= 660px && Theme.text-scale <= 1.25;
     property <length> hero-controls-width: root.split-hero
         ? max(240px, (root.width - 10px) * 0.58 - 28px)
         : max(180px, root.width - 28px);
     property <bool> stacked-footer: Theme.text-scale > 1.25 || root.hero-controls-width < 340px * Theme.text-scale;
-    property <length> footer-choice-width: root.stacked-footer
+    property <length> mode-choice-width: root.stacked-footer
         ? root.hero-controls-width
-        : max(150px, (root.hero-controls-width - 8px) / 2);
+        : max(136px, (root.hero-controls-width - 8px) * 0.43);
+    property <length> proxy-bar-width: root.stacked-footer
+        ? root.hero-controls-width
+        : max(168px, root.hero-controls-width - 8px - root.mode-choice-width);
     property <string> route-summary: UiData.proxy-tun && UiData.proxy-system ? @tr("TUN + 系统代理")
         : UiData.proxy-tun && UiData.proxy-pac ? @tr("TUN + PAC")
         : UiData.proxy-tun ? @tr("TUN 全局接管")
@@ -212,20 +257,22 @@ export component HomePage inherits PageSurface {
                                 col: 0; row: 0;
                                 options: [@tr("规则"), @tr("全局"), @tr("直连")];
                                 selected: UiData.mode;
-                                available-width: root.footer-choice-width;
+                                available-width: root.mode-choice-width;
                                 enabled: root.controls-enabled;
                                 chosen(index) => { UiActions.dispatch(Intent.mode, "" + index, ""); }
                             }
-                            ProxyStatusTrigger {
+                            ProxyMethodBar {
                                 col: root.stacked-footer ? 0 : 1;
                                 row: root.stacked-footer ? 1 : 0;
-                                available-width: root.footer-choice-width;
+                                available-width: root.proxy-bar-width;
                                 system-active: UiData.proxy-system;
                                 tun-active: UiData.proxy-tun;
                                 pac-active: UiData.proxy-pac;
-                                drawer-open: root.proxy-drawer-open;
-                                enabled: (UiData.ready || UiData.running) && !UiData.exiting;
-                                clicked => { root.proxy-drawer-open = !root.proxy-drawer-open; }
+                                system-error: root.system-error;
+                                tun-error: root.tun-error;
+                                pac-error: root.pac-error;
+                                enabled: root.controls-enabled;
+                                toggled(method) => { UiActions.dispatch(Intent.proxy-toggle, method, ""); }
                             }
                         }
                     }
@@ -341,20 +388,22 @@ export component HomePage inherits PageSurface {
                                 col: 0; row: 0;
                                 options: [@tr("规则"), @tr("全局"), @tr("直连")];
                                 selected: UiData.mode;
-                                available-width: root.footer-choice-width;
+                                available-width: root.mode-choice-width;
                                 enabled: root.controls-enabled;
                                 chosen(index) => { UiActions.dispatch(Intent.mode, "" + index, ""); }
                             }
-                            ProxyStatusTrigger {
+                            ProxyMethodBar {
                                 col: root.stacked-footer ? 0 : 1;
                                 row: root.stacked-footer ? 1 : 0;
-                                available-width: root.footer-choice-width;
+                                available-width: root.proxy-bar-width;
                                 system-active: UiData.proxy-system;
                                 tun-active: UiData.proxy-tun;
                                 pac-active: UiData.proxy-pac;
-                                drawer-open: root.proxy-drawer-open;
-                                enabled: (UiData.ready || UiData.running) && !UiData.exiting;
-                                clicked => { root.proxy-drawer-open = !root.proxy-drawer-open; }
+                                system-error: root.system-error;
+                                tun-error: root.tun-error;
+                                pac-error: root.pac-error;
+                                enabled: root.controls-enabled;
+                                toggled(method) => { UiActions.dispatch(Intent.proxy-toggle, method, ""); }
                             }
                         }
                     }

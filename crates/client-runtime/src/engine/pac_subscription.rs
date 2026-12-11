@@ -15,12 +15,50 @@ use std::{
 };
 use tokio::sync::{Mutex as OwnerMutex, watch};
 
-pub const DEFAULT_PAC_SUBSCRIPTION_URL: &str =
-    "https://raw.githubusercontent.com/gfwlist/gfwlist/master/gfwlist.txt";
+pub const DEFAULT_PAC_SUBSCRIPTION_URL: &str = PacSubscriptionPreset::Loyalsoldier.url();
 
 const LIMIT: usize = 1024 * 1024;
+const BROWSER_SCRIPT_LIMIT: usize = 1024 * 1024;
 const INTERVAL: u64 = 6 * 60 * 60;
 const SOURCE_FILE: &str = "pac-source.json";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PacSubscriptionPreset {
+    Loyalsoldier,
+    GfwList,
+}
+
+impl PacSubscriptionPreset {
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "loyalsoldier" => Some(Self::Loyalsoldier),
+            "gfwlist" => Some(Self::GfwList),
+            _ => None,
+        }
+    }
+
+    pub fn from_url(url: &str) -> Option<Self> {
+        [Self::Loyalsoldier, Self::GfwList]
+            .into_iter()
+            .find(|preset| preset.url() == url.trim())
+    }
+
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Loyalsoldier => "loyalsoldier",
+            Self::GfwList => "gfwlist",
+        }
+    }
+
+    pub const fn url(self) -> &'static str {
+        match self {
+            Self::Loyalsoldier => {
+                "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/proxy.txt"
+            }
+            Self::GfwList => "https://raw.githubusercontent.com/gfwlist/gfwlist/master/gfwlist.txt",
+        }
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -55,7 +93,9 @@ fn auto_update_default() -> bool {
 
 impl PacSource {
     pub fn subscription(input: &str, auto_update: bool) -> Result<Self> {
-        let url = Url::parse(input.trim()).context("PAC 订阅需要无凭据的 HTTPS URL")?;
+        let input = input.trim();
+        let input = PacSubscriptionPreset::from_key(input).map_or(input, |preset| preset.url());
+        let url = Url::parse(input).context("PAC 订阅需要无凭据的 HTTPS URL")?;
         validate_url(&url)?;
         Ok(Self::Subscription { url, auto_update })
     }
@@ -137,6 +177,7 @@ pub fn localize_pac_error(error: &str, language: clash_client_core::config::Lang
         messages::pac_error_download_route,
         messages::pac_error_download_http,
         messages::pac_error_input_large,
+        messages::pac_error_script_large,
         messages::pac_error_disconnected,
         messages::pac_error_stopped,
         messages::pac_error_cache_unreadable,
@@ -193,6 +234,10 @@ impl Snapshot {
 
     fn subscription(source: PacSource, bytes: &[u8], now: Option<u64>) -> Result<Self> {
         let rules = Rules::parse(bytes)?;
+        ensure!(
+            rules.render(u16::MAX)?.len() <= BROWSER_SCRIPT_LIMIT,
+            "生成的 PAC 脚本超过浏览器 1 MiB 上限"
+        );
         let (count, exceptions) = rules.counts();
         Ok(Self {
             status: PacStatus {
@@ -895,6 +940,63 @@ mod tests {
         assert!(unknown.status.revision.is_none());
         assert!(unknown.rules.is_none());
         assert!(unknown.preview("example.test").is_err());
+    }
+
+    #[tokio::test]
+    async fn pac_domain_subscription_persists_and_an_oversize_refresh_keeps_it() {
+        use std::fmt::Write as _;
+
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::at(root.path().to_owned()).unwrap();
+        let shared = Arc::new(OwnerMutex::new(fixture(store.clone())));
+        let generation = shared.lock().await.view_revision();
+        let source = PacSource::subscription("loyalsoldier", true).unwrap();
+        let good = b"payload:\n  - 'single.example.test'\n  - '+.proxy.example.test'\n";
+        let before = change_with(
+            &shared,
+            Some((source.clone(), generation)),
+            None,
+            None,
+            |url, _| async move {
+                assert_eq!(url.as_str(), DEFAULT_PAC_SUBSCRIPTION_URL);
+                Ok(good.to_vec())
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!((before.rules, before.exceptions), (2, 0));
+        let reloaded = Snapshot::load(&store);
+        assert_eq!(reloaded.status.source, source);
+        assert_eq!(reloaded.status.revision, before.revision);
+        assert_eq!(
+            reloaded.preview("a.proxy.example.test").unwrap().decision,
+            Decision::Proxy
+        );
+        assert_eq!(
+            reloaded.preview("a.single.example.test").unwrap().decision,
+            Decision::Direct
+        );
+
+        let mut oversized = "[AutoProxy 0.2.9]\n".to_owned();
+        for index in 0..24_000 {
+            writeln!(&mut oversized, "||{index}.example.test").unwrap();
+        }
+        assert!(oversized.len() <= LIMIT);
+        let manifest = std::fs::read(root.path().join(SOURCE_FILE)).unwrap();
+        let error = change_with(&shared, None, None, None, |_, _| async {
+            Ok(oversized.into_bytes())
+        })
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("1 MiB"));
+        let after = shared.lock().await.pac_status();
+        assert_eq!(after.source, before.source);
+        assert_eq!(after.revision, before.revision);
+        assert_eq!(after.last_success_unix, before.last_success_unix);
+        assert_eq!(
+            std::fs::read(root.path().join(SOURCE_FILE)).unwrap(),
+            manifest
+        );
     }
 
     #[tokio::test]

@@ -17,7 +17,6 @@ import { ConnectionPower } from "components/brand.slint";
 import { WindowControl } from "components/window-control.slint";
 import { GeometryTarget } from "components/geometry.slint";
 import { RuleShortcutsDialog } from "components/rule-shortcuts.slint";
-import { ProxyDrawer } from "components/proxy-drawer.slint";
 import { SeasonalGreeting } from "components/seasonal-greeting.slint";
 import { ProtectionBadge, ProtectionAlert } from "components/protection-status.slint";
 import { HomePage } from "pages/home.slint";
@@ -52,7 +51,7 @@ export component AppWindow inherits Window {
     animate background { duration: Motion.appearance; enabled: Motion.active; }
     in-out property <bool> dark <=> UiData.dark;
     in-out property <int> page <=> UiData.page;
-    changed page => { YamlDocument.close(); if self.page != 0 { root.proxy-drawer-open = false; } if self.page != 9 { root.theme-manager-open = false; } }
+    changed page => { YamlDocument.close(); if self.page != 9 { root.theme-manager-open = false; } }
     property <bool> document-protected: UiData.protected || UiData.protection-pending;
     changed document-protected => { YamlDocument.protected = self.document-protected; }
     init => { YamlDocument.protected = self.document-protected; }
@@ -85,7 +84,6 @@ export component AppWindow inherits Window {
     property <int> settings-navigation-request: -1;
     in-out property <bool> theme-manager-open;
     in-out property <bool> rule-shortcuts-open;
-    in-out property <bool> proxy-drawer-open;
     property <string> rule-profile: UiData.rule-profile-id;
     property <string> previous-rule-profile;
     changed rule-profile => {
@@ -107,9 +105,6 @@ export component AppWindow inherits Window {
     keys := FocusScope {
         width: parent.width; height: parent.height;
         capture-key-pressed(event) => {
-            if root.proxy-drawer-open && event.text == Key.Escape {
-                root.proxy-drawer-open = false; return accept;
-            }
             if root.rule-shortcuts-open && event.text == Key.Escape {
                 root.rule-shortcuts-open = false; return accept;
             }
@@ -285,7 +280,7 @@ export component AppWindow inherits Window {
             page-host := Rectangle {
                 vertical-stretch: 1; min-height: 0px; clip: true;
                 GeometryTarget { key: "content"; bounds: [page-host.absolute-position.x, page-host.absolute-position.y, page-host.width, page-host.height]; }
-                if UiData.page == 0: HomePage { proxy-drawer-open <=> root.proxy-drawer-open; }
+                if UiData.page == 0: HomePage { }
                 if UiData.page == 1: ProxiesPage { }
                 if UiData.page == 2 && YamlDocument.mode == 0: SubscriptionsPage { }
                 if UiData.page == 3: ConnectionsPage { }
@@ -420,14 +415,9 @@ export component AppWindow inherits Window {
             : @tr("修改保留为草稿，请在规则页应用。");
         toggled(index, value) => { UiActions.dispatch(Intent.rule-toggle, "" + index, value ? "true" : "false"); }
     }
-    ProxyDrawer {
-        x: 0px; y: 44px; width: root.width; height: root.height - self.y;
-        opened <=> root.proxy-drawer-open;
-        blocked: UiData.page != 0 || UiData.modal != 0 || UiData.notice-modal;
-    }
     SeasonalGreeting {
         blocked: !UiData.ready || UiData.exiting || UiData.modal != 0 || UiData.notice-modal
-            || root.proxy-drawer-open || root.rule-shortcuts-open || root.theme-manager-open || YamlDocument.mode != 0;
+            || root.rule-shortcuts-open || root.theme-manager-open || YamlDocument.mode != 0;
         dismissed(hide-future) => { UiActions.dispatch(Intent.dismiss-seasonal-greeting, hide-future ? "true" : "false", ""); }
         visit-website => { UiActions.dispatch(Intent.open-website, "", ""); }
     }

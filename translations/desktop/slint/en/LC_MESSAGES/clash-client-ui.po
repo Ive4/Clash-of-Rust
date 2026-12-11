@@ -775,6 +775,12 @@ msgstr "Check network again"
 msgid "服务状态"
 msgstr "Service status"
 
+msgid "服务检测中"
+msgstr "Checking services"
+
+msgid "重新检测服务状态"
+msgstr "Check services again"
+
 msgid "{} 条 ›"
 msgstr "{} ›"
 
@@ -1432,6 +1438,15 @@ msgstr "Built-in PAC"
 msgid "订阅规则"
 msgstr "Subscription rules"
 
+msgid "Loyalsoldier（推荐，覆盖更广）"
+msgstr "Loyalsoldier (recommended, broader coverage)"
+
+msgid "GFWList（官方原版）"
+msgstr "GFWList (official)"
+
+msgid "自定义 HTTPS 地址"
+msgstr "Custom HTTPS URL"
+
 msgid "PAC 订阅 HTTPS 地址"
 msgstr "PAC subscription HTTPS URL"
 
@@ -1530,6 +1545,9 @@ msgstr "Outcome"
 
 msgid "DNS 服务器"
 msgstr "DNS server"
+
+msgid "更多"
+msgstr "More"
 
 msgid "订阅扩展"
 msgstr "Subscription extension"

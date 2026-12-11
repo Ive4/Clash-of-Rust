@@ -165,6 +165,7 @@
   "pac_error_download_route": "No route is available for the PAC download",
   "pac_error_download_http": "The PAC subscription returned HTTP",
   "pac_error_input_large": "PAC input exceeds 1 MiB",
+  "pac_error_script_large": "The generated PAC script exceeds the 1 MiB browser limit",
   "pac_error_disconnected": "The request disconnected; update cancelled",
   "pac_error_stopped": "The core stopped; update cancelled",
   "pac_error_cache_unreadable": "PAC cache could not be read; the built-in PAC is in use",

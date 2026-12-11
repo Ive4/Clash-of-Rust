@@ -647,7 +647,7 @@
   "output_value_pending_restart": "Restart the core to apply",
   "output_value_minutes": "{minutes} min",
   "help_describe_pac_status": "Show the current PAC source and effective revision",
-  "help_describe_pac_set": "Validate and save an HTTPS PAC subscription",
+  "help_describe_pac_set": "Validate and save a preset or custom HTTPS PAC subscription",
   "help_describe_pac_refresh": "Check for a PAC subscription update now",
   "help_describe_pac_test": "Preview the effective PAC decision for a domain or HTTP(S) URL",
   "help_describe_pac_builtin": "Use the built-in PAC",

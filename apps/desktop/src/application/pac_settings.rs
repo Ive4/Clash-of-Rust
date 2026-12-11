@@ -4,7 +4,7 @@ use clash_of_rust::{
     control::{Command, desktop_pac_request},
     engine::{
         DEFAULT_PAC_SUBSCRIPTION_URL, PacEffective, PacPreview, PacSource, PacStatus,
-        localize_pac_error,
+        PacSubscriptionPreset, localize_pac_error,
     },
 };
 use std::time::Instant;
@@ -20,6 +20,7 @@ pub(super) struct State {
     pub target: String,
     pub error: String,
     pub preview: Option<PacPreview>,
+    custom_url: String,
     status_error: String,
     base_source: Option<PacSource>,
     source_conflict: bool,
@@ -76,6 +77,9 @@ impl State {
                             (true, url.to_string(), *auto_update)
                         }
                     };
+                    if self.subscription && self.preset_key() == "custom" {
+                        self.custom_url.clone_from(&self.url);
+                    }
                     self.dirty = false;
                 }
                 if !self.dirty || rebase {
@@ -117,10 +121,34 @@ impl State {
 
     pub fn select_source(&mut self, subscription: bool) {
         self.dirty = true;
-        self.subscription = subscription;
-        if subscription && self.url.is_empty() {
+        if subscription && !self.subscription && self.url.is_empty() {
             self.url = DEFAULT_PAC_SUBSCRIPTION_URL.into();
             self.auto_update = true;
+        }
+        self.subscription = subscription;
+    }
+
+    pub(super) fn preset_key(&self) -> &'static str {
+        PacSubscriptionPreset::from_url(&self.url).map_or("custom", PacSubscriptionPreset::key)
+    }
+
+    fn edit_url(&mut self, value: &str) {
+        self.url = value.into();
+        if self.preset_key() == "custom" {
+            self.custom_url.clone_from(&self.url);
+        }
+        self.dirty = true;
+    }
+
+    fn select_preset(&mut self, key: &str) {
+        if !self.subscription {
+            return;
+        }
+        if let Some(preset) = PacSubscriptionPreset::from_key(key) {
+            self.edit_url(preset.url());
+        } else if key == "custom" {
+            self.url.clone_from(&self.custom_url);
+            self.dirty = true;
         }
     }
 }
@@ -137,12 +165,15 @@ impl App {
                 return self.request_pac(Command::PacStatus, true);
             }
             Intent::PacSource => {
-                state.select_source(value == "subscription");
+                match value {
+                    "builtin" => state.select_source(false),
+                    "subscription" => state.select_source(true),
+                    key => state.select_preset(key),
+                }
                 return Task::none();
             }
             Intent::PacUrl => {
-                state.url = value.into();
-                state.dirty = true;
+                state.edit_url(value);
                 return Task::none();
             }
             Intent::PacAutoUpdate => {
@@ -264,6 +295,41 @@ impl Reply {
             effect: Effect::Read { rebase: false },
         }
     }
+}
+
+#[test]
+fn pac_subscription_presets_are_defaults_for_new_drafts_only() {
+    let mut state = State::default();
+    state.accept(Reply::fixture(PacStatus::default()));
+    state.select_source(true);
+    assert_eq!(state.preset_key(), "loyalsoldier");
+    assert_eq!(state.url, PacSubscriptionPreset::Loyalsoldier.url());
+    assert_eq!(state.status.as_ref().unwrap().source, PacSource::Builtin);
+
+    let existing = PacStatus {
+        source: PacSource::subscription("gfwlist", false).unwrap(),
+        ..Default::default()
+    };
+    state.accept(Reply {
+        status: Ok(existing),
+        effect: Effect::Changed {
+            source: true,
+            result: Ok(()),
+        },
+    });
+    assert_eq!(state.preset_key(), "gfwlist");
+    assert!(!state.auto_update);
+    state.select_preset("loyalsoldier");
+    assert_eq!(state.preset_key(), "loyalsoldier");
+    assert!(!state.auto_update);
+    state.select_preset("custom");
+    assert_eq!(state.preset_key(), "custom");
+    state.edit_url("https://custom.example.test/domains");
+    state.select_preset("gfwlist");
+    assert_eq!(state.preset_key(), "gfwlist");
+    state.select_preset("custom");
+    assert_eq!(state.url, "https://custom.example.test/domains");
+    assert!(!state.auto_update);
 }
 
 #[test]

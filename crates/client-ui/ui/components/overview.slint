@@ -112,14 +112,28 @@ export component ServiceStatus inherits HomeSection {
     in property <[OverviewItem]> items;
     in property <string> status;
     in property <length> available-width;
+    in property <bool> busy;
+    in property <bool> enabled: true;
     in property <length> body-size: Theme.detail-size;
     in property <length> detail-size: 11.5px * Theme.text-scale;
     in property <length> title-size: 14.5px * Theme.text-scale;
     in property <length> control-size: max(28px, Theme.body-size * 1.4 + 6px);
     property <int> columns: root.available-width / Theme.text-scale >= 780px ? 4 : root.available-width / Theme.text-scale >= 280px ? 2 : 1;
+    callback refresh-requested();
     HomeSectionHeader {
         title: @tr("服务状态"); title-size: root.title-size; control-size: root.control-size;
         if Theme.text-scale <= 1.25: Caption { text: root.status; font-size: root.body-size; horizontal-alignment: right; }
+        ActionButton {
+            geometry-key: "service-overview-refresh";
+            quiet: true; compact: true; width: root.control-size; height: root.control-size;
+            busy: root.busy; enabled: root.enabled && !root.busy;
+            accessible-label: root.busy ? @tr("服务检测中") : @tr("重新检测服务状态");
+            Image {
+                source: @image-url("../icons/refresh.svg"); colorize: Theme.secondary;
+                width: 20px; height: 20px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+            }
+            clicked => { root.refresh-requested(); }
+        }
     }
     Divider { }
     if Theme.text-scale > 1.25: Paragraph { text: root.status; font-size: root.body-size; color: Theme.secondary; }

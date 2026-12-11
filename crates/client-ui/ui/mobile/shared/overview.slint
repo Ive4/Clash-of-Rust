@@ -14,6 +14,9 @@ export component MobileNetworkInfo inherits NetworkInfo {
 
 export component MobileServices inherits ServiceStatus {
     items: MobileData.overview-services; status: MobileData.overview-status;
+    busy: MobileData.overview-busy;
+    enabled: !MobileData.working && !MobileView.modal && !MobileView.notice-modal;
     body-size: MobileTypography.font-size(13); detail-size: MobileTypography.font-size(12);
     title-size: MobileTypography.font-size(16); control-size: 48px;
+    refresh-requested => { MobileActions.request(MobileIntent.overview-refresh, "", ""); }
 }

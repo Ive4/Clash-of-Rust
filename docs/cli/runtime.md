@@ -61,7 +61,7 @@ Linux 服务器可直接安装现有 DEB 并在 SSH 中使用 `cor`，无需启�
 | 命令 | 作用 |
 | --- | --- |
 | `pac status` | 查看当前来源、生效状态、版本、规则和例外计数、最近成功及失败 |
-| `pac set URL [--no-auto-update]` | 验证并保存无凭据的 HTTPS 订阅，默认开启自动更新 |
+| `pac set SOURCE [--no-auto-update]` | 验证并保存 PAC 订阅，默认开启自动更新。来源可填 `loyalsoldier`、`gfwlist` 或无凭据的 HTTPS URL |
 | `pac refresh` | 立即检查已配置的订阅 |
 | `pac test TARGET` | 用实际生效规则预览域名或 HTTP(S) URL |
 | `pac use-builtin` | 切回内置 PAC |

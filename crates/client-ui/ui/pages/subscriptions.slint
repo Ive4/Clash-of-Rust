@@ -67,9 +67,9 @@ component ProfileActions inherits HorizontalLayout {
     ActionButton { text: @tr("编辑"); geometry-key: "profile-edit:" + root.profile.id; compact: true; quiet: true; enabled: !root.profile.builtin && root.mutable; clicked => { UiActions.dispatch(Intent.edit-profile, root.profile.id, ""); } }
     Rectangle { horizontal-stretch: 1; min-width: 0px; }
     more-btn := ActionButton {
-        text: "⋯";
+        text: @tr("更多");
         geometry-key: "profile-more:" + root.profile.id;
-        width: max(30px, self.height);
+        dropdown: true;
         compact: true; quiet: !root.menu-open;
         selected: root.menu-open;
         accessible-label: @tr("更多操作");
@@ -352,7 +352,7 @@ export component SubscriptionsPage inherits PageSurface {
                         color: Theme.muted;
                         wrap: word-wrap;
                     }
-                    if !root.active-menu-profile.local && root.active-menu-profile.detail != "": usage := VerticalLayout {
+                    if root.active-menu-profile.detail != "": usage := VerticalLayout {
                         Caption {
                             text: root.active-menu-profile.detail;
                             font-size: 11.5px * Theme.text-scale;

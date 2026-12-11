@@ -337,7 +337,7 @@ pub static COMMANDS: &[Spec] = &[
     command!(
         "pac set",
         help_describe_pac_set,
-        "pac set URL [--no-auto-update]",
+        "pac set <loyalsoldier|gfwlist|URL> [--no-auto-update]",
         1,
         1,
         "no-auto-update"
@@ -2090,6 +2090,9 @@ mod tests {
         }
         let set = check("pac set https://example.test/filters --no-auto-update").unwrap();
         assert!(set.flag("no-auto-update"));
+        for preset in ["loyalsoldier", "gfwlist"] {
+            assert!(check(&format!("pac set {preset}")).is_ok());
+        }
         assert!(check("pac set").is_err());
         assert!(check("pac status --no-auto-update").is_err());
         let error = check("--lang en pac set http://example.test/filters")

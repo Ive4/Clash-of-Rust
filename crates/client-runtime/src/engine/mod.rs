@@ -22,7 +22,7 @@ mod request_diagnostics;
 pub use pac_subscription::refresh_pac_with_loopback_ca;
 pub use pac_subscription::{
     DEFAULT_PAC_SUBSCRIPTION_URL, PacEffective, PacPreview, PacSource, PacStatus,
-    localize_pac_error, refresh_pac, set_pac_source,
+    PacSubscriptionPreset, localize_pac_error, refresh_pac, set_pac_source,
 };
 mod profile_extensions;
 pub use profile_extensions::{ProfileExtensionDocument, ProfileExtensionPreviewResult};

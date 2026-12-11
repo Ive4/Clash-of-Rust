@@ -2269,39 +2269,34 @@ fn home_mode_choices_have_visible_hit_targets_and_dispatch_each_action() {
         assert_eq!(recorded[0].0, expected);
         assert_eq!(recorded[0].1.as_str(), value);
     }
-    let trigger = target_bounds("proxy-drawer-trigger");
-    assert!(trigger[2] >= 120.0 && trigger[3] >= 32.0, "{trigger:?}");
-    click_target(&window, "proxy-drawer-trigger");
-    motion_frame(&window, 0);
-    assert!(window.get_proxy_drawer_open());
-    for (title, value) in [("系统代理", "system"), ("TUN", "tun"), ("PAC 模式", "pac")] {
-        let key = format!("button:{title}");
+    let bar = target_bounds("proxy-method-bar");
+    assert!(bar[2] >= 160.0 && bar[3] >= 32.0, "{bar:?}");
+    for (method, value) in [("system", "system"), ("tun", "tun"), ("pac", "pac")] {
+        let key = format!("proxy-toggle:{method}");
         let bounds = target_bounds(&key);
         assert!(
-            bounds[2] >= 120.0 && bounds[3] >= 40.0,
-            "{title}: {bounds:?}"
+            bounds[2] >= 40.0 && bounds[3] >= 26.0,
+            "{method}: {bounds:?}"
         );
         events.borrow_mut().clear();
         click_target(&window, &key);
         let recorded = events.borrow();
-        assert_eq!(recorded.len(), 1, "{title}: {recorded:?}");
+        assert_eq!(recorded.len(), 1, "{method}: {recorded:?}");
         assert_eq!(recorded[0].0, Intent::ProxyToggle);
         assert_eq!(recorded[0].1.as_str(), value);
     }
-    data.set_proxy_mode(1);
     data.set_proxy_system(true);
     data.set_proxy_tun(true);
     data.set_proxy_pac(false);
     motion_frame(&window, 0);
     events.borrow_mut().clear();
-    click_target(&window, "proxy-drawer-off");
+    click_target(&window, "proxy-toggle:system");
     let recorded = events.borrow();
     assert_eq!(recorded.len(), 1, "{recorded:?}");
-    assert_eq!(recorded[0].0, Intent::ProxyMode);
-    assert_eq!(recorded[0].1.as_str(), "2");
-    click_target(&window, "proxy-drawer-close");
+    assert_eq!(recorded[0].0, Intent::ProxyToggle);
+    assert_eq!(recorded[0].1.as_str(), "system");
+    data.set_pac_error("PAC 初始化失败".into());
     motion_frame(&window, 0);
-    assert!(!window.get_proxy_drawer_open());
     window.hide().unwrap();
 }
 
