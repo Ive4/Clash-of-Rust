@@ -69,13 +69,13 @@ export component AppDialog inherits Rectangle {
         dialog := Panel {
             if root.kind == 15: GeometryTarget { key: "rule-details-panel"; bounds: [dialog.absolute-position.x, dialog.absolute-position.y, dialog.width, dialog.height]; }
             border-radius: root.drawer ? 0px : 20px;
-            border-top-left-radius: root.drawer ? 18px : 20px;
+            border-top-left-radius: root.drawer ? 0px : 20px;
             drop-shadow-blur: 36px; drop-shadow-offset-y: 10px;
             drop-shadow-color: Theme.dark ? #00000066 : #141c3026;
             x: root.drawer ? parent.width - self.width + (1 - presence.progress) * 32px : (parent.width - self.width) / 2;
-            y: root.drawer ? 44px : (parent.height - self.height) / 2 + (1 - presence.progress) * 8px;
+            y: root.drawer ? 0px : (parent.height - self.height) / 2 + (1 - presence.progress) * 8px;
             width: min(parent.width - 48px, root.drawer ? max(360px * Theme.text-scale, root.action-width * (root.kind == 10 ? 3 : 2) + Theme.dialog-padding * 2 + Theme.content-gap * 2) : root.kind == 11 || root.kind == 13 || root.kind == 17 || root.kind == 18 || root.kind == 19 || root.kind == 20 || root.kind == 21 || root.kind == 22 ? 740px : 600px);
-            height: root.drawer ? parent.height - 44px : min(parent.height - 48px, content.preferred-height);
+            height: root.drawer ? parent.height : min(parent.height - 48px, content.preferred-height);
             content := VerticalLayout {
                 padding: Theme.dialog-padding; spacing: Theme.dialog-gap;
                 Heading { text: root.opened ? root.source-title : root.last-title; font-size: 20px * Theme.text-scale; }

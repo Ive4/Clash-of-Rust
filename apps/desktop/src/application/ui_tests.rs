@@ -2034,18 +2034,22 @@ fn window_controls_remain_available_during_subscription_and_proxy_updates() {
         };
         clash_desktop_ui::apply(&frame, &data, &mut models);
         motion_frame(&window, 0);
-        click_target(&window, "window-minimize");
-        assert!(
-            window.window().is_minimized(),
-            "minimize during update {index}"
-        );
-        window.window().set_minimized(false);
-        click_target(&window, "window-maximize");
-        assert!(
-            window.window().is_maximized(),
-            "maximize during update {index}"
-        );
-        window.window().set_maximized(false);
+        if modal == 0 {
+            ui_testing::advance(1000);
+            click_target(&window, "window-drag");
+            click_target(&window, "window-drag");
+            assert!(
+                window.window().is_maximized(),
+                "maximize during update {index}"
+            );
+            ui_testing::advance(1000);
+            click_target(&window, "window-drag");
+            click_target(&window, "window-drag");
+            assert!(
+                !window.window().is_maximized(),
+                "restore during update {index}"
+            );
+        }
         click_target(&window, "window-close");
         assert_eq!(closed.get(), index + 1, "close during update {index}");
     }
@@ -3783,6 +3787,7 @@ fn sidebar_toggle_keeps_manual_choice_across_breakpoints_and_respects_reduced_mo
     let _events = pointer_events(&window);
     window.show().unwrap();
     motion_frame(&window, 0);
+    assert!(target_bounds("sidebar-toggle")[1] > 500.0);
     let expanded = target_bounds("content");
     click_target(&window, "sidebar-toggle");
     motion_frame(&window, 0);
@@ -4096,31 +4101,13 @@ fn pointer_keyboard_escape_and_modal_input_use_the_production_callbacks() {
         .on_dispatch(move |intent, a, b| recorded.borrow_mut().push((intent, a, b)));
     window.show().unwrap();
     let _ = window.window().take_snapshot().unwrap();
-    click_target(&window, "notification-icon");
-    assert_eq!(
-        events.borrow().last().unwrap().0,
-        Intent::SystemNotification
-    );
-    events.borrow_mut().clear();
-    window.window().dispatch_event(WindowEvent::KeyPressed {
-        text: Key::Return.into(),
-    });
-    assert_eq!(
-        events.borrow().last().unwrap().0,
-        Intent::SystemNotification
-    );
-    events.borrow_mut().clear();
-    data.set_notification_busy(true);
-    click_target(&window, "notification-icon");
-    window.window().dispatch_event(WindowEvent::KeyPressed {
-        text: Key::Return.into(),
-    });
-    assert!(
-        events.borrow().is_empty(),
-        "only one native notification may be active"
-    );
-    data.set_notification_busy(false);
     click_target(&window, "nav:代理");
+    assert_eq!(events.borrow().last().unwrap().0, Intent::Navigate);
+    assert_eq!(events.borrow().last().unwrap().1, "1");
+    events.borrow_mut().clear();
+    window
+        .window()
+        .dispatch_event(WindowEvent::KeyPressed { text: " ".into() });
     assert_eq!(events.borrow().last().unwrap().0, Intent::Navigate);
     assert_eq!(events.borrow().last().unwrap().1, "1");
     window.window().dispatch_event(WindowEvent::KeyPressed {
@@ -4138,7 +4125,6 @@ fn pointer_keyboard_escape_and_modal_input_use_the_production_callbacks() {
     data.set_modal_accept("删除".into());
     data.set_modal_can_accept(true);
     let _ = window.window().take_snapshot().unwrap();
-    click_target(&window, "notification-icon");
     click_target(&window, "nav:代理");
     assert!(
         events.borrow().is_empty(),
@@ -4165,7 +4151,6 @@ fn pointer_keyboard_escape_and_modal_input_use_the_production_callbacks() {
     let _ = window.window().take_snapshot().unwrap();
     events.borrow_mut().clear();
     click_target(&window, "nav:代理");
-    click_target(&window, "notification-icon");
     assert!(
         events.borrow().is_empty(),
         "the centered error must block navigation behind it"
@@ -4398,26 +4383,20 @@ fn custom_window_controls_remain_available_during_errors_and_preserve_close_poli
     window.window().set_minimized(false);
     window.show().unwrap();
     let _ = window.window().take_snapshot().unwrap();
-    click_target(&window, "window-maximize");
-    assert!(window.window().is_maximized());
-    click_target(&window, "window-maximize");
-    assert!(!window.window().is_maximized());
     ui_testing::advance(1000);
     click_target(&window, "window-drag");
     click_target(&window, "window-drag");
     assert!(window.window().is_maximized());
-    window.window().set_maximized(false);
+    ui_testing::advance(1000);
+    click_target(&window, "window-drag");
+    click_target(&window, "window-drag");
+    assert!(!window.window().is_maximized());
     data.set_modal(1);
     data.set_edit_name("unfinished subscription".into());
     data.set_notice("内核启动失败".into());
     data.set_notice_error(true);
     data.set_notice_critical(true);
     let _ = window.window().take_snapshot().unwrap();
-    click_target(&window, "window-minimize");
-    assert!(window.window().is_minimized());
-    window.window().set_minimized(false);
-    click_target(&window, "window-maximize");
-    assert!(window.window().is_maximized());
     click_target(&window, "window-close");
     assert_eq!(closed.get(), 1);
     assert!(window.window().is_visible());

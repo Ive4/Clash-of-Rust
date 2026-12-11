@@ -225,6 +225,7 @@ export component ActionButton inherits Rectangle {
     // Mouse activation must not leave a focus highlight that resembles selection.
     property <bool> keyboard-focus: false;
     property <bool> pressed: root.interactive && area.pressed;
+    out property <bool> hovered: root.interactive && area.has-hover;
     out property <length> press-offset: root.pressed ? 1px : 0px;
     animate press-offset { duration: Motion.fast; easing: ease-out; enabled: Motion.active; }
     callback clicked();
