@@ -812,8 +812,10 @@ fn default_outbound_and_explicit_follow_pass() {
     use crate::desktop_application_rules::{DefaultOutbound, Ingress, runtime_for_ingress};
 
     let raw = "proxies:\n  - {name: Leaf, type: socks5, server: 127.0.0.1, port: 1080}\nproxy-groups:\n  - {name: Proxy, type: select, proxies: [Leaf, DIRECT]}\nrules:\n  - MATCH,Proxy\n";
-    let mut settings = Settings::default();
-    settings.udp = false;
+    let mut settings = Settings {
+        udp: false,
+        ..Settings::default()
+    };
     settings.desktop_application_rules.insert(
         PROFILE.into(),
         std::sync::Arc::new(vec![Rule::exact(
@@ -1308,7 +1310,7 @@ fn global_scope_rules_and_default_outbound_apply_across_profile_switches() {
             .iter()
             .any(|r| r.contains("local\\.exe") && r.ends_with(",REJECT"))
     );
-    assert!(routes_a.iter().any(|r| *r == "IN-TYPE,TUN,DIRECT"));
+    assert!(routes_a.contains(&"IN-TYPE,TUN,DIRECT"));
 
     // Switch active profile to profile_b: global rules and default outbound still apply,
     // profile_b is NOT synthesized as secondary, and work.exe -> Profile(profile_b) emits PASS
@@ -1344,7 +1346,7 @@ fn global_scope_rules_and_default_outbound_apply_across_profile_switches() {
             .iter()
             .any(|r| r.contains("shared\\.exe") && r.ends_with(",DIRECT"))
     );
-    assert!(routes_b.iter().any(|r| *r == "IN-TYPE,TUN,DIRECT"));
+    assert!(routes_b.contains(&"IN-TYPE,TUN,DIRECT"));
     assert!(!routes_b.iter().any(|r| r.contains("local\\.exe")));
 }
 

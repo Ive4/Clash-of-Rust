@@ -1047,9 +1047,7 @@ rules:
             .position(|r| *r == "PROCESS-NAME,org.example.follow,PASS")
             .expect("Explicit Follow must emit PASS when default outbound is active");
         assert!(
-            !rules_list
-                .iter()
-                .any(|r| *r == "PROCESS-NAME,org.example.follow,REJECT"),
+            !rules_list.contains(&"PROCESS-NAME,org.example.follow,REJECT"),
             "PASS rule must not be immediately followed by REJECT"
         );
         // 5. Default outbound MATCH is placed AFTER all per-app rules and BEFORE ordinary subscription rules.
