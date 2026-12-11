@@ -441,6 +441,7 @@ pub(super) async fn inspect_cli_service(
     language: Language,
 ) -> (CheckResult, CliServiceState) {
     let started = Instant::now();
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let title = language.text("CLI 后台登录服务", "CLI background login service");
 
     #[cfg(windows)]

@@ -1,5 +1,4 @@
 //! Desktop runtime and native integrations, using the shared client business library.
-#[cfg(windows)]
 pub(crate) use clash_client_core::file_hash;
 pub(crate) use clash_client_core::profile_transaction;
 pub use clash_client_core::{

@@ -116,6 +116,7 @@ impl Snapshot {
             if page == 0 {
                 let preview: core::api::ConnectionPreview = api.get("connections").await?;
                 let stats = core::api::ConnectionStats {
+                    connection_count: None,
                     count: preview.count,
                     upload_total: preview.connections.upload_total,
                     download_total: preview.connections.download_total,
@@ -124,6 +125,7 @@ impl Snapshot {
             } else if matches!(page, 3 | 8) {
                 let connections: Connections = api.get("connections").await?;
                 let stats = core::api::ConnectionStats {
+                    connection_count: None,
                     count: connections.connections.len(),
                     upload_total: connections.upload_total,
                     download_total: connections.download_total,
@@ -1224,7 +1226,7 @@ impl Session {
         raw: String,
         usage: Option<String>,
         age_secret_key: Option<AgeSecretKey>,
-        override_conflict_policy: Option<config::SubscriptionGroupConflictPolicy>,
+        override_conflict_policy: Option<core::config::SubscriptionGroupConflictPolicy>,
     ) -> Result<()> {
         self.ensure_storage_ready()?;
         self.settings.require_mutable()?;
@@ -1419,7 +1421,7 @@ impl Session {
     pub fn resolve_subscription_conflict(
         &mut self,
         conflict: PendingMobileSubscriptionConflict,
-        policy: config::SubscriptionGroupConflictPolicy,
+        policy: core::config::SubscriptionGroupConflictPolicy,
     ) -> Result<()> {
         self.save_profile_content_with_policy(
             Some(&conflict.profile_id),
@@ -4450,6 +4452,7 @@ mod tests {
             proxies: None,
             connections: Some(connections(10)),
             stats: core::api::ConnectionStats {
+                connection_count: None,
                 count: 80,
                 upload_total: 10,
                 download_total: 0,
@@ -4460,6 +4463,7 @@ mod tests {
             proxies: None,
             connections: None,
             stats: core::api::ConnectionStats {
+                connection_count: None,
                 count: 90,
                 upload_total: 110,
                 download_total: 0,
@@ -4473,6 +4477,7 @@ mod tests {
             proxies: None,
             connections: Some(connections(210)),
             stats: core::api::ConnectionStats {
+                connection_count: None,
                 count: 80,
                 upload_total: 210,
                 download_total: 0,

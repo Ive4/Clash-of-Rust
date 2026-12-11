@@ -604,7 +604,7 @@ pub(super) async fn check_desktop_tray(data_root: &Path, language: Language) -> 
             );
         }
         let diag = tokio::time::timeout(
-            Duration::from_secs(2),
+            std::time::Duration::from_secs(2),
             tokio::task::spawn_blocking(platform::desktop_startup_diagnostics),
         )
         .await;
