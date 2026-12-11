@@ -4323,6 +4323,11 @@ impl Engine {
         if !proxies.proxies.is_empty() {
             return Ok(crate::active_route::path_from_snapshot(&name, proxies));
         }
+        if !crate::active_route::terminal(&name)
+            && let Some(route) = self.api.proxy_route(&name).await?
+        {
+            return Ok(Some(route));
+        }
         let mut visited = std::collections::BTreeSet::new();
         let mut path = Vec::new();
         for _ in 0..crate::active_route::MAX_DEPTH {

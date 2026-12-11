@@ -154,6 +154,8 @@ impl Remote {
         Ok(Endpoint::read(store)?.map(|endpoint| Self::new(endpoint, timeout)))
     }
     pub fn call<T: DeserializeOwned>(&self, operation: Command) -> Result<T> {
+        let timeout = self.timeout;
+        let started = std::time::Instant::now();
         let address = SocketAddr::from(([127, 0, 0, 1], self.endpoint.port));
         let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(2))
             .context("无法连接本机客户端后台")?;
@@ -165,32 +167,46 @@ impl Remote {
             operation,
         })?;
         ensure!(request.len() <= REQUEST_LIMIT, "命令超过 8 MiB 限制");
-        stream.write_all(&(request.len() as u32).to_be_bytes())?;
-        stream.write_all(&request)?;
-        let mut length = [0; 4];
-        stream.read_exact(&mut length)?;
-        let length = u32::from_be_bytes(length) as usize;
-        ensure!(length <= RESPONSE_LIMIT, "后台响应超过 32 MiB 限制");
-        let mut bytes = vec![0; length];
-        stream.read_exact(&mut bytes)?;
+        let command = request_command_label(&request);
+        let exchange = (|| -> Result<Vec<u8>> {
+            stream.write_all(&(request.len() as u32).to_be_bytes())?;
+            stream.write_all(&request)?;
+            let mut length = [0; 4];
+            stream.read_exact(&mut length)?;
+            let length = u32::from_be_bytes(length) as usize;
+            ensure!(length <= RESPONSE_LIMIT, "后台响应超过 32 MiB 限制");
+            let mut bytes = vec![0; length];
+            stream.read_exact(&mut bytes)?;
+            Ok(bytes)
+        })();
+        let bytes = exchange.with_context(|| {
+            format!(
+                "本机后台通信失败（cmd={command}, timeout={}ms, elapsed={}ms）",
+                timeout.as_millis(),
+                started.elapsed().as_millis()
+            )
+        })?;
         decode_reply(&bytes)
     }
     pub async fn request<T: DeserializeOwned + Send + 'static>(
         &self,
         operation: Command,
     ) -> Result<T> {
+        let timeout = self.timeout;
+        let started = std::time::Instant::now();
+        let request = serde_json::to_vec(&Request {
+            protocol: PROTOCOL,
+            token: self.endpoint.token.clone(),
+            operation,
+        })?;
+        ensure!(request.len() <= REQUEST_LIMIT, "命令超过 8 MiB 限制");
+        let command = request_command_label(&request);
         let exchange = async {
             let mut stream = tokio::time::timeout(
                 Duration::from_secs(2),
                 tokio::net::TcpStream::connect(("127.0.0.1", self.endpoint.port)),
             )
             .await??;
-            let request = serde_json::to_vec(&Request {
-                protocol: PROTOCOL,
-                token: self.endpoint.token.clone(),
-                operation,
-            })?;
-            ensure!(request.len() <= REQUEST_LIMIT, "命令超过 8 MiB 限制");
             stream.write_u32(request.len() as u32).await?;
             stream.write_all(&request).await?;
             let size = stream.read_u32().await? as usize;
@@ -199,8 +215,30 @@ impl Remote {
             stream.read_exact(&mut bytes).await?;
             decode_reply(&bytes)
         };
-        tokio::time::timeout(self.timeout, exchange).await?
+        tokio::time::timeout(self.timeout, exchange)
+            .await
+            .with_context(|| {
+                format!(
+                    "本机后台响应超时（cmd={command}, timeout={}ms, elapsed={}ms）",
+                    timeout.as_millis(),
+                    started.elapsed().as_millis()
+                )
+            })?
     }
+}
+
+fn request_command_label(request: &[u8]) -> String {
+    #[derive(Deserialize)]
+    struct Tag {
+        command: String,
+    }
+    #[derive(Deserialize)]
+    struct Envelope {
+        operation: Tag,
+    }
+    serde_json::from_slice::<Envelope>(request)
+        .map(|envelope| envelope.operation.command)
+        .unwrap_or_else(|_| "unknown".into())
 }
 
 pub struct Server {

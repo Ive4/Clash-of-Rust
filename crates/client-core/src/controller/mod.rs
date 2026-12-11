@@ -825,6 +825,21 @@ impl Api {
         }
         decode_json(Self::checked(response).await?).await.map(Some)
     }
+    pub async fn proxy_route(&self, name: &str) -> Result<Option<Vec<String>>> {
+        #[derive(Deserialize)]
+        struct ProxyRoute {
+            #[serde(default)]
+            route: Vec<String>,
+        }
+        let response = self
+            .read_response(self.url(&["proxies", name, "route"])?)
+            .await?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        let resolved: ProxyRoute = decode_json(Self::checked(response).await?).await?;
+        Ok((!resolved.route.is_empty()).then_some(resolved.route))
+    }
     pub async fn proxy_nodes(&self, name: &str) -> Result<Proxy> {
         let response = self.read_response(self.url(&["proxies", name])?).await?;
         decode_json(Self::checked(response).await?).await
@@ -2536,5 +2551,22 @@ rules: ['MATCH,group']\n";
         assert_eq!(legacy.upload_total, 56);
         assert_eq!(legacy.download_total, 78);
         assert_eq!(legacy.effective_count(), 2);
+    }
+
+    #[tokio::test]
+    async fn proxy_route_resolves_single_shot_and_falls_back_on_not_found() {
+        let (api, server) = recovery_controller(vec![
+            ("200 OK", r#"{"route":["Proxy","Auto","HK-01"]}"#),
+            ("404 Not Found", r#"{"message":"not found"}"#),
+        ])
+        .await;
+        assert_eq!(
+            api.proxy_route("Proxy").await.unwrap(),
+            Some(vec!["Proxy".into(), "Auto".into(), "HK-01".into()])
+        );
+        assert_eq!(api.proxy_route("Proxy").await.unwrap(), None);
+        let requests = server.await.unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0].starts_with("GET /proxies/Proxy/route "));
     }
 }
