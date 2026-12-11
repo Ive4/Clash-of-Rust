@@ -1360,11 +1360,11 @@ fn settings_navigation_switches_categories_and_preserves_drafts() {
         let selected = slint::Rgb8Pixel::new(selected.red(), selected.green(), selected.blue());
         let bounds = targets.borrow();
         let highlighted: Vec<_> = (0..6)
-            .filter_map(|index| {
+            .filter(|&index| {
                 let target = &bounds[&format!("settings-section:{index}")];
                 let horizontal = (target[0] + 6.) as usize;
                 let vertical = (target[1] + target[3] / 2.) as usize;
-                (pixels[vertical * 740 + horizontal] == selected).then_some(index)
+                pixels[vertical * 740 + horizontal] == selected
             })
             .collect();
         assert_eq!(highlighted.len(), 1);

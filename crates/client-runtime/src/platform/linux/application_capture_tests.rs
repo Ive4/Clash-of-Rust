@@ -368,7 +368,7 @@ fn assert_unix_wire_readiness() {
         ENV_UNIX_CAPTURE_PEER_PID, ENV_UNIX_CAPTURE_SOCKET, PROTO_TCP, decode_flow_header,
     };
 
-    assert!(!QUALIFIED);
+    const { assert!(!QUALIFIED) };
     assert_eq!(WIRE_CONTRACT, UNIX_CAPTURE_WIRE_CONTRACT);
     assert_eq!(WIRE_CONTRACT.socket_env, ENV_UNIX_CAPTURE_SOCKET);
     assert_eq!(WIRE_CONTRACT.peer_pid_env, ENV_UNIX_CAPTURE_PEER_PID);
