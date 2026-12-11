@@ -55,6 +55,8 @@ pub struct Meta {
     pub request_diagnostics_unconfirmed: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub measurements: Vec<clash_client_core::api::MeasurementDiagnostic>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub controller_timeouts: Vec<crate::engine::ControllerTimeoutRecord>,
     pub settings: Settings,
     pub profiles: Vec<Profile>,
     pub geo: GeoManifest,

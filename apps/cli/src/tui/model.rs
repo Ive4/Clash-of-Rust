@@ -1044,6 +1044,7 @@ pub(super) fn demo_poll() -> Poll {
             request_diagnostics_enabled: false,
             request_diagnostics_unconfirmed: false,
             measurements: Vec::new(),
+            controller_timeouts: Vec::new(),
             settings: Default::default(),
             profiles: Vec::new(),
             geo: clash_client_runtime::assets::GeoManifest {

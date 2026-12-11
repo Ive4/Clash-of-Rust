@@ -71,6 +71,7 @@ pub(crate) fn meta(engine: &Engine, owner: Owner) -> Result<Meta> {
         request_diagnostics_enabled: engine.request_diagnostics_enabled(),
         request_diagnostics_unconfirmed: engine.request_diagnostics_unconfirmed(),
         measurements: engine.api.measurement_diagnostics(),
+        controller_timeouts: engine.controller_timeout_diagnostics(),
         settings: engine.settings.clone(),
         profiles: engine.profiles.clone(),
         geo: engine.geo_manifest.clone(),

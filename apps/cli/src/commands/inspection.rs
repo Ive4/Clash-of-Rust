@@ -822,7 +822,8 @@ async fn diagnose(args: &Args) -> Result<()> {
             "core_logs":core_logs,
             "connection_paths":paths,
             "outbound_dial_failures":dial_failures,
-            "measurements":meta.measurements
+            "measurements":meta.measurements,
+            "controller_timeouts":meta.controller_timeouts
         }))
     };
     let local = async {
@@ -868,6 +869,7 @@ async fn diagnose(args: &Args) -> Result<()> {
         "connection_paths":backend["connection_paths"],
         "outbound_dial_failures":backend["outbound_dial_failures"],
         "measurements":backend["measurements"],
+        "controller_timeouts":backend["controller_timeouts"],
         "backend_error":backend_error
     });
     match local {

@@ -271,13 +271,17 @@ impl App {
                         .as_ref()
                         .map(|engine| engine.api.measurement_diagnostics())
                         .unwrap_or_default();
-                    Ok((root, logs, measurements))
+                    let controller_timeouts = engine
+                        .as_ref()
+                        .map(|engine| engine.controller_timeout_diagnostics())
+                        .unwrap_or_default();
+                    Ok((root, logs, measurements, controller_timeouts))
                 });
                 let (paths, local) = tokio::join!(
                     clash_client_core::api::connection_paths(api.as_ref()),
                     local
                 );
-                let (root, logs, measurements) = local
+                let (root, logs, measurements, controller_timeouts) = local
                     .map_err(|error| format!("{error:#}"))?
                     .map_err(|error| format!("{error:#}"))?;
                 tokio::task::spawn_blocking(move || -> anyhow::Result<(String, Option<String>)> {
@@ -292,6 +296,7 @@ impl App {
                             platform::desktop_startup_diagnostics();
                     }
                     context["measurements"] = json!(measurements);
+                    context["controller_timeouts"] = json!(controller_timeouts);
                     context["connection_paths"] = paths;
                     context["outbound_dial_failures"] =
                         clash_client_core::api::dial_attempts(logs.as_deref().ok());
