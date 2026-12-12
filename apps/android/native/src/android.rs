@@ -2047,7 +2047,7 @@ async fn run_loop(
                         Err(error) => {
                             if let Some(msg) = core::import_plugins::reauth_error_message(&error) {
                                 let localized =
-                                    core::error_message::localize(msg, state.presentation_language)
+                                    core::error_message::localize(&msg, state.presentation_language)
                                         .into_owned();
                                 let profile_id = match intent {
                                     MobileIntent::UpdateProfile | MobileIntent::ActivateProfile => {
