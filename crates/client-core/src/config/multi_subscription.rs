@@ -51,7 +51,7 @@ fn is_merge_key(key: &Value) -> bool {
     matches!(key, Value::String(name) if name == "<<")
 }
 
-fn effective_value<'a>(config: &'a Mapping, key: &str) -> Option<&'a Value> {
+pub(super) fn effective_value<'a>(config: &'a Mapping, key: &str) -> Option<&'a Value> {
     let lookup = |name| {
         config
             .iter()
@@ -73,7 +73,10 @@ fn effective_value<'a>(config: &'a Mapping, key: &str) -> Option<&'a Value> {
     })
 }
 
-fn ensure_explicit_sequence<'a>(config: &'a mut Mapping, key: &str) -> Result<&'a mut Vec<Value>> {
+pub(super) fn ensure_explicit_sequence<'a>(
+    config: &'a mut Mapping,
+    key: &str,
+) -> Result<&'a mut Vec<Value>> {
     let explicit = config
         .keys()
         .find(|existing| existing.as_str() == Some(key))
@@ -92,7 +95,10 @@ fn ensure_explicit_sequence<'a>(config: &'a mut Mapping, key: &str) -> Result<&'
         .with_context(|| format!("配置字段 `{key}` 格式无效"))
 }
 
-fn ensure_explicit_mapping<'a>(config: &'a mut Mapping, key: &str) -> Result<&'a mut Mapping> {
+pub(super) fn ensure_explicit_mapping<'a>(
+    config: &'a mut Mapping,
+    key: &str,
+) -> Result<&'a mut Mapping> {
     let explicit = config
         .keys()
         .find(|existing| existing.as_str() == Some(key))

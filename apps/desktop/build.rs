@@ -59,7 +59,7 @@ BEGIN
    VALUE "FileVersion", "{version}\0"
    VALUE "ProductName", "Peko\0"
    VALUE "ProductVersion", "{version}\0"
-   VALUE "OriginalFilename", "clash-of-rust.exe\0"
+   VALUE "OriginalFilename", "peko.exe\0"
   END
  END
  BLOCK "VarFileInfo"

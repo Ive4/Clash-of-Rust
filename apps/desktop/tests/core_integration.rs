@@ -1296,17 +1296,23 @@ async fn basic_system_proxy_and_tun() {
         .await
         .unwrap();
     #[cfg(windows)]
-    let output = tokio::process::Command::new(
-        std::path::Path::new(&cli).with_file_name("clash-of-rust.exe"),
-    )
-    .arg("--cli-background")
-    .arg("--data-dir")
-    .arg(&store.root)
-    .arg("--resources")
-    .arg(resources)
-    .output()
-    .await
-    .unwrap();
+    let output = {
+        let cli_path = std::path::Path::new(&cli);
+        let gui = ["peko.exe", "clash-of-rust.exe"]
+            .into_iter()
+            .map(|name| cli_path.with_file_name(name))
+            .find(|path| path.is_file())
+            .unwrap_or_else(|| cli_path.with_file_name("peko.exe"));
+        tokio::process::Command::new(gui)
+            .arg("--cli-background")
+            .arg("--data-dir")
+            .arg(&store.root)
+            .arg("--resources")
+            .arg(resources)
+            .output()
+            .await
+            .unwrap()
+    };
     assert!(
         output.status.success(),
         "{}",

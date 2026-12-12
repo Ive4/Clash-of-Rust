@@ -20,7 +20,7 @@ import time
 import uuid
 import zipfile
 
-from build_support import ROOT, download, host_arch, package_version, sha256, write_core_notice, write_json
+from build_support import ROOT, download, host_arch, package_filename, package_version, sha256, write_core_notice, write_json
 from build_inputs import android_versions
 from meow_build import meow_cargo_environment, meow_identity, meow_source, write_meow_licenses
 
@@ -1877,7 +1877,7 @@ def package(arch, run_id, check_only, build=None):
         root=build
         verify_build(root,arch,commit())
     output=ROOT/'dist'; output.mkdir(exist_ok=True)
-    name=f'Clash-of-Rust-{package_version()}-android-{arch}.apk'
+    name=package_filename(package_version(), f'android-{arch}.apk')
     apk=output/name
     shutil.copy2(root/'payload/app.apk',apk)
     if not check_only:

@@ -13,6 +13,7 @@ LangString InstallerClientRunning ${LANG_ENGLISH} "Peko is running. Quit it and 
 LangString InstallerRequiresArm64 ${LANG_ENGLISH} "This installer requires ARM64 Windows."
 LangString InstallerRequiresX64 ${LANG_ENGLISH} "This installer requires 64-bit Windows."
 LangString InstallerConfirmReplace ${LANG_ENGLISH} "Uninstall the existing Peko before continuing?$\r$\n$\r$\nYour subscriptions and settings will be kept. Choose No to cancel setup."
+LangString InstallerConfirmMigrateLegacy ${LANG_ENGLISH} "Clash of Rust was detected on this system. Uninstall it, migrate your settings and subscriptions to Peko, and continue installing?$\r$\n$\r$\nChoose No to cancel setup."
 LangString InstallerShutdownFailed ${LANG_ENGLISH} "Could not quit Peko. Quit it from the system tray and run setup again."
 LangString InstallerRemoveOldFailed ${LANG_ENGLISH} "Could not uninstall the previous version. Quit Peko, uninstall it, and run setup again."
 LangString InstallerDataTitle ${LANG_ENGLISH} "Settings and data"

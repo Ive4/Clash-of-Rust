@@ -90,7 +90,7 @@ impl<T: Clone> List<T> {
 }
 include!(concat!(env!("OUT_DIR"), "/contract.rs"));
 
-pub const PROTOCOL: u32 = 48;
+pub const PROTOCOL: u32 = 49;
 pub const LIMIT: usize = 8 * 1024 * 1024;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct Size {
@@ -405,6 +405,31 @@ mod tests {
             .into(),
         );
         data.set_fake_ip_removed_defaults(2);
+        data.set_same_ip_merge(true);
+        data.set_same_ip_merge_domains(false);
+        data.set_same_ip_merge_editor(true);
+        data.set_same_ip_merge_summary("VLESS → AnyTLS (推荐顺序)".into());
+        data.set_same_ip_protocol_priority(
+            vec![SameIpProtocolItem {
+                key: "vless".into(),
+                label: "VLESS".into(),
+                rank: 1,
+            }]
+            .into(),
+        );
+        data.set_same_ip_priority_dirty(true);
+        data.set_same_ip_priority_recommended(false);
+        data.set_same_ip_preview_busy(false);
+        data.set_same_ip_preview_status("发现 1 组同地址，合并后 2 → 1 个节点".into());
+        data.set_same_ip_preview_error(String::new().into());
+        data.set_same_ip_preview_rows(
+            vec![SameIpMergePreviewItem {
+                address: "203.0.113.10".into(),
+                kept: "保留：HK VLESS".into(),
+                removed: "合并：HK SS".into(),
+            }]
+            .into(),
+        );
         data.set_proxy_system(true);
         data.set_proxy_tun(true);
         data.set_proxy_pac(false);
@@ -543,6 +568,46 @@ mod tests {
         assert_eq!(exclusion.domain, "localhost");
         assert_eq!(exclusion.source, "用户自定义、DNS 覆盖");
         assert_eq!(decoded.fake_ip_removed_defaults, 2);
+        assert!(decoded.same_ip_merge);
+        assert!(!decoded.same_ip_merge_domains);
+        assert!(decoded.same_ip_merge_editor);
+        assert_eq!(decoded.same_ip_merge_summary, "VLESS → AnyTLS (推荐顺序)");
+        let proto_row = decoded.same_ip_protocol_priority.row_data(0).unwrap();
+        assert_eq!(proto_row.key, "vless");
+        assert_eq!(proto_row.label, "VLESS");
+        assert_eq!(proto_row.rank, 1);
+        assert!(decoded.same_ip_priority_dirty);
+        assert!(!decoded.same_ip_priority_recommended);
+        let preview_row = decoded.same_ip_preview_rows.row_data(0).unwrap();
+        assert_eq!(preview_row.address, "203.0.113.10");
+        assert_eq!(preview_row.kept, "保留：HK VLESS");
+        assert_eq!(preview_row.removed, "合并：HK SS");
+        for intent in [
+            Intent::SameIpMerge,
+            Intent::SameIpMergeDomains,
+            Intent::SameIpMergeEditor,
+            Intent::SameIpPriorityMove,
+            Intent::SameIpPriorityReset,
+            Intent::SameIpPriorityApply,
+            Intent::SameIpMergePreviewRefresh,
+        ] {
+            let encoded = encode(&UiEvent::Intent {
+                revision: 8,
+                intent,
+                a: "vless".into(),
+                b: "up".into(),
+                view: ViewState::default(),
+            })
+            .unwrap();
+            let UiEvent::Intent {
+                intent: decoded_intent,
+                ..
+            } = decode(&encoded).unwrap()
+            else {
+                panic!("wrong packet")
+            };
+            assert_eq!(decoded_intent, intent);
+        }
         assert!(decoded.proxy_system);
         assert!(decoded.proxy_tun);
         assert!(!decoded.proxy_pac);

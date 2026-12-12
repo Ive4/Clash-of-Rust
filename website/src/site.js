@@ -310,13 +310,17 @@ if (downloads) {
     $("[data-yours]", mine).textContent = say("Your device", "你的设备");
   }
 
+  const packagePrefix = version => Number.parseInt(version.split(".", 1)[0], 10) >= 1 ? "Peko" : "Clash-of-Rust";
+
   /* A release counts only when all nine installers and nine checksum files are public. */
   function accept(record) {
     if (!record || record.draft !== false || record.prerelease !== false || typeof record.tag_name !== "string" ||
         !/^v\d+\.\d+\.\d+$/.test(record.tag_name) || !Array.isArray(record.assets)) return null;
+    const version = record.tag_name.slice(1);
+    const prefix = packagePrefix(version);
     const sizes = [];
     for (const item of PACKAGES) {
-      const name = `Clash-of-Rust-${record.tag_name.slice(1)}-${item.suffix}`;
+      const name = `${prefix}-${version}-${item.suffix}`;
       const find = file => record.assets.find(asset => asset && asset.name === file && asset.state === "uploaded" &&
         Number.isSafeInteger(asset.size) && asset.size > 0 &&
         asset.browser_download_url === `${WEB}/releases/download/${record.tag_name}/${file}`);
@@ -342,7 +346,7 @@ if (downloads) {
       const first = PACKAGES.findIndex(item => item.os === os);
       list.replaceChildren(...PACKAGES.map((item, index) => ({ item, index }))
         .filter(entry => entry.item.os === os && release.sizes[entry.index] > 0).map(({ item, index }) => {
-        const file = `Clash-of-Rust-${version}-${item.suffix}`;
+        const file = `${packagePrefix(version)}-${version}-${item.suffix}`;
         const url = `${WEB}/releases/download/${release.tag}/${file}`;
         const row = document.createElement("li");
         const link = document.createElement("a");

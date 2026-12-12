@@ -638,7 +638,10 @@ mod process_memory {
             if daemon {
                 matches!(name.as_str(), "cor" | "cor.exe")
             } else {
-                matches!(name.as_str(), "clash-of-rust" | "clash-of-rust.exe")
+                matches!(
+                    name.as_str(),
+                    "peko" | "peko.exe" | "clash-of-rust" | "clash-of-rust.exe"
+                )
             },
             "指定进程不是所选的 Clash of Rust 客户端，请检查进程号与 app/daemon 模式"
         );

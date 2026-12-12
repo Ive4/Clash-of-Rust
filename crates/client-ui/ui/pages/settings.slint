@@ -7,6 +7,7 @@ import { PageScroll, Label, Caption, Paragraph, SettingsSection, ListPanel, Form
 import { AccentSwatches } from "../components/sections.slint";
 import { ThemeChoices } from "../components/theme-manager.slint";
 import { FakeIpPage } from "fake-ip.slint";
+import { SameIpMergePage } from "same-ip-merge.slint";
 import { LanguageOptions } from "../components/language-options.slint";
 import { BackupScopeSelect, RemoteBackupSettings } from "backup-remote.slint";
 
@@ -262,9 +263,10 @@ export component SettingsPage inherits PageSurface {
     property <bool> schedule-saveable: !UiData.working && !UiData.protected && !UiData.protection-pending;
 
     if UiData.fake-ip-editor: FakeIpPage { }
+    if !UiData.fake-ip-editor && UiData.same-ip-merge-editor: SameIpMergePage { }
 
     VerticalLayout {
-        visible: !UiData.fake-ip-editor;
+        visible: !UiData.fake-ip-editor && !UiData.same-ip-merge-editor;
         spacing: root.inline-navigation ? Theme.page-gap : 0px;
 
         if root.inline-navigation: VerticalLayout {
@@ -411,6 +413,18 @@ export component SettingsPage inherits PageSurface {
                                 Divider { }
                                 FormRow { title: @tr("启用 UDP");
                                     Toggle { checked: UiData.udp || UiData.protected; enabled: root.dns-locked; toggled(value) => { UiActions.dispatch(Intent.udp, value ? "true" : "false", ""); } }
+                                }
+                                Divider { }
+                                FormRow {
+                                    title: @tr("合并同 IP 节点协议");
+                                    hint: @tr("保留优先级最高的协议并自动重定向策略组和规则引用");
+                                    Toggle { checked: UiData.same-ip-merge; enabled: root.dns-locked; toggled(value) => { UiActions.dispatch(Intent.same-ip-merge, value ? "true" : "false", ""); } }
+                                }
+                                Divider { }
+                                FormRow {
+                                    title: @tr("协议优先级与合并预览");
+                                    hint: UiData.same-ip-merge-summary;
+                                    ActionButton { geometry-key: "same-ip-merge-manage"; text: @tr("管理"); compact: true; enabled: UiData.ready && !UiData.exiting; clicked => { UiActions.dispatch(Intent.same-ip-merge-editor, "true", ""); } }
                                 }
                             }
                         }

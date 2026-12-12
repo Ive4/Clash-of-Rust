@@ -167,12 +167,43 @@ impl Backend {
         Ok(backend)
     }
 
+    fn matches_executable(&self, path: &str) -> bool {
+        if path.eq_ignore_ascii_case(&self.executable.to_string_lossy()) {
+            return true;
+        }
+        self.legacy_executable()
+            .is_some_and(|legacy| path.eq_ignore_ascii_case(&legacy.to_string_lossy()))
+    }
+
+    fn legacy_executable(&self) -> Option<PathBuf> {
+        self.executable
+            .file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case("peko.exe"))
+            .then(|| self.executable.with_file_name("clash-of-rust.exe"))
+    }
+
+    fn matches_legacy_run(&self, command: &str) -> bool {
+        if self.run_name == "ClashOfRustCLI" {
+            command.starts_with(&format!(
+                "\"{}\" --cli-background ",
+                self.executable.display()
+            )) || self.legacy_executable().is_some_and(|legacy| {
+                command.starts_with(&format!("\"{}\" --cli-background ", legacy.display()))
+            })
+        } else {
+            command == self.command()
+                || self.legacy_executable().is_some_and(|legacy| {
+                    command == format!("\"{}\" {}", legacy.display(), self.arguments)
+                })
+        }
+    }
+
     fn marked(&self) -> bool {
         RegKey::predef(HKEY_CURRENT_USER)
             .open_subkey(&self.marker_key)
             .ok()
             .and_then(|key| key.get_value::<String, _>("Executable").ok())
-            .is_some_and(|path| path.eq_ignore_ascii_case(&self.executable.to_string_lossy()))
+            .is_some_and(|path| self.matches_executable(&path))
     }
 
     pub(crate) fn path_mismatch(&self) -> bool {
@@ -210,9 +241,7 @@ impl Backend {
             .descendants()
             .find(|node| node.has_tag_name("Command"))
             .and_then(|node| node.text());
-        if !command
-            .is_some_and(|path| path.eq_ignore_ascii_case(&self.executable.to_string_lossy()))
-        {
+        if !command.is_some_and(|path| self.matches_executable(path)) {
             bail!("登录任务属于另一安装目录，未修改该任务");
         }
         Ok(Some(task))
@@ -220,11 +249,22 @@ impl Backend {
 
     pub fn legacy_enabled(&self) -> Result<bool> {
         let root = RegKey::predef(HKEY_CURRENT_USER);
-        let command = root
+        let Some(command) = root
             .open_subkey(RUN_KEY)
             .ok()
-            .and_then(|key| key.get_value::<String, _>(&self.run_name).ok());
-        if command.as_deref() != Some(self.command().as_str()) {
+            .and_then(|key| key.get_value::<String, _>(&self.run_name).ok())
+        else {
+            return Ok(false);
+        };
+        let matches = if self.run_name == "ClashOfRustCLI" {
+            command == self.command()
+                || self.legacy_executable().is_some_and(|legacy| {
+                    command == format!("\"{}\" {}", legacy.display(), self.arguments)
+                })
+        } else {
+            self.matches_legacy_run(&command)
+        };
+        if !matches {
             return Ok(false);
         }
         // Preserve a user's decision to disable the old item in Task Manager.
@@ -254,16 +294,7 @@ impl Backend {
             && key
                 .get_value::<String, _>(&self.run_name)
                 .ok()
-                .is_some_and(|command| {
-                    if self.run_name == "ClashOfRustCLI" {
-                        command.starts_with(&format!(
-                            "\"{}\" --cli-background ",
-                            self.executable.display()
-                        ))
-                    } else {
-                        command == self.command()
-                    }
-                })
+                .is_some_and(|command| self.matches_legacy_run(&command))
         {
             key.delete_value(&self.run_name)?;
         }
@@ -316,7 +347,7 @@ impl Backend {
         format!(
             r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
- <RegistrationInfo><Description>Clash of Rust user logon startup</Description></RegistrationInfo>
+ <RegistrationInfo><Description>Peko user logon startup</Description></RegistrationInfo>
  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{sid}</UserId></LogonTrigger></Triggers>
  <Principals><Principal id="User"><UserId>{sid}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
  <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><StartWhenAvailable>true</StartWhenAvailable><RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable><Enabled>true</Enabled><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><Priority>5</Priority></Settings>
@@ -430,5 +461,18 @@ mod tests {
         backend.set(false).unwrap();
         assert!(!backend.enabled().unwrap());
         assert!(!backend.marked());
+    }
+
+    #[test]
+    fn legacy_executable_matching_stays_scoped_to_same_install_directory() {
+        let mut backend = Backend::current().unwrap();
+        backend.executable = PathBuf::from(r"C:\Program Files\Peko\peko.exe");
+        assert!(backend.matches_executable(r"C:\Program Files\Peko\peko.exe"));
+        assert!(backend.matches_executable(r"c:\program files\peko\clash-of-rust.exe"));
+        assert!(!backend.matches_executable(r"C:\Other\clash-of-rust.exe"));
+        assert!(
+            backend.matches_legacy_run(r#""C:\Program Files\Peko\clash-of-rust.exe" --background"#)
+        );
+        assert!(!backend.matches_legacy_run(r#""C:\Other\clash-of-rust.exe" --background"#));
     }
 }

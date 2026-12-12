@@ -19,7 +19,7 @@ import urllib.parse
 import urllib.request
 import zipfile
 
-from build_support import ROOT, git_package_version, is_prerelease, opener, sha256, validate_version
+from build_support import ROOT, git_package_version, is_prerelease, opener, package_filename, sha256, validate_version
 import compatibility
 from linux_native_package import arch_filename, rpm_filename
 
@@ -249,7 +249,7 @@ def release_notes_with_downloads(notes, repo, version, tag, *, commit, rpm_arche
         elif kind == 'RPM':
             name = rpm_filename(version, key.removeprefix('linux-rpm-'))
         else:
-            name = f'Clash-of-Rust-{version}-{PACKAGES[key]}'
+            name = package_filename(version, PACKAGES[key])
         asset = urllib.parse.quote(name, safe='')
         download = f'https://github.com/{repo}/releases/download/{release_tag}/{asset}'
         badge = f"{badge_base}/{key.removeprefix('package-')}.svg"
@@ -270,7 +270,7 @@ def release_notes_with_downloads(notes, repo, version, tag, *, commit, rpm_arche
 
 
 def filenames(version, *, rpm_arches=(), include_arch=False):
-    names = {f'Clash-of-Rust-{version}-{suffix}' for suffix in PACKAGES.values()}
+    names = {package_filename(version, suffix) for suffix in PACKAGES.values()}
     names.update(rpm_filename(version, arch) for arch in rpm_arches)
     if include_arch:
         names.add(arch_filename(version))
@@ -362,7 +362,7 @@ def download_release_rpm(client, ci_run_id, commit, version, directory, arch):
         receipt = json.loads(zipped.read('rpm-receipt.json'))
         data = zipped.read(name)
     digest = hashlib.sha256(data).hexdigest()
-    deb = directory/f'Clash-of-Rust-{version}-{PACKAGES[f"package-linux-{arch}"]}'
+    deb = directory/package_filename(version, PACKAGES[f'package-linux-{arch}'])
     require(receipt == {'schema': 1, 'commit': commit, 'ci_run_id': ci_run_id,
                         'source_sha256': sha256(deb), 'package': name, 'sha256': digest},
             'RPM receipt differs from the selected CI build')
@@ -391,7 +391,7 @@ def download_release_arch(client, artifact, ci_run_id, commit, version, director
         receipt = json.loads(zipped.read('arch-receipt.json'))
         data = zipped.read(name)
     digest = hashlib.sha256(data).hexdigest()
-    deb = directory/f'Clash-of-Rust-{version}-{PACKAGES["package-linux-x64"]}'
+    deb = directory/package_filename(version, PACKAGES['package-linux-x64'])
     require(receipt == {'schema': 1, 'commit': commit, 'ci_run_id': ci_run_id,
                         'source_sha256': sha256(deb), 'package': name, 'sha256': digest},
             'Arch receipt differs from the selected CI build')
@@ -426,7 +426,7 @@ def download_package_files(client, run_id, ci_run_id, commit, version, directory
         require(not artifact['expired'], 'Release artifact expired: ' + artifact['name'])
         archive = client(f"/actions/artifacts/{artifact['id']}/zip", raw=True)
         require(artifact.get('digest') == 'sha256:' + hashlib.sha256(archive).hexdigest(), 'Package archive checksum mismatch')
-        name = f"Clash-of-Rust-{version}-{PACKAGES[artifact['name']]}"
+        name = package_filename(version, PACKAGES[artifact['name']])
         with zipfile.ZipFile(io.BytesIO(archive)) as zipped:
             entries = zipped.infolist()
             require(len(entries) == 3 and {e.filename for e in entries} == {name, name + '.sha256', 'package-receipt.json'},

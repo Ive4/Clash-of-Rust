@@ -413,7 +413,8 @@ impl UpdateSource {
             Self::ArchRelease => "linux-x86_64.pkg.tar.zst",
             Self::External(_) => return None,
         };
-        Some(format!("Clash-of-Rust-{version}-{suffix}"))
+        let prefix = clash_client_core::update::package_prefix(version);
+        Some(format!("{prefix}-{version}-{suffix}"))
     }
 }
 

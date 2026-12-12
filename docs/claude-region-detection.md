@@ -33,7 +33,7 @@ clash-of-rust --claude-diagnose --output /路径/claude-code-report.json
 clash-of-rust --claude-diagnose --offline --output /路径/claude-code-report.json
 ```
 
-Windows 使用 `clash-of-rust.exe`；此入口先于 GUI、托盘、内核和数据目录初始化执行。未指定输出文件时保存在当前目录，`--offline` 不发出网络请求。详情中仍可导入其报告。
+Windows 使用 `peko.exe`（旧版为 `clash-of-rust.exe`）；此入口先于 GUI、托盘、内核和数据目录初始化执行。未指定输出文件时保存在当前目录，`--offline` 不发出网络请求。详情中仍可导入其报告。
 
 ## 结果的含义
 

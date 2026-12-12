@@ -4679,4 +4679,51 @@ mod tests {
             core::config::FakeIpFilterPreset::None
         );
     }
+
+    #[tokio::test]
+    async fn commit_settings_applies_same_ip_protocol_merge_and_reloads_runtime() {
+        const SUBSCRIPTION: &str = "\
+proxies:
+  - { name: Node-VLESS, type: vless, server: 203.0.113.10, port: 443, uuid: 11111111-1111-1111-1111-111111111111, tls: true }
+  - { name: Node-Trojan, type: trojan, server: 203.0.113.10, port: 443, password: secret }
+proxy-groups:
+  - { name: Auto, type: select, proxies: [Node-VLESS, Node-Trojan] }
+rules:
+  - MATCH,Auto
+";
+        let root = tempfile::tempdir().unwrap();
+        let mut session = Session::open(root.path().into(), Arc::new(Fake)).unwrap();
+        session
+            .save_profile(None, "SameIp", "", Some(SUBSCRIPTION))
+            .await
+            .unwrap();
+        let id = session.profiles.last().unwrap().id.clone();
+        session.activate(&id).unwrap();
+        session.initialize().unwrap();
+
+        let mut next = session.settings.clone();
+        next.merge_same_ip_protocols = true;
+        next.merge_same_ip_protocol_priority = vec!["trojan".into(), "vless".into()];
+        session.commit_settings(next).unwrap();
+
+        let runtime: yaml_serde::Value = yaml_serde::from_str(
+            &core::config::read_runtime_config(&session.store.runtime().join("config.yaml"))
+                .unwrap(),
+        )
+        .unwrap();
+        let names: Vec<_> = runtime["proxies"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(|item| item["name"].as_str())
+            .collect();
+        assert_eq!(names, ["Node-Trojan"]);
+        let group_members: Vec<_> = runtime["proxy-groups"][0]["proxies"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(|item| item.as_str())
+            .collect();
+        assert_eq!(group_members, ["Node-Trojan"]);
+    }
 }

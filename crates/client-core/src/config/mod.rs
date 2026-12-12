@@ -25,6 +25,7 @@ pub mod overrides;
 mod rule_set_catalog;
 pub mod rule_set_presets;
 pub mod rule_sets;
+pub mod same_ip_merge;
 pub mod source_view;
 
 pub use locale::{Language, LanguagePreference};
@@ -134,6 +135,9 @@ pub const READABLE_SETTINGS: &[&str] = &[
     "delay_interval_minutes",
     "subscription_update_interval_minutes",
     "subscription_group_conflict_policy",
+    "merge_same_ip_protocols",
+    "merge_same_ip_match_domains",
+    "merge_same_ip_protocol_priority",
     "active_profile",
     "run_mode",
     "proxy_mode",
@@ -173,6 +177,9 @@ pub const MUTABLE_SETTINGS: &[&str] = &[
     "delay_interval_minutes",
     "subscription_update_interval_minutes",
     "subscription_group_conflict_policy",
+    "merge_same_ip_protocols",
+    "merge_same_ip_match_domains",
+    "merge_same_ip_protocol_priority",
     "node_sort",
     "proxy_groups_paginated",
     "profiles_paginated",
@@ -355,6 +362,9 @@ pub struct Settings {
     pub subscription_update_interval_minutes: u32,
     #[serde(default)]
     pub subscription_group_conflict_policy: SubscriptionGroupConflictPolicy,
+    pub merge_same_ip_protocols: bool,
+    pub merge_same_ip_match_domains: bool,
+    pub merge_same_ip_protocol_priority: Vec<String>,
     pub active_profile: Option<String>,
     pub run_mode: String,
     pub proxy_mode: crate::model::ProxyMode,
@@ -436,6 +446,9 @@ impl Default for Settings {
             delay_interval_minutes: 5,
             subscription_update_interval_minutes: 360,
             subscription_group_conflict_policy: SubscriptionGroupConflictPolicy::default(),
+            merge_same_ip_protocols: false,
+            merge_same_ip_match_domains: true,
+            merge_same_ip_protocol_priority: same_ip_merge::recommended_protocol_priority(),
             active_profile: None,
             run_mode: "rule".into(),
             proxy_mode: crate::model::ProxyMode::Off,
@@ -663,6 +676,7 @@ impl Settings {
                 *group = normalized;
             }
         }
+        same_ip_merge::normalize_protocol_priority(&mut self.merge_same_ip_protocol_priority);
         self.webdav_backup_url = self.webdav_backup_url.trim().to_owned();
     }
 
@@ -764,6 +778,7 @@ impl Settings {
             uuid::Uuid::parse_str(id).context("负载均衡组所属的订阅 ID 无效")?;
             load_balance_groups::validate_profile_groups(groups)?;
         }
+        same_ip_merge::validate_protocol_priority(&self.merge_same_ip_protocol_priority)?;
         if let Some(protection) = &self.claude_protection {
             protection.validate()?;
             if self.active_profile.as_deref() != Some(&protection.profile_id) {
@@ -781,19 +796,32 @@ pub struct Store {
 
 impl Store {
     pub fn default_root() -> Result<PathBuf> {
-        Ok(
-            if let Some(path) = std::env::var_os("CLASH_OF_RUST_DATA_DIR") {
-                PathBuf::from(path)
-            } else {
-                ProjectDirs::from("org", "clash-of-rust", "ClashOfRust")
-                    .context("无法确定应用数据目录")?
-                    .data_local_dir()
-                    .to_owned()
-            },
-        )
+        if let Some(path) = std::env::var_os("CLASH_OF_RUST_DATA_DIR") {
+            return Ok(PathBuf::from(path));
+        }
+        Self::peko_root()
     }
+
+    fn peko_root() -> Result<PathBuf> {
+        Ok(ProjectDirs::from("org", "peko", "Peko")
+            .context("无法确定应用数据目录")?
+            .data_local_dir()
+            .to_owned())
+    }
+
+    fn legacy_root() -> Option<PathBuf> {
+        ProjectDirs::from("org", "clash-of-rust", "ClashOfRust")
+            .map(|dirs| dirs.data_local_dir().to_owned())
+    }
+
     pub fn discover() -> Result<Self> {
-        Self::at(Self::default_root()?)
+        let root = Self::default_root()?;
+        if std::env::var_os("CLASH_OF_RUST_DATA_DIR").is_none()
+            && let Some(legacy) = Self::legacy_root()
+        {
+            migrate_legacy_data(&legacy, &root)?;
+        }
+        Self::at(root)
     }
     pub fn at(root: PathBuf) -> Result<Self> {
         for name in ["profiles", "runtime"] {
@@ -943,15 +971,14 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
 /// and readers can briefly deny rename/delete access to the destination.
 pub fn persist_file(file: tempfile::NamedTempFile, path: &Path) -> Result<()> {
     // Close our writer before rename, retaining ownership of the temporary path.
-    let mut temporary = Some(file.into_temp_path());
-    retry_file_operation(|| match temporary.take().unwrap().persist(path) {
-        Ok(()) => Ok(()),
-        Err(error) => {
-            temporary = Some(error.path);
-            Err(error.error)
-        }
-    })
-    .with_context(|| format!("保存文件失败：{}", path.display()))
+    // std::fs::rename uses POSIX replace semantics on Windows when readers grant
+    // FILE_SHARE_DELETE, whereas tempfile::persist uses MoveFileExW.
+    let temporary = file.into_temp_path();
+    retry_file_operation(|| std::fs::rename(&temporary, path))
+        .map(|()| {
+            let _ = temporary.keep();
+        })
+        .with_context(|| format!("保存文件失败：{}", path.display()))
 }
 
 /// Transaction recovery must tolerate the same short-lived Windows locks as
@@ -1164,6 +1191,13 @@ pub fn runtime_config_with_extensions(
     }
     if let Some(sets) = sets {
         rule_sets::inject_rule_sets(&mut map, sets)?;
+    }
+    if !builtin && settings.merge_same_ip_protocols {
+        same_ip_merge::apply(
+            &mut map,
+            settings.merge_same_ip_match_domains,
+            &settings.merge_same_ip_protocol_priority,
+        )?;
     }
     // Preserve the rule admission default used before Meow 0.30.0-f3.
     let strict = map.entry(Value::from("strict")).or_insert(Value::Null);
@@ -1442,6 +1476,54 @@ fn apply_rules_for(
     Ok(())
 }
 
+fn has_stored_data(root: &Path) -> bool {
+    root.join("settings.json").is_file() || root.join("profiles.json").is_file()
+}
+
+fn has_legacy_data(root: &Path) -> bool {
+    has_stored_data(root) || root.join("profiles").is_dir()
+}
+
+fn should_skip_migrated_entry(name: &std::ffi::OsStr) -> bool {
+    matches!(
+        name.to_str(),
+        Some("gui-session.lock" | "gui-session.json" | "gui-exit" | "core.pid")
+    )
+}
+
+fn copy_dir_missing(source: &Path, target: &Path) -> Result<()> {
+    std::fs::create_dir_all(target)
+        .with_context(|| format!("无法创建迁移目标目录：{}", target.display()))?;
+    for entry in std::fs::read_dir(source)
+        .with_context(|| format!("无法读取旧数据目录：{}", source.display()))?
+    {
+        let entry = entry?;
+        let name = entry.file_name();
+        if should_skip_migrated_entry(&name) {
+            continue;
+        }
+        let from = entry.path();
+        let to = target.join(&name);
+        let file_type = entry.file_type()?;
+        if file_type.is_dir() {
+            copy_dir_missing(&from, &to)?;
+        } else if file_type.is_file() && !to.exists() {
+            std::fs::copy(&from, &to).with_context(|| {
+                format!("无法迁移数据文件：{} -> {}", from.display(), to.display())
+            })?;
+        }
+    }
+    Ok(())
+}
+
+pub fn migrate_legacy_data(legacy: &Path, target: &Path) -> Result<bool> {
+    if legacy == target || !has_legacy_data(legacy) || has_stored_data(target) {
+        return Ok(false);
+    }
+    copy_dir_missing(legacy, target)?;
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1490,6 +1572,9 @@ mod tests {
             ("fake_ip_disabled_defaults", json!(["example.test"])),
             ("ipv6", json!(false)),
             ("udp", json!(false)),
+            ("merge_same_ip_protocols", json!(true)),
+            ("merge_same_ip_match_domains", json!(false)),
+            ("merge_same_ip_protocol_priority", json!(["ss", "vless"])),
             ("claude_protection", json!(null)),
             ("delay_interval_minutes", json!(0)),
             ("subscription_update_interval_minutes", json!(0)),
@@ -1563,6 +1648,12 @@ mod tests {
     fn existing_settings_keep_stable_updates_and_channel_choice_survives_reload() {
         let settings: Settings = serde_json::from_str("{}").unwrap();
         assert!(!settings.update_prereleases);
+        assert!(!settings.merge_same_ip_protocols);
+        assert!(settings.merge_same_ip_match_domains);
+        assert_eq!(
+            settings.merge_same_ip_protocol_priority,
+            same_ip_merge::recommended_protocol_priority()
+        );
         let root = tempfile::tempdir().unwrap();
         let store = Store {
             root: root.path().to_owned(),
@@ -1753,6 +1844,38 @@ mod tests {
         for path in [&settings, &profiles] {
             assert_eq!(std::fs::read(path).unwrap(), b"invalid json");
         }
+    }
+
+    #[test]
+    fn migrates_legacy_data_without_overwriting_existing_peko_data() {
+        let tmp = tempfile::tempdir().unwrap();
+        let legacy = tmp.path().join("clash-of-rust/ClashOfRust/data");
+        let target = tmp.path().join("peko/Peko/data");
+        std::fs::create_dir_all(legacy.join("profiles")).unwrap();
+        std::fs::write(legacy.join("settings.json"), b"{\"dark\":true}").unwrap();
+        std::fs::write(legacy.join("profiles.json"), b"[]").unwrap();
+        std::fs::write(legacy.join("profiles/sub.yaml"), b"proxies: []").unwrap();
+        std::fs::write(legacy.join("gui-session.lock"), b"lock").unwrap();
+
+        assert!(super::migrate_legacy_data(&legacy, &target).unwrap());
+        assert_eq!(
+            std::fs::read(target.join("settings.json")).unwrap(),
+            b"{\"dark\":true}"
+        );
+        assert_eq!(
+            std::fs::read(target.join("profiles/sub.yaml")).unwrap(),
+            b"proxies: []"
+        );
+        assert!(!target.join("gui-session.lock").exists());
+
+        // Subsequent runs must not overwrite existing Peko data.
+        std::fs::write(target.join("settings.json"), b"{\"dark\":false}").unwrap();
+        std::fs::write(legacy.join("settings.json"), b"{\"dark\":true}").unwrap();
+        assert!(!super::migrate_legacy_data(&legacy, &target).unwrap());
+        assert_eq!(
+            std::fs::read(target.join("settings.json")).unwrap(),
+            b"{\"dark\":false}"
+        );
     }
 
     #[test]
@@ -2845,6 +2968,37 @@ dns:
         store.save_settings(&settings).unwrap();
         let loaded = store.load_settings().unwrap();
         assert_eq!(loaded.proxy_selection(), tun_pac);
+    }
+
+    #[test]
+    fn runtime_config_applies_same_ip_merge_only_for_non_builtin_when_enabled() {
+        let raw = "proxies:\n  - {name: node-ss, type: ss, server: 203.0.113.10, port: 8388}\n  - {name: node-vless, type: vless, server: 203.0.113.10, port: 443}\nproxy-groups:\n  - {name: Main, type: select, proxies: [node-ss, node-vless]}\nrules:\n  - DOMAIN,example.test,node-ss\n  - MATCH,Main\n";
+        let disabled = Settings::default();
+        let off_yaml: Value =
+            yaml_serde::from_str(&runtime_config(raw, &disabled).unwrap()).unwrap();
+        assert_eq!(off_yaml["proxies"].as_sequence().unwrap().len(), 2);
+
+        let enabled = Settings {
+            merge_same_ip_protocols: true,
+            ..Settings::default()
+        };
+        let on_yaml: Value = yaml_serde::from_str(&runtime_config(raw, &enabled).unwrap()).unwrap();
+        assert_eq!(on_yaml["proxies"].as_sequence().unwrap().len(), 1);
+        assert_eq!(on_yaml["proxies"][0]["name"], "node-vless");
+        assert_eq!(
+            on_yaml["proxy-groups"][0]["proxies"]
+                .as_sequence()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(on_yaml["proxy-groups"][0]["proxies"][0], "node-vless");
+        assert_eq!(on_yaml["rules"][0], "DOMAIN,example.test,node-vless");
+
+        let builtin_yaml: Value =
+            yaml_serde::from_str(&runtime_config_with_rules(raw, &enabled, None, true).unwrap())
+                .unwrap();
+        assert_eq!(builtin_yaml["proxies"].as_sequence().unwrap().len(), 2);
     }
 }
 

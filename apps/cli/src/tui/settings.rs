@@ -22,6 +22,9 @@ pub(super) const KEYS: &[&str] = &[
     "fake_ip_exclusions",
     "ipv6",
     "udp",
+    "merge_same_ip_protocols",
+    "merge_same_ip_match_domains",
+    "merge_same_ip_protocol_priority",
     "update_prereleases",
     "update_check_interval_minutes",
     "geo_update_interval_minutes",
@@ -47,6 +50,9 @@ const NETWORK_KEYS: &[&str] = &[
     "fake_ip_disabled_defaults",
     "ipv6",
     "udp",
+    "merge_same_ip_protocols",
+    "merge_same_ip_match_domains",
+    "merge_same_ip_protocol_priority",
 ];
 
 pub(super) fn category(key: &str, language: Language) -> &'static str {
@@ -243,6 +249,11 @@ pub(super) fn display(poll: &Poll, key: &str, language: Language) -> String {
             language,
         )
         .into(),
+        "merge_same_ip_protocol_priority" => poll
+            .meta
+            .settings
+            .merge_same_ip_protocol_priority
+            .join(", "),
         "language" => language_display(poll.meta.settings.language, language).into(),
         "fake_ip" if !poll.meta.settings.dns_override => {
             messages::tui_settings_fake_ip_disabled(language).into()
@@ -518,6 +529,13 @@ pub(super) fn open(poll: &Poll, key: &str, language: Language) -> Result<Form> {
             form.fields[2].locked = true;
             choices(&mut form, 1, &[("off", off), ("on", on)]);
             form.selected = 1;
+        }
+        "merge_same_ip_protocol_priority" => {
+            form.fields[1].value = poll
+                .meta
+                .settings
+                .merge_same_ip_protocol_priority
+                .join(", ");
         }
         _ if value.is_boolean() => choices(&mut form, 1, &[("false", off), ("true", on)]),
         _ => {}

@@ -130,7 +130,8 @@ def render_downloads(body, release_data):
         for suffix in SUFFIXES + OPTIONAL_SUFFIXES:
             if not suffix.startswith(system + "-") or suffix not in stable["sizes"]:
                 continue
-            name = f"Clash-of-Rust-{version}-{suffix}"
+            prefix = "Peko" if int(version.split(".", 1)[0]) >= 1 else "Clash-of-Rust"
+            name = f"{prefix}-{version}-{suffix}"
             url = f"{REPO_URL}/releases/download/{stable['tag']}/{name}"
             label = suffix.removeprefix(system + "-")
             size = stable["sizes"][suffix] / 1048576

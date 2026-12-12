@@ -373,5 +373,15 @@
   "doctor_privileged_confirm_detail": "即将执行：{summary}\n\n此操作可能需要系统管理员权限（UAC / 授权提示）。{detail}",
   "doctor_privileged_confirm_accept": "授权并执行",
   "doctor_protected_blocked": "Claude 保护已锁定修改类修复，请先关闭保护或使用只读修复预览。",
-  "doctor_engine_unavailable": "后台引擎尚未就绪，无法执行环境体检。请尝试导出诊断报告或使用命令行 cor doctor。"
+  "doctor_engine_unavailable": "后台引擎尚未就绪，无法执行环境体检。请尝试导出诊断报告或使用命令行 cor doctor。",
+  "action_same_ip_merge_saved": "同 IP 协议合并设置已保存并应用",
+  "action_same_ip_priority_saved": "同 IP 协议优先级已保存并应用",
+  "same_ip_summary_recommended": "推荐顺序：{top}",
+  "same_ip_summary_custom": "自定义顺序：{top}",
+  "same_ip_preview_summary": "发现 {groups} 组同地址，合并后 {before} → {after} 个节点",
+  "same_ip_preview_none": "当前订阅（共 {total} 个节点）未发现同地址兼容协议",
+  "same_ip_preview_builtin": "内置默认直连不参与同 IP 协议合并",
+  "same_ip_preview_no_profile": "请先选择或导入订阅",
+  "same_ip_preview_kept": "保留：{name}（{detail}）",
+  "same_ip_preview_removed": "合并：{nodes}"
 }

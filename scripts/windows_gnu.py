@@ -310,9 +310,9 @@ def package_windows(args):
         )
         for step in staged_steps:
             run_step(step)
-    from build_support import package_version
+    from build_support import package_filename, package_version
     version = package_version()
-    installer = dist_dir/f'Clash-of-Rust-{version}-windows-{arch}-setup.exe'
+    installer = dist_dir/package_filename(version, f'windows-{arch}-setup.exe')
     checksum = installer.with_name(installer.name+'.sha256')
     print('Windows installer ready:', installer, flush=True)
     print('Windows installer checksum:', checksum, flush=True)

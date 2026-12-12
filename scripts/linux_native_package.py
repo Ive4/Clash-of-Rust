@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from build_support import ROOT, maintenance_revision, run, sha256, validate_version, write_json
+from build_support import ROOT, maintenance_revision, package_filename, run, sha256, validate_version, write_json
 
 RPM_ARCHITECTURES = {'x64': 'x86_64', 'arm64': 'aarch64'}
 RPM_REQUIREMENTS = (
@@ -31,11 +31,11 @@ def native_version(version, separator):
 
 
 def rpm_filename(version, arch):
-    return f'Clash-of-Rust-{version}-linux-{RPM_ARCHITECTURES[arch]}.rpm'
+    return package_filename(version, f'linux-{RPM_ARCHITECTURES[arch]}.rpm')
 
 
 def arch_filename(version):
-    return f'Clash-of-Rust-{validate_version(version)}-linux-x86_64.pkg.tar.zst'
+    return package_filename(validate_version(version), 'linux-x86_64.pkg.tar.zst')
 
 
 def build_rpm(deb, version, output, arch):

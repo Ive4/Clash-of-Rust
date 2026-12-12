@@ -836,7 +836,7 @@ fn rewrite_rules(
     Ok(())
 }
 
-fn replace_token(text: &str, token: &str, replacement: &str) -> String {
+pub(super) fn replace_token(text: &str, token: &str, replacement: &str) -> String {
     // All callers pass a slice of this same string.
     let start = token.as_ptr().addr() - text.as_ptr().addr();
     let mut result = text.to_owned();
@@ -844,7 +844,7 @@ fn replace_token(text: &str, token: &str, replacement: &str) -> String {
     result
 }
 
-fn rule_target(rule: &str) -> Result<Option<&str>, ()> {
+pub(super) fn rule_target(rule: &str) -> Result<Option<&str>, ()> {
     let rule = rule.trim();
     if rule.is_empty() || rule.starts_with('#') {
         return Ok(None);

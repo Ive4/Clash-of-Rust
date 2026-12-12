@@ -2233,6 +2233,7 @@ class BuildTests(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(b'original payload')
             shutil.copytree(payload, installed)
+            (installed/'clash-of-rust.exe').rename(installed/'peko.exe')
             active = []
             candidate_barriers = []
             original_hashes = windows_update_tests.installed_hashes
@@ -2264,6 +2265,9 @@ class BuildTests(unittest.TestCase):
                     if installer == package:
                         self.assertFalse(active, 'Retry must happen after access is restored')
                     shutil.copytree(payload, installed, dirs_exist_ok=True)
+                    if installer == package:
+                        shutil.copyfile(payload/'clash-of-rust.exe', installed/'peko.exe')
+                        (installed/'clash-of-rust.exe').unlink(missing_ok=True)
 
             with patch.object(windows_update_tests, 'ROOT', directory), \
                     patch.object(windows_update_tests, 'os', SimpleNamespace(
@@ -2692,6 +2696,7 @@ class BuildTests(unittest.TestCase):
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_bytes(b'verified candidate')
                 shutil.copytree(payload, installed)
+                (installed/'clash-of-rust.exe').rename(installed/'peko.exe')
                 process = SimpleNamespace(pid=123, poll=lambda: None)
                 probes = []
 
@@ -2714,6 +2719,8 @@ class BuildTests(unittest.TestCase):
                             '{"stage":"preflight","exit_code":68}')
                         raise RuntimeError('expected exit 0, got 68')
                     shutil.copytree(payload, installed, dirs_exist_ok=True)
+                    shutil.copyfile(payload/'clash-of-rust.exe', installed/'peko.exe')
+                    (installed/'clash-of-rust.exe').unlink(missing_ok=True)
                     if outcome == 'core-exits':
                         process.poll = lambda: 0
                     elif outcome == 'core-modified':
@@ -8419,6 +8426,12 @@ runpy.run_path(str(script), run_name='__main__')
                 shortcut = '${' + shortcuts[0] + '}'
                 self.assertIn(f'LangString InstallerUninstallShortcut {lang_id} "{shortcut}"', catalog)
                 self.assertIn(rf'Delete "$SMPROGRAMS\Peko\{shortcut}.lnk"', source)
+        self.assertIn('!insertmacro ${ACTION} "${PAYLOAD}/peko.exe" "." "peko.exe"', source)
+        self.assertIn(r'CreateShortcut "$SMPROGRAMS\Peko\Peko.lnk" "$INSTDIR\peko.exe"', source)
+        self.assertIn(r'CreateShortcut "$DESKTOP\Peko.lnk" "$INSTDIR\peko.exe"', source)
+        self.assertIn(r"""ExecWait '"$INSTDIR\peko.exe" --launch-after-install'""", source)
+        self.assertIn(r'Delete "$INSTDIR\peko.exe"', source)
+        self.assertIn(r'Delete "$INSTDIR\clash-of-rust.exe"', source)
 
     def test_android_ci_waits_for_one_maven_cache_and_builds_each_abi_offline(self):
         workflow = (build.ROOT / '.github/workflows/ci.yml').read_text()

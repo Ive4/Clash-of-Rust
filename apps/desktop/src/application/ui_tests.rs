@@ -10389,3 +10389,177 @@ fn core_loading_home_and_status_light_render_distinct_visuals() {
     );
     window.hide().unwrap();
 }
+
+#[test]
+fn same_ip_merge_editor_priority_draft_preview_and_memory_release() {
+    use clash_client_core::config::same_ip_merge::{
+        RECOMMENDED_PROTOCOL_PRIORITY, SameIpMergeGroupPreview, SameIpMergeNodeInfo,
+        SameIpMergePreview,
+    };
+
+    ui_testing::initialize(950, 700);
+    let mut app = fixture(Page::Settings);
+    app.visible = true;
+    app.presentation_language = Language::SimplifiedChinese;
+    let window = AppWindow::new().unwrap();
+    let data = window.global::<UiData>();
+    let mut models = ViewModels::default();
+    models.attach(&data);
+    app.present_slint(&data, &mut models);
+
+    assert!(!data.get_same_ip_merge());
+    assert!(data.get_same_ip_merge_domains());
+    assert!(!data.get_same_ip_merge_editor());
+    assert!(data.get_same_ip_priority_recommended());
+    assert!(!data.get_same_ip_priority_dirty());
+    assert_eq!(data.get_same_ip_protocol_priority().row_count(), 0);
+    assert_eq!(data.get_same_ip_preview_rows().row_count(), 0);
+
+    // Open editor: populates priority list and preserves default recommended order.
+    let _ = app.ui_intent(Intent::SameIpMergeEditor, "true", "");
+    assert!(app.same_ip_merge_editor);
+    app.present_slint(&data, &mut models);
+    assert!(data.get_same_ip_merge_editor());
+    assert_eq!(
+        data.get_same_ip_protocol_priority().row_count(),
+        RECOMMENDED_PROTOCOL_PRIORITY.len()
+    );
+    assert_eq!(
+        data.get_same_ip_protocol_priority()
+            .row_data(0)
+            .unwrap()
+            .key
+            .as_str(),
+        RECOMMENDED_PROTOCOL_PRIORITY[0]
+    );
+
+    // Reorder priority in draft: top/up/down update dirty & recommended flags.
+    let _ = app.ui_intent(Intent::SameIpPriorityMove, "trojan", "top");
+    assert_eq!(app.same_ip_priority_draft[0], "trojan");
+    app.present_slint(&data, &mut models);
+    assert!(data.get_same_ip_priority_dirty());
+    assert!(!data.get_same_ip_priority_recommended());
+    assert_eq!(
+        data.get_same_ip_protocol_priority()
+            .row_data(0)
+            .unwrap()
+            .key
+            .as_str(),
+        "trojan"
+    );
+
+    let _ = app.ui_intent(Intent::SameIpPriorityMove, "trojan", "down");
+    assert_eq!(app.same_ip_priority_draft[1], "trojan");
+
+    let _ = app.ui_intent(Intent::SameIpPriorityMove, "trojan", "up");
+    assert_eq!(app.same_ip_priority_draft[0], "trojan");
+
+    // Apply queues Action::SameIpProtocolPriority with current draft.
+    app.busy = true;
+    let _ = app.ui_intent(Intent::SameIpPriorityApply, "", "");
+    assert!(matches!(
+        app.queued_actions.pop_back(),
+        Some(Action::SameIpProtocolPriority(ref list)) if list.first().map(String::as_str) == Some("trojan")
+    ));
+    app.busy = false;
+
+    // Preview result populates bounded summary & group rows.
+    let generation = app.same_ip_preview_generation;
+    let _ = app.update(Message::SameIpMergePreviewLoaded(
+        generation,
+        Ok(SameIpMergePreview {
+            profile_name: "fixture".into(),
+            builtin: false,
+            total_nodes: 5,
+            merged_group_count: 1,
+            resulting_nodes: 3,
+            removed_nodes: 2,
+            groups: vec![SameIpMergeGroupPreview {
+                address: "203.0.113.10".into(),
+                kept: SameIpMergeNodeInfo {
+                    name: "HK Trojan".into(),
+                    protocol: "trojan".into(),
+                    detail: "Trojan · TLS · 443".into(),
+                },
+                removed: vec![
+                    SameIpMergeNodeInfo {
+                        name: "HK VLESS".into(),
+                        protocol: "vless".into(),
+                        detail: "VLESS · Reality · 443".into(),
+                    },
+                    SameIpMergeNodeInfo {
+                        name: "HK SS".into(),
+                        protocol: "ss".into(),
+                        detail: "Shadowsocks · 8388".into(),
+                    },
+                ],
+            }],
+        }),
+    ));
+    app.present_slint(&data, &mut models);
+    assert_eq!(data.get_same_ip_preview_rows().row_count(), 1);
+    let row = data.get_same_ip_preview_rows().row_data(0).unwrap();
+    assert_eq!(row.address.as_str(), "203.0.113.10");
+    assert!(row.kept.contains("HK Trojan"));
+    assert!(row.removed.contains("HK VLESS") && row.removed.contains("HK SS"));
+    assert!(data.get_same_ip_preview_status().contains("5 → 3"));
+
+    // Reset restores recommended order cleanly.
+    let _ = app.ui_intent(Intent::SameIpPriorityReset, "", "");
+    assert!(same_ip_merge::is_recommended_protocol_priority(
+        &app.same_ip_priority_draft
+    ));
+
+    // Hiding window releases large Slint list models; showing restores; Escape closes editor.
+    app.visible = false;
+    app.present_slint(&data, &mut models);
+    assert_eq!(data.get_same_ip_protocol_priority().row_count(), 0);
+    assert_eq!(data.get_same_ip_preview_rows().row_count(), 0);
+
+    app.visible = true;
+    app.present_slint(&data, &mut models);
+    assert_eq!(
+        data.get_same_ip_protocol_priority().row_count(),
+        RECOMMENDED_PROTOCOL_PRIORITY.len()
+    );
+
+    let _ = app.ui_intent(Intent::Escape, "", "");
+    assert!(!app.same_ip_merge_editor);
+    assert!(app.same_ip_preview.is_none());
+    app.present_slint(&data, &mut models);
+    assert_eq!(data.get_same_ip_protocol_priority().row_count(), 0);
+    assert_eq!(data.get_same_ip_preview_rows().row_count(), 0);
+    window.hide().unwrap();
+}
+
+#[test]
+fn same_ip_merge_respects_claude_protection_lock_while_allowing_viewer() {
+    use clash_client_core::protection::{Previous, Protection};
+
+    let mut app = fixture(Page::Settings);
+    app.settings.claude_protection = Some(Arc::new(Protection::new(
+        "fixture".into(),
+        "node".into(),
+        Previous {
+            mode: "rule".into(),
+            proxy_mode: ProxyMode::Off,
+            selectors: vec![],
+        },
+    )));
+
+    // Opening/closing the viewer and refreshing preview remain permitted read-only inspection.
+    let _ = app.ui_intent(Intent::SameIpMergeEditor, "true", "");
+    assert!(app.same_ip_merge_editor);
+
+    // Mutating toggles and priority changes are blocked under protection.
+    app.busy = true;
+    let _ = app.ui_intent(Intent::SameIpMerge, "true", "");
+    let _ = app.ui_intent(Intent::SameIpMergeDomains, "false", "");
+    let _ = app.ui_intent(Intent::SameIpPriorityMove, "trojan", "top");
+    let _ = app.ui_intent(Intent::SameIpPriorityApply, "", "");
+    assert!(app.queued_actions.is_empty());
+    assert_eq!(app.same_ip_priority_draft[0], "vless");
+
+    let _ = app.ui_intent(Intent::SameIpMergeEditor, "false", "");
+    assert!(!app.same_ip_merge_editor);
+}

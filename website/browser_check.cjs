@@ -343,7 +343,9 @@ async function checkDownloadFallbacks(origin) {
   };
   function record(tag = latestTag) {
     const assets = Object.entries(sizes).flatMap(([suffix, size]) => {
-      const name = `Clash-of-Rust-${tag.slice(1)}-${suffix}`;
+      const version = tag.slice(1);
+      const prefix = Number.parseInt(version.split(".", 1)[0], 10) >= 1 ? "Peko" : "Clash-of-Rust";
+      const name = `${prefix}-${version}-${suffix}`;
       return [name, name + ".sha256"].map(file => ({ name: file, state: "uploaded", size: file === name ? size : 65,
         browser_download_url: `https://github.com/Fu021/Clash-of-Rust/releases/download/${tag}/${file}` }));
     });

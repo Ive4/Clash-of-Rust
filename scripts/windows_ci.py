@@ -275,7 +275,7 @@ def _update_handoff_command(package, gate, parent, installed):
 
 def _verify_deferred_update(package, installed):
     original = {name: sha256(installed/name) for name in
-                ('clash-of-rust.exe', 'clash-desktop-ui.exe')}
+                ('peko.exe', 'clash-desktop-ui.exe')}
     with tempfile.TemporaryDirectory(prefix='cor update gate ') as directory:
         gate = Path(directory)
         (gate/'plan.json').write_text('{}', encoding='utf-8')
@@ -418,7 +418,7 @@ def installed_gui_smoke(installed, root):
                 if session.is_file():
                     (profile/'gui-exit').write_text(json.loads(session.read_text())['nonce'])
 
-    run_unelevated([installed/'clash-of-rust.exe'], env, timeout=120, on_start=inspect)
+    run_unelevated([installed/'peko.exe'], env, timeout=120, on_start=inspect)
 
 
 def _verify_installed_package(package, binary, root, installed, smoke):
@@ -426,13 +426,15 @@ def _verify_installed_package(package, binary, root, installed, smoke):
     import winreg
     if os.environ.get('GITHUB_ACTIONS') != 'true':
         raise RuntimeError('Production package tests require a disposable Actions runner')
-    key = r'Software\Microsoft\Windows\CurrentVersion\Uninstall\ClashOfRust'
-    for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
-        try:
-            with winreg.OpenKey(hive, key, 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY):
-                raise RuntimeError('Existing production installation; refusing to replace it')
-        except FileNotFoundError:
-            pass
+    key = r'Software\Microsoft\Windows\CurrentVersion\Uninstall\Peko'
+    legacy_key = r'Software\Microsoft\Windows\CurrentVersion\Uninstall\ClashOfRust'
+    for candidate_key in (key, legacy_key):
+        for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+            try:
+                with winreg.OpenKey(hive, candidate_key, 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY):
+                    raise RuntimeError('Existing production installation; refusing to replace it')
+            except FileNotFoundError:
+                pass
     environment = r'SYSTEM\CurrentControlSet\Control\Session Manager\Environment'
 
     def machine_path():
@@ -459,7 +461,8 @@ def _verify_installed_package(package, binary, root, installed, smoke):
                      env=dict(os.environ, PATH=os.path.expandvars(expected_path)),
                      encoding='utf-8', capture_output=True, timeout=15)
         assert file_version(binary) in result.stdout
-        assert sha256(installed/'clash-of-rust.exe') == sha256(binary)
+        assert sha256(installed/'peko.exe') == sha256(binary)
+        assert not (installed/'clash-of-rust.exe').exists()
         assert sha256(installed/'clash-desktop-ui.exe') == sha256(binary.with_name('clash-desktop-ui.exe'))
         validate_resources(installed/'resources', 'windows')
         for name in ('LICENSE', 'SOURCE.md'):
@@ -493,6 +496,7 @@ def _verify_installed_package(package, binary, root, installed, smoke):
         uninstaller = installed/'uninstall.exe'
         if uninstaller.is_file():
             _installer_exit(uninstaller, ['/S', f'_?={installed}'], 0)
+    assert not (installed/'peko.exe').exists()
     assert not (installed/'clash-of-rust.exe').exists()
     assert not (installed/'clash-desktop-ui.exe').exists()
     assert not (installed/'clash-tun-launcher.exe').exists()
@@ -504,6 +508,12 @@ def _verify_installed_package(package, binary, root, installed, smoke):
             raise AssertionError('Production registration survived uninstall')
     except FileNotFoundError:
         pass
+    for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+        try:
+            with winreg.OpenKey(hive, legacy_key, 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY):
+                raise AssertionError('Legacy registration survived upgrade and uninstall')
+        except FileNotFoundError:
+            pass
     print('PASS: final production package installation, proxy/TUN and uninstall')
 
 

@@ -12,7 +12,8 @@ use winreg::{
     types::{FromRegValue, ToRegValue},
 };
 
-const PRODUCT: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\ClashOfRust";
+const PRODUCT: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Peko";
+const LEGACY_PRODUCT: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\ClashOfRust";
 const ENVIRONMENT: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
 const OWNED: &str = "CliPathOwned";
 
@@ -20,19 +21,30 @@ pub(super) fn set(enabled: bool) -> Result<()> {
     ensure!(security::administrator()?, "更新系统 PATH 需要管理员权限");
     let executable = std::env::current_exe()?;
     let directory = executable.parent().context("无法定位客户端目录")?;
+    let directory = fs::canonicalize(directory)?;
     let machine = RegKey::predef(HKEY_LOCAL_MACHINE);
     let access = KEY_QUERY_VALUE | KEY_SET_VALUE | KEY_WOW64_64KEY;
-    let product = match machine.open_subkey_with_flags(PRODUCT, access) {
-        Ok(product) => product,
-        Err(error) if !enabled && error.kind() == ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error.into()),
+    let mut matched = None;
+    for subkey in [PRODUCT, LEGACY_PRODUCT] {
+        let product = match machine.open_subkey_with_flags(subkey, access) {
+            Ok(product) => product,
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        };
+        let Ok(installed) = product.get_value::<String, _>("InstallLocation") else {
+            continue;
+        };
+        if fs::canonicalize(&installed).is_ok_and(|path| path == directory) {
+            matched = Some(product);
+            break;
+        }
+    }
+    let Some(product) = matched else {
+        if !enabled {
+            return Ok(());
+        }
+        anyhow::bail!("客户端路径与安装记录不一致");
     };
-    let installed: String = product.get_value("InstallLocation")?;
-    let directory = fs::canonicalize(directory)?;
-    ensure!(
-        directory == fs::canonicalize(&installed)?,
-        "客户端路径与安装记录不一致"
-    );
     let owned: Option<String> = match product.get_value(OWNED) {
         Ok(value) => Some(value),
         Err(error) if error.kind() == ErrorKind::NotFound => None,

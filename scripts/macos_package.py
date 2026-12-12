@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from build_support import ROOT, run, sha256, validate_binary_arch, write_json
+from build_support import ROOT, package_filename, run, sha256, validate_binary_arch, write_json
 
 APP_NAME = 'Peko.app'
 BUNDLE_ID = 'org.clashofrust.desktop'
@@ -100,7 +100,7 @@ def build_app(payload, destination, version, arch):
 
 
 def build_dmg(payload, version, arch):
-    artifact = ROOT/f'dist/Clash-of-Rust-{version}-macos-{arch}.dmg'
+    artifact = ROOT/'dist'/package_filename(version, f'macos-{arch}.dmg')
     with tempfile.TemporaryDirectory(prefix='clash-macos-') as temporary:
         root = Path(temporary)
         contents = root/'contents'

@@ -121,6 +121,8 @@ fn allowed_during_protection(intent: Intent, value: &str) -> bool {
             | Intent::DoctorFixPreview
             | Intent::DoctorJump
             | Intent::DoctorDismissFix
+            | Intent::SameIpMergeEditor
+            | Intent::SameIpMergePreviewRefresh
     ) || (intent == Intent::ClaudeProtection && value == "false")
 }
 
@@ -173,6 +175,11 @@ impl App {
                     | Intent::GeoSource
                     | Intent::Ipv6
                     | Intent::Udp
+                    | Intent::SameIpMerge
+                    | Intent::SameIpMergeDomains
+                    | Intent::SameIpPriorityMove
+                    | Intent::SameIpPriorityReset
+                    | Intent::SameIpPriorityApply
             ))
         {
             return Task::none();
@@ -636,6 +643,15 @@ impl App {
             }
             Intent::Ipv6 => Message::Action(Action::Ipv6(boolean(a))),
             Intent::Udp => Message::Action(Action::Udp(boolean(a))),
+            Intent::SameIpMerge => Message::Action(Action::SameIpMerge(boolean(a))),
+            Intent::SameIpMergeDomains => Message::Action(Action::SameIpMergeDomains(boolean(a))),
+            Intent::SameIpMergeEditor => Message::SameIpMergeEditor(boolean(a)),
+            Intent::SameIpPriorityMove => Message::SameIpPriorityMove(a.into(), b.into()),
+            Intent::SameIpPriorityReset => Message::SameIpPriorityReset,
+            Intent::SameIpPriorityApply => Message::Action(Action::SameIpProtocolPriority(
+                self.same_ip_priority_draft.clone(),
+            )),
+            Intent::SameIpMergePreviewRefresh => Message::SameIpMergePreviewRefresh,
             Intent::Autostart => Message::Action(Action::Autostart(boolean(a))),
             Intent::MixedPort => Message::MixedPort(a.into()),
             Intent::SavePorts => Message::SavePorts,

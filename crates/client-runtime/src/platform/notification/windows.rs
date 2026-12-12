@@ -150,8 +150,8 @@ fn register_identity() -> Result<()> {
     // invisible to the notification platform until Explorer indexes it, causing
     // ERROR_NOT_FOUND. Register the same AUMID explicitly for the current user.
     let data = std::env::var_os("APPDATA").context("无法定位应用通知目录")?;
-    // Keep the icon inside the same per-user data tree covered by the uninstaller.
-    let directory = std::path::PathBuf::from(data).join("clash-of-rust/ClashOfRust/notifications");
+    // Keep the icon inside the same per-user data tree.
+    let directory = std::path::PathBuf::from(data).join("peko/Peko/notifications");
     std::fs::create_dir_all(&directory)?;
     let icon = directory.join("app.png");
     if !icon.is_file() {
@@ -311,10 +311,8 @@ mod tests {
     #[test]
     fn notification_activation_uses_a_quoted_fixed_command_and_protocol_template() {
         assert_eq!(
-            activation_command(Path::new(
-                r"C:\Program Files\Clash of Rust\clash-of-rust.exe"
-            )),
-            r#""C:\Program Files\Clash of Rust\clash-of-rust.exe" --notification"#
+            activation_command(Path::new(r"C:\Program Files\Peko\peko.exe")),
+            r#""C:\Program Files\Peko\peko.exe" --notification"#
         );
         assert_eq!(format!("{{{ACTIVATOR:?}}}").to_uppercase(), ACTIVATOR_TEXT);
         let document = roxmltree::Document::parse(TOAST_XML).unwrap();

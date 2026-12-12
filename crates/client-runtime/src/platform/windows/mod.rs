@@ -33,19 +33,29 @@ pub fn restart_after_update(
 
 pub fn installed_executable(executable: &Path) -> Result<bool> {
     use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_WOW64_64KEY};
-    let key = match RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let canonical = std::fs::canonicalize(executable)?;
+    for subkey in [
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Peko",
         "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\ClashOfRust",
-        KEY_READ | KEY_WOW64_64KEY,
-    ) {
-        Ok(key) => key,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(error.into()),
-    };
-    let directory: String = key.get_value("InstallLocation")?;
-    Ok(
-        std::fs::canonicalize(Path::new(&directory).join("clash-of-rust.exe"))?
-            == std::fs::canonicalize(executable)?,
-    )
+    ] {
+        let key = match hklm.open_subkey_with_flags(subkey, KEY_READ | KEY_WOW64_64KEY) {
+            Ok(key) => key,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        };
+        let Ok(directory) = key.get_value::<String, _>("InstallLocation") else {
+            continue;
+        };
+        for name in ["peko.exe", "clash-of-rust.exe"] {
+            if let Ok(installed) = std::fs::canonicalize(Path::new(&directory).join(name))
+                && installed == canonical
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 pub struct UpdateInstaller(windows_sys::Win32::Foundation::HANDLE);

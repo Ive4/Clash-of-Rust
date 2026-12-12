@@ -11,7 +11,7 @@ export enum MobileIntent {
     rule-set, rule-select, rule-edit, rule-add, rule-save, rule-move, rule-drop, rule-enable, rule-restore, rule-filter, rule-delete, rule-apply, rule-discard,
     rule-shortcut, log-level, clear-logs, export-logs, export-diagnostics, copy-diagnostics, report-issue, probe, network-tool, probe-cancel,
     site-start, site-cancel, site-category, site-filter, site-retest, site-probe, site-detail, claude-start, claude-browser-retry, claude-cancel, claude-protection, export-report,
-    appearance, appearance-style, theme-choice, accent, text-scale, language, dns-override, ipv6, udp, save-ports, interval, subscription-interval, subscription-group-conflict, subscription-conflict-resolve, update-interval, geo-interval, update-geo, geo-source, check-update, install-update, cancel-update, open-release, update-prereleases, fake-ip, fake-ip-add, fake-ip-remove, fake-ip-restore-defaults, fake-ip-filter-preset, open-guide,
+    appearance, appearance-style, theme-choice, accent, text-scale, language, dns-override, ipv6, udp, same-ip-merge, same-ip-merge-domains, same-ip-priority-reset, save-ports, interval, subscription-interval, subscription-group-conflict, subscription-conflict-resolve, update-interval, geo-interval, update-geo, geo-source, check-update, install-update, cancel-update, open-release, update-prereleases, fake-ip, fake-ip-add, fake-ip-remove, fake-ip-restore-defaults, fake-ip-filter-preset, open-guide,
     hide-seasonal-greeting, open-website, import-theme, remove-theme, export-theme-prompt,
     import-plugin-open, import-plugin-action, import-mode, import-plugin-select, import-plugin-input, import-plugin-field, import-plugin-clear-secret, import-plugin-reauth, edit-profile-open,
     request-diagnostics,
@@ -160,6 +160,10 @@ export global MobileData {
     in-out property <bool> fake-ip: true;
     in-out property <bool> ipv6: true;
     in-out property <bool> udp: true;
+    in-out property <bool> same-ip-merge;
+    in-out property <bool> same-ip-merge-domains: true;
+    in-out property <string> same-ip-priority-summary;
+    in-out property <bool> same-ip-priority-recommended: true;
     in-out property <bool> update-prereleases;
     in-out property <bool> update-preview;
     in-out property <string> update-version;

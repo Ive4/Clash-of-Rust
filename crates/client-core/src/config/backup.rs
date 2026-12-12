@@ -100,6 +100,14 @@ fn is_default_webdav_backup_url(value: &str) -> bool {
     value == crate::config::DEFAULT_WEBDAV_BACKUP_URL
 }
 
+fn default_true() -> bool {
+    true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PortableSettings {
@@ -148,6 +156,16 @@ pub struct PortableSettings {
         skip_serializing_if = "crate::config::SubscriptionGroupConflictPolicy::is_default"
     )]
     pub subscription_group_conflict_policy: crate::config::SubscriptionGroupConflictPolicy,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub merge_same_ip_protocols: bool,
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub merge_same_ip_match_domains: bool,
+    #[serde(
+        default = "crate::config::same_ip_merge::recommended_protocol_priority",
+        skip_serializing_if = "crate::config::same_ip_merge::is_recommended_protocol_priority",
+        deserialize_with = "deserialize_bounded_vec::<_, _, { crate::config::same_ip_merge::MAX_PROTOCOL_PRIORITY_ENTRIES }>"
+    )]
+    pub merge_same_ip_protocol_priority: Vec<String>,
 }
 
 impl PortableSnapshot {
@@ -228,6 +246,9 @@ impl From<&Settings> for PortableSettings {
             fake_ip_filter_preset: settings.fake_ip_filter_preset,
             subscription_update_interval_minutes: settings.subscription_update_interval_minutes,
             subscription_group_conflict_policy: settings.subscription_group_conflict_policy,
+            merge_same_ip_protocols: settings.merge_same_ip_protocols,
+            merge_same_ip_match_domains: settings.merge_same_ip_match_domains,
+            merge_same_ip_protocol_priority: settings.merge_same_ip_protocol_priority.clone(),
         }
     }
 }
@@ -262,6 +283,11 @@ impl PortableSettings {
         settings.fake_ip_filter_preset = self.fake_ip_filter_preset;
         settings.subscription_update_interval_minutes = self.subscription_update_interval_minutes;
         settings.subscription_group_conflict_policy = self.subscription_group_conflict_policy;
+        settings.merge_same_ip_protocols = self.merge_same_ip_protocols;
+        settings.merge_same_ip_match_domains = self.merge_same_ip_match_domains;
+        settings
+            .merge_same_ip_protocol_priority
+            .clone_from(&self.merge_same_ip_protocol_priority);
     }
 
     fn validate(&self) -> Result<()> {

@@ -16,7 +16,8 @@ use windows_sys::Win32::{
     Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT},
     Security::{
         GetTokenInformation, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_ELEVATION,
-        TOKEN_LINKED_TOKEN, TOKEN_QUERY, TokenElevation, TokenLinkedToken,
+        TOKEN_ELEVATION_TYPE, TOKEN_LINKED_TOKEN, TOKEN_QUERY, TokenElevation, TokenElevationType,
+        TokenElevationTypeDefault, TokenElevationTypeFull, TokenLinkedToken,
     },
     System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock},
     System::Threading::*,
@@ -124,46 +125,29 @@ fn process_token(process: HANDLE) -> Result<OwnedHandle> {
     Ok(unsafe { OwnedHandle::from_raw_handle(token) })
 }
 
-fn ordinary_token() -> Result<OwnedHandle> {
-    // SAFETY: This parameterless query returns a borrowed window handle.
-    let shell = unsafe { GetShellWindow() };
-    let token = if shell.is_null() {
-        // SAFETY: The current-process pseudo handle is borrowed, never closed.
-        let current = process_token(unsafe { GetCurrentProcess() })?;
-        // SAFETY: This FFI output struct permits all-zero initialization.
-        let mut linked: TOKEN_LINKED_TOKEN = unsafe { std::mem::zeroed() };
-        let mut count = 0;
-        ensure!(
-            // SAFETY: The token remains open and linked/count have the exact
-            // writable types and capacity required by TokenLinkedToken.
-            unsafe {
-                GetTokenInformation(
-                    current.as_raw_handle(),
-                    TokenLinkedToken,
-                    (&mut linked as *mut TOKEN_LINKED_TOKEN).cast(),
-                    std::mem::size_of_val(&linked) as u32,
-                    &mut count,
-                )
-            } != 0,
-            "无法取得普通用户身份，请从开始菜单启动客户端"
-        );
-        // SAFETY: The successful linked-token query transfers a new real handle.
-        unsafe { OwnedHandle::from_raw_handle(linked.LinkedToken) }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DesktopTokenAction {
+    UseToken,
+    UseLinkedToken,
+    Reject,
+}
+
+fn shell_token_action(elevated: bool, elevation_type: TOKEN_ELEVATION_TYPE) -> DesktopTokenAction {
+    if !elevated {
+        DesktopTokenAction::UseToken
+    } else if elevation_type == TokenElevationTypeDefault {
+        // Under UAC-disabled sessions (EnableLUA=0) or built-in Administrator
+        // without Admin Approval Mode, Explorer itself runs with a default
+        // elevated token and no split limited token exists.
+        DesktopTokenAction::UseToken
+    } else if elevation_type == TokenElevationTypeFull {
+        DesktopTokenAction::UseLinkedToken
     } else {
-        let mut pid = 0;
-        // SAFETY: shell came from GetShellWindow and pid is writable. The next
-        // OpenProcess call checks whether a queryable process can still be opened.
-        unsafe { GetWindowThreadProcessId(shell, &mut pid) };
-        // SAFETY: This requests a noninheritable process handle for a numeric PID.
-        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-        ensure!(
-            !process.is_null(),
-            "无法读取当前桌面用户，请从开始菜单启动客户端"
-        );
-        // SAFETY: OpenProcess returned a nonnull, uniquely owned real handle.
-        let process = unsafe { OwnedHandle::from_raw_handle(process) };
-        process_token(process.as_raw_handle())?
-    };
+        DesktopTokenAction::Reject
+    }
+}
+
+fn token_is_elevated(token: HANDLE) -> Result<bool> {
     // SAFETY: TOKEN_ELEVATION is an integer-only FFI output struct.
     let mut elevation: TOKEN_ELEVATION = unsafe { std::mem::zeroed() };
     let mut count = 0;
@@ -172,17 +156,111 @@ fn ordinary_token() -> Result<OwnedHandle> {
         // the exact buffer type and size required by TokenElevation.
         unsafe {
             GetTokenInformation(
-                token.as_raw_handle(),
+                token,
                 TokenElevation,
                 (&mut elevation as *mut TOKEN_ELEVATION).cast(),
                 std::mem::size_of_val(&elevation) as u32,
                 &mut count,
             )
-        } != 0
-            && elevation.TokenIsElevated == 0,
-        "没有可用的普通用户桌面身份，请从开始菜单启动客户端"
+        } != 0,
+        "无法读取桌面用户权限状态：{}",
+        io::Error::last_os_error()
     );
-    Ok(token)
+    Ok(elevation.TokenIsElevated != 0)
+}
+
+fn token_elevation_type(token: HANDLE) -> Result<TOKEN_ELEVATION_TYPE> {
+    let mut elevation_type: TOKEN_ELEVATION_TYPE = 0;
+    let mut count = 0;
+    ensure!(
+        // SAFETY: The live token is queryable; elevation_type/count are writable
+        // with the exact buffer type and size required by TokenElevationType.
+        unsafe {
+            GetTokenInformation(
+                token,
+                TokenElevationType,
+                (&mut elevation_type as *mut TOKEN_ELEVATION_TYPE).cast(),
+                std::mem::size_of_val(&elevation_type) as u32,
+                &mut count,
+            )
+        } != 0,
+        "无法读取桌面用户提权类型：{}",
+        io::Error::last_os_error()
+    );
+    Ok(elevation_type)
+}
+
+fn linked_token(token: HANDLE) -> Option<OwnedHandle> {
+    // SAFETY: This FFI output struct permits all-zero initialization.
+    let mut linked: TOKEN_LINKED_TOKEN = unsafe { std::mem::zeroed() };
+    let mut count = 0;
+    // SAFETY: The token remains open and linked/count have the exact writable
+    // types and capacity required by TokenLinkedToken.
+    if unsafe {
+        GetTokenInformation(
+            token,
+            TokenLinkedToken,
+            (&mut linked as *mut TOKEN_LINKED_TOKEN).cast(),
+            std::mem::size_of_val(&linked) as u32,
+            &mut count,
+        )
+    } != 0
+    {
+        // SAFETY: The successful linked-token query transfers a new real handle.
+        Some(unsafe { OwnedHandle::from_raw_handle(linked.LinkedToken) })
+    } else {
+        None
+    }
+}
+
+fn ordinary_token() -> Result<OwnedHandle> {
+    // SAFETY: This parameterless query returns a borrowed window handle.
+    let shell = unsafe { GetShellWindow() };
+    if shell.is_null() {
+        // SAFETY: The current-process pseudo handle is borrowed, never closed.
+        let current = process_token(unsafe { GetCurrentProcess() })?;
+        let token = linked_token(current.as_raw_handle())
+            .context("无法取得普通用户身份，请从开始菜单启动客户端")?;
+        ensure!(
+            !token_is_elevated(token.as_raw_handle())?,
+            "没有可用的普通用户桌面身份，请从开始菜单启动客户端"
+        );
+        return Ok(token);
+    }
+
+    let mut pid = 0;
+    // SAFETY: shell came from GetShellWindow and pid is writable. The next
+    // OpenProcess call checks whether a queryable process can still be opened.
+    unsafe { GetWindowThreadProcessId(shell, &mut pid) };
+    // SAFETY: This requests a noninheritable process handle for a numeric PID.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    ensure!(
+        !process.is_null(),
+        "无法读取当前桌面用户，请从开始菜单启动客户端"
+    );
+    // SAFETY: OpenProcess returned a nonnull, uniquely owned real handle.
+    let process = unsafe { OwnedHandle::from_raw_handle(process) };
+    let token = process_token(process.as_raw_handle())?;
+    let elevated = token_is_elevated(token.as_raw_handle())?;
+    if !elevated {
+        return Ok(token);
+    }
+    let elevation_type = token_elevation_type(token.as_raw_handle())?;
+    match shell_token_action(elevated, elevation_type) {
+        DesktopTokenAction::UseToken => Ok(token),
+        DesktopTokenAction::UseLinkedToken => {
+            let linked = linked_token(token.as_raw_handle())
+                .context("没有可用的普通用户桌面身份，请从开始菜单启动客户端")?;
+            ensure!(
+                !token_is_elevated(linked.as_raw_handle())?,
+                "没有可用的普通用户桌面身份，请从开始菜单启动客户端"
+            );
+            Ok(linked)
+        }
+        DesktopTokenAction::Reject => {
+            anyhow::bail!("没有可用的普通用户桌面身份，请从开始菜单启动客户端")
+        }
+    }
 }
 
 struct UserEnvironment(*mut std::ffi::c_void);
@@ -285,7 +363,7 @@ pub fn spawn_desktop(
     // Neither branch inherits caller handles; successful outputs are adopted below.
     let result = unsafe {
         if elevated {
-            CreateProcessWithTokenW(
+            if CreateProcessWithTokenW(
                 token.as_raw_handle(),
                 LOGON_WITH_PROFILE,
                 application.as_ptr(),
@@ -295,7 +373,29 @@ pub fn spawn_desktop(
                 directory.as_ptr(),
                 &startup,
                 &mut info,
-            )
+            ) != 0
+            {
+                1
+            } else {
+                // CreateProcessWithTokenW goes through Secondary Logon (seclogon),
+                // which can reject default elevated shell tokens (EnableLUA=0) or
+                // disabled seclogon setups with ERROR_ACCESS_DENIED. Fall back to
+                // CreateProcessAsUserW using the exact same desktop token without
+                // inheriting caller handles.
+                CreateProcessAsUserW(
+                    token.as_raw_handle(),
+                    application.as_ptr(),
+                    line.as_mut_ptr(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    0,
+                    CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW,
+                    environment.as_ptr().cast(),
+                    directory.as_ptr(),
+                    &startup,
+                    &mut info,
+                )
+            }
         } else {
             CreateProcessW(
                 application.as_ptr(),
@@ -433,12 +533,40 @@ mod tests {
     }
 
     #[test]
+    fn shell_token_policy_allows_default_session_shell_and_drops_split_elevation() {
+        use windows_sys::Win32::Security::TokenElevationTypeLimited;
+        assert_eq!(
+            shell_token_action(false, TokenElevationTypeLimited),
+            DesktopTokenAction::UseToken
+        );
+        assert_eq!(
+            shell_token_action(false, TokenElevationTypeDefault),
+            DesktopTokenAction::UseToken
+        );
+        assert_eq!(
+            shell_token_action(true, TokenElevationTypeDefault),
+            DesktopTokenAction::UseToken
+        );
+        assert_eq!(
+            shell_token_action(true, TokenElevationTypeFull),
+            DesktopTokenAction::UseLinkedToken
+        );
+        assert_eq!(
+            shell_token_action(true, TokenElevationTypeLimited),
+            DesktopTokenAction::Reject
+        );
+    }
+
+    #[test]
     fn ordinary_desktop_probe() {
-        if let Some(root) = std::env::args().find_map(|arg| {
-            arg.strip_prefix("desktop-probe:")
-                .map(std::path::PathBuf::from)
-        }) {
-            assert!(!super::super::is_elevated());
+        if let Some(spec) =
+            std::env::args().find_map(|arg| arg.strip_prefix("desktop-probe:").map(str::to_owned))
+        {
+            let (expected_elevated, root) = spec
+                .split_once(':')
+                .map(|(flag, path)| (flag == "1", std::path::PathBuf::from(path)))
+                .unwrap();
+            assert_eq!(super::super::is_elevated(), expected_elevated);
             let data = std::env::var_os("CLASH_OF_RUST_DATA_DIR").unwrap();
             assert_eq!(std::path::PathBuf::from(data), root.join("profile"));
             std::fs::create_dir(&root).unwrap();
@@ -505,6 +633,7 @@ mod tests {
         } else {
             current
         };
+        let expected_elevated = token_is_elevated(token.as_raw_handle()).unwrap();
         let environment = user_environment(token.as_raw_handle(), None).unwrap();
         let temporary = environment
             .split(|&unit| unit == 0)
@@ -522,7 +651,12 @@ mod tests {
             "platform::windows_process::tests::ordinary_desktop_probe".into(),
             "--nocapture".into(),
             "--skip".into(),
-            format!("desktop-probe:{}", root.display()).into(),
+            format!(
+                "desktop-probe:{}:{}",
+                u8::from(expected_elevated),
+                root.display()
+            )
+            .into(),
         ];
         let mut child = spawn_desktop(
             &std::env::current_exe().unwrap(),
@@ -533,7 +667,11 @@ mod tests {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         loop {
             if let Some(status) = child.try_wait().unwrap() {
-                assert!(status.success());
+                assert!(
+                    status.success(),
+                    "child exited with {status:?} (root={})",
+                    root.display()
+                );
                 break;
             }
             if std::time::Instant::now() >= deadline {

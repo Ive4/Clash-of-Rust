@@ -53,6 +53,13 @@ pub(super) fn setting_title(key: &str, language: Language) -> &str {
         }
         "ipv6" => messages::tui_setting_title_ipv6(language),
         "udp" => messages::tui_setting_title_udp(language),
+        "merge_same_ip_protocols" => messages::tui_setting_title_merge_same_ip_protocols(language),
+        "merge_same_ip_match_domains" => {
+            messages::tui_setting_title_merge_same_ip_match_domains(language)
+        }
+        "merge_same_ip_protocol_priority" => {
+            messages::tui_setting_title_merge_same_ip_protocol_priority(language)
+        }
         "claude_protection" => messages::tui_setting_title_claude_protection(language),
         "delay_interval_minutes" => messages::tui_setting_title_delay_interval(language),
         "subscription_update_interval_minutes" => {
@@ -371,6 +378,9 @@ pub(super) fn setting_value(
         "fake_ip_disabled_defaults" => json!(settings.fake_ip_disabled_defaults),
         "ipv6" => json!(settings.ipv6),
         "udp" => json!(settings.udp),
+        "merge_same_ip_protocols" => json!(settings.merge_same_ip_protocols),
+        "merge_same_ip_match_domains" => json!(settings.merge_same_ip_match_domains),
+        "merge_same_ip_protocol_priority" => json!(settings.merge_same_ip_protocol_priority),
         "claude_protection" => json!(settings.claude_protection.is_some()),
         "delay_interval_minutes" => json!(settings.delay_interval_minutes),
         "subscription_update_interval_minutes" => {

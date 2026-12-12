@@ -24,7 +24,7 @@ REFERENCE_COMMIT = 'ff3cf4d9580d83497605670caf6127911c9a1b0c'
 REFERENCE_SHA256 = 'b7bdc912e258f1935150259fe54a32f4ded6c195f6d2908df7a0ea1ea260890d'
 LEGACY_WRITE_MESSAGE = '安装文件写入失败，请检查磁盘空间与权限'
 CASES = (
-    ('locked-owner', 'clash-of-rust.exe', 'locked', 61, 32),
+    ('locked-owner', 'peko.exe', 'locked', 61, 32),
     ('locked-renderer', 'clash-desktop-ui.exe', 'locked', 62, 32),
     ('locked-cli', 'cor.exe', 'locked', 6, 32),
     ('locked-core', 'resources/meow.exe', 'locked', 6, 32),
@@ -354,13 +354,20 @@ def verify_independent_core(package, installed, payload, directory, execute, rec
             record['proxy_after'] = probe()
             if record['proxy_before'] != record['proxy_after'] or process.poll() is not None:
                 raise AssertionError('Update disrupted the independent Meow process or traffic')
-            for relative in (
-                'clash-of-rust.exe', 'clash-desktop-ui.exe', 'cor.exe',
-                'clash-tun-launcher.exe', 'resources/meow.exe', 'resources/wintun.dll', 'resources/GeoIP.dat',
-                'resources/GeoSite.dat',
+            for installed_relative, payload_relative in (
+                ('peko.exe', 'clash-of-rust.exe'),
+                ('clash-desktop-ui.exe', 'clash-desktop-ui.exe'),
+                ('cor.exe', 'cor.exe'),
+                ('clash-tun-launcher.exe', 'clash-tun-launcher.exe'),
+                ('resources/meow.exe', 'resources/meow.exe'),
+                ('resources/wintun.dll', 'resources/wintun.dll'),
+                ('resources/GeoIP.dat', 'resources/GeoIP.dat'),
+                ('resources/GeoSite.dat', 'resources/GeoSite.dat'),
             ):
-                if sha256(installed/relative) != sha256(payload/relative):
+                if sha256(installed/installed_relative) != sha256(payload/payload_relative):
                     raise AssertionError('Independent-core update did not install the verified payload')
+            if (installed/'clash-of-rust.exe').exists():
+                raise AssertionError('Independent-core update retained legacy executable name')
             if any(sha256(path) != digest for path, digest in original.items()):
                 raise AssertionError('Update modified the independent Meow installation')
             if failure_record(package) is not None or list(installed.glob('*.update-backup.exe')):
@@ -393,10 +400,14 @@ def verify_write_failures(package, installed, payload, execute):
         raise RuntimeError('Insufficient free space for a controlled Windows write-failure test')
     renderer = installed/'clash-desktop-ui.exe'
     original = (payload/renderer.name).read_bytes()
-    expected = {name: sha256(payload/name) for name in (
-        'clash-of-rust.exe', 'clash-desktop-ui.exe', 'cor.exe', 'clash-tun-launcher.exe',
-        'resources/meow.exe', 'resources/core.json', 'resources/wintun.dll',
-        'resources/GeoIP.dat', 'resources/GeoSite.dat')}
+    expected = {
+        ('peko.exe' if name == 'clash-of-rust.exe' else name): sha256(payload/name)
+        for name in (
+            'clash-of-rust.exe', 'clash-desktop-ui.exe', 'cor.exe', 'clash-tun-launcher.exe',
+            'resources/meow.exe', 'resources/core.json', 'resources/wintun.dll',
+            'resources/GeoIP.dat', 'resources/GeoSite.dat',
+        )
+    }
     write_json(report_path, report)
     try:
         with tempfile.TemporaryDirectory(prefix='legacy-installer-') as temporary:
@@ -412,6 +423,9 @@ def verify_write_failures(package, installed, payload, execute):
                     if expected_code is None:
                         continue
                     barrier = installed/relative
+                    if label == 'reference' and name == 'locked-owner':
+                        barrier = installed/'clash-of-rust.exe'
+                        shutil.copyfile(payload/'clash-of-rust.exe', barrier)
                     if label == 'reference' and name == 'locked-core':
                         barrier = barrier.with_name('mihomo.exe')
                         shutil.copyfile(payload/relative, barrier)
@@ -442,6 +456,8 @@ def verify_write_failures(package, installed, payload, execute):
                     execute(package, ['/S', '/UPDATE', f'/D={installed}'], 0)
                     if any(sha256(installed/path) != digest for path, digest in expected.items()):
                         raise AssertionError(f'{name}: retry did not restore the verified payload')
+                    if (installed/'clash-of-rust.exe').exists():
+                        raise AssertionError(f'{name}: retry retained legacy executable name')
                     if any(not (installed/'resources/ip-check'/path).is_file()
                            for path in ('LICENSE', 'SOURCE.md')):
                         raise AssertionError('Nested resource directory was not installed')

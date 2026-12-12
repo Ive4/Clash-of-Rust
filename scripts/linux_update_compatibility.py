@@ -18,8 +18,8 @@ import urllib.error
 
 import compatibility
 from build_support import (FORK_REVISION_FILE, ROOT, deb_version, download, host_arch,
-                           is_prerelease, maintenance_revision, manifest_version, sha256,
-                           validate_version, write_json)
+                           is_prerelease, maintenance_revision, manifest_version,
+                           package_filename, sha256, validate_version, write_json)
 from linux_guest_environment import is_disposable_test_environment, is_local_guest
 from linux_native_package import arch_filename, native_version, rpm_filename
 from linux_update_retry import RATE_LIMIT_MESSAGES, ReleaseRateLimit, retry_release_check
@@ -78,7 +78,7 @@ def release_asset(client, tag, package_format, arch):
             'The requested release is not published')
     if package_format == 'deb':
         suffix = {'x64': 'amd64', 'arm64': 'arm64'}[arch]
-        name = f'Clash-of-Rust-{version}-linux-{suffix}.deb'
+        name = package_filename(version, f'linux-{suffix}.deb')
     elif package_format == 'rpm':
         name = rpm_filename(version, arch)
     elif package_format == 'pkg' and arch == 'x64':
@@ -129,7 +129,7 @@ def prepare(client, old_run_id, tag, package_format, arch, directory):
     fetch_package_inputs(client, old_run_id, arch, source, commit, old_run_id,
                          rpm=package_format == 'rpm', version=version)
     suffix = {'x64': 'amd64', 'arm64': 'arm64'}[arch]
-    old_package = source/'dist'/f'Clash-of-Rust-{version}-linux-{suffix}.deb'
+    old_package = source/'dist'/package_filename(version, f'linux-{suffix}.deb')
     if package_format == 'rpm':
         old_package = source/'dist/linux-rpm'/rpm_filename(version, arch)
     elif package_format == 'pkg':

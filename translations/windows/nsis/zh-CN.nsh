@@ -13,6 +13,7 @@ LangString InstallerClientRunning ${LANG_SIMPCHINESE} "Peko 正在运行。请�
 LangString InstallerRequiresArm64 ${LANG_SIMPCHINESE} "此安装包需要 ARM64 Windows。"
 LangString InstallerRequiresX64 ${LANG_SIMPCHINESE} "此安装包需要 64 位 Windows。"
 LangString InstallerConfirmReplace ${LANG_SIMPCHINESE} "检测到已安装 Peko。是否先卸载现有版本，再继续安装？$\r$\n$\r$\n订阅和个人设置将保留。选择“否”将取消本次安装。"
+LangString InstallerConfirmMigrateLegacy ${LANG_SIMPCHINESE} "检测到当前系统已安装 Clash of Rust。是否自动卸载旧版本、将配置和订阅迁移到 Peko 并继续安装？$\r$\n$\r$\n选择“否”将取消本次安装。"
 LangString InstallerShutdownFailed ${LANG_SIMPCHINESE} "现有客户端未能正常退出。请先从托盘退出程序，再重新运行安装包。未开始卸载或安装。"
 LangString InstallerRemoveOldFailed ${LANG_SIMPCHINESE} "无法完整卸载现有版本。请退出程序并手动卸载后重试。未开始安装新版本。"
 LangString InstallerDataTitle ${LANG_SIMPCHINESE} "配置和数据"

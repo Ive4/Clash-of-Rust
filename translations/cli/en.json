@@ -725,5 +725,11 @@
   "request_diagnostics_timed_out": "The request diagnostics operation timed out.",
   "request_diagnostics_changed": "Request diagnostics changed. Retry the query.",
   "request_diagnostics_not_applied": "The core did not apply the request diagnostics setting.",
-  "request_diagnostics_unknown_state": "The request diagnostics state could not be confirmed. Set it again."
+  "request_diagnostics_unknown_state": "The request diagnostics state could not be confirmed. Set it again.",
+  "output_label_merge_same_ip_protocols": "Merge same-IP protocols",
+  "output_label_merge_same_ip_match_domains": "Include matching domains in merge",
+  "output_label_merge_same_ip_protocol_priority": "Same-IP protocol priority",
+  "tui_setting_title_merge_same_ip_protocols": "Merge same-IP protocols",
+  "tui_setting_title_merge_same_ip_match_domains": "Include matching domains in merge",
+  "tui_setting_title_merge_same_ip_protocol_priority": "Same-IP protocol priority (comma-separated, or recommended)"
 }

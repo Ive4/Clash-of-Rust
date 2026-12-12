@@ -83,6 +83,15 @@ def git_package_version(commit, git):
     return manifest_version(manifest, revision)
 
 
+def package_prefix(version):
+    major = int(validate_version(version).split('.', 1)[0])
+    return 'Peko' if major >= 1 else 'Clash-of-Rust'
+
+
+def package_filename(version, suffix):
+    return f'{package_prefix(version)}-{version}-{suffix}'
+
+
 def desktop_cargo_scope(source=ROOT):
     import tomllib
 

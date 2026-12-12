@@ -467,6 +467,10 @@ pub enum Command {
     FakeIpFilterPresetSet {
         preset: clash_client_core::config::FakeIpFilterPreset,
     },
+    SameIpMergePreview {
+        match_domains: bool,
+        priority: Vec<String>,
+    },
     CheckConfig,
     EffectiveConfig,
     Notify {
@@ -554,6 +558,21 @@ pub async fn desktop_profile_extension_request<T: serde::de::DeserializeOwned + 
         "not a profile extension control operation"
     );
     desktop_json_request(shared, operation).await
+}
+
+pub async fn desktop_same_ip_merge_preview(
+    shared: &std::sync::Arc<tokio::sync::Mutex<crate::engine::Engine>>,
+    match_domains: bool,
+    priority: Vec<String>,
+) -> anyhow::Result<clash_client_core::config::same_ip_merge::SameIpMergePreview> {
+    desktop_json_request(
+        shared,
+        Command::SameIpMergePreview {
+            match_domains,
+            priority,
+        },
+    )
+    .await
 }
 
 async fn desktop_json_request<T: serde::de::DeserializeOwned + Send + 'static>(
@@ -655,6 +674,7 @@ impl Command {
             | Self::DesktopApplicationRulesDocument { .. }
             | Self::ListRunningProcesses
             | Self::GlobalOverrideDocument
+            | Self::SameIpMergePreview { .. }
             | Self::SubscriptionSource { .. }
             | Self::ProfilePluginBindingShow { .. }
             | Self::ProfileExtensionShow { .. }
@@ -925,6 +945,10 @@ mod tests {
                 summary_only: false,
             },
             Command::GlobalOverrideDocument,
+            Command::SameIpMergePreview {
+                match_domains: true,
+                priority: clash_client_core::config::same_ip_merge::recommended_protocol_priority(),
+            },
             Command::TrayNodes,
             Command::Delay {
                 name: None,

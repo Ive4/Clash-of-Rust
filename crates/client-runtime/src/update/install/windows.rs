@@ -24,7 +24,8 @@ pub(super) fn read_failure(directory: &Path) -> Option<Failure> {
     let valid_file = match failure.file.rsplit_once('/') {
         Some((".", name)) => matches!(
             name,
-            "clash-of-rust.exe"
+            "peko.exe"
+                | "clash-of-rust.exe"
                 | "clash-desktop-ui.exe"
                 | "cor.exe"
                 | "clash-tun-launcher.exe"
@@ -137,9 +138,16 @@ mod tests {
     fn malformed_or_untrusted_installer_details_do_not_replace_the_exit_status() {
         let directory = tempfile::tempdir().unwrap();
         let valid = serde_json::json!({
-            "schema": 1, "stage": "extract", "file": "./cor.exe",
+            "schema": 1, "stage": "extract", "file": "./peko.exe",
             "win32_error": 32, "exit_code": 6
         });
+        assert!(read_failure(directory.path()).is_none());
+        std::fs::write(
+            directory.path().join("installer-failure.json"),
+            serde_json::to_vec(&valid).unwrap(),
+        )
+        .unwrap();
+        assert!(read_failure(directory.path()).is_some());
         for (field, value) in [
             ("schema", serde_json::json!(2)),
             ("stage", serde_json::json!("untrusted text")),

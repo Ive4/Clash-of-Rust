@@ -1896,8 +1896,16 @@ fn position_candidates(path: &str, positional: &[String]) -> Vec<String> {
 
 fn setting_values(key: &str) -> &'static [&'static str] {
     match key {
-        "dark" | "tray_speed" | "update_prereleases" | "dns_override" | "fake_ip" | "ipv6"
-        | "udp" => &["false", "true"],
+        "dark"
+        | "tray_speed"
+        | "update_prereleases"
+        | "dns_override"
+        | "fake_ip"
+        | "ipv6"
+        | "udp"
+        | "merge_same_ip_protocols"
+        | "merge_same_ip_match_domains" => &["false", "true"],
+        "merge_same_ip_protocol_priority" => &["recommended"],
         "theme_mode" => &["system", "light", "dark"],
         "language" => LanguagePreference::TAGS,
         "accent_color" => &["teal", "blue", "purple", "rose", "amber", "slate"],

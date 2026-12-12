@@ -112,6 +112,14 @@ async fn bounded(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8
     }
     Ok(bytes)
 }
+pub fn package_prefix(version: &str) -> &'static str {
+    if Version::parse(version).is_ok_and(|parsed| parsed.major == 0) {
+        "Clash-of-Rust"
+    } else {
+        "Peko"
+    }
+}
+
 #[cfg(test)]
 fn select(releases: Vec<Release>, current: &str, suffix: &str) -> Result<Option<Package>> {
     select_channel(releases, current, suffix, false)
@@ -139,9 +147,23 @@ fn select_channel(
         {
             return Ok(None);
         }
-        let name = format!("Clash-of-Rust-{version}-{suffix}");
-        let asset = release
-            .installer_asset(&name)
+        let primary = format!(
+            "{}-{version}-{suffix}",
+            package_prefix(&version.to_string())
+        );
+        let legacy = format!("Clash-of-Rust-{version}-{suffix}");
+        let (name, asset) = release
+            .installer_asset(&primary)
+            .map(|asset| (primary, asset))
+            .or_else(|| {
+                (version.major >= 1)
+                    .then(|| {
+                        release
+                            .installer_asset(&legacy)
+                            .map(|asset| (legacy, asset))
+                    })
+                    .flatten()
+            })
             .with_context(|| format!("版本 {version} 缺少本平台安装包或校验文件（{suffix}）"))?;
         let url = release.installer_url(&name);
         return Ok(Some(Package {

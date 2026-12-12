@@ -26,12 +26,12 @@ Unicode true
   !define PAYLOAD "../bundle"
 !endif
 !ifndef OUTPUT
-  !define OUTPUT "../dist/Clash-of-Rust-${APP_VERSION}-windows-${APP_ARCH}-setup.exe"
+  !define OUTPUT "../dist/Peko-${APP_VERSION}-windows-${APP_ARCH}-setup.exe"
 !endif
 !searchreplace OUTPUT_FILE "${OUTPUT}" "/" "${COMPILER_PATH_SEPARATOR}"
 !searchreplace LICENSE_FILE "${PAYLOAD}/LICENSE" "/" "${COMPILER_PATH_SEPARATOR}"
-  !define PRODUCT_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\ClashOfRust"
-  !define LEGACY_KEY "${PRODUCT_KEY}"
+  !define PRODUCT_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Peko"
+  !define LEGACY_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\ClashOfRust"
   !define APP_MUTEX "Local\ClashOfRust.Desktop"
   !define APP_EXIT_EVENT "Local\ClashOfRust.Exit"
 
@@ -82,8 +82,10 @@ UninstPage custom un.DataOptions un.DataOptionsLeave
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_UNPAGE_FINISH
 Var ExistingDir
+Var LegacyClashDir
+Var LegacyClashHive
+Var TargetDir
 Var ResultCode
-Var LegacyInstall
 Var KeepAutostart
 Var UpdateMode
 Var UpdateBackup
@@ -112,7 +114,7 @@ Var CliPathSelected
 !include /CHARSET=UTF8 "${INSTALLER_LANGUAGES}${COMPILER_PATH_SEPARATOR}zh-CN.nsh"
 
 !macro Payload ACTION
-  !insertmacro ${ACTION} "${PAYLOAD}/clash-of-rust.exe" "." "clash-of-rust.exe"
+  !insertmacro ${ACTION} "${PAYLOAD}/peko.exe" "." "peko.exe"
   !insertmacro ${ACTION} "${PAYLOAD}/clash-desktop-ui.exe" "." "clash-desktop-ui.exe"
   !insertmacro ${ACTION} "${PAYLOAD}/cor.exe" "." "cor.exe"
   !insertmacro ${ACTION} "${PAYLOAD}/clash-tun-launcher.exe" "." "clash-tun-launcher.exe"
@@ -262,7 +264,7 @@ FunctionEnd
 
 Function LaunchClient
   ClearErrors
-  ExecWait '"$INSTDIR\clash-of-rust.exe" --launch-after-install' $ResultCode
+  ExecWait '"$INSTDIR\peko.exe" --launch-after-install' $ResultCode
   ${If} ${Errors}
     StrCpy $ResultCode 1
   ${EndIf}
@@ -334,7 +336,10 @@ Function .onInit
 !endif
   SetRegView 64
     SetShellVarContext all
-  StrCpy $LegacyInstall 0
+  StrCpy $ExistingDir ""
+  StrCpy $LegacyClashDir ""
+  StrCpy $LegacyClashHive 0
+  StrCpy $TargetDir ""
   StrCpy $KeepAutostart 0
   StrCpy $UpdateMode 0
   StrCpy $UpdateBackup 0
@@ -342,7 +347,15 @@ Function .onInit
   ClearErrors
   ReadRegDWORD $CliPathSelected ${PRODUCT_HIVE} "${PRODUCT_KEY}" "CliPathEnabled"
   ${If} ${Errors}
-    StrCpy $CliPathSelected ${BST_CHECKED}
+    ClearErrors
+    ReadRegDWORD $CliPathSelected ${PRODUCT_HIVE} "${LEGACY_KEY}" "CliPathEnabled"
+    ${If} ${Errors}
+      ClearErrors
+      ReadRegDWORD $CliPathSelected HKCU "${LEGACY_KEY}" "CliPathEnabled"
+      ${If} ${Errors}
+        StrCpy $CliPathSelected ${BST_CHECKED}
+      ${EndIf}
+    ${EndIf}
   ${EndIf}
   ${GetParameters} $0
   ClearErrors
@@ -357,33 +370,23 @@ Function .onInit
   ClearErrors
   Call WaitForHandoff
   ReadRegStr $ExistingDir ${PRODUCT_HIVE} "${PRODUCT_KEY}" "InstallLocation"
-    ${If} $ExistingDir == ""
-      ReadRegStr $ExistingDir HKCU "${LEGACY_KEY}" "InstallLocation"
-      ${If} $ExistingDir != ""
-        StrCpy $LegacyInstall 1
-      ${EndIf}
+  ReadRegStr $LegacyClashDir ${PRODUCT_HIVE} "${LEGACY_KEY}" "InstallLocation"
+  ${If} $LegacyClashDir != ""
+    StrCpy $LegacyClashHive 2
+  ${Else}
+    ReadRegStr $LegacyClashDir HKCU "${LEGACY_KEY}" "InstallLocation"
+    ${If} $LegacyClashDir != ""
+      StrCpy $LegacyClashHive 1
     ${EndIf}
+  ${EndIf}
   ${If} $ExistingDir != ""
-    ${If} $LegacyInstall == 0
-      ${If} $UpdateMode == 1
-      ${OrIf} $ExistingDir != "$PROGRAMFILES64\Clash of Rust"
-        StrCpy $INSTDIR $ExistingDir
-      ${Else}
-        ; Migrate manual reinstalls from the legacy default directory to Peko.
-        StrCpy $INSTDIR "$PROGRAMFILES64\Peko"
-      ${EndIf}
-    ${EndIf}
-    ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "ClashOfRust"
-    ${If} $0 == '"$ExistingDir\clash-of-rust.exe" --background'
-      StrCpy $KeepAutostart 1
-    ${EndIf}
-    ReadRegStr $0 HKCU "Software\ClashOfRust\Autostart" "Executable"
-    ${If} $0 == "$ExistingDir\clash-of-rust.exe"
-      ; Query the task so an intentionally disabled task stays disabled.
-      ExecWait '"$ExistingDir\clash-of-rust.exe" --autostart-status' $0
-      ${If} $0 == 0
-        StrCpy $KeepAutostart 1
-      ${EndIf}
+    StrCpy $INSTDIR $ExistingDir
+    StrCpy $TargetDir $ExistingDir
+    Call CheckAutostartForTarget
+    ${If} $LegacyClashDir != ""
+    ${AndIf} $KeepAutostart == 0
+      StrCpy $TargetDir $LegacyClashDir
+      Call CheckAutostartForTarget
     ${EndIf}
     ; Clicking Update in the client authorizes this specific upgrade.
     ${If} $UpdateMode == 1
@@ -399,8 +402,34 @@ Function .onInit
       SetErrorLevel 2
       Abort
     uninstall_existing:
-      Call ShutdownExisting
+      StrCpy $TargetDir $ExistingDir
+      Call ShutdownTargetDir
+      ${If} $LegacyClashDir != ""
+      ${AndIf} $LegacyClashDir != $ExistingDir
+        StrCpy $TargetDir $LegacyClashDir
+        Call ShutdownTargetDir
+      ${EndIf}
       ; Defer file removal until the user clicks Install in the wizard.
+      Goto init_done
+  ${EndIf}
+  ${If} $LegacyClashDir != ""
+    ${If} $UpdateMode == 1
+      ; Preserve in-place directory when upgrading directly from Clash of Rust.
+      StrCpy $INSTDIR $LegacyClashDir
+    ${EndIf}
+    StrCpy $TargetDir $LegacyClashDir
+    Call CheckAutostartForTarget
+    ${If} $UpdateMode == 1
+      Goto migrate_legacy
+    ${EndIf}
+    IfSilent reinstall_silent legacy_prompt
+    legacy_prompt:
+      MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON1 "$(InstallerConfirmMigrateLegacy)" IDYES migrate_legacy
+      SetErrorLevel 2
+      Abort
+    migrate_legacy:
+      StrCpy $TargetDir $LegacyClashDir
+      Call ShutdownTargetDir
       Goto init_done
   ${EndIf}
   ${If} $UpdateMode == 1
@@ -410,6 +439,30 @@ Function .onInit
   ${EndIf}
   !insertmacro CheckRunning init_
   init_done:
+FunctionEnd
+
+Function CheckAutostartForTarget
+  ${If} $TargetDir == ""
+    Return
+  ${EndIf}
+  ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "ClashOfRust"
+  ${If} $0 == '"$TargetDir\peko.exe" --background'
+  ${OrIf} $0 == '"$TargetDir\clash-of-rust.exe" --background'
+    StrCpy $KeepAutostart 1
+  ${EndIf}
+  ReadRegStr $0 HKCU "Software\ClashOfRust\Autostart" "Executable"
+  ${If} $0 == "$TargetDir\peko.exe"
+  ${OrIf} $0 == "$TargetDir\clash-of-rust.exe"
+    ${If} ${FileExists} "$0"
+      ClearErrors
+      ; Query the task so an intentionally disabled task stays disabled.
+      ExecWait '"$0" --autostart-status' $0
+      ${IfNot} ${Errors}
+      ${AndIf} $0 == 0
+        StrCpy $KeepAutostart 1
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
 FunctionEnd
 
 Function WaitForHandoff
@@ -458,14 +511,14 @@ Function WaitForHandoff
     Abort
 FunctionEnd
 
-Function ShutdownExisting
-  ${If} $ExistingDir == ""
+Function ShutdownTargetDir
+  ${If} $TargetDir == ""
     Return
   ${EndIf}
   ; Request normal exit. The GUI restores its proxy and stops its own core.
   ; Never extract/run a second GUI executable or force-kill other processes.
-  IfFileExists "$ExistingDir\cor.exe" 0 no_cli_shutdown
-    nsExec::ExecToLog '"$ExistingDir\cor.exe" --quiet --timeout 15 stop'
+  IfFileExists "$TargetDir\cor.exe" 0 no_cli_shutdown
+    nsExec::ExecToLog '"$TargetDir\cor.exe" --quiet --timeout 15 stop'
     Pop $0
   no_cli_shutdown:
   System::Call 'kernel32::OpenMutexW(i 0x100000, i 0, w "${APP_MUTEX}") p.r0 ?e'
@@ -518,11 +571,7 @@ Function RemoveExisting
       ${If} $ResultCode != 0
         Goto uninstall_failed
       ${EndIf}
-      ${If} $LegacyInstall == 1
-        ReadRegStr $0 HKCU "${LEGACY_KEY}" "InstallLocation"
-      ${Else}
-        ReadRegStr $0 ${PRODUCT_HIVE} "${PRODUCT_KEY}" "InstallLocation"
-      ${EndIf}
+      ReadRegStr $0 ${PRODUCT_HIVE} "${PRODUCT_KEY}" "InstallLocation"
       ${If} $0 != ""
         Goto uninstall_failed
       ${EndIf}
@@ -537,23 +586,109 @@ Function RemoveExisting
   removal_done:
 FunctionEnd
 
+Function RemoveLegacyClashOfRust
+  ${If} $LegacyClashDir == ""
+  ${OrIf} $LegacyClashDir == $ExistingDir
+    Return
+  ${EndIf}
+  IfFileExists "$LegacyClashDir\uninstall.exe" 0 legacy_missing_uninstaller
+    ClearErrors
+    ExecWait '"$LegacyClashDir\uninstall.exe" /S _?=$LegacyClashDir' $ResultCode
+    IfErrors legacy_uninstall_failed
+    ${If} $ResultCode != 0
+      Goto legacy_uninstall_failed
+    ${EndIf}
+    ${If} $LegacyClashHive == 1
+      ReadRegStr $0 HKCU "${LEGACY_KEY}" "InstallLocation"
+    ${Else}
+      ReadRegStr $0 ${PRODUCT_HIVE} "${LEGACY_KEY}" "InstallLocation"
+    ${EndIf}
+    ${If} $0 != ""
+      Goto legacy_uninstall_failed
+    ${EndIf}
+    Delete "$LegacyClashDir\uninstall.exe"
+    RMDir "$LegacyClashDir"
+    Return
+  legacy_missing_uninstaller:
+    IfFileExists "$LegacyClashDir\cor.exe" 0 legacy_no_cor
+      nsExec::ExecToLog '"$LegacyClashDir\cor.exe" --quiet --timeout 30 stop'
+      Pop $0
+      nsExec::ExecToLog '"$LegacyClashDir\cor.exe" --quiet --yes service remove'
+      Pop $0
+    legacy_no_cor:
+    IfFileExists "$LegacyClashDir\clash-tun-launcher.exe" 0 legacy_no_launcher
+      ExecWait '"$LegacyClashDir\clash-tun-launcher.exe" --windows-service-uninstall' $ResultCode
+      ExecWait '"$LegacyClashDir\clash-tun-launcher.exe" --windows-cli-path-remove' $ResultCode
+    legacy_no_launcher:
+    DeleteRegKey ${PRODUCT_HIVE} "${LEGACY_KEY}"
+    DeleteRegKey HKCU "${LEGACY_KEY}"
+    Return
+  legacy_uninstall_failed:
+    MessageBox MB_OK|MB_ICONSTOP "$(InstallerRemoveOldFailed)"
+    SetErrorLevel 5
+    Abort
+FunctionEnd
+
+Function MigrateLegacyUserData
+  GetKnownFolderPath $0 {F1B32785-6FBA-4FCF-9D55-7B8E7F157091} ; FOLDERID_LocalAppData
+  ${If} $0 == ""
+    Return
+  ${EndIf}
+  StrCpy $1 "$0\clash-of-rust\ClashOfRust"
+  StrCpy $2 "$0\peko\Peko"
+  IfFileExists "$1\data\*.*" 0 migrate_data_done
+  IfFileExists "$2\data\settings.json" migrate_data_done 0
+  IfFileExists "$2\data\profiles.json" migrate_data_done 0
+  CreateDirectory "$0\peko"
+  IfFileExists "$2\*.*" copy_legacy_data 0
+  ClearErrors
+  Rename "$1" "$2"
+  ${IfNot} ${Errors}
+    RMDir "$0\clash-of-rust"
+    Return
+  ${EndIf}
+  copy_legacy_data:
+  ClearErrors
+  CreateDirectory "$2"
+  CopyFiles /SILENT "$1\*.*" "$2"
+  ${IfNot} ${Errors}
+    RMDir /r "$1"
+    RMDir "$0\clash-of-rust"
+  ${EndIf}
+  migrate_data_done:
+FunctionEnd
+
 Section "Peko" MainSection
   ${If} $UpdateMode == 0
     Call RemoveExisting
+    Call RemoveLegacyClashOfRust
   ${EndIf}
+  Call MigrateLegacyUserData
   !insertmacro CheckRunning install_
   StrCpy $InstallStage "preflight"
   StrCpy $InstallFailureCode 68
   !insertmacro Payload PreflightFile
   !insertmacro PreflightFile "" "." "uninstall.exe"
   ${If} $UpdateMode == 1
-    ClearErrors
-    Rename "$INSTDIR\clash-of-rust.exe" "$INSTDIR\clash-of-rust.update-backup.exe"
-    ${If} ${Errors}
-      SetErrorLevel 61
-      Abort
+    ${If} ${FileExists} "$INSTDIR\peko.exe"
+      ClearErrors
+      Rename "$INSTDIR\peko.exe" "$INSTDIR\peko.update-backup.exe"
+      ${If} ${Errors}
+        SetErrorLevel 61
+        Abort
+      ${EndIf}
+      StrCpy $UpdateBackup 1
+    ${ElseIf} ${FileExists} "$INSTDIR\clash-of-rust.exe"
+      ClearErrors
+      Rename "$INSTDIR\clash-of-rust.exe" "$INSTDIR\clash-of-rust.update-backup.exe"
+      ${If} ${Errors}
+        SetErrorLevel 61
+        Abort
+      ${EndIf}
+      StrCpy $UpdateBackup 2
+    ${Else}
+      StrCpy $UpdateBackup 3
     ${EndIf}
-    StrCpy $UpdateBackup 1
     ; A failed update must restore the matching owner and renderer together.
     ; Older releases have no separate renderer; remove the new helper on rollback.
     StrCpy $UpdateUiBackup 2
@@ -608,7 +743,7 @@ Section "Peko" MainSection
     ${If} $KeepAutostart == 1
       ; Native helper registers a least-privilege user logon task. It preserves
       ; a Run fallback if scheduling is disabled or unavailable.
-      ExecWait '"$INSTDIR\clash-of-rust.exe" --autostart-enable' $0
+      ExecWait '"$INSTDIR\peko.exe" --autostart-enable' $0
     ${EndIf}
   WriteRegStr ${PRODUCT_HIVE} "${PRODUCT_KEY}" "DisplayName" "Peko"
   WriteRegStr ${PRODUCT_HIVE} "${PRODUCT_KEY}" "DisplayVersion" "${APP_VERSION}"
@@ -624,12 +759,16 @@ Section "Peko" MainSection
     SetErrorLevel 66
     Abort
   ${EndIf}
-    ${If} $UpdateMode == 1
-      ; Refresh existing links to use the new version's icon.
-      Call CreateShortcuts
-    ${EndIf}
-  ${If} $UpdateBackup == 1
+  ${If} $UpdateMode == 1
+    DeleteRegKey ${PRODUCT_HIVE} "${LEGACY_KEY}"
+    DeleteRegKey HKCU "${LEGACY_KEY}"
+    ; Refresh existing links to use the new version's icon.
+    Call CreateShortcuts
+  ${EndIf}
+  ${If} $UpdateBackup != 0
+    Delete "$INSTDIR\peko.update-backup.exe"
     Delete "$INSTDIR\clash-of-rust.update-backup.exe"
+    Delete "$INSTDIR\clash-of-rust.exe"
     ${If} $UpdateUiBackup == 1
       Delete "$INSTDIR\clash-desktop-ui.update-backup.exe"
     ${EndIf}
@@ -651,7 +790,7 @@ Section "Peko" MainSection
 SectionEnd
 
 Function RestoreUpdate
-  ${If} $UpdateBackup == 1
+  ${If} $UpdateBackup != 0
     !insertmacro RestoreUpdateFile "uninstall.exe" $UpdateUninstallerBackup
     !insertmacro RestoreUpdateFile "resources\wintun.dll" $UpdateDriverBackup
     !insertmacro RestoreUpdateFile "resources\meow.exe" $UpdateCoreBackup
@@ -664,8 +803,12 @@ Function RestoreUpdate
       ${EndIf}
       StrCpy $UpdateUiBackup 0
     ${EndIf}
-    Delete "$INSTDIR\clash-of-rust.exe"
-    Rename "$INSTDIR\clash-of-rust.update-backup.exe" "$INSTDIR\clash-of-rust.exe"
+    Delete "$INSTDIR\peko.exe"
+    ${If} $UpdateBackup == 1
+      Rename "$INSTDIR\peko.update-backup.exe" "$INSTDIR\peko.exe"
+    ${ElseIf} $UpdateBackup == 2
+      Rename "$INSTDIR\clash-of-rust.update-backup.exe" "$INSTDIR\clash-of-rust.exe"
+    ${EndIf}
     StrCpy $UpdateBackup 0
     ${If} $UpdateNetworkInstalled == 1
     ${AndIf} ${FileExists} "$INSTDIR\clash-tun-launcher.exe"
@@ -689,7 +832,7 @@ Function un.onInit
     ; all-users shortcut context. Match Store::discover's ProjectDirs path.
     GetKnownFolderPath $0 {F1B32785-6FBA-4FCF-9D55-7B8E7F157091} ; FOLDERID_LocalAppData
     ${If} $0 != ""
-      StrCpy $UserDataDir "$0\clash-of-rust\ClashOfRust"
+      StrCpy $UserDataDir "$0\peko\Peko"
     ${EndIf}
   !insertmacro CheckRunning uninit_
 FunctionEnd
@@ -760,9 +903,9 @@ Function CreateShortcuts
   !insertmacro DeleteUninstallShortcuts
   RMDir "$SMPROGRAMS\Clash of Rust"
   CreateDirectory "$SMPROGRAMS\Peko"
-  CreateShortcut "$SMPROGRAMS\Peko\Peko.lnk" "$INSTDIR\clash-of-rust.exe" "" "$INSTDIR\resources\clash-of-rust-${APP_VERSION}.ico" 0
+  CreateShortcut "$SMPROGRAMS\Peko\Peko.lnk" "$INSTDIR\peko.exe" "" "$INSTDIR\resources\clash-of-rust-${APP_VERSION}.ico" 0
   CreateShortcut "$SMPROGRAMS\Peko\$(InstallerUninstallShortcut).lnk" "$INSTDIR\uninstall.exe" "" "$INSTDIR\resources\clash-of-rust-${APP_VERSION}.ico" 0
-  CreateShortcut "$DESKTOP\Peko.lnk" "$INSTDIR\clash-of-rust.exe" "" "$INSTDIR\resources\clash-of-rust-${APP_VERSION}.ico" 0
+  CreateShortcut "$DESKTOP\Peko.lnk" "$INSTDIR\peko.exe" "" "$INSTDIR\resources\clash-of-rust-${APP_VERSION}.ico" 0
   System::Call 'shell32::SHChangeNotify(l 0x08000000, i 0, p 0, p 0)'
 FunctionEnd
 
@@ -797,8 +940,9 @@ Section "Uninstall"
     ${EndIf}
   service_removed:
     ReadRegStr $0 HKCU "Software\ClashOfRust\Autostart" "Executable"
-    ${If} $0 == "$INSTDIR\clash-of-rust.exe"
-      ExecWait '"$INSTDIR\clash-of-rust.exe" --autostart-remove' $0
+    ${If} $0 == "$INSTDIR\peko.exe"
+    ${OrIf} $0 == "$INSTDIR\clash-of-rust.exe"
+      ExecWait '"$INSTDIR\peko.exe" --autostart-remove' $0
       ${If} $0 != 0
         MessageBox MB_OK|MB_ICONSTOP "$(InstallerRemoveAutostartFailed)"
         SetErrorLevel 6
@@ -821,6 +965,8 @@ Section "Uninstall"
     ${EndIf}
   ${EndIf}
   ClearErrors
+  Delete "$INSTDIR\peko.exe"
+  IfErrors uninstall_locked
   Delete "$INSTDIR\clash-of-rust.exe"
   IfErrors uninstall_locked
   Delete "$INSTDIR\clash-desktop-ui.exe"
@@ -868,7 +1014,8 @@ Section "Uninstall"
     RMDir "$SMPROGRAMS\Clash of Rust"
     SetShellVarContext all
     ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "ClashOfRust"
-    ${If} $0 == '"$INSTDIR\clash-of-rust.exe" --background'
+    ${If} $0 == '"$INSTDIR\peko.exe" --background'
+    ${OrIf} $0 == '"$INSTDIR\clash-of-rust.exe" --background'
       DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "ClashOfRust"
     ${EndIf}
     Delete "$SMPROGRAMS\Peko\Peko.lnk"

@@ -8,7 +8,7 @@ import os
 import shutil
 import sys
 import subprocess
-from build_support import core_filename, host_system, ROOT, deb_version, file_version, host_arch, nsis, numeric_version, package_version, run, sha256, stage_resources, staging_directory, validate_binary_arch
+from build_support import core_filename, host_system, ROOT, deb_version, file_version, host_arch, nsis, numeric_version, package_filename, package_version, run, sha256, stage_resources, staging_directory, validate_binary_arch
 # GUI libraries loaded dynamically do not appear in ELF DT_NEEDED.
 GUI_DEPENDENCIES = (
     'libxkbcommon0', 'libxkbcommon-x11-0', 'libx11-6', 'libx11-xcb1',
@@ -102,7 +102,7 @@ def _build_deb(payload, version, arch, work):
                 digest = hashlib.file_digest(stream,'md5').hexdigest()
             checksums.append(f'{digest}  {path.relative_to(root).as_posix()}')
     (control/'md5sums').write_text('\n'.join(checksums)+'\n', encoding='ascii')
-    artifact = ROOT/f'dist/Clash-of-Rust-{version}-linux-{deb_arch}.deb'
+    artifact = ROOT/'dist'/package_filename(version, f'linux-{deb_arch}.deb')
     temporary = artifact.with_name(artifact.name+'.partial')
     try:
         run(['dpkg-deb','--build','--root-owner-group','--uniform-compression','-Zxz','-z9','-Sextreme',root,temporary])
@@ -138,7 +138,7 @@ def main():
     artifacts = []
     with staging_directory('release') as stage:
         stage_resources(resources,stage,args.system)
-        shutil.copy2(binary,stage/binary.name)
+        shutil.copy2(binary, stage/('peko.exe' if args.system == 'windows' else binary.name))
         renderer = binary.with_name('clash-desktop-ui.exe' if args.system == 'windows' else 'clash-desktop-ui')
         validate_binary_arch(renderer, args.system, args.arch)
         shutil.copy2(renderer, stage/renderer.name)
@@ -149,7 +149,7 @@ def main():
             stage_linux_helpers(binary,stage,args.arch)
         if args.system == 'windows':
             shutil.copy2(binary.with_name('clash-tun-launcher.exe'), stage/'clash-tun-launcher.exe')
-            artifact = ROOT/f'dist/Clash-of-Rust-{version}-windows-{args.arch}-setup.exe'
+            artifact = ROOT/'dist'/package_filename(version, f'windows-{args.arch}-setup.exe')
             run([nsis(args.proxy),'/V2','/INPUTCHARSET','UTF8',f'/DAPP_VERSION={version}',f'/DAPP_NUMERIC_VERSION={numeric_version(version)}',f'/DAPP_ARCH={args.arch}',f'/DPAYLOAD={stage}',f'/DOUTPUT={artifact}',ROOT/'installer/clash-of-rust.nsi'])
             if file_version(artifact) != version:
                 raise ValueError('Installer PE version differs from package version')

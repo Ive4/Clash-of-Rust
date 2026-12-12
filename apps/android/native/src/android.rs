@@ -1540,7 +1540,8 @@ async fn run_loop(
                     | MobileIntent::SavePorts | MobileIntent::ClaudeProtection | MobileIntent::DnsOverride
                     | MobileIntent::FakeIp | MobileIntent::FakeIpAdd | MobileIntent::FakeIpRemove
                     | MobileIntent::FakeIpRestoreDefaults | MobileIntent::Ipv6 | MobileIntent::Udp
-                    | MobileIntent::RuleApply)
+                    | MobileIntent::SameIpMerge | MobileIntent::SameIpMergeDomains
+                    | MobileIntent::SameIpPriorityReset | MobileIntent::RuleApply)
                     || plugin_reauth_mutates
                     || plugin_action_mutates
                 {
@@ -1557,7 +1558,9 @@ async fn run_loop(
                     | MobileIntent::ActivateProfile | MobileIntent::UpdateProfile | MobileIntent::SaveProfile
                     | MobileIntent::ClaudeProtection | MobileIntent::DnsOverride | MobileIntent::FakeIp
                     | MobileIntent::FakeIpAdd | MobileIntent::FakeIpRemove | MobileIntent::FakeIpRestoreDefaults
-                    | MobileIntent::Ipv6 | MobileIntent::Udp | MobileIntent::SavePorts | MobileIntent::RuleApply)
+                    | MobileIntent::Ipv6 | MobileIntent::Udp | MobileIntent::SameIpMerge
+                    | MobileIntent::SameIpMergeDomains | MobileIntent::SameIpPriorityReset
+                    | MobileIntent::SavePorts | MobileIntent::RuleApply)
                     || plugin_reauth_mutates
                 {
                     network_generation = network_generation.wrapping_add(1);
@@ -2015,7 +2018,7 @@ async fn run_loop(
                             }
                             if matches!(intent,MobileIntent::SelectNode|MobileIntent::ActivateProfile|MobileIntent::UpdateProfile
                                 |MobileIntent::SaveProfile|MobileIntent::DeleteProfile|MobileIntent::RestartCore|MobileIntent::Mode
-                                |MobileIntent::DnsOverride|MobileIntent::FakeIp|MobileIntent::FakeIpAdd|MobileIntent::FakeIpRemove|MobileIntent::FakeIpRestoreDefaults|MobileIntent::Ipv6|MobileIntent::Udp|MobileIntent::SavePorts
+                                |MobileIntent::DnsOverride|MobileIntent::FakeIp|MobileIntent::FakeIpAdd|MobileIntent::FakeIpRemove|MobileIntent::FakeIpRestoreDefaults|MobileIntent::Ipv6|MobileIntent::Udp|MobileIntent::SameIpMerge|MobileIntent::SameIpMergeDomains|MobileIntent::SameIpPriorityReset|MobileIntent::SavePorts
                                 |MobileIntent::ClaudeProtection)
                                 || plugin_reauth_refreshes
                                 || plugin_edit_refreshes
@@ -4136,6 +4139,9 @@ async fn handle(state: &mut State, request: Request, updates: &mpsc::Sender<Upda
                     | MobileIntent::DnsOverride
                     | MobileIntent::FakeIp
                     | MobileIntent::Udp
+                    | MobileIntent::SameIpMerge
+                    | MobileIntent::SameIpMergeDomains
+                    | MobileIntent::SameIpPriorityReset
                     | MobileIntent::ClaudeProtection
             ),
         "{}",
@@ -5016,6 +5022,20 @@ async fn handle(state: &mut State, request: Request, updates: &mpsc::Sender<Upda
             match intent {
                 MobileIntent::DnsOverride => next.dns_override = a == "true",
                 _ => next.udp = a == "true",
+            }
+            session.commit_settings(next)?;
+        }
+        MobileIntent::SameIpMerge
+        | MobileIntent::SameIpMergeDomains
+        | MobileIntent::SameIpPriorityReset => {
+            let mut next = session.settings.clone();
+            match intent {
+                MobileIntent::SameIpMerge => next.merge_same_ip_protocols = a == "true",
+                MobileIntent::SameIpMergeDomains => next.merge_same_ip_match_domains = a == "true",
+                _ => {
+                    next.merge_same_ip_protocol_priority =
+                        config::same_ip_merge::recommended_protocol_priority();
+                }
             }
             session.commit_settings(next)?;
         }
@@ -6759,6 +6779,26 @@ fn apply(
     data.set_fake_ip(p.settings.fake_ip_enabled());
     data.set_ipv6(p.settings.ipv6);
     data.set_udp(p.settings.udp);
+    data.set_same_ip_merge(p.settings.merge_same_ip_protocols);
+    data.set_same_ip_merge_domains(p.settings.merge_same_ip_match_domains);
+    let top_protocols = p
+        .settings
+        .merge_same_ip_protocol_priority
+        .iter()
+        .take(4)
+        .map(|entry| config::same_ip_merge::protocol_display_label(entry).into_owned())
+        .collect::<Vec<_>>()
+        .join(" > ");
+    let priority_recommended = config::same_ip_merge::is_recommended_protocol_priority(
+        &p.settings.merge_same_ip_protocol_priority,
+    );
+    data.set_same_ip_priority_recommended(priority_recommended);
+    let priority_prefix = if priority_recommended {
+        language.text("推荐：", "Recommended: ")
+    } else {
+        language.text("自定义：", "Custom: ")
+    };
+    data.set_same_ip_priority_summary(format!("{priority_prefix}{top_protocols}").into());
     if !android.get_ports_dirty() {
         data.set_mixed_port(p.settings.mixed_port.to_string().into());
     }

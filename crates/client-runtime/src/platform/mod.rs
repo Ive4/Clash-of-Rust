@@ -255,17 +255,24 @@ pub(crate) fn autostart_path_mismatch(data: &Path, resources: Option<&Path>) -> 
 /// when requested from its sibling console program. Headless startup is separate.
 pub fn autostart_executable() -> Result<std::path::PathBuf> {
     let executable = std::env::current_exe()?;
-    if executable.file_stem().is_some_and(|name| name == "cor") {
-        let gui = executable.with_file_name(if cfg!(windows) {
-            "clash-of-rust.exe"
-        } else {
-            "clash-of-rust"
-        });
-        if gui.is_file() {
-            return Ok(gui);
-        }
+    if executable.file_stem().is_some_and(|name| name == "cor")
+        && let Some(gui) = sibling_gui_executable(&executable)
+    {
+        return Ok(gui);
     }
     Ok(executable)
+}
+
+fn sibling_gui_executable(executable: &Path) -> Option<std::path::PathBuf> {
+    let candidates: &[&str] = if cfg!(windows) {
+        &["peko.exe", "clash-of-rust.exe"]
+    } else {
+        &["clash-of-rust"]
+    };
+    candidates
+        .iter()
+        .map(|name| executable.with_file_name(name))
+        .find(|gui| gui.is_file())
 }
 pub fn set_autostart(enabled: bool) -> Result<()> {
     native::set_autostart(enabled)
@@ -1088,5 +1095,30 @@ mod tests {
             assert!(!owns(&external, &owned).unwrap());
         }
         assert!(!owns(&ProxyState::new(), &ProxyState::new()).unwrap());
+    }
+
+    #[test]
+    fn sibling_gui_executable_prefers_peko_on_windows_and_falls_back_to_legacy() {
+        let dir = tempfile::tempdir().unwrap();
+        let cli = dir
+            .path()
+            .join(if cfg!(windows) { "cor.exe" } else { "cor" });
+        std::fs::write(&cli, b"").unwrap();
+        assert_eq!(sibling_gui_executable(&cli), None);
+
+        let legacy = dir.path().join(if cfg!(windows) {
+            "clash-of-rust.exe"
+        } else {
+            "clash-of-rust"
+        });
+        std::fs::write(&legacy, b"").unwrap();
+        assert_eq!(sibling_gui_executable(&cli), Some(legacy));
+
+        #[cfg(windows)]
+        {
+            let peko = dir.path().join("peko.exe");
+            std::fs::write(&peko, b"").unwrap();
+            assert_eq!(sibling_gui_executable(&cli), Some(peko));
+        }
     }
 }

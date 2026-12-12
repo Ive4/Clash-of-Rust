@@ -14,7 +14,7 @@ import sys
 import tempfile
 import time
 
-from build_support import download, host_system, ROOT, bundle_directory, host_arch, run, sha256, write_json
+from build_support import download, host_system, ROOT, bundle_directory, host_arch, package_filename, run, sha256, write_json
 from workflow_artifacts import commit, verify_build
 from linux_apt import OPTIONS as APT_OPTIONS, UBUNTU_MIRROR, install as install_packages, update_indexes
 from linux_apt import privileged as run_privileged_with_timeout
@@ -558,7 +558,7 @@ def main():
     run([sys.executable, ROOT/'scripts/build-installer.py', '--system', args.system,
          '--arch', args.arch, '--prebuilt', args.build])
     extension = f'windows-{args.arch}-setup.exe' if args.system == 'windows' else f'macos-{args.arch}.dmg' if args.system == 'macos' else f"linux-{'amd64' if args.arch == 'x64' else 'arm64'}.deb"
-    package = ROOT/'dist'/f"Clash-of-Rust-{manifest['version']}-{extension}"
+    package = ROOT/'dist'/package_filename(manifest['version'], extension)
     defender = None
     if args.system == 'windows':
         from windows_ci import package_tests
