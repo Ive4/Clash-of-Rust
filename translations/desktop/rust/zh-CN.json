@@ -290,6 +290,8 @@
   "subscription_discard_edit_detail": "配置名称或来源的修改尚未保存。",
   "subscription_discard_edit_title": "放弃订阅修改？",
   "subscription_edit_title": "编辑订阅",
+  "subscription_plugin_reauth_accept": "保存并重新认证",
+  "subscription_plugin_reauth_title": "重新认证插件订阅",
   "subscription_extension_apply_preview": "应用此预览",
   "subscription_extension_preview": "预览扩展",
   "subscription_extension_title": "订阅扩展",

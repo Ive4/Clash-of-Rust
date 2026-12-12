@@ -290,6 +290,8 @@
   "subscription_discard_edit_detail": "Changes to the name or source have not been saved.",
   "subscription_discard_edit_title": "Discard subscription changes?",
   "subscription_edit_title": "Edit subscription",
+  "subscription_plugin_reauth_accept": "Save & re-authenticate",
+  "subscription_plugin_reauth_title": "Re-authenticate plugin subscription",
   "subscription_extension_apply_preview": "Apply this preview",
   "subscription_extension_preview": "Preview extension",
   "subscription_extension_title": "Subscription extensions",

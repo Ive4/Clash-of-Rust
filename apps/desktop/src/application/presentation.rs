@@ -2202,14 +2202,10 @@ impl App {
                 data.set_edit_plugin_name(form.plugin_display_name().into());
                 if form.reauth_mode {
                     data.set_modal_title(
-                        language
-                            .text("重新认证插件订阅", "Re-authenticate plugin subscription")
-                            .into(),
+                        messages::subscription_plugin_reauth_title(language).into(),
                     );
                     data.set_modal_accept(
-                        language
-                            .text("保存并重新认证", "Save & re-authenticate")
-                            .into(),
+                        messages::subscription_plugin_reauth_accept(language).into(),
                     );
                 } else {
                     data.set_modal_title(messages::subscription_edit_title(language).into());
