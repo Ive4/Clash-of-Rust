@@ -11342,6 +11342,69 @@ class ReleaseTests(unittest.TestCase):
                 self.assertTrue(client.release['draft'])
                 self.assertFalse(any(isinstance(data,dict) and data.get('draft') is False for _,_,data in client.writes))
 
+    def test_mac_win_release_scope_excludes_android_and_linux_and_accepts_manual_main_ci(self):
+        version = '1.0.0-beta1'
+        tag = 'v' + version
+        mac_win_jobs = [{'name': name, 'status': 'completed', 'conclusion': 'success'}
+                        for name in release.MAC_WIN_CI_JOBS]
+        skipped_other = {'name': 'linux-x64', 'status': 'completed', 'conclusion': 'skipped'}
+        manual_client = self.client({'event': 'workflow_dispatch'}, jobs=mac_win_jobs + [skipped_other])
+        with self.assertRaises(ValueError):
+            release.verified_run(manual_client, self.commit, 77)
+        self.assertEqual(release.verified_run(manual_client, self.commit, 77, platforms='mac-win')['id'], 77)
+
+        notes = release.release_notes_with_downloads(
+            f'# {version}\n\n## 更新\n\n- Peko\n', 'example/project', version, tag,
+            commit=self.commit, platforms='mac-win')
+        rows = [line.split('|')[1].strip() for line in notes.splitlines() if line.startswith('| ')][2:]
+        self.assertEqual(rows, ['Windows', 'macOS'])
+        self.assertNotIn('Android', notes)
+        self.assertNotIn('Linux', notes)
+        self.assertIn(f'Peko-{version}-windows-x64-setup.exe', notes)
+        self.assertIn(f'Peko-{version}-macos-arm64.dmg', notes)
+
+        artifacts = []; candidates = []; archives = {}; builds = []
+        for number, (package, suffix) in enumerate(release.MAC_WIN_PACKAGES.items()):
+            name = f'Peko-{version}-{suffix}'
+            data = ('installer ' + suffix).encode()
+            system, arch = package.removeprefix('package-').split('-')
+            source = {'id': 200 + number, 'name': f'build-{system}-{arch}',
+                      'digest': 'sha256:' + hashlib.sha256(('build ' + suffix).encode()).hexdigest(),
+                      'expired': False}
+            builds.append(source)
+            receipt = {'schema': 1, 'commit': self.commit, 'version': version, 'ci_run_id': 77,
+                       'system': system, 'arch': arch, 'package': name, 'tests_passed': True,
+                       'sha256': hashlib.sha256(data).hexdigest(),
+                       'build_artifact': {key: source[key] for key in ('id', 'name', 'digest')}}
+            stream = io.BytesIO()
+            with zipfile.ZipFile(stream, 'w') as zipped:
+                zipped.writestr(name, data)
+                zipped.writestr(name + '.sha256', hashlib.sha256(data).hexdigest() + '\n')
+                zipped.writestr('package-receipt.json', json.dumps(receipt))
+            blob = stream.getvalue()
+            archives[1000 + number] = blob
+            candidates.append({'id': 1000 + number, 'name': package, 'expired': False,
+                               'digest': 'sha256:' + hashlib.sha256(blob).hexdigest()})
+
+        def artifact_client(path, raw=False):
+            if path == '/actions/runs/77':
+                return {'id': 77, 'path': '.github/workflows/ci.yml', 'head_sha': self.commit, 'run_attempt': 1}
+            if path.startswith('/actions/runs/77/artifacts?'):
+                return {'artifacts': builds + candidates}
+            return archives[int(path.split('/')[3])]
+
+        with tempfile.TemporaryDirectory() as directory:
+            files = release.download_package_files(
+                artifact_client, 88, 77, self.commit, version, Path(directory)/'mac-win', platforms='mac-win')
+            self.assertEqual(len(files), 8)
+            publisher = self.PublisherClient(self)
+            publisher.release = None
+            with patch.object(release, 'verify_tag'), patch.object(release, 'find_release', return_value=None):
+                release.publish(publisher, self.commit, tag, notes, files)
+            self.assertEqual(publisher.release['name'], f'Peko {version}')
+            self.assertTrue(publisher.release['prerelease'])
+            self.assertEqual(len(publisher.release['assets']), 8)
+
 
 class CacheRetentionTests(unittest.TestCase):
     def test_desktop_ci_compiler_and_image_caches_are_retired(self):

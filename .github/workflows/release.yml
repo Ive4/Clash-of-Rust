@@ -21,10 +21,16 @@ on:
         required: true
         default: supported
         type: string
+      platforms:
+        description: '发布平台范围：all（全部九端）或 mac-win（仅 macOS 与 Windows）'
+        required: true
+        default: all
+        type: string
 env:
   SEGMENT_DOWNLOAD_TIMEOUT_MINS: '2'
   BUILD_INPUTS_DIR: dependency-snapshot
   LINUX_RELEASE_SCOPE: ${{ inputs.linux_scope }}
+  RELEASE_PLATFORMS: ${{ inputs.platforms || 'all' }}
 permissions:
   actions: read
   contents: read
@@ -63,7 +69,8 @@ jobs:
         run: |
           import os, subprocess, sys
           command = [sys.executable, 'scripts/publish-release.py', '--resolve',
-              '--linux-scope', os.environ['LINUX_RELEASE_SCOPE']]
+              '--linux-scope', os.environ['LINUX_RELEASE_SCOPE'],
+              '--platforms', os.environ['RELEASE_PLATFORMS']]
           if os.environ['CHECK_ONLY'] == 'true':
               command.append('--check')
           if os.environ['PRERELEASE'] == 'true':
@@ -83,7 +90,7 @@ jobs:
           python3 scripts/build_inputs.py packaging
   android:
     name: package-android-${{ matrix.arch }}
-    if: ${{ !inputs.check_only }}
+    if: ${{ !inputs.check_only && (inputs.platforms || 'all') == 'all' }}
     needs: resolve
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -174,7 +181,7 @@ jobs:
   publish:
     name: Publish verified release
     needs: [resolve, android]
-    if: ${{ !cancelled() && needs.resolve.result == 'success' && (inputs.check_only || needs.android.result == 'success') }}
+    if: ${{ !cancelled() && needs.resolve.result == 'success' && (inputs.check_only || (inputs.platforms || 'all') == 'mac-win' || needs.android.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -203,7 +210,8 @@ jobs:
           import os, subprocess, sys
           command = [sys.executable, 'scripts/publish-release.py', '--run-id', os.environ['CI_RUN_ID'],
               '--package-run-id', os.environ['GITHUB_RUN_ID'],
-              '--linux-scope', os.environ['LINUX_RELEASE_SCOPE']]
+              '--linux-scope', os.environ['LINUX_RELEASE_SCOPE'],
+              '--platforms', os.environ['RELEASE_PLATFORMS']]
           if os.environ['CHECK_ONLY'] == 'true':
               command.append('--check')
           if os.environ['PRERELEASE'] == 'true':

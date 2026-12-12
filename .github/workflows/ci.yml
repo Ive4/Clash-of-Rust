@@ -22,6 +22,10 @@ on:
         description: Run the full platform matrix without restoring or saving Actions caches
         type: boolean
         default: false
+      platforms:
+        description: Target platforms to build (all or mac-win)
+        type: string
+        default: all
 env:
   SEGMENT_DOWNLOAD_TIMEOUT_MINS: '2'
   ZSTD_CLEVEL: '1'
@@ -104,6 +108,7 @@ jobs:
       mobile_ui_tests: ${{ steps.test_policy.outputs.mobile_ui_tests }}
       proxy_benchmark: ${{ steps.test_policy.outputs.proxy_benchmark }}
       update_tests: ${{ steps.test_policy.outputs.update_tests }}
+      check_matrix: ${{ steps.matrix.outputs.check_matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -112,6 +117,28 @@ jobs:
           fetch-depth: 0
       - name: Test cache restore retry behavior
         run: node --test scripts/test-cache-restore.cjs
+      - name: Select target platform matrix
+        id: matrix
+        env:
+          COR_CI_PLATFORMS: ${{ inputs.platforms || 'all' }}
+        shell: python
+        run: |
+          import json, os
+          platforms = os.environ['COR_CI_PLATFORMS']
+          if platforms not in ('all', 'mac-win'):
+              raise ValueError('Unsupported CI platforms: ' + platforms)
+          rows = [
+              {'os': 'windows-latest', 'system': 'windows', 'arch': 'x64', 'target': 'x86_64-pc-windows-gnullvm', 'python': '3.15'},
+              {'os': 'windows-11-arm', 'system': 'windows', 'arch': 'arm64', 'target': 'aarch64-pc-windows-gnullvm', 'python': '3.15'},
+              {'os': 'ubuntu-22.04', 'system': 'linux', 'arch': 'x64', 'target': 'x86_64-unknown-linux-gnu', 'python': '3.15'},
+              {'os': 'ubuntu-22.04-arm', 'system': 'linux', 'arch': 'arm64', 'target': 'aarch64-unknown-linux-gnu', 'python': '3.15'},
+              {'os': 'macos-15-intel', 'system': 'macos', 'arch': 'x64', 'python': '3.15', 'target': 'x86_64-apple-darwin'},
+              {'os': 'macos-latest', 'system': 'macos', 'arch': 'arm64', 'python': '3.15', 'target': 'aarch64-apple-darwin'},
+          ]
+          if platforms == 'mac-win':
+              rows = [row for row in rows if row['system'] in ('windows', 'macos')]
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out:
+              out.write('check_matrix=' + json.dumps({'include': rows}, separators=(',', ':')) + '\n')
       - name: Select optional regression tests
         id: test_policy
         env:
@@ -160,7 +187,7 @@ jobs:
           retention-days: 3
           if-no-files-found: error
   android_maven:
-    if: ${{ !inputs.refresh_dependencies }}
+    if: ${{ !inputs.refresh_dependencies && inputs.platforms != 'mac-win' }}
     name: Prepare Android Maven dependencies
     needs: inputs
     runs-on: ubuntu-24.04
@@ -263,7 +290,7 @@ jobs:
           path: ${{ env.GRADLE_USER_HOME }}/caches/modules-2
           key: ${{ steps.maven_cache.outputs.cache-primary-key }}
   android:
-    if: ${{ !inputs.refresh_dependencies }}
+    if: ${{ !inputs.refresh_dependencies && inputs.platforms != 'mac-win' }}
     name: android-${{ matrix.arch }}
     needs: [inputs, android_maven]
     runs-on: ubuntu-24.04
@@ -480,38 +507,7 @@ jobs:
       contents: read
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            system: windows
-            arch: x64
-            target: x86_64-pc-windows-gnullvm
-            python: '3.15'
-          - os: windows-11-arm
-            system: windows
-            arch: arm64
-            target: aarch64-pc-windows-gnullvm
-            python: '3.15'
-          - os: ubuntu-22.04
-            system: linux
-            arch: x64
-            target: x86_64-unknown-linux-gnu
-            python: '3.15'
-          - os: ubuntu-22.04-arm
-            system: linux
-            arch: arm64
-            target: aarch64-unknown-linux-gnu
-            python: '3.15'
-          - os: macos-15-intel
-            system: macos
-            arch: x64
-            python: '3.15'
-            target: x86_64-apple-darwin
-          - os: macos-latest
-            system: macos
-            arch: arm64
-            python: '3.15'
-            target: aarch64-apple-darwin
+      matrix: ${{ fromJSON(needs.inputs.outputs.check_matrix) }}
     runs-on: ${{ matrix.os }}
     env:
       PYTHONDONTWRITEBYTECODE: '1'

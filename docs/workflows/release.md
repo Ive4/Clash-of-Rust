@@ -14,6 +14,7 @@
 - `check_only`：默认勾选，核验同提交的候选包、SHA256 和收据，包括九组标准安装包及发布范围需要的 RPM、Arch 原生包。标准包保存在 CI 的 `package-{system}-{arch}` 附件，RPM 保存在 CI 的 `linux-rpm-{arch}` 附件，Arch 原包由兼容验收回执指向。工作流直接复用这些产物，Release 保持原样。
 - `prerelease`：经维护者确认后显式发布预发布版，须关闭 `check_only`。可在开发/修复分支上运行，必须指定同仓库、同分支头成功的 PR CI，源码使用带后缀的合法版本，并提交 `docs/releases/<完整版本>.md`。例如 `0.7.5-f1` 可通过这个开关标记为预发布。`check_only` 与 `prerelease` 只能选择一种模式。
 - `linux_scope`：通用发布使用默认的 `supported`，覆盖 Ubuntu、Debian 和 Arch Linux x86_64。专项发布填实际面向的 Linux 套件，用逗号分隔（如 `debian,linuxmint,pop,zorin`）。Android 和 Ubuntu 始终验收。纳入 `fedora` 或 `opensuse` 时，按对应兼容矩阵的架构加入 RPM 及其 SHA256，RPM 收据绑定 CI 的同架构 DEB 摘要。纳入 `arch` 时，在 Release 附件加入 Arch 兼容验收使用的 `.pkg.tar.zst` 原件及其 SHA256，收据绑定 CI 的 x64 DEB 摘要。
+- `platforms`：默认 `all`（全部九端标准安装包及对应兼容门禁）；设为 `mac-win` 时仅发布 macOS（x64 / ARM64）与 Windows（x64 / ARM64）安装包，跳过 Android 签名与 Linux/Android 兼容门禁，并可搭配 `CI` 的 `platforms=mac-win` 手动运行。
 
 正式版还须根据[网站维护说明](../../website/README.md#每次发布都同步)同步双语版本记录、教程和安装包快照，并核对公开标签、日期及实际附件。中英 README 的 Windows 实测环境持续列明 Windows 11 x64；须依据实际验证或维护者提供的现场结果标记，缺少证据时写明待确认，不把 Windows Server runner 视为 Windows 11。预发布沿用现有网站内容。
 

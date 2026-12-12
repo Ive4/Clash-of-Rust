@@ -52,6 +52,15 @@ DOWNLOAD_BUTTONS = (
     ('Android', 'package-android-x64', 'APK', 'x64'),
 )
 PACKAGE_JOBS = {name for name in PACKAGES if name.startswith('package-android-')}
+PLATFORMS = ('all', 'mac-win')
+MAC_WIN_PACKAGES = {
+    name: suffix for name, suffix in PACKAGES.items()
+    if name.startswith(('package-windows-', 'package-macos-'))
+}
+MAC_WIN_CI_JOBS = {
+    'windows-x64', 'windows-arm64', 'macos-x64', 'macos-arm64',
+    'Resolve build inputs', 'Website validation', 'Actions cache budget',
+}
 UPDATE_METADATA_LIMIT = 2 * 1024 * 1024
 UPDATE_METADATA_RESERVE = 64 * 1024
 UPDATE_LATEST = '/releases/latest'
@@ -185,9 +194,28 @@ def workflow_jobs(client, run, required=None):
     return list(latest.values())
 
 
-def verified_run(client, commit, run_id=None, check_only=False, prerelease=False):
+def selected_packages(platforms='all'):
+    require(platforms in PLATFORMS, 'Unsupported release platforms: ' + str(platforms))
+    return MAC_WIN_PACKAGES if platforms == 'mac-win' else PACKAGES
+
+
+def selected_ci_jobs(platforms='all'):
+    require(platforms in PLATFORMS, 'Unsupported release platforms: ' + str(platforms))
+    return MAC_WIN_CI_JOBS if platforms == 'mac-win' else CI_JOBS
+
+
+def selected_builds(platforms='all'):
+    from workflow_artifacts import BUILD_NAMES
+    require(platforms in PLATFORMS, 'Unsupported release platforms: ' + str(platforms))
+    if platforms == 'mac-win':
+        return {name for name in BUILD_NAMES if name.startswith(('build-windows-', 'build-macos-'))}
+    return BUILD_NAMES
+
+
+def verified_run(client, commit, run_id=None, check_only=False, prerelease=False, platforms='all'):
     require(not (check_only and prerelease), 'Choose either test-only packaging or prerelease publishing')
     require(not prerelease or run_id is not None, 'Prerelease publishing requires an explicit successful CI run ID')
+    expected_jobs = selected_ci_jobs(platforms)
     if run_id is None:
         query = urllib.parse.urlencode({'head_sha': commit, 'event': 'push', 'branch': 'main', 'per_page': 20})
         runs = client('/actions/workflows/ci.yml/runs?' + query)['workflow_runs']
@@ -197,17 +225,18 @@ def verified_run(client, commit, run_id=None, check_only=False, prerelease=False
     require(run['path'].split('@', 1)[0] == '.github/workflows/ci.yml', 'Selected run is not the build CI')
     main_ci = run['event'] == 'push' and run['head_branch'] == 'main'
     manual_check_ci = check_only and run['event'] == 'workflow_dispatch' and run['head_branch'] == 'main'
-    require(main_ci or manual_check_ci or ((check_only or prerelease) and run['event'] == 'pull_request'),
+    manual_scoped_ci = platforms == 'mac-win' and run['event'] == 'workflow_dispatch' and run['head_branch'] == 'main'
+    require(main_ci or manual_check_ci or manual_scoped_ci or ((check_only or prerelease) and run['event'] == 'pull_request'),
             'Release requires main-branch push CI; manual main CI requires test-only mode; branch PR CI requires test-only or explicit prerelease mode')
     require(run['head_repository']['full_name'].lower() == client.repo.lower(), 'CI repository mismatch')
     require(run['head_sha'] == commit, 'CI commit differs from the checked-out commit')
     require(run['status'] == 'completed' and run['conclusion'] == 'success', 'CI has not completed successfully')
-    branch = 'main' if main_ci else run['head_branch']
+    branch = 'main' if (main_ci or manual_check_ci or manual_scoped_ci) else run['head_branch']
     require(client('/branches/' + urllib.parse.quote(branch, safe=''))['commit']['sha'] == commit,
             'Source branch has changed; select its current successful CI')
-    jobs = [job for job in workflow_jobs(client, run, CI_JOBS)
-            if job['name'] in CI_JOBS or job['conclusion'] != 'skipped']
-    require(len(jobs) == len(CI_JOBS) and {j['name'] for j in jobs} == CI_JOBS,
+    jobs = [job for job in workflow_jobs(client, run, expected_jobs)
+            if job['name'] in expected_jobs or (platforms == 'all' and job['conclusion'] != 'skipped')]
+    require(len(jobs) == len(expected_jobs) and {j['name'] for j in jobs} == expected_jobs,
             'CI does not cover all required desktop platforms and Android ABIs')
     require(all(j['status'] == 'completed' and j['conclusion'] == 'success' for j in jobs), 'A required CI job did not pass')
     return run
@@ -229,27 +258,31 @@ def release_metadata(commit, tag=None, notes_path=None, check_only=False, prerel
     return version, expected_tag, notes
 
 
-def release_notes_with_downloads(notes, repo, version, tag, *, commit, rpm_arches=(), include_arch=False):
+def release_notes_with_downloads(notes, repo, version, tag, *, commit, rpm_arches=(), include_arch=False, platforms='all'):
     require(bool(re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', repo)), 'Invalid repository path')
     require(validate_version(version) == version and tag == 'v' + version, 'Invalid release identity')
     require(bool(re.fullmatch(r'[a-f0-9]{40}', commit)), 'Invalid release commit')
-    require({item[1] for item in DOWNLOAD_BUTTONS} == set(PACKAGES)
-            and len(DOWNLOAD_BUTTONS) == len(PACKAGES), 'Download buttons do not match packages')
+    packages = selected_packages(platforms)
+    active_buttons = tuple(item for item in DOWNLOAD_BUTTONS if item[1] in packages)
+    require({item[1] for item in active_buttons} == set(packages)
+            and len(active_buttons) == len(packages), 'Download buttons do not match packages')
     rows = {}
     release_tag = urllib.parse.quote(tag, safe='')
     badge_base = f'https://raw.githubusercontent.com/{repo}/{commit}/docs/releases/badges'
-    buttons = (*DOWNLOAD_BUTTONS,
-               *(('Linux', f'linux-rpm-{arch}', 'RPM', {'x64': 'x64', 'arm64': 'ARM64'}[arch])
-                 for arch in rpm_arches))
-    if include_arch:
-        buttons += (('Linux', 'linux-arch-x64', 'Arch pkg', 'x64'),)
+    extra_buttons = ()
+    if platforms == 'all':
+        extra_buttons = tuple(('Linux', f'linux-rpm-{arch}', 'RPM', {'x64': 'x64', 'arm64': 'ARM64'}[arch])
+                              for arch in rpm_arches)
+        if include_arch:
+            extra_buttons += (('Linux', 'linux-arch-x64', 'Arch pkg', 'x64'),)
+    buttons = (*active_buttons, *extra_buttons)
     for system, key, kind, architecture in buttons:
         if key == 'linux-arch-x64':
             name = arch_filename(version)
         elif kind == 'RPM':
             name = rpm_filename(version, key.removeprefix('linux-rpm-'))
         else:
-            name = package_filename(version, PACKAGES[key])
+            name = package_filename(version, packages[key])
         asset = urllib.parse.quote(name, safe='')
         download = f'https://github.com/{repo}/releases/download/{release_tag}/{asset}'
         badge = f"{badge_base}/{key.removeprefix('package-')}.svg"
@@ -269,18 +302,19 @@ def release_notes_with_downloads(notes, repo, version, tag, *, commit, rpm_arche
     return result + '\n'
 
 
-def filenames(version, *, rpm_arches=(), include_arch=False):
-    names = {package_filename(version, suffix) for suffix in PACKAGES.values()}
-    names.update(rpm_filename(version, arch) for arch in rpm_arches)
-    if include_arch:
-        names.add(arch_filename(version))
+def filenames(version, *, rpm_arches=(), include_arch=False, platforms='all'):
+    names = {package_filename(version, suffix) for suffix in selected_packages(platforms).values()}
+    if platforms == 'all':
+        names.update(rpm_filename(version, arch) for arch in rpm_arches)
+        if include_arch:
+            names.add(arch_filename(version))
     return names | {name + '.sha256' for name in names}
 
 
-def validate_files(paths, version, *, rpm_arches=(), include_arch=False):
+def validate_files(paths, version, *, rpm_arches=(), include_arch=False, platforms='all'):
     files = {p.name: p for p in paths}
     require(len(files) == len(paths) and set(files) == filenames(
-        version, rpm_arches=rpm_arches, include_arch=include_arch),
+        version, rpm_arches=rpm_arches, include_arch=include_arch, platforms=platforms),
             'Expected the complete installer/APK and checksum set')
     for name, path in files.items():
         require(path.is_file() and not path.is_symlink(), 'Release asset must be a regular file: ' + name)
@@ -293,18 +327,19 @@ def validate_files(paths, version, *, rpm_arches=(), include_arch=False):
     return files
 
 
-def build_artifacts(client, run_id):
-    from workflow_artifacts import BUILD_NAMES, current_ci_artifacts
+def build_artifacts(client, run_id, platforms='all'):
+    from workflow_artifacts import current_ci_artifacts
+    expected_builds = selected_builds(platforms)
     artifacts = client(f'/actions/runs/{run_id}/artifacts?per_page=100')['artifacts']
     artifacts = current_ci_artifacts(client, client(f'/actions/runs/{run_id}'), artifacts)
-    builds = [a for a in artifacts if a['name'].startswith('build-')]
-    require(len(builds) == len(BUILD_NAMES) and {a['name'] for a in builds} == BUILD_NAMES,
+    builds = [a for a in artifacts if a['name'] in expected_builds]
+    require(len(builds) == len(expected_builds) and {a['name'] for a in builds} == expected_builds,
             'CI native build artifacts are incomplete or duplicated')
     require(all(not a['expired'] for a in builds), 'CI native build artifact expired')
     return {a['name']: {key: a[key] for key in ('id', 'name', 'digest')} for a in builds}
 
 
-def verified_package_run(client, run_id, commit, check_only=False, prerelease=False, source_branch=None):
+def verified_package_run(client, run_id, commit, check_only=False, prerelease=False, source_branch=None, platforms='all'):
     run = client(f'/actions/runs/{run_id}')
     require(run['path'].split('@', 1)[0] == '.github/workflows/release.yml'
             and run['event'] == 'workflow_dispatch' and (run['head_branch'] == 'main' or check_only or prerelease),
@@ -313,7 +348,7 @@ def verified_package_run(client, run_id, commit, check_only=False, prerelease=Fa
             'Package workflow branch differs from the selected CI')
     require(run['head_sha'] == commit and run['head_repository']['full_name'].lower() == client.repo.lower(),
             'Package workflow source differs from the selected CI')
-    expected = {'Resolve verified CI'} if check_only else PACKAGE_JOBS | {'Resolve verified CI'}
+    expected = {'Resolve verified CI'} if (check_only or platforms == 'mac-win') else PACKAGE_JOBS | {'Resolve verified CI'}
     jobs = workflow_jobs(client, run, expected)
     required = [job for job in jobs if job['name'] in expected]
     require(len(required) == len(expected) and {j['name'] for j in required} == expected,
@@ -328,12 +363,13 @@ def verified_package_run(client, run_id, commit, check_only=False, prerelease=Fa
     return run
 
 
-def candidate_artifacts(client, run_id):
+def candidate_artifacts(client, run_id, platforms='all'):
     from workflow_artifacts import current_ci_artifacts
+    expected_packages = set(selected_packages(platforms))
     artifacts = client(f'/actions/runs/{run_id}/artifacts?per_page=100')['artifacts']
     artifacts = current_ci_artifacts(client, client(f'/actions/runs/{run_id}'), artifacts)
-    packages = [artifact for artifact in artifacts if artifact['name'].startswith('package-')]
-    require(len(packages) == len(PACKAGES) and {artifact['name'] for artifact in packages} == set(PACKAGES),
+    packages = [artifact for artifact in artifacts if artifact['name'] in expected_packages]
+    require(len(packages) == len(expected_packages) and {artifact['name'] for artifact in packages} == expected_packages,
             'CI candidate packages are incomplete or duplicated')
     require(all(not artifact['expired'] for artifact in packages), 'CI candidate package expired')
     return packages
@@ -405,10 +441,11 @@ def download_release_arch(client, artifact, ci_run_id, commit, version, director
 
 
 def download_package_files(client, run_id, ci_run_id, commit, version, directory, check_only=False, *,
-                           rpm_arches=(), arch_package=None):
-    builds = build_artifacts(client, ci_run_id)
-    candidates = candidate_artifacts(client, ci_run_id)
-    if check_only:
+                           rpm_arches=(), arch_package=None, platforms='all'):
+    expected_packages = selected_packages(platforms)
+    builds = build_artifacts(client, ci_run_id, platforms=platforms)
+    candidates = candidate_artifacts(client, ci_run_id, platforms=platforms)
+    if check_only or platforms == 'mac-win':
         packages = candidates
     else:
         require(run_id != ci_run_id, 'Distribution signatures require a separate release run')
@@ -418,15 +455,15 @@ def download_package_files(client, run_id, ci_run_id, commit, version, directory
                 'Distribution-signed Android packages are incomplete or duplicated')
         packages = [artifact for artifact in candidates if artifact['name'] not in PACKAGE_JOBS] + signed
     directory.mkdir(parents=True, exist_ok=True)
-    include_arch = arch_package is not None
+    include_arch = arch_package is not None and platforms == 'all'
     require({p.name for p in directory.iterdir()} <= filenames(
-        version, rpm_arches=rpm_arches, include_arch=include_arch),
+        version, rpm_arches=rpm_arches, include_arch=include_arch, platforms=platforms),
             'Output directory contains unexpected files')
     for artifact in packages:
         require(not artifact['expired'], 'Release artifact expired: ' + artifact['name'])
         archive = client(f"/actions/artifacts/{artifact['id']}/zip", raw=True)
         require(artifact.get('digest') == 'sha256:' + hashlib.sha256(archive).hexdigest(), 'Package archive checksum mismatch')
-        name = package_filename(version, PACKAGES[artifact['name']])
+        name = package_filename(version, expected_packages[artifact['name']])
         with zipfile.ZipFile(io.BytesIO(archive)) as zipped:
             entries = zipped.infolist()
             require(len(entries) == 3 and {e.filename for e in entries} == {name, name + '.sha256', 'package-receipt.json'},
@@ -452,11 +489,12 @@ def download_package_files(client, run_id, ci_run_id, commit, version, directory
                     require(destination.is_file() and destination.read_bytes() == data, 'Existing output differs from release tests: ' + filename)
                 else:
                     destination.write_bytes(data)
-    for arch in rpm_arches:
+    for arch in (rpm_arches if platforms == 'all' else ()):
         download_release_rpm(client, ci_run_id, commit, version, directory, arch)
     if include_arch:
         download_release_arch(client, arch_package, ci_run_id, commit, version, directory)
-    return validate_files(list(directory.iterdir()), version, rpm_arches=rpm_arches, include_arch=include_arch)
+    return validate_files(list(directory.iterdir()), version, rpm_arches=rpm_arches,
+                          include_arch=include_arch, platforms=platforms)
 
 
 def find_release(client, tag):
@@ -526,7 +564,8 @@ def publish(client, commit, tag, notes, files, source_branch='main', prerelease=
     if release:
         require(release['target_commitish'] == commit, 'Existing draft targets a different commit')
         require({a['name'] for a in release['assets']} <= set(files), 'Draft contains unexpected attachments')
-    payload = {'tag_name': tag, 'target_commitish': commit, 'name': 'Clash of Rust ' + tag.removeprefix('v'),
+    title_prefix = 'Peko' if int(version.split('.', 1)[0]) >= 1 else 'Clash of Rust'
+    payload = {'tag_name': tag, 'target_commitish': commit, 'name': f'{title_prefix} {version}',
                'body': notes, 'draft': True, 'prerelease': preview, 'make_latest': 'false'}
     # GitHub enforces contents:write here for both personal and Actions tokens.
     # Installation tokens need not expose the personal-token permissions.push field.
@@ -567,6 +606,8 @@ def main():
     parser.add_argument('--resolve', action='store_true', help='Verify CI and emit immutable source/run metadata for packaging')
     parser.add_argument('--linux-scope', default='supported',
                         help='Supported distributions or comma-separated Linux suites for this release')
+    parser.add_argument('--platforms', choices=PLATFORMS, default='all',
+                        help='Release platforms: all (nine standard targets) or mac-win (macOS and Windows only)')
     parser.add_argument('--package-run-id', type=int, help='Successful packaging run; defaults to the current Actions run')
     parser.add_argument('--proxy', default='')
     parser.add_argument('--tag', help='Optional confirmation of the tested Cargo version tag')
@@ -575,12 +616,13 @@ def main():
     parser.add_argument('--output-dir', type=Path, help='Directory for downloaded CI installers')
     args = parser.parse_args()
     require(not (args.check and args.prerelease), 'Choose either test-only packaging or prerelease publishing')
-    suites = compatibility.release_suites(args.linux_scope)
+    suites = () if args.platforms == 'mac-win' else compatibility.release_suites(args.linux_scope)
     rpm_arches = compatibility.rpm_architectures(suites)
     repo = repository()
     client = GitHub(repo, credential(repo), args.proxy)
     commit = git('rev-parse', 'HEAD')
-    run = verified_run(client, commit, args.run_id, check_only=args.check, prerelease=args.prerelease)
+    run = verified_run(client, commit, args.run_id, check_only=args.check,
+                       prerelease=args.prerelease, platforms=args.platforms)
     arch_package = None
     for suite in suites:
         receipt = compatibility.verified_suite(client, run, suite)
@@ -589,8 +631,8 @@ def main():
         print(f'Verified {suite} compatibility: run {receipt["run_id"]}')
     version, tag, notes = release_metadata(commit, args.tag, args.notes, check_only=args.check, prerelease=args.prerelease)
     if args.resolve:
-        build_artifacts(client, run['id'])
-        candidate_artifacts(client, run['id'])
+        build_artifacts(client, run['id'], platforms=args.platforms)
+        candidate_artifacts(client, run['id'], platforms=args.platforms)
         if os.environ.get('GITHUB_OUTPUT'):
             with Path(os.environ['GITHUB_OUTPUT']).open('a', encoding='utf-8') as output:
                 output.write(f"commit={commit}\nci_run_id={run['id']}\nversion={version}\n")
@@ -599,12 +641,14 @@ def main():
     package_run_id = args.package_run_id or int(os.environ.get('GITHUB_RUN_ID', '0'))
     require(package_run_id > 0, 'Specify --package-run-id for the verified package workflow')
     verified_package_run(client, package_run_id, commit, check_only=args.check,
-                         prerelease=args.prerelease, source_branch=run['head_branch'])
+                         prerelease=args.prerelease, source_branch=run['head_branch'], platforms=args.platforms)
     directory = args.output_dir or ROOT / f"dist/release-{version}-run-{package_run_id}"
     files = download_package_files(client, package_run_id, run['id'], commit, version, directory,
-                                   check_only=args.check, rpm_arches=rpm_arches, arch_package=arch_package)
+                                   check_only=args.check, rpm_arches=rpm_arches,
+                                   arch_package=arch_package, platforms=args.platforms)
     if args.asset:
-        local = validate_files(args.asset, version, rpm_arches=rpm_arches, include_arch=arch_package is not None)
+        local = validate_files(args.asset, version, rpm_arches=rpm_arches,
+                               include_arch=arch_package is not None, platforms=args.platforms)
         require(all(sha256(local[name]) == sha256(path) for name, path in files.items()), 'Local assets differ from selected CI')
     print('Verified CI:', run['html_url'])
     print(f'Verified version and all {len(files)} attachments:', tag)
@@ -612,7 +656,7 @@ def main():
         print('Check complete; no release changes made')
         return
     notes = release_notes_with_downloads(notes, repo, version, tag, commit=commit, rpm_arches=rpm_arches,
-                                         include_arch=arch_package is not None)
+                                         include_arch=arch_package is not None, platforms=args.platforms)
     url = publish(client, commit, tag, notes, files, source_branch=run['head_branch'], prerelease=args.prerelease)
     if os.environ.get('GITHUB_STEP_SUMMARY'):
         with Path(os.environ['GITHUB_STEP_SUMMARY']).open('a', encoding='utf-8') as summary:
