@@ -1778,3 +1778,109 @@ msgstr "Every 3 days"
 
 msgid "每周"
 msgstr "Weekly"
+
+msgid "链接或识别码"
+msgstr "URL or code"
+
+msgid "可选，粘贴插件匹配链接或原始输入"
+msgstr "Optional; paste a plugin link or raw input"
+
+msgid "保存时清除已保存凭据"
+msgstr "Clear saved credential on save"
+
+msgid "留空保留已保存凭据"
+msgstr "Leave blank to keep saved credential"
+
+msgid "请输入"
+msgstr "Enter value"
+
+msgid "清除凭据"
+msgstr "Clear secret"
+
+msgid "高级选项"
+msgstr "Advanced options"
+
+msgid "收起高级选项"
+msgstr "Hide advanced options"
+
+msgid "展开高级选项"
+msgstr "Show advanced options"
+
+msgid "安装导入插件"
+msgstr "Install import plugin"
+
+msgid "输入 GitHub 仓库（如 owner/repo 或 tree 链接）或本地插件目录。插件安装后仅在「使用插件」或匹配对应链接时运行，请确认来源可信。"
+msgstr "Enter a GitHub repository (such as owner/repo or a tree URL) or local plugin directory. Plugins only run when chosen or matched by link; verify trusted sources."
+
+msgid "安装并启用"
+msgstr "Install & enable"
+
+msgid "尚未安装任何导入插件。请在上方输入插件仓库或目录并安装。"
+msgstr "No import plugins installed yet. Enter a plugin repository or directory above to install."
+
+msgid "清单无效"
+msgstr "Invalid manifest"
+
+msgid "已禁用"
+msgstr "Disabled"
+
+msgid "启用前刷新"
+msgstr "Refresh before activate"
+
+msgid "停用"
+msgstr "Disable"
+
+msgid "启用"
+msgstr "Enable"
+
+msgid "仅保存"
+msgstr "Save only"
+
+msgid "保存并刷新"
+msgstr "Save & refresh"
+
+msgid "保存并重新认证"
+msgstr "Save & re-authenticate"
+
+msgid "链接 / 文件"
+msgstr "URL / File"
+
+msgid "使用插件"
+msgstr "Use plugin"
+
+msgid "插件订阅"
+msgstr "Plugin subscription"
+
+msgid "插件不可用"
+msgstr "Plugin unavailable"
+
+msgid "已保存会话"
+msgstr "Session saved"
+
+msgid "无缓存会话"
+msgstr "No cached session"
+
+msgid "打开插件管理"
+msgstr "Open plugin manager"
+
+msgid "暂未启用任何导入插件。请先在「插件管理」中安装并启用插件。"
+msgstr "No import plugins enabled yet. Open Plugin Manager to install and enable one."
+
+msgid "导入插件"
+msgstr "Import plugin"
+
+msgid "可选，留空自动识别"
+msgstr "Optional; leave blank to detect"
+
+msgid "插件管理"
+msgstr "Import plugins"
+
+msgid "插件"
+msgstr "Plugin"
+
+msgid "重新认证"
+msgstr "Re-authenticate"
+
+msgid "重新认证插件订阅"
+msgstr "Re-authenticate plugin subscription"
+

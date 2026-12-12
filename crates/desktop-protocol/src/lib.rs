@@ -90,7 +90,7 @@ impl<T: Clone> List<T> {
 }
 include!(concat!(env!("OUT_DIR"), "/contract.rs"));
 
-pub const PROTOCOL: u32 = 46;
+pub const PROTOCOL: u32 = 48;
 pub const LIMIT: usize = 8 * 1024 * 1024;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct Size {
@@ -442,6 +442,42 @@ mod tests {
                 ..Default::default()
             }],
         )]);
+        data.set_import_mode("plugin".into());
+        data.set_core_starting(true);
+        data.set_core_reloading(true);
+        data.set_edit_is_plugin(true);
+        data.set_notice_reauth_profile("sub-plugin".into());
+        data.set_profiles(
+            vec![ProfileItem {
+                id: "sub-plugin".into(),
+                name: "Nextin".into(),
+                source: "plugin://ive4.nextin".into(),
+                plugin: true,
+                plugin_label: "ive4.nextin".into(),
+                ..Default::default()
+            }]
+            .into(),
+        );
+        let plugin_field = PluginFieldItem {
+            key: "import_mode".into(),
+            label: "导入方式".into(),
+            kind: "select".into(),
+            required: true,
+            placeholder: String::new().into(),
+            description: "选择导入模式".into(),
+            advanced: false,
+            visible: true,
+            initial_value: "panel_login".into(),
+            checked: false,
+            selected_value: "panel_login".into(),
+            selected_label: "面板账号密码登录".into(),
+            option_values: vec!["panel_login".into(), "panel_token".into()].into(),
+            option_labels: vec!["面板账号密码登录".into(), "面板 Auth Token".into()].into(),
+            has_saved_secret: false,
+            clear_secret: false,
+            reset_revision: 3,
+        };
+        data.set_import_plugin_fields(vec![plugin_field.clone()].into());
         let packet = HostPacket::Frame {
             data: data.snapshot(),
             view_ready: true,
@@ -517,6 +553,41 @@ mod tests {
         assert_eq!(record.id, "recorded-request");
         assert_eq!(record.policy, "Proxy group");
         assert_eq!(record.outbound, "节点 A");
+        assert_eq!(decoded.import_mode, "plugin");
+        assert!(decoded.core_starting);
+        assert!(decoded.core_reloading);
+        assert!(decoded.edit_is_plugin);
+        assert_eq!(decoded.notice_reauth_profile, "sub-plugin");
+        let profile = decoded.profiles.row_data(0).unwrap();
+        assert!(profile.plugin);
+        assert_eq!(profile.plugin_label, "ive4.nextin");
+        let decoded_field = decoded.import_plugin_fields.row_data(0).unwrap();
+        assert_eq!(decoded_field, plugin_field);
+        for intent in [
+            Intent::ImportMode,
+            Intent::ImportPluginSelect,
+            Intent::ImportPluginInput,
+            Intent::ImportPluginField,
+            Intent::ImportPluginClearSecret,
+            Intent::ImportPluginReauth,
+        ] {
+            let encoded = encode(&UiEvent::Intent {
+                revision: 8,
+                intent,
+                a: "import_mode".into(),
+                b: "panel_token".into(),
+                view: ViewState::default(),
+            })
+            .unwrap();
+            let UiEvent::Intent {
+                intent: decoded_intent,
+                ..
+            } = decode(&encoded).unwrap()
+            else {
+                panic!("wrong packet")
+            };
+            assert_eq!(decoded_intent, intent);
+        }
     }
     #[test]
     fn executable_picker_round_trip_preserves_native_prompt_and_selected_path() {

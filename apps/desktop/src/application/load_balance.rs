@@ -424,6 +424,8 @@ impl App {
         editor.saving = true;
         editor.busy = true;
         editor.error.clear();
+        self.load_balance_reloading = self.snapshot.running
+            && self.settings.active_profile.as_deref() == Some(profile_id.as_str());
         Task::perform(
             async move {
                 let result = desktop_load_balance_request::<serde_json::Value>(
@@ -589,6 +591,7 @@ impl App {
                 }
             }
             LbReply::Saved(session, result) => {
+                self.load_balance_reloading = false;
                 let Some(editor) = self.lb_editor.as_mut().filter(|e| e.session == session) else {
                     return Task::none();
                 };

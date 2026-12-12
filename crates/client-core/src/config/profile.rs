@@ -43,8 +43,20 @@ impl Profile {
         self.builtin
     }
 
+    pub fn plugin_id(&self) -> Option<&str> {
+        self.source
+            .strip_prefix("plugin://")
+            .filter(|id| !id.is_empty())
+    }
+
+    pub fn is_plugin(&self) -> bool {
+        self.plugin_id().is_some()
+    }
+
     pub fn is_local(&self) -> bool {
-        !reqwest::Url::parse(&self.source).is_ok_and(|url| matches!(url.scheme(), "http" | "https"))
+        !self.is_plugin()
+            && !reqwest::Url::parse(&self.source)
+                .is_ok_and(|url| matches!(url.scheme(), "http" | "https"))
     }
 
     pub fn display_name(&self, language: Language) -> &str {

@@ -91,11 +91,20 @@ pub(crate) struct ProfileEditor {
     pub source: String,
     pub age_key: String,
     pub clear_age_key: bool,
-    original: (String, String),
+    pub original: (String, String),
     pub error: String,
+    pub plugin_id: Option<String>,
+    pub plugin_form: Option<import_plugins::PluginFormDraft>,
 }
 impl ProfileEditor {
     fn dirty(&self) -> bool {
+        if self.plugin_id.is_some() {
+            return self.name.trim() != self.original.0
+                || self
+                    .plugin_form
+                    .as_ref()
+                    .is_some_and(import_plugins::PluginFormDraft::dirty);
+        }
         self.name.trim() != self.original.0
             || self.source.trim() != self.original.1
             || !self.age_key.is_empty()
@@ -162,13 +171,15 @@ impl App {
             );
         }
     }
-    fn profile_busy(&self) -> bool {
+    pub(super) fn profile_busy(&self) -> bool {
         self.working
             || self.subscription_busy
-            || self
-                .queued_actions
-                .iter()
-                .any(|a| matches!(a, Action::EditProfile(..)))
+            || self.queued_actions.iter().any(|a| {
+                matches!(
+                    a,
+                    Action::EditProfile(..) | Action::EditProfilePlugin { .. }
+                )
+            })
     }
     pub(crate) fn appearance_mode(&self) -> ThemeMode {
         self.settings.theme_mode.unwrap_or(if self.settings.dark {
@@ -268,7 +279,9 @@ impl App {
         if (self.import_open
             && (!self.profile_name.is_empty()
                 || !self.profile_source.is_empty()
-                || !self.profile_age_key.is_empty()))
+                || !self.profile_age_key.is_empty()
+                || (self.import_mode == import_plugins::ImportMode::Plugin
+                    && self.import_plugin_form.dirty())))
             || self.rule_state.dirty()
             || self.rule_state.editor_modified()
             || self.application_rules.dirty()
@@ -336,12 +349,18 @@ impl App {
             }
             Message::ImportDialog(true) => {
                 self.import_open = true;
+                if self.import_mode == import_plugins::ImportMode::Plugin {
+                    let active = self.load_active_import_plugins();
+                    self.import_plugin_form.sync_active_plugins(active);
+                }
                 none()
             }
             Message::ImportDialog(false) => {
                 if !self.profile_name.is_empty()
                     || !self.profile_source.is_empty()
                     || !self.profile_age_key.is_empty()
+                    || (self.import_mode == import_plugins::ImportMode::Plugin
+                        && self.import_plugin_form.dirty())
                 {
                     let language = self.presentation_language;
                     self.ask(
@@ -352,6 +371,8 @@ impl App {
                     )
                 } else {
                     self.import_open = false;
+                    self.import_mode = import_plugins::ImportMode::Standard;
+                    self.import_plugin_form.reset_for_close();
                     none()
                 }
             }
@@ -471,6 +492,8 @@ impl App {
                     }
                     Some(Pending::CloseImport) => {
                         self.import_open = false;
+                        self.import_mode = import_plugins::ImportMode::Standard;
+                        self.import_plugin_form.reset_for_close();
                         self.profile_name.clear();
                         self.profile_source.clear();
                         self.reset_import_age_key();
@@ -504,15 +527,21 @@ impl App {
                     .profiles
                     .iter()
                     .find(|p| &p.id == id && !p.is_default())
+                    .cloned()
                 {
+                    if p.is_plugin() {
+                        return Some(self.open_plugin_profile_editor(&p, None, false));
+                    }
                     self.profile_editor = Some(ProfileEditor {
                         id: id.clone(),
                         name: p.name.clone(),
                         source: p.source.clone(),
-                        original: (p.name.clone(), p.source.clone()),
+                        original: (p.name, p.source),
                         age_key: String::new(),
                         clear_age_key: false,
                         error: String::new(),
+                        plugin_id: None,
+                        plugin_form: None,
                     });
                     self.reset_edit_age_key();
                     return Some(desktop_runtime::widget::operation::focus(
@@ -571,6 +600,13 @@ impl App {
                 if self.profile_busy() || self.exiting || self.picking_file {
                     return Some(none());
                 }
+                if let Some(reauth_mode) = self
+                    .profile_editor
+                    .as_ref()
+                    .and_then(|p| p.plugin_form.as_ref().map(|f| f.reauth_mode))
+                {
+                    return Some(self.save_plugin_profile_edit(reauth_mode, reauth_mode));
+                }
                 if let Some(p) = &mut self.profile_editor {
                     if p.name.trim().is_empty()
                         || (p.source.trim().is_empty() && !p.original.1.is_empty())
@@ -602,6 +638,9 @@ impl App {
                 }
             }
             Message::ImportProfile => {
+                if self.import_mode == import_plugins::ImportMode::Plugin {
+                    return Some(self.submit_plugin_import());
+                }
                 if self.profile_source.trim().is_empty() || self.subscription_busy || self.exiting {
                     none()
                 } else {

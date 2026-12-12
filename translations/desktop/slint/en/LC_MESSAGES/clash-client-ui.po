@@ -2286,3 +2286,148 @@ msgstr "No checks need attention under the current filter."
 
 msgid "显示全部项"
 msgstr "Show all"
+
+msgid "链接或识别码"
+msgstr "URL or code"
+
+msgid "可选，粘贴插件匹配链接或原始输入"
+msgstr "Optional; paste a plugin link or raw input"
+
+msgid "已保存"
+msgstr "Saved"
+
+msgid "保存时清除已保存凭据"
+msgstr "Clear saved credential on save"
+
+msgid "留空保留已保存凭据"
+msgstr "Leave blank to keep saved credential"
+
+msgid "请输入"
+msgstr "Enter value"
+
+msgid "清除凭据"
+msgstr "Clear secret"
+
+msgid "高级选项"
+msgstr "Advanced options"
+
+msgid "收起高级选项"
+msgstr "Hide advanced options"
+
+msgid "展开高级选项"
+msgstr "Show advanced options"
+
+msgid "插件订阅"
+msgstr "Plugin subscription"
+
+msgid "插件不可用"
+msgstr "Plugin unavailable"
+
+msgid "已保存会话"
+msgstr "Session saved"
+
+msgid "无缓存会话"
+msgstr "No cached session"
+
+msgid "打开插件管理"
+msgstr "Open plugin manager"
+
+msgid "链接 / 文件"
+msgstr "URL / File"
+
+msgid "使用插件"
+msgstr "Use plugin"
+
+msgid "暂未启用任何导入插件。请先在「插件管理」中安装并启用插件。"
+msgstr "No import plugins enabled yet. Open Plugin Manager to install and enable one."
+
+msgid "导入插件"
+msgstr "Import plugin"
+
+msgid "启用前刷新"
+msgstr "Refresh before activate"
+
+msgid "仅保存"
+msgstr "Save only"
+
+msgid "保存并刷新"
+msgstr "Save & refresh"
+
+msgid "从 GitHub 仓库（如 ive4/Clash-Plugins、ive4/Clash-Plugins/子目录@分支）或本地插件目录安装"
+msgstr "Install from a GitHub repo (e.g. ive4/Clash-Plugins or owner/repo/subdir@branch) or a local directory"
+
+msgid "例如：ive4/Clash-Plugins 或本地目录路径"
+msgstr "e.g. ive4/Clash-Plugins or a local directory path"
+
+msgid "安装中…"
+msgstr "Installing…"
+
+msgid "新增插件"
+msgstr "Add plugin"
+
+msgid "暂未安装导入插件。输入 GitHub 仓库或本地目录并点击「新增插件」即可开始使用。"
+msgstr "No import plugins installed yet. Enter a GitHub repo or local directory and click \"Add plugin\"."
+
+msgid "导入订阅"
+msgstr "Import subscription"
+
+msgid "禁用"
+msgstr "Disable"
+
+msgid "重新认证"
+msgstr "Re-authenticate"
+
+msgid "更多操作"
+msgstr "More actions"
+
+msgid "本地配置"
+msgstr "Local profile"
+
+msgid "插件"
+msgstr "Plugin"
+
+msgid "内置默认配置"
+msgstr "Built-in default configuration"
+
+msgid "本地配置文件"
+msgstr "Local configuration file"
+
+msgid "暂无用量与更新信息"
+msgstr "No usage or update details"
+
+msgid "聚合多个订阅节点构建均衡或故障转移组"
+msgstr "Combine nodes across subscriptions into load-balance or fallback groups"
+
+msgid "插件管理"
+msgstr "Import plugins"
+
+msgid "安装或管理自定义订阅解析插件"
+msgstr "Install and manage custom subscription import plugins"
+
+msgid "查看并编辑作用于全部订阅的全局 YAML 覆写"
+msgstr "View and edit global YAML overrides applied to all subscriptions"
+
+msgid "内核启动中"
+msgstr "Starting core"
+
+msgid "内核重新加载中"
+msgstr "Reloading core"
+
+msgid "重新加载中"
+msgstr "Reloading"
+
+msgid "正在启动内核，请稍候…"
+msgstr "Starting the core, please wait…"
+
+msgid "正在初始化内核与配置…"
+msgstr "Initializing core and settings…"
+
+msgid "正在重新加载内核配置…"
+msgstr "Reloading core configuration…"
+
+msgid "启动中"
+msgstr "Starting"
+
+msgid "重载中"
+msgstr "Reloading"
+

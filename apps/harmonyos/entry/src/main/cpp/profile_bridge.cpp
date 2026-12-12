@@ -6,11 +6,14 @@
 #include <limits.h>
 #include <memory>
 #include <new>
+#include <string>
 #include <unistd.h>
 #include <utility>
 
 extern "C" int cor_harmony_import_profile(const char *root, int owned_fd);
 extern "C" int cor_harmony_saved_profile(const char *root);
+extern "C" char *cor_harmony_plugin_action(const char *root, const char *request_json);
+extern "C" void cor_harmony_string_free(char *ptr);
 void define_vpn_exports(napi_env env, napi_value exports);
 
 namespace {
@@ -114,10 +117,97 @@ napi_value saved_profile(napi_env env, napi_callback_info info) {
     return queue(env, info, false);
 }
 
+struct PluginWork {
+    std::string root;
+    std::string request;
+    char *response = nullptr;
+    napi_deferred deferred = nullptr;
+    napi_async_work work = nullptr;
+
+    ~PluginWork() {
+        if (response != nullptr) {
+            cor_harmony_string_free(response);
+            response = nullptr;
+        }
+    }
+};
+
+void execute_plugin(napi_env, void *data) {
+    auto &work = *static_cast<PluginWork *>(data);
+    work.response = cor_harmony_plugin_action(work.root.c_str(), work.request.c_str());
+}
+
+void complete_plugin(napi_env env, napi_status status, void *data) {
+    std::unique_ptr<PluginWork> work(static_cast<PluginWork *>(data));
+    napi_value result = nullptr;
+    if (status == napi_ok && work->response != nullptr &&
+        napi_create_string_utf8(env, work->response, NAPI_AUTO_LENGTH, &result) == napi_ok &&
+        result != nullptr) {
+        napi_resolve_deferred(env, work->deferred, result);
+    } else {
+        constexpr char message[] = "Unable to run plugin action";
+        napi_value reason = nullptr;
+        napi_value error = nullptr;
+        if ((napi_create_string_utf8(env, message, NAPI_AUTO_LENGTH, &reason) == napi_ok && reason != nullptr &&
+             napi_create_error(env, nullptr, reason, &error) == napi_ok && error != nullptr) ||
+            (napi_get_undefined(env, &error) == napi_ok && error != nullptr)) {
+            napi_reject_deferred(env, work->deferred, error);
+        }
+    }
+    napi_delete_async_work(env, work->work);
+}
+
+bool read_utf8_arg(napi_env env, napi_value value, std::string *out, size_t max_len) {
+    size_t length = 0;
+    if (napi_get_value_string_utf8(env, value, nullptr, 0, &length) != napi_ok || length > max_len) {
+        return false;
+    }
+    std::string buffer(length, '\0');
+    size_t copied = 0;
+    if (napi_get_value_string_utf8(env, value, buffer.data(), length + 1, &copied) != napi_ok ||
+        copied != length || std::strlen(buffer.c_str()) != length) {
+        return false;
+    }
+    *out = std::move(buffer);
+    return true;
+}
+
+napi_value plugin_action(napi_env env, napi_callback_info info) {
+    size_t count = 2;
+    napi_value args[2];
+    if (napi_get_cb_info(env, info, &count, args, nullptr, nullptr) != napi_ok || count != 2) {
+        return fail(env, "Invalid plugin action arguments");
+    }
+    auto work = std::unique_ptr<PluginWork>(new (std::nothrow) PluginWork{});
+    if (!work) {
+        return fail(env, "Unable to allocate plugin action work");
+    }
+    if (!read_utf8_arg(env, args[0], &work->root, PATH_MAX - 1) || work->root.empty()) {
+        return fail(env, "Invalid application files directory");
+    }
+    if (!read_utf8_arg(env, args[1], &work->request, 256 * 1024) || work->request.empty()) {
+        return fail(env, "Invalid plugin action payload");
+    }
+    napi_value promise;
+    napi_value name;
+    if (napi_create_promise(env, &work->deferred, &promise) != napi_ok ||
+        napi_create_string_utf8(env, "ClashPluginAction", NAPI_AUTO_LENGTH, &name) != napi_ok ||
+        napi_create_async_work(env, nullptr, name, execute_plugin, complete_plugin, work.get(), &work->work) != napi_ok) {
+        return fail(env, "Unable to prepare plugin action work");
+    }
+    if (napi_queue_async_work(env, work->work) != napi_ok) {
+        napi_delete_async_work(env, work->work);
+        return fail(env, "Unable to schedule plugin action work");
+    }
+    work.release();
+    return promise;
+}
+
 napi_value init(napi_env env, napi_value exports) {
     const napi_property_descriptor properties[] = {
         {"importProfile", nullptr, import_profile, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"savedProfile", nullptr, saved_profile, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"pluginAction", nullptr, plugin_action, nullptr, nullptr, nullptr, napi_default, nullptr},
     };
     napi_define_properties(env, exports, sizeof(properties) / sizeof(properties[0]), properties);
     define_vpn_exports(env, exports);

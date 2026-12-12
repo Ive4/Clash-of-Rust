@@ -1410,6 +1410,8 @@ fn subscriptions_keep_uniform_card_heights_without_density_toggle() {
             active: true,
             local: false,
             builtin: false,
+            plugin: false,
+            plugin_label: "".into(),
         },
         ProfileItem {
             id: "backup".into(),
@@ -1419,6 +1421,8 @@ fn subscriptions_keep_uniform_card_heights_without_density_toggle() {
             active: false,
             local: true,
             builtin: false,
+            plugin: false,
+            plugin_label: "".into(),
         },
     ])));
     let targets = Rc::new(RefCell::new(std::collections::BTreeMap::new()));

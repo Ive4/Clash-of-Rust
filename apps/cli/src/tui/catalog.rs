@@ -258,6 +258,8 @@ fn profile_lines(
     let local = profile.is_local();
     let source = if profile.builtin {
         language.text("内置", "Built-in")
+    } else if profile.is_plugin() {
+        language.text("插件", "Plugin")
     } else if local {
         language.text("本地", "Local")
     } else {

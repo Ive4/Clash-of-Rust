@@ -279,9 +279,33 @@ pub static COMMANDS: &[Spec] = &[
         "name input fields-json"
     ),
     command!(
+        "plugin binding",
+        help_describe_plugin_binding,
+        "plugin binding [PROFILE]",
+        0,
+        1,
+        ""
+    ),
+    command!(
+        "plugin edit",
+        help_describe_plugin_edit,
+        "plugin edit PROFILE [--name NAME] [--input TEXT | --clear-input] [--fields-json JSON] [--clear-secret KEYS] [--clear-session] [--refresh]",
+        1,
+        1,
+        "name input clear-input fields-json clear-secret clear-session refresh"
+    ),
+    command!(
+        "plugin reauth",
+        help_describe_plugin_reauth,
+        "plugin reauth PROFILE [--name NAME] [--input TEXT | --clear-input] [--fields-json JSON] [--clear-secret KEYS] [--clear-session]",
+        1,
+        1,
+        "name input clear-input fields-json clear-secret clear-session"
+    ),
+    command!(
         "plugin test",
         help_describe_plugin_test,
-        "plugin test DIR [--input TEXT] [--fields-json JSON] [--event import|refresh|before_activate]",
+        "plugin test DIR [--input TEXT] [--fields-json JSON] [--event import|refresh|before_activate|reauth]",
         1,
         1,
         "input fields-json event"
@@ -955,7 +979,7 @@ pub static COMMANDS: &[Spec] = &[
 
 const GLOBAL: &str =
     "help version json jsonl timeout data-dir resources user yes show-secrets quiet no-color lang";
-pub(crate) const VALUES: &str = "timeout data-dir resources user lang filter name source age-key-file output sort limit offset group profile position interval level shell url host category fix-id count interval-ms seconds max-bytes max-hops type method view revision state format behavior target scope input fields-json event preset proxy direct reject";
+pub(crate) const VALUES: &str = "timeout data-dir resources user lang filter name source age-key-file output sort limit offset group profile position interval level shell url host category fix-id count interval-ms seconds max-bytes max-hops type method view revision state format behavior target scope input fields-json clear-secret event preset proxy direct reject";
 
 #[derive(Debug)]
 pub struct Usage(pub String);
@@ -1243,6 +1267,45 @@ fn validate(args: &Args) -> Result<()> {
             if let Some(value) = args.positional.get(1) {
                 enum_value(value, &["on", "off"])?;
             }
+        }
+        "plugin test" => {
+            if let Some(event) = args.get("event") {
+                enum_value(event, &["import", "refresh", "before_activate", "reauth"])?;
+            }
+        }
+        "plugin edit" => {
+            ensure!(
+                args.get("name").is_some()
+                    || args.get("input").is_some()
+                    || args.flag("clear-input")
+                    || args.get("fields-json").is_some()
+                    || args.get("clear-secret").is_some()
+                    || args.flag("clear-session")
+                    || args.flag("refresh"),
+                "{}",
+                language.text(
+                    "请至少指定一项修改或使用 --refresh",
+                    "Specify at least one change or pass --refresh"
+                )
+            );
+            ensure!(
+                !(args.flag("clear-input") && args.get("input").is_some()),
+                "{}",
+                language.text(
+                    "--input 与 --clear-input 不能同时使用",
+                    "--input and --clear-input cannot be combined"
+                )
+            );
+        }
+        "plugin reauth" => {
+            ensure!(
+                !(args.flag("clear-input") && args.get("input").is_some()),
+                "{}",
+                language.text(
+                    "--input 与 --clear-input 不能同时使用",
+                    "--input and --clear-input cannot be combined"
+                )
+            );
         }
         "profile edit" => {
             ensure!(
@@ -1630,7 +1693,11 @@ fn option_help(key: &str, command: &str, language: Language) -> String {
         "source" => messages::help_option_source(language),
         "age-key-file" => messages::help_option_age_key_file(language),
         "input" => messages::help_option_input(language),
+        "clear-input" => messages::help_option_clear_input(language),
         "fields-json" => messages::help_option_fields_json(language),
+        "clear-secret" => messages::help_option_clear_secret(language),
+        "clear-session" => messages::help_option_clear_session(language),
+        "refresh" => messages::help_option_plugin_refresh(language),
         "event" => messages::help_option_event(language),
         "clear-age-key" => messages::help_option_clear_age_key(language),
         "all" => messages::help_option_all(language),
@@ -1869,6 +1936,7 @@ pub(crate) fn option_values(path: &str, option: &str) -> &'static [&'static str]
         "format" if path == "rule-set apply-scheme" => &["mrs", "text"],
         "behavior" if path == "rule-set import" => &["domain", "ipcidr", "classical"],
         "view" if path == "profile source" => &["original", "runtime"],
+        "event" if path == "plugin test" => &["import", "refresh", "before_activate", "reauth"],
         "state" if path == "config override apply" => &["on", "off"],
         "lang" => LanguagePreference::TAGS,
         "type" if path == "network dns" => &[
@@ -2334,5 +2402,32 @@ fn rule_set_commands_require_target_and_profile() {
     assert_eq!(
         complete(&["fake-ip".into(), "preset".into(), "".into()]),
         "dustinwin\ndustinwin-lite\nnone\n"
+    );
+
+    let binding = check("plugin binding my-sub").unwrap();
+    assert_eq!(binding.path, "plugin binding");
+    assert_eq!(binding.positional, ["my-sub"]);
+    assert!(check("plugin binding").is_ok());
+
+    let edit = check(
+        "plugin edit my-sub --name Nextin2 --clear-secret password,auth_data --clear-session --refresh",
+    )
+    .unwrap();
+    assert_eq!(edit.path, "plugin edit");
+    assert_eq!(edit.get("name"), Some("Nextin2"));
+    assert_eq!(edit.get("clear-secret"), Some("password,auth_data"));
+    assert!(edit.flag("clear-session"));
+    assert!(edit.flag("refresh"));
+    assert!(check("plugin edit my-sub").is_err());
+    assert!(check("plugin edit my-sub --input abc --clear-input").is_err());
+
+    let reauth = check("plugin reauth my-sub --fields-json {\"auth_data\":\"tok\"}").unwrap();
+    assert_eq!(reauth.path, "plugin reauth");
+    assert!(check("plugin reauth my-sub").is_ok());
+    assert!(check("plugin test ./dir --event reauth").is_ok());
+    assert!(check("plugin test ./dir --event bogus").is_err());
+    assert_eq!(
+        complete(&["plugin".into(), "test".into(), "--event".into(), "".into()]),
+        "before_activate\nimport\nreauth\nrefresh\n"
     );
 }

@@ -832,6 +832,7 @@ mod tests {
             autostart: false,
             protection_changed: true,
             tray_nodes: None,
+            reauth_profile: None,
         })));
         assert_eq!(app.claude.generation, generation);
         assert!(!app.claude.busy() && app.claude.session.is_none());

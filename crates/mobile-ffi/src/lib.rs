@@ -17,6 +17,7 @@ use std::{path::PathBuf, sync::Arc, time::Instant};
 pub mod application_rules;
 pub mod backup;
 pub mod documents;
+pub mod import_plugins;
 pub mod overview;
 pub mod profile_extensions;
 pub mod rule_sets;
@@ -1095,6 +1096,29 @@ impl Session {
             return self.save_profile_content(id, name, source, raw.to_owned(), None, None);
         }
         ensure!(!source.is_empty(), "本地配置需要导入文件");
+        if id.is_none() {
+            let trimmed_source = source.trim();
+            let matched = self.store.match_approved_import_plugins(trimmed_source)?;
+            if matched.len() == 1 {
+                self.import_with_plugin(
+                    &matched[0].manifest.id,
+                    (!name.is_empty()).then_some(name),
+                    Some(trimmed_source),
+                    std::collections::BTreeMap::new(),
+                )
+                .await?;
+                return Ok(());
+            }
+            ensure!(
+                matched.len() <= 1,
+                "多个已启用的导入插件匹配当前链接：{}，请先明确选择一个导入插件",
+                matched
+                    .iter()
+                    .map(|p| p.manifest.id.as_str())
+                    .collect::<Vec<_>>()
+                    .join("、")
+            );
+        }
         let age_key = age.resolve(true, None)?;
         let download = self
             .download_subscription(source, age_key.as_ref())
@@ -1166,6 +1190,20 @@ impl Session {
             .find(|profile| profile.id == id)
             .context("订阅不存在")?;
         ensure!(!profile.is_default(), "默认直连配置不能编辑");
+        if profile.is_plugin() {
+            ensure!(
+                source == profile.source,
+                "插件托管订阅不支持直接修改来源地址，请使用插件编辑/重新认证入口"
+            );
+            ensure!(
+                matches!(age, AgeKeyUpdate::Keep),
+                "插件托管订阅不支持设置 age 私钥"
+            );
+            profile.name = name.to_owned();
+            self.store.save_profiles(&profiles)?;
+            self.profiles = profiles;
+            return Ok(());
+        }
         if source.is_empty() && !profile.source.is_empty() {
             anyhow::bail!("配置名称与来源不能为空");
         }
@@ -1214,7 +1252,20 @@ impl Session {
         usage: Option<String>,
         age_secret_key: Option<AgeSecretKey>,
     ) -> Result<()> {
-        self.save_profile_content_with_policy(id, name, source, raw, usage, age_secret_key, None)
+        self.save_profile_content_id(id, name, source, raw, usage, age_secret_key)
+            .map(|_| ())
+    }
+
+    pub(crate) fn save_profile_content_id(
+        &mut self,
+        id: Option<&str>,
+        name: &str,
+        source: &str,
+        raw: String,
+        usage: Option<String>,
+        age_secret_key: Option<AgeSecretKey>,
+    ) -> Result<String> {
+        self.save_profile_content_with_policy_id(id, name, source, raw, usage, age_secret_key, None)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1228,6 +1279,29 @@ impl Session {
         age_secret_key: Option<AgeSecretKey>,
         override_conflict_policy: Option<core::config::SubscriptionGroupConflictPolicy>,
     ) -> Result<()> {
+        self.save_profile_content_with_policy_id(
+            id,
+            name,
+            source,
+            raw,
+            usage,
+            age_secret_key,
+            override_conflict_policy,
+        )
+        .map(|_| ())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn save_profile_content_with_policy_id(
+        &mut self,
+        id: Option<&str>,
+        name: &str,
+        source: &str,
+        raw: String,
+        usage: Option<String>,
+        age_secret_key: Option<AgeSecretKey>,
+        override_conflict_policy: Option<core::config::SubscriptionGroupConflictPolicy>,
+    ) -> Result<String> {
         self.ensure_storage_ready()?;
         self.settings.require_mutable()?;
         if let Some(id) = id {
@@ -1347,7 +1421,7 @@ impl Session {
         if self.rule_profile == id {
             self.rule_document = document;
         }
-        Ok(())
+        Ok(id)
     }
     fn require_unprotected_profile(&self, _id: &str) -> Result<()> {
         self.settings.require_mutable()
@@ -1361,6 +1435,11 @@ impl Session {
             .context("订阅不存在")?
             .clone();
         ensure!(!profile.is_default(), "默认直连配置不能编辑");
+        if profile.is_plugin() {
+            self.refresh_plugin_profile(id, core::import_plugins::PluginEvent::Refresh)
+                .await?;
+            return Ok(());
+        }
         ensure!(!profile.is_local(), "本地配置没有更新地址");
         let download = self
             .download_subscription(&profile.source, profile.age_secret_key.as_ref())
@@ -1388,6 +1467,9 @@ impl Session {
             .context("订阅不存在")?
             .clone();
         ensure!(!profile.is_default(), "默认直连配置不能编辑");
+        if profile.is_plugin() {
+            return self.refresh_plugin_profile_interactive(id).await;
+        }
         ensure!(!profile.is_local(), "本地配置没有更新地址");
         let download = self
             .download_subscription(&profile.source, profile.age_secret_key.as_ref())
@@ -1594,6 +1676,7 @@ impl Session {
             self.rule_document = document;
             self.draft = draft;
         }
+        let _ = self.store.remove_profile_plugin_binding(id);
         Ok(())
     }
     pub fn select_rules(&mut self, id: &str) -> Result<()> {

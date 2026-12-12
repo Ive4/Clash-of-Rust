@@ -1,7 +1,7 @@
 import { ControlAccess } from "components/control-access.slint";
 import { YamlDocument } from "components/yaml-document.slint";
-import { DetailItem, FakeIpExclusionItem, NodeItem, NodePair, GroupItem, LbGroupListItem, LbSourceCheckItem, LbMemberHealthItem, ProfileItem, ImportPluginItem, ConnectionItem, RuleItem, ApplicationRuleItem, RunningProcessItem, ApplicationCaptureItem, LogItem, ReportItem, OverviewItem, CategoryItem, DoctorCategoryItem, DoctorCheckItem, DoctorFixItem } from "models.slint";
-export { DetailItem, FakeIpExclusionItem, NodeItem, NodePair, GroupItem, LbGroupListItem, LbSourceCheckItem, LbMemberHealthItem, ProfileItem, ImportPluginItem, ConnectionItem, RuleItem, ApplicationRuleItem, RunningProcessItem, ApplicationCaptureItem, LogItem, ReportItem, OverviewItem, CategoryItem, DoctorCategoryItem, DoctorCheckItem, DoctorFixItem } from "models.slint";
+import { DetailItem, FakeIpExclusionItem, NodeItem, NodePair, GroupItem, LbGroupListItem, LbSourceCheckItem, LbMemberHealthItem, ProfileItem, ImportPluginItem, PluginFieldItem, ConnectionItem, RuleItem, ApplicationRuleItem, RunningProcessItem, ApplicationCaptureItem, LogItem, ReportItem, OverviewItem, CategoryItem, DoctorCategoryItem, DoctorCheckItem, DoctorFixItem } from "models.slint";
+export { DetailItem, FakeIpExclusionItem, NodeItem, NodePair, GroupItem, LbGroupListItem, LbSourceCheckItem, LbMemberHealthItem, ProfileItem, ImportPluginItem, PluginFieldItem, ConnectionItem, RuleItem, ApplicationRuleItem, RunningProcessItem, ApplicationCaptureItem, LogItem, ReportItem, OverviewItem, CategoryItem, DoctorCategoryItem, DoctorCheckItem, DoctorFixItem } from "models.slint";
 
 // Presentation values only. Rust owns validation, effects and saved settings.
 export enum Intent {
@@ -60,6 +60,8 @@ export enum Intent {
     lb-open, lb-action,
     group-health-open, group-health-retest, group-health-refresh, group-health-close,
     import-plugin-open, import-plugin-action,
+    import-mode, import-plugin-select, import-plugin-input, import-plugin-field,
+    import-plugin-clear-secret, import-plugin-reauth,
     doctor-open, doctor-run, doctor-online, doctor-category, doctor-only-issues,
     doctor-toggle-item, doctor-fix-all, doctor-fix-preview, doctor-fix-one,
     doctor-jump, doctor-dismiss-fix,
@@ -142,6 +144,8 @@ export global UiData {
     in-out property <string> backup-remote-id;
     in-out property <string> backup-webdav-url;
     in-out property <bool> running;
+    in-out property <bool> core-starting;
+    in-out property <bool> core-reloading;
     in-out property <string> network-alert;
     in-out property <bool> working;
     in-out property <bool> geo-updating;
@@ -467,6 +471,30 @@ export global UiData {
     in-out property <[ImportPluginItem]> import-plugins;
     in-out property <string> import-plugin-source;
     in-out property <bool> import-plugin-busy;
+    in-out property <string> import-mode: "standard";
+    in-out property <[string]> import-plugin-options;
+    in-out property <[string]> import-plugin-ids;
+    in-out property <string> import-plugin-selected-id;
+    in-out property <string> import-plugin-selected-label;
+    in-out property <string> import-plugin-selected-summary;
+    in-out property <bool> import-plugin-selected-before-activate;
+    in-out property <bool> import-plugin-show-input;
+    in-out property <string> import-plugin-input-label;
+    in-out property <string> import-plugin-input-placeholder;
+    in-out property <string> import-plugin-input-description;
+    in-out property <bool> import-plugin-input-required;
+    in-out property <string> import-plugin-input-initial;
+    in-out property <int> import-plugin-input-reset;
+    in-out property <[PluginFieldItem]> import-plugin-fields;
+    in-out property <bool> import-plugin-has-advanced;
+    in-out property <bool> import-plugin-expand-advanced;
+    in-out property <bool> edit-is-plugin;
+    in-out property <string> edit-plugin-name;
+    in-out property <bool> edit-plugin-missing;
+    in-out property <string> edit-plugin-reauth-message;
+    in-out property <bool> edit-plugin-has-session;
+    in-out property <bool> edit-plugin-reauth-mode;
+    in-out property <string> notice-reauth-profile;
     in-out property <bool> doctor-busy;
     in-out property <bool> doctor-fixing;
     in-out property <bool> doctor-online;

@@ -14,6 +14,7 @@ pub(super) struct State {
     pub(super) fix_report: Option<FixReport>,
     pub(super) busy: bool,
     pub(super) fixing: bool,
+    pub(super) fixing_core: CoreActivity,
     pub(super) online: bool,
     pub(super) category: Option<Category>,
     pub(super) only_issues: bool,
@@ -315,6 +316,30 @@ impl App {
         self.doctor.generation = self.doctor.generation.wrapping_add(1);
         let generation = self.doctor.generation;
         self.doctor.fixing = true;
+        self.doctor.fixing_core = if request.dry_run {
+            CoreActivity::Idle
+        } else if !self.snapshot.running
+            && request
+                .fix_ids
+                .iter()
+                .any(|id| id == "runtime.restart_core")
+        {
+            CoreActivity::Starting
+        } else if self.snapshot.running
+            && request.fix_ids.iter().any(|id| {
+                matches!(
+                    id.as_str(),
+                    "runtime.restart_core"
+                        | "port.switch_mixed_port"
+                        | "install.refresh_geo"
+                        | "integration.sync_service"
+                )
+            })
+        {
+            CoreActivity::Reloading
+        } else {
+            CoreActivity::Idle
+        };
         self.doctor.error = None;
         let options = self.doctor_options();
         let (task, handle) = Task::perform(
@@ -342,6 +367,7 @@ impl App {
             return Task::none();
         }
         self.doctor.fixing = false;
+        self.doctor.fixing_core = CoreActivity::Idle;
         self.doctor.task = None;
         match result {
             Ok(fix_report) => {

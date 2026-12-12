@@ -5,13 +5,14 @@ import { GeometryTarget } from "../components/geometry.slint";
 import { UiData, UiActions, Intent } from "../state.slint";
 import { ApplicationRulesEditor } from "application-rules.slint";
 import { ApplicationCaptureEditor } from "application-capture.slint";
-import { PageScroll, Label, Caption, Paragraph, Heading, Panel, ContentPanel, ActionButton, Field, Select, SettingRow, Divider } from "../components/controls.slint";
+import { PageScroll, Label, Caption, Paragraph, Heading, Panel, ContentPanel, ActionButton, Badge, Field, Select, SettingRow, Divider } from "../components/controls.slint";
 import { CopyButton } from "../components/desktop-copy.slint";
 import { YamlDocument } from "../components/yaml-document.slint";
 import { ProfileExtensionEditor } from "profile-extension-editor.slint";
 import { LoadBalanceEditor } from "load-balance-editor.slint";
 import { GroupHealthDialog } from "group-health-dialog.slint";
 import { ImportPluginsDialog } from "import-plugins-dialog.slint";
+import { PluginFieldsForm } from "plugin-fields-form.slint";
 export component AppDialog inherits Rectangle {
     property <length> action-width: max(88px, max(copy-measure.preferred-width, max(disconnect-measure.preferred-width, dismiss-measure.preferred-width)) + 28px);
     copy-measure := Label { visible: false; text: root.kind == 15 ? @tr("复制规则原文") : root.kind == 13 ? @tr("复制全文") : @tr("复制详情"); }
@@ -103,44 +104,150 @@ export component AppDialog inherits Rectangle {
                             width: body.width - Theme.content-gap;
                             horizontal-stretch: 1;
                             spacing: Theme.content-gap;
-                            Caption { text: @tr("名称"); }
-                            Field { modal-control: true; accepted => { if UiData.modal-can-accept && !UiData.working && !UiData.exiting { UiActions.dispatch(Intent.confirm, "", ""); } } focus-id: "profile-edit-name"; text <=> UiData.edit-name; edited(value) => { UiActions.dispatch(Intent.edit-name, value, ""); } }
-                            Caption { text: @tr("订阅地址或本地文件"); }
-                            Field { modal-control: true; accepted => { if UiData.modal-can-accept && !UiData.working && !UiData.exiting { UiActions.dispatch(Intent.confirm, "", ""); } } focus-id: "profile-edit-source"; text <=> UiData.edit-source; edited(value) => { UiActions.dispatch(Intent.edit-source, value, ""); } }
-                            Caption { text: @tr("age 私钥（远程订阅可选）"); }
-                            HorizontalLayout { spacing: Theme.content-gap; cross-axis-alignment: center;
-                                Field { modal-control: true; secret: true; enabled: !UiData.clear-age-key && !UiData.working;
-                                    focus-id: "profile-edit-age-key"; placeholder: UiData.clear-age-key ? "" : @tr("留空保留现有私钥");
-                                    text <=> root.edit-age-key;
-                                    edited(value) => { UiActions.dispatch(Intent.edit-age-key, value, "" + root.edit-age-key-reset); }
-                                }
-                                ActionButton { modal-control: true; enabled: !UiData.working;
-                                    text: @tr("移除已保存的 age 私钥"); selected: UiData.clear-age-key;
-                                    clicked => {
-                                        UiData.clear-age-key = !UiData.clear-age-key;
-                                        UiActions.dispatch(Intent.clear-age-key, UiData.clear-age-key ? "true" : "false", "");
+                            if UiData.edit-is-plugin: VerticalLayout {
+                                spacing: Theme.content-gap;
+                                if UiData.edit-plugin-reauth-message != "": ContentPanel {
+                                    border-color: Theme.warning;
+                                    Paragraph {
+                                        text: UiData.edit-plugin-reauth-message;
+                                        color: Theme.warning;
                                     }
                                 }
+                                ContentPanel {
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        cross-axis-alignment: center;
+                                        Label {
+                                            text: UiData.edit-plugin-name != "" ? UiData.edit-plugin-name : @tr("插件订阅");
+                                            font-weight: 600;
+                                            horizontal-stretch: 1;
+                                        }
+                                        if UiData.edit-plugin-missing: Badge {
+                                            text: @tr("插件不可用");
+                                            tone: 3;
+                                        }
+                                        if !UiData.edit-plugin-missing: Badge {
+                                            text: UiData.edit-plugin-has-session ? @tr("已保存会话") : @tr("无缓存会话");
+                                            tone: UiData.edit-plugin-has-session ? 1 : 4;
+                                        }
+                                        if UiData.edit-plugin-missing: ActionButton {
+                                            modal-control: true;
+                                            compact: true;
+                                            text: @tr("打开插件管理");
+                                            clicked => { UiActions.dispatch(Intent.import-plugin-open, "", ""); }
+                                        }
+                                    }
+                                }
+                                Caption { text: @tr("名称"); }
+                                Field { modal-control: true; accepted => { if UiData.modal-can-accept && !UiData.working && !UiData.exiting { UiActions.dispatch(Intent.confirm, "", ""); } } focus-id: "profile-edit-name"; text <=> UiData.edit-name; edited(value) => { UiActions.dispatch(Intent.edit-name, value, ""); } }
                             }
-                            ActionButton { modal-control: true; text: @tr("选择文件"); clicked => { UiActions.dispatch(Intent.pick-file, "true", ""); } }
+                            if !UiData.edit-is-plugin: VerticalLayout {
+                                spacing: Theme.content-gap;
+                                Caption { text: @tr("名称"); }
+                                Field { modal-control: true; accepted => { if UiData.modal-can-accept && !UiData.working && !UiData.exiting { UiActions.dispatch(Intent.confirm, "", ""); } } focus-id: "profile-edit-name"; text <=> UiData.edit-name; edited(value) => { UiActions.dispatch(Intent.edit-name, value, ""); } }
+                                Caption { text: @tr("订阅地址或本地文件"); }
+                                Field { modal-control: true; accepted => { if UiData.modal-can-accept && !UiData.working && !UiData.exiting { UiActions.dispatch(Intent.confirm, "", ""); } } focus-id: "profile-edit-source"; text <=> UiData.edit-source; edited(value) => { UiActions.dispatch(Intent.edit-source, value, ""); } }
+                                Caption { text: @tr("age 私钥（远程订阅可选）"); }
+                                HorizontalLayout { spacing: Theme.content-gap; cross-axis-alignment: center;
+                                    Field { modal-control: true; secret: true; enabled: !UiData.clear-age-key && !UiData.working;
+                                        focus-id: "profile-edit-age-key"; placeholder: UiData.clear-age-key ? "" : @tr("留空保留现有私钥");
+                                        text <=> root.edit-age-key;
+                                        edited(value) => { UiActions.dispatch(Intent.edit-age-key, value, "" + root.edit-age-key-reset); }
+                                    }
+                                    ActionButton { modal-control: true; enabled: !UiData.working;
+                                        text: @tr("移除已保存的 age 私钥"); selected: UiData.clear-age-key;
+                                        clicked => {
+                                            UiData.clear-age-key = !UiData.clear-age-key;
+                                            UiActions.dispatch(Intent.clear-age-key, UiData.clear-age-key ? "true" : "false", "");
+                                        }
+                                    }
+                                }
+                                ActionButton { modal-control: true; text: @tr("选择文件"); clicked => { UiActions.dispatch(Intent.pick-file, "true", ""); } }
+                            }
                         }
                         if root.kind == 3: VerticalLayout {
                             width: body.width - Theme.content-gap;
                             horizontal-stretch: 1;
                             spacing: Theme.content-gap;
-                            Caption { text: @tr("名称"); }
-                            Field { modal-control: true; accepted => { if UiData.modal-can-accept && !UiData.working && !UiData.exiting { UiActions.dispatch(Intent.confirm, "", ""); } } focus-id: "profile-edit-name"; placeholder: @tr("可选，留空自动识别"); text <=> UiData.profile-name; edited(value) => { UiActions.dispatch(Intent.profile-name, value, ""); } }
-                            HorizontalLayout { spacing: Theme.content-gap; cross-axis-alignment: center;
-                                Caption { text: @tr("地址"); horizontal-stretch: 1; }
-                                ActionButton { modal-control: true; compact: true; quiet: true; text: @tr("选择文件"); clicked => { UiActions.dispatch(Intent.pick-file, "false", ""); } }
+                            HorizontalLayout { cross-axis-alignment: center; spacing: Theme.content-gap;
+                                ActionButton { geometry-key: "import-mode-standard"; modal-control: true; text: @tr("链接 / 文件"); selected: UiData.import-mode != "plugin"; enabled: !UiData.working && !UiData.exiting; clicked => { UiActions.dispatch(Intent.import-mode, "standard", ""); } }
+                                ActionButton { geometry-key: "import-mode-plugin"; modal-control: true; text: @tr("使用插件"); selected: UiData.import-mode == "plugin"; enabled: !UiData.working && !UiData.exiting; clicked => { UiActions.dispatch(Intent.import-mode, "plugin", ""); } }
+                                Rectangle { horizontal-stretch: 1; }
                             }
-                            Field { modal-control: true; accepted => { if UiData.modal-can-accept && !UiData.working && !UiData.exiting { UiActions.dispatch(Intent.confirm, "", ""); } } focus-id: "profile-edit-source"; placeholder: @tr("订阅链接或本地文件路径"); text <=> UiData.profile-source; edited(value) => { UiActions.dispatch(Intent.profile-source, value, ""); } }
-                            Caption { text: @tr("密码"); }
-                            Field { modal-control: true; secret: true; enabled: !UiData.working;
-                                accepted => { if UiData.modal-can-accept && !UiData.working && !UiData.exiting { UiActions.dispatch(Intent.confirm, "", ""); } }
-                                focus-id: "profile-age-key"; placeholder: @tr("可选，填写 age 私钥（AGE-SECRET-KEY-…）"); text <=> root.import-age-key;
-                                edited(value) => { UiActions.dispatch(Intent.profile-age-key, value, "" + root.import-age-key-reset); }
+                            if UiData.import-mode != "plugin": VerticalLayout {
+                                spacing: Theme.content-gap;
+                                Caption { text: @tr("名称"); }
+                                Field { modal-control: true; accepted => { if UiData.modal-can-accept && !UiData.working && !UiData.exiting { UiActions.dispatch(Intent.confirm, "", ""); } } focus-id: "profile-edit-name"; placeholder: @tr("可选，留空自动识别"); text <=> UiData.profile-name; edited(value) => { UiActions.dispatch(Intent.profile-name, value, ""); } }
+                                HorizontalLayout { spacing: Theme.content-gap; cross-axis-alignment: center;
+                                    Caption { text: @tr("地址"); horizontal-stretch: 1; }
+                                    ActionButton { modal-control: true; compact: true; quiet: true; text: @tr("选择文件"); clicked => { UiActions.dispatch(Intent.pick-file, "false", ""); } }
+                                }
+                                Field { modal-control: true; accepted => { if UiData.modal-can-accept && !UiData.working && !UiData.exiting { UiActions.dispatch(Intent.confirm, "", ""); } } focus-id: "profile-edit-source"; placeholder: @tr("订阅链接或本地文件路径"); text <=> UiData.profile-source; edited(value) => { UiActions.dispatch(Intent.profile-source, value, ""); } }
+                                Caption { text: @tr("密码"); }
+                                Field { modal-control: true; secret: true; enabled: !UiData.working;
+                                    accepted => { if UiData.modal-can-accept && !UiData.working && !UiData.exiting { UiActions.dispatch(Intent.confirm, "", ""); } }
+                                    focus-id: "profile-age-key"; placeholder: @tr("可选，填写 age 私钥（AGE-SECRET-KEY-…）"); text <=> root.import-age-key;
+                                    edited(value) => { UiActions.dispatch(Intent.profile-age-key, value, "" + root.import-age-key-reset); }
+                                }
                             }
+                            if UiData.import-mode == "plugin": VerticalLayout {
+                                spacing: Theme.content-gap;
+                                if UiData.import-plugin-ids.length == 0: ContentPanel {
+                                    VerticalLayout {
+                                        spacing: Theme.content-gap;
+                                        Caption {
+                                            text: @tr("暂未启用任何导入插件。请先在「插件管理」中安装并启用插件。");
+                                            wrap: word-wrap;
+                                        }
+                                        HorizontalLayout {
+                                            alignment: start;
+                                            ActionButton {
+                                                geometry-key: "import-open-plugin-manager";
+                                                modal-control: true;
+                                                primary: true;
+                                                text: @tr("打开插件管理");
+                                                clicked => { UiActions.dispatch(Intent.import-plugin-open, "", ""); }
+                                            }
+                                        }
+                                    }
+                                }
+                                if UiData.import-plugin-ids.length > 0: VerticalLayout {
+                                    spacing: Theme.content-gap;
+                                    HorizontalLayout {
+                                        spacing: Theme.content-gap;
+                                        cross-axis-alignment: center;
+                                        Caption { text: @tr("导入插件"); horizontal-stretch: 1; }
+                                        if UiData.import-plugin-selected-before-activate: Badge {
+                                            text: @tr("启用前刷新");
+                                            tone: 0;
+                                        }
+                                    }
+                                    Select {
+                                        geometry-key: "import-plugin-select";
+                                        modal-control: true;
+                                        enabled: !UiData.working && !UiData.exiting;
+                                        options: UiData.import-plugin-options;
+                                        value: UiData.import-plugin-selected-label;
+                                        selected(index, _label) => {
+                                            if index >= 0 && index < UiData.import-plugin-ids.length {
+                                                UiActions.dispatch(Intent.import-plugin-select, UiData.import-plugin-ids[index], "");
+                                            }
+                                        }
+                                    }
+                                    if UiData.import-plugin-selected-summary != "": Caption {
+                                        text: UiData.import-plugin-selected-summary;
+                                        wrap: word-wrap;
+                                    }
+                                    Caption { text: @tr("名称"); }
+                                    Field { modal-control: true; accepted => { if UiData.modal-can-accept && !UiData.working && !UiData.exiting { UiActions.dispatch(Intent.confirm, "", ""); } } focus-id: "profile-edit-name"; placeholder: @tr("可选，留空自动识别"); text <=> UiData.profile-name; edited(value) => { UiActions.dispatch(Intent.profile-name, value, ""); } }
+                                }
+                            }
+                        }
+                        if (root.kind == 2 && UiData.edit-is-plugin && !UiData.edit-plugin-missing) || (root.kind == 3 && UiData.import-mode == "plugin" && UiData.import-plugin-ids.length > 0): PluginFieldsForm {
+                            width: body.width - Theme.content-gap;
+                            horizontal-stretch: 1;
+                            edit-mode: root.kind == 2;
+                            enabled: !UiData.working && !UiData.exiting;
                         }
                         if root.kind == 4: VerticalLayout {
                             spacing: Theme.page-gap;
@@ -260,6 +367,19 @@ export component AppDialog inherits Rectangle {
                         text: @tr("覆盖（以更新为主）");
                         enabled: UiData.modal-can-accept && !UiData.working && !UiData.exiting;
                         clicked => { UiActions.dispatch(Intent.subscription-conflict-resolve, "prefer-updated", ""); }
+                    }
+                    if root.kind == 2 && UiData.edit-is-plugin && !UiData.edit-plugin-missing: ActionButton {
+                        geometry-key: "profile-plugin-secondary";
+                        modal-control: true;
+                        text: UiData.edit-plugin-reauth-mode ? @tr("仅保存") : @tr("保存并刷新");
+                        enabled: UiData.modal-can-accept && !UiData.working && !UiData.exiting;
+                        clicked => {
+                            UiActions.dispatch(
+                                Intent.import-plugin-reauth,
+                                UiData.edit-plugin-reauth-mode ? "save-only" : "save-and-refresh",
+                                ""
+                            );
+                        }
                     }
                     if (root.opened ? root.source-accept : root.last-accept) != "": ActionButton { modal-control: true;
                         geometry-key: root.kind == 14 ? "yaml-discard-confirm" : root.kind == 16 ? "yaml-stop-external-confirm" : root.kind == 18 ? "desktop-application-rules-save" : root.kind == 19 ? "desktop-application-capture-apply" : "button:" + self.text;

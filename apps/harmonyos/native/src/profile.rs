@@ -316,7 +316,9 @@ pub fn import_file(root: &Path, source: File) -> Result<()> {
     let store = Store::at(root.to_owned())?;
     let _lock = lock_profile(root)?;
     prepare_profile_yaml(&raw, &profile_settings(&store)?)?;
-    config::atomic_write(&store.root.join(IMPORTED_PROFILE), raw.as_bytes())
+    config::atomic_write(&store.root.join(IMPORTED_PROFILE), raw.as_bytes())?;
+    let _ = store.remove_profile_plugin_binding("imported");
+    Ok(())
 }
 
 /// Re-open the private copy and re-validate it using the current preferences.

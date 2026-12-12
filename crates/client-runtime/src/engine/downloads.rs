@@ -349,6 +349,35 @@ impl Engine {
             engine.apply_meta(remote.request(ControlCommand::Meta).await?)?;
             return Ok(imported);
         }
+        if request.existing.is_none() && request.age_key.is_none() {
+            let matched = {
+                let engine = shared.lock().await;
+                engine.settings.require_mutable()?;
+                engine
+                    .store
+                    .match_approved_import_plugins(&request.source)?
+            };
+            if matched.len() == 1 {
+                let receipt = Self::import_with_plugin_shared(
+                    shared,
+                    matched[0].manifest.id.clone(),
+                    request.name,
+                    Some(request.source),
+                    std::collections::BTreeMap::new(),
+                    disconnected,
+                )
+                .await?;
+                return Ok(Some(receipt.imported));
+            }
+            if matched.len() > 1 {
+                let ids = matched
+                    .iter()
+                    .map(|item| item.manifest.id.as_str())
+                    .collect::<Vec<_>>()
+                    .join("、");
+                bail!("输入匹配到多个已批准的导入插件（{ids}），请显式指定插件 ID 导入");
+            }
+        }
         if !(request.source.starts_with("https://") || request.source.starts_with("http://")) {
             return Self::import_local_cancellable(shared, request, disconnected).await;
         }
@@ -415,6 +444,28 @@ impl Engine {
             }
         };
         if fallback_to_engine {
+            if let Some(existing_id) = existing.as_deref() {
+                let has_binding = {
+                    let engine = shared.lock().await;
+                    if expect_current {
+                        engine.require_current_import(existing_id, &name, &source)?;
+                    }
+                    engine
+                        .store
+                        .load_profile_plugin_binding(existing_id)?
+                        .is_some()
+                };
+                if has_binding {
+                    Self::refresh_plugin_profile_shared(
+                        shared,
+                        existing_id,
+                        clash_client_core::import_plugins::PluginEvent::Refresh,
+                        disconnected,
+                    )
+                    .await?;
+                    return Ok(None);
+                }
+            }
             let mut engine = shared.lock().await;
             if expect_current {
                 let id = existing.as_deref().context("订阅不存在")?;
@@ -1472,5 +1523,79 @@ mod tests {
         let owner = shared.lock().await;
         assert_eq!(owner.settings.geo_source, assets::GeoSource::DustinWinAll);
         assert_eq!(owner.geo_manifest.source, assets::GeoSource::DustinWinAll);
+    }
+
+    #[tokio::test]
+    async fn https_url_prefix_auto_matches_import_plugin_through_import_cancellable() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(dir.path().join("data")).unwrap();
+        std::fs::create_dir_all(store.root.join("profiles")).unwrap();
+        let mut engine = fixture(store);
+        engine.test_desktop = Some(crate::engine::test_support::DesktopController {
+            qualified: true,
+            running: Some(false),
+            #[cfg(target_os = "linux")]
+            start: None,
+            system_proxy: Default::default(),
+            validate: |_| Ok(()),
+            validate_hook: None,
+        });
+
+        let src = dir.path().join("prefix-plugin");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(
+            src.join("manifest.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "api_version": 2,
+                "id": "example.https-prefix",
+                "name": "Prefix Plugin",
+                "version": "1.0.0",
+                "match": { "url_prefixes": ["https://portal.example.invalid/install?"] }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            src.join("entry.js"),
+            r#"
+function resolve(ctx) {
+  return {
+    action: "result",
+    yaml: "proxies:\n  - {name: prefix-node, type: socks5, server: 1.1.1.1, port: 1080}\nproxy-groups:\n  - {name: Proxy, type: select, proxies: [prefix-node]}\nrules:\n  - MATCH,Proxy\n",
+    name: "Matched From Prefix"
+  };
+}
+"#,
+        )
+        .unwrap();
+        engine.store.install_import_plugin(&src).unwrap();
+        engine
+            .store
+            .approve_import_plugin("example.https-prefix")
+            .unwrap();
+        let shared = Arc::new(tokio::sync::Mutex::new(engine));
+
+        let imported = Engine::import_cancellable(
+            &shared,
+            SubscriptionImport {
+                name: String::new(),
+                source: "https://portal.example.invalid/install?token=abc".into(),
+                existing: None,
+                expect_current: false,
+                age_key: None,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(imported.as_deref(), Some("Matched From Prefix"));
+        let owner = shared.lock().await;
+        let profile = owner
+            .profiles
+            .iter()
+            .find(|p| p.source == "plugin://example.https-prefix")
+            .unwrap();
+        assert!(profile.is_plugin());
+        assert!(!profile.is_local());
     }
 }

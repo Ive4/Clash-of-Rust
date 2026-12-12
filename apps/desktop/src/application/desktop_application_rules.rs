@@ -133,6 +133,14 @@ impl State {
     pub(super) fn saving(&self) -> bool {
         self.editor.as_ref().is_some_and(|editor| editor.saving)
     }
+
+    pub(super) fn saving_for(&self, active_profile: Option<&str>) -> bool {
+        self.editor.as_ref().is_some_and(|editor| {
+            editor.saving
+                && (editor.profile == GLOBAL_PROFILE_ID
+                    || active_profile == Some(editor.profile.as_str()))
+        })
+    }
 }
 
 #[derive(Debug)]

@@ -108,6 +108,19 @@ impl std::fmt::Debug for ProfilePluginBinding {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfilePluginBindingView {
+    pub plugin_id: String,
+    #[serde(default)]
+    pub raw_input: Option<String>,
+    #[serde(default)]
+    pub public_fields: BTreeMap<String, String>,
+    #[serde(default)]
+    pub saved_secret_keys: Vec<String>,
+    #[serde(default)]
+    pub has_session: bool,
+}
+
 impl ProfilePluginBinding {
     pub fn merged_fields(&self) -> BTreeMap<String, String> {
         let mut merged = self.public_fields.clone();
@@ -115,6 +128,47 @@ impl ProfilePluginBinding {
             merged.insert(key.clone(), value.clone());
         }
         merged
+    }
+
+    pub fn redacted_view(&self) -> ProfilePluginBindingView {
+        ProfilePluginBindingView {
+            plugin_id: self.plugin_id.clone(),
+            raw_input: self.raw_input.clone(),
+            public_fields: self.public_fields.clone(),
+            saved_secret_keys: self.secret_fields.keys().cloned().collect(),
+            has_session: self.session.is_some(),
+        }
+    }
+
+    pub fn apply_edit(
+        &self,
+        manifest: &PluginManifest,
+        raw_input: Option<String>,
+        fields: &BTreeMap<String, String>,
+        cleared_secrets: &[String],
+        clear_session: bool,
+    ) -> Self {
+        let (public_fields, incoming_secrets) = super::split_fields(manifest, fields);
+        let mut secret_fields = self.secret_fields.clone();
+        for key in cleared_secrets {
+            secret_fields.remove(key);
+        }
+        for (key, value) in incoming_secrets {
+            if !value.is_empty() {
+                secret_fields.insert(key, value);
+            }
+        }
+        Self {
+            plugin_id: self.plugin_id.clone(),
+            raw_input,
+            public_fields,
+            secret_fields,
+            session: if clear_session {
+                None
+            } else {
+                self.session.clone()
+            },
+        }
     }
 }
 
@@ -439,7 +493,7 @@ mod tests {
         fs::write(
             src.join("manifest.json"),
             serde_json::to_vec(&json!({
-                "api_version": 1,
+                "api_version": 2,
                 "id": "example.nextin",
                 "name": "Nextin",
                 "version": "1.0.0",
@@ -530,5 +584,67 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn redacted_view_and_apply_edit_preserve_and_clear_secrets_safely() {
+        let manifest = PluginManifest::parse_json(
+            serde_json::to_vec(&json!({
+                "api_version": 2,
+                "id": "example.nextin",
+                "name": "Nextin",
+                "version": "2.0.0",
+                "fields": [
+                    { "key": "panel_url", "label": "Panel", "type": "text" },
+                    { "key": "email", "label": "Email", "type": "secret" },
+                    { "key": "password", "label": "Password", "type": "secret" }
+                ]
+            }))
+            .unwrap()
+            .as_slice(),
+        )
+        .unwrap();
+        let initial = ProfilePluginBinding {
+            plugin_id: "example.nextin".into(),
+            raw_input: Some("nextin://old".into()),
+            public_fields: BTreeMap::from([("panel_url".into(), "https://old.invalid".into())]),
+            secret_fields: BTreeMap::from([
+                ("email".into(), "alice@example.invalid".into()),
+                ("password".into(), "old-secret".into()),
+            ]),
+            session: Some(json!({ "auth_data": "tok-1" })),
+        };
+
+        let view = initial.redacted_view();
+        let view_json = serde_json::to_string(&view).unwrap();
+        assert!(!view_json.contains("alice@example.invalid"));
+        assert!(!view_json.contains("old-secret"));
+        assert!(!view_json.contains("tok-1"));
+        assert_eq!(view.saved_secret_keys, vec!["email", "password"]);
+        assert!(view.has_session);
+
+        // Blank secret leaves existing secret intact; cleared_secrets removes key; non-empty replaces.
+        let edited = initial.apply_edit(
+            &manifest,
+            None,
+            &BTreeMap::from([
+                ("panel_url".into(), "https://new.invalid".into()),
+                ("email".into(), String::new()),
+                ("password".into(), "new-secret".into()),
+            ]),
+            &["email".into()],
+            true,
+        );
+        assert_eq!(edited.raw_input, None);
+        assert_eq!(
+            edited.public_fields.get("panel_url").map(String::as_str),
+            Some("https://new.invalid")
+        );
+        assert!(!edited.secret_fields.contains_key("email"));
+        assert_eq!(
+            edited.secret_fields.get("password").map(String::as_str),
+            Some("new-secret")
+        );
+        assert!(edited.session.is_none());
     }
 }

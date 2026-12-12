@@ -1,4 +1,4 @@
-import { Motion, MotionScope, ProgressTrack } from "components/motion.slint";
+import { Motion, MotionScope, ProgressTrack, CoreStartSpinner, CoreReloadSpinner } from "components/motion.slint";
 import { DesktopNotice, DiagnosticActions } from "components/notice.slint";
 import { UiData, UiActions, Intent } from "state.slint";
 import { Theme } from "theme/palette.slint";
@@ -10,7 +10,7 @@ export { UiGeometry } from "components/geometry.slint";
 export { NetworkTools } from "components/network-tools.slint";
 export { IpStatusText } from "components/ip-status.slint";
 export { LanguageOptions } from "components/language-options.slint";
-export { UiData, UiActions, Intent, Choice, DetailItem, FakeIpExclusionItem, NodeItem, NodePair, GroupItem, ProfileItem, ImportPluginItem, ConnectionItem, ConnectionRecordItem, DnsCacheItem, RuleItem, LogItem, ReportItem, OverviewItem, CategoryItem, DoctorCategoryItem, DoctorCheckItem, DoctorFixItem } from "state.slint";
+export { UiData, UiActions, Intent, Choice, DetailItem, FakeIpExclusionItem, NodeItem, NodePair, GroupItem, ProfileItem, ImportPluginItem, PluginFieldItem, ConnectionItem, ConnectionRecordItem, DnsCacheItem, RuleItem, LogItem, ReportItem, OverviewItem, CategoryItem, DoctorCategoryItem, DoctorCheckItem, DoctorFixItem } from "state.slint";
 import { PageScroll, Label, Caption, ContentPanel, Panel, ActionButton, Paragraph } from "components/controls.slint";
 import { NavigationItem } from "components/navigation.slint";
 import { BrandIcon, Wordmark } from "components/brand.slint";
@@ -103,6 +103,8 @@ export component AppWindow inherits Window {
     property <length> sidebar-action-width: -1px;
     property <length> sidebar-width: self.compact-sidebar ? 60px : 216px;
     animate sidebar-width { duration: Motion.control; easing: ease-out; enabled: Motion.layout-active && root.width == root.sidebar-action-width; }
+    changed width => { root.sidebar-action-width = -1px; }
+    callback sidebar-toggled();
     property <bool> error-active: UiData.notice != "" && UiData.notice-error;
     property <bool> settings-header-navigation: content-area.width - 48px >= (580px + (UiData.protection-health > 0 ? 150px : 0px)) * Theme.text-scale;
     in-out property <int> settings-active-section: 0;
@@ -182,7 +184,10 @@ export component AppWindow inherits Window {
                     width: 34px; height: 34px;
                     horizontal-stretch: 0; vertical-stretch: 0;
                     accessible-role: text;
-                    accessible-label: "Clash of Rust · " + (UiData.running ? @tr("内核运行中") : UiData.ready ? @tr("内核未启动") : @tr("正在初始化"));
+                    accessible-label: "Clash of Rust · " + (UiData.core-starting ? (UiData.ready ? @tr("内核启动中") : @tr("正在初始化"))
+                        : UiData.core-reloading ? @tr("内核重新加载中")
+                        : UiData.running ? @tr("内核运行中")
+                        : UiData.ready ? @tr("内核未启动") : @tr("正在初始化"));
                     if UiGeometry.enabled: GeometryTarget {
                         key: "core-status";
                         bounds: [core-status-light.absolute-position.x, core-status-light.absolute-position.y, core-status-light.width, core-status-light.height];
@@ -191,11 +196,15 @@ export component AppWindow inherits Window {
                         x: 1px; y: 1px; width: 32px; height: 32px;
                         border-radius: 10px;
                         background: Theme.seasonal ? Theme.surface
+                            : UiData.core-starting ? Theme.warning-wash.with-alpha(Theme.dark ? 0.55 : 0.72)
+                            : UiData.core-reloading ? Theme.accent-wash.with-alpha(Theme.dark ? 0.55 : 0.72)
                             : UiData.running ? Theme.success-wash.with-alpha(Theme.dark ? 0.55 : 0.72)
                             : !UiData.ready ? Theme.warning-wash.with-alpha(Theme.dark ? 0.55 : 0.72)
                             : Theme.inset;
                         border-width: 1px;
-                        border-color: UiData.running ? Theme.success.with-alpha(Theme.dark ? 0.38 : 0.30)
+                        border-color: UiData.core-starting ? Theme.warning.with-alpha(0.45)
+                            : UiData.core-reloading ? Theme.accent.with-alpha(0.45)
+                            : UiData.running ? Theme.success.with-alpha(Theme.dark ? 0.38 : 0.30)
                             : !UiData.ready ? Theme.warning.with-alpha(0.36)
                             : Theme.line;
                         animate background, border-color { duration: Motion.control; enabled: Motion.active; }
@@ -203,7 +212,7 @@ export component AppWindow inherits Window {
                             x: 6px; y: 6px; width: 20px; height: 20px;
                         }
                     }
-                    Rectangle {
+                    if !UiData.core-starting && !UiData.core-reloading: Rectangle {
                         x: 22px; y: 22px; width: 12px; height: 12px;
                         border-radius: 6px;
                         background: Theme.sidebar;
@@ -215,6 +224,30 @@ export component AppWindow inherits Window {
                             border-width: !UiData.running && UiData.ready ? 1.8px : 0px;
                             border-color: !UiData.running && UiData.ready ? Theme.muted : transparent;
                             animate background, border-color { duration: Motion.control; enabled: Motion.active; }
+                        }
+                    }
+                    if UiData.core-starting: Rectangle {
+                        x: 19px; y: 19px; width: 15px; height: 15px;
+                        border-radius: 7.5px;
+                        background: Theme.sidebar;
+                        animate background { duration: Motion.appearance; enabled: Motion.active; }
+                        CoreStartSpinner {
+                            x: 2px; y: 2px;
+                            size: 11px;
+                            stroke-width: 1.6px;
+                            fill: Theme.warning;
+                        }
+                    }
+                    if !UiData.core-starting && UiData.core-reloading: Rectangle {
+                        x: 19px; y: 19px; width: 15px; height: 15px;
+                        border-radius: 7.5px;
+                        background: Theme.sidebar;
+                        animate background { duration: Motion.appearance; enabled: Motion.active; }
+                        CoreReloadSpinner {
+                            x: 2px; y: 2px;
+                            size: 11px;
+                            stroke-width: 1.6px;
+                            fill: Theme.accent;
                         }
                     }
                 }
@@ -267,7 +300,7 @@ export component AppWindow inherits Window {
                     visible: root.width >= 880px;
                     enabled: root.width >= 880px;
                     accessible-label: root.sidebar-collapsed ? @tr("展开侧栏") : @tr("收起侧栏");
-                    clicked => { root.sidebar-action-width = root.width; root.sidebar-collapsed = !root.sidebar-collapsed; }
+                    clicked => { root.sidebar-action-width = root.width; root.sidebar-collapsed = !root.sidebar-collapsed; root.sidebar-toggled(); }
                     Image {
                         x: 7px; y: 7px + sidebar-toggle-btn.press-offset; width: 18px; height: 18px;
                         source: @image-url("icons/sidebar.svg"); colorize: Theme.chrome-detail;

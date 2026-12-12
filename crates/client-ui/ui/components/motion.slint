@@ -137,6 +137,122 @@ export component BusySpinner inherits Rectangle {
     }
 }
 
+// Ignition / power-up orbit mounted only while the core is starting.
+export component CoreStartSpinner inherits Rectangle {
+    in property <length> size: 14px;
+    in property <color> fill: #9e4f06;
+    in property <color> track: self.fill.with-alpha(0.22);
+    in property <bool> show-core: true;
+    in property <length> stroke-width: max(1.6px, root.size * 2 / 16);
+    property <angle> start: Motion.active ? mod(animation-tick(), 900ms) / 900ms * 360deg : -90deg;
+    property <angle> end: self.start + 135deg;
+    width: root.size;
+    height: root.size;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    Rectangle {
+        width: root.size * 13 / 16 + root.stroke-width;
+        height: self.width;
+        x: (root.size - self.width) / 2;
+        y: (root.size - self.height) / 2;
+        border-radius: self.width / 2;
+        border-width: root.stroke-width;
+        border-color: root.track;
+    }
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        stroke: root.fill;
+        stroke-width: root.stroke-width;
+        stroke-line-cap: round;
+        MoveTo { x: 8 + 6.5 * cos(root.start); y: 8 + 6.5 * sin(root.start); }
+        ArcTo {
+            radius-x: 6.5;
+            radius-y: 6.5;
+            x-rotation: 0;
+            large-arc: false;
+            sweep: true;
+            x: 8 + 6.5 * cos(root.end);
+            y: 8 + 6.5 * sin(root.end);
+        }
+    }
+    if root.show-core: Rectangle {
+        property <angle> pulse-angle: Motion.active ? mod(animation-tick(), 1200ms) / 1200ms * 360deg : 90deg;
+        width: max(2.8px, root.size * 0.27);
+        height: self.width;
+        x: (root.size - self.width) / 2;
+        y: (root.size - self.height) / 2;
+        border-radius: self.width / 2;
+        background: root.fill;
+        opacity: Motion.active ? 0.45 + 0.55 * (0.5 + 0.5 * sin(self.pulse-angle)) : 0.9;
+    }
+}
+
+// Dual-arc sync ring mounted only while a running core reloads configuration.
+export component CoreReloadSpinner inherits Rectangle {
+    in property <length> size: 14px;
+    in property <color> fill: #0062c4;
+    in property <color> track: self.fill.with-alpha(0.18);
+    in property <length> stroke-width: max(1.6px, root.size * 2 / 16);
+    property <angle> start-a: Motion.active ? mod(animation-tick(), 1100ms) / 1100ms * 360deg : -45deg;
+    property <angle> end-a: self.start-a + 105deg;
+    property <angle> start-b: self.start-a + 180deg;
+    property <angle> end-b: self.start-b + 105deg;
+    width: root.size;
+    height: root.size;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    Rectangle {
+        width: root.size * 12.4 / 16 + root.stroke-width;
+        height: self.width;
+        x: (root.size - self.width) / 2;
+        y: (root.size - self.height) / 2;
+        border-radius: self.width / 2;
+        border-width: root.stroke-width;
+        border-color: root.track;
+    }
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        stroke: root.fill;
+        stroke-width: root.stroke-width;
+        stroke-line-cap: round;
+        MoveTo { x: 8 + 6.2 * cos(root.start-a); y: 8 + 6.2 * sin(root.start-a); }
+        ArcTo {
+            radius-x: 6.2;
+            radius-y: 6.2;
+            x-rotation: 0;
+            large-arc: false;
+            sweep: true;
+            x: 8 + 6.2 * cos(root.end-a);
+            y: 8 + 6.2 * sin(root.end-a);
+        }
+    }
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        stroke: root.fill;
+        stroke-width: root.stroke-width;
+        stroke-line-cap: round;
+        MoveTo { x: 8 + 6.2 * cos(root.start-b); y: 8 + 6.2 * sin(root.start-b); }
+        ArcTo {
+            radius-x: 6.2;
+            radius-y: 6.2;
+            x-rotation: 0;
+            large-arc: false;
+            sweep: true;
+            x: 8 + 6.2 * cos(root.end-b);
+            y: 8 + 6.2 * sin(root.end-b);
+        }
+    }
+}
+
 export component NoticeCountdown inherits ProgressTrack {
     in property <int> revision;
     in property <float> elapsed;

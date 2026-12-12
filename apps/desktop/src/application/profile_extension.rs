@@ -548,8 +548,11 @@ impl App {
                     return Task::none();
                 };
                 let sha = editor.preview.take().expect("available preview").sha256;
+                let profile_id = editor.profile_id.clone();
                 editor.busy = true;
                 editor.error.clear();
+                self.profile_extension_reloading = self.snapshot.running
+                    && self.settings.active_profile.as_deref() == Some(profile_id.as_str());
                 return Task::perform(
                     async move {
                         let result =
@@ -566,6 +569,9 @@ impl App {
     }
 
     pub(super) fn profile_extension_reply(&mut self, session: Uuid, reply: Reply) -> Task<Message> {
+        if matches!(&reply, Reply::Applied(..)) {
+            self.profile_extension_reloading = false;
+        }
         let Some(editor) = self
             .profile_extension
             .as_mut()

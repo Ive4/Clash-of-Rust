@@ -55,6 +55,67 @@ pub(super) async fn execute(args: &Args) -> Result<()> {
             .await?;
             output::emit(args, receipt)
         }
+        "plugin binding" => {
+            let meta = backend::meta(args).await?;
+            let p = super::profile(
+                &meta,
+                args.positional.first().map(String::as_str),
+                args.language(),
+            )?;
+            let view: Value = backend::request(
+                args,
+                Command::ProfilePluginBindingShow {
+                    profile_id: p.id.clone(),
+                },
+            )
+            .await?;
+            output::emit(
+                args,
+                json!({
+                    "profile_id": p.id,
+                    "profile_name": p.name,
+                    "binding": view,
+                }),
+            )
+        }
+        "plugin edit" | "plugin reauth" => {
+            let reauth = args.path == "plugin reauth";
+            let meta = backend::meta(args).await?;
+            let p = super::profile(&meta, Some(&args.positional[0]), args.language())?;
+            ensure!(
+                p.is_plugin(),
+                "{}",
+                args.language().text(
+                    "当前订阅不是插件订阅",
+                    "This subscription is not managed by an import plugin"
+                )
+            );
+            let name = args.get("name").unwrap_or(&p.name).to_owned();
+            let raw_input = if args.flag("clear-input") {
+                Some(String::new())
+            } else {
+                args.get("input").map(ToOwned::to_owned)
+            };
+            let fields = parse_fields_json(args.get("fields-json"))?;
+            let cleared_secrets = parse_csv_keys(args.get("clear-secret"));
+            let clear_session = args.flag("clear-session");
+            let refresh = reauth || args.flag("refresh");
+            let receipt: Value = backend::request(
+                args,
+                Command::EditProfilePlugin {
+                    id: p.id.clone(),
+                    name,
+                    raw_input,
+                    fields,
+                    cleared_secrets,
+                    clear_session,
+                    refresh,
+                    reauth,
+                },
+            )
+            .await?;
+            output::emit(args, receipt)
+        }
         "plugin test" => {
             let dir = Path::new(&args.positional[0]);
             let (manifest, entry_source, _, digest) = load_plugin_from_dir(dir)?;
@@ -156,12 +217,26 @@ fn parse_fields_json(raw: Option<&str>) -> Result<BTreeMap<String, String>> {
     Ok(fields)
 }
 
+fn parse_csv_keys(raw: Option<&str>) -> Vec<String> {
+    let Some(raw) = raw else {
+        return Vec::new();
+    };
+    raw.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .collect()
+}
+
 fn parse_event(raw: Option<&str>) -> Result<PluginEvent> {
     match raw.unwrap_or("import") {
         "import" => Ok(PluginEvent::Import),
         "refresh" => Ok(PluginEvent::Refresh),
         "before_activate" => Ok(PluginEvent::BeforeActivate),
-        other => bail!("--event 仅支持 import、refresh 或 before_activate（收到：{other}）"),
+        "reauth" => Ok(PluginEvent::Reauth),
+        other => {
+            bail!("--event 仅支持 import、refresh、before_activate 或 reauth（收到：{other}）")
+        }
     }
 }
 

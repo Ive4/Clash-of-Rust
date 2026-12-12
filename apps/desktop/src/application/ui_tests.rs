@@ -2922,6 +2922,7 @@ fn connection_sort_clicks_redraw_the_header_immediately_and_third_click_restores
                 autostart: false,
                 protection_changed: false,
                 tray_nodes: None,
+                reauth_profile: None,
             })));
         }
         app.present_slint(&data, &mut models);
@@ -3474,6 +3475,7 @@ fn connection_detail_exposes_all_fields_and_copies_the_same_values() {
         autostart: false,
         protection_changed: false,
         tray_nodes: None,
+        reauth_profile: None,
     })));
     app.present_slint(&data, &mut models);
     assert_eq!(data.get_connection_details().row_count(), 0);
@@ -3850,6 +3852,41 @@ fn sidebar_toggle_keeps_manual_choice_across_breakpoints_and_respects_reduced_mo
     assert!(!window.get_sidebar_collapsed());
     assert!((target_bounds("content")[0] - expanded[0]).abs() < 1.);
     assert_eq!(data.get_page(), Page::Home as i32);
+    window.hide().unwrap();
+}
+
+#[test]
+fn sidebar_toggle_does_not_replay_animation_when_returning_to_toggled_width() {
+    let surface = ui_testing::initialize(950, 700);
+    let app = fixture(Page::Home);
+    let window = AppWindow::new().unwrap();
+    let data = window.global::<UiData>();
+    let mut models = ViewModels::default();
+    models.attach(&data);
+    app.present_slint(&data, &mut models);
+    let _events = pointer_events(&window);
+    window.show().unwrap();
+    motion_frame(&window, 0);
+    let expanded = target_bounds("content");
+    let motion = window.global::<clash_client_ui::Motion>();
+    motion.set_enabled(true);
+    motion.set_reduced_motion(false);
+    motion_frame(&window, 250);
+    click_target(&window, "sidebar-toggle");
+    motion_frame(&window, 250);
+    assert!(window.get_sidebar_collapsed());
+    click_target(&window, "sidebar-toggle");
+    motion_frame(&window, 250);
+    assert!(!window.get_sidebar_collapsed());
+    assert!(!window.window().has_active_animations());
+    surface.set_size(slint::PhysicalSize::new(800, 450));
+    motion_frame(&window, 0);
+    assert!(window.get_compact_sidebar());
+    surface.set_size(slint::PhysicalSize::new(950, 700));
+    motion_frame(&window, 0);
+    assert!(!window.get_compact_sidebar());
+    assert!((target_bounds("content")[0] - expanded[0]).abs() < 1.);
+    assert!(!window.window().has_active_animations());
     window.hide().unwrap();
 }
 
@@ -4596,6 +4633,7 @@ fn appearance_remains_interactive_while_geo_owns_the_engine_and_late_reply_canno
         autostart: false,
         protection_changed: false,
         tray_nodes: None,
+        reauth_profile: None,
     })));
     app.present_slint(&data, &mut models);
     assert_eq!(
@@ -7103,6 +7141,7 @@ fn synchronized_reply(app: &App) -> Reply {
         autostart: false,
         protection_changed: false,
         tray_nodes: None,
+        reauth_profile: None,
     }
 }
 
@@ -9977,4 +10016,376 @@ fn diagnostic_notice_quick_doctor_button_and_network_tool_jump_work() {
     let _ = app.ui_intent(Intent::DoctorJump, "network-tool", "1");
     assert_eq!(app.page, Page::Tests);
     assert_eq!(app.network_tool, network_tools::Tool::Dns.index());
+}
+
+#[test]
+fn core_loading_startup_and_recovery_lifecycle() {
+    let mut app = App::initial_state(Err(anyhow::anyhow!("initializing")), None);
+    app.prepare_initialization(None);
+    assert!(app.core_starting());
+    assert!(!app.core_reloading());
+
+    let data = clash_desktop_protocol::UiData::default();
+    let mut models = clash_desktop_protocol::models::ViewModels::default();
+    app.present(&data, &mut models);
+    assert!(data.get_core_starting());
+    assert!(!data.get_core_reloading());
+
+    let _ = app.update(Message::CoreReady(Err("初始化失败".into())));
+    assert!(!app.core_starting());
+    assert!(!app.core_reloading());
+    assert!(app.ready_to_retry());
+
+    let _ = app.update(Message::RestartCore);
+    assert!(app.core_starting());
+    assert!(!app.core_reloading());
+    app.present(&data, &mut models);
+    assert!(data.get_core_starting());
+    assert!(!data.get_core_reloading());
+
+    let _ = app.update(Message::CoreReady(Err("再次失败".into())));
+    assert!(!app.core_starting());
+    assert!(!app.core_reloading());
+
+    let mut retrying = synchronized_reply(&app);
+    retrying.running = false;
+    retrying.snapshot.as_mut().unwrap().running = false;
+    retrying.snapshot.as_mut().unwrap().core_recovery = Some(CoreRecoveryStatus::Retrying);
+    let _ = app.update(Message::Finished(Box::new(retrying)));
+    assert!(app.core_starting());
+    assert!(!app.core_reloading());
+
+    let mut failed = synchronized_reply(&app);
+    failed.running = false;
+    failed.snapshot.as_mut().unwrap().running = false;
+    failed.snapshot.as_mut().unwrap().core_recovery =
+        Some(CoreRecoveryStatus::Failed("启动超时".into()));
+    let _ = app.update(Message::Finished(Box::new(failed)));
+    assert!(!app.core_starting());
+    assert!(!app.core_reloading());
+
+    let mut running = synchronized_reply(&app);
+    running.running = true;
+    running.snapshot.as_mut().unwrap().running = true;
+    running.snapshot.as_mut().unwrap().core_recovery = None;
+    let _ = app.update(Message::Finished(Box::new(running)));
+    assert!(!app.core_starting());
+    assert!(!app.core_reloading());
+
+    app.core_activity = CoreActivity::Starting;
+    app.snapshot.running = false;
+    assert!(app.core_starting());
+    app.exiting = true;
+    assert!(!app.core_starting());
+    assert!(!app.core_reloading());
+}
+
+#[test]
+fn core_loading_reload_sources_and_non_reloading_actions() {
+    use clash_client_core::config::{
+        FakeIpFilterPreset, SubscriptionGroupConflictPolicy, ThemeMode,
+        rule_sets::{Behavior, Format, RuleSetId, RuleSetImport},
+    };
+    use clash_of_rust::control::Command;
+
+    let mut app = fixture(Page::Home);
+    assert!(!app.core_starting());
+    assert!(!app.core_reloading());
+
+    let rules = Arc::new(ProfileRules::default());
+    let reloading_actions = [
+        Action::SavePorts(7897),
+        Action::Activate("other".into()),
+        Action::ClaudeProtection(true),
+        Action::RestoreBackup {
+            ticket: uuid::Uuid::nil(),
+            expected: 1,
+        },
+        Action::SaveRules("fixture".into(), (*rules).clone(), rules.clone()),
+        Action::DeleteProfile("fixture".into()),
+        Action::DnsOverride(true),
+        Action::FakeIp(true),
+        Action::FakeIpAdd(vec!["example.test".into()]),
+        Action::FakeIpRemove("example.test".into()),
+        Action::FakeIpRestoreDefaults,
+        Action::FakeIpFilterPreset(FakeIpFilterPreset::DustinWinLite),
+        Action::Ipv6(true),
+        Action::Udp(true),
+        Action::SubscriptionGroupConflict(SubscriptionGroupConflictPolicy::PreferUpdated),
+        Action::RuleLibrary(Box::new(Command::RuleSetBindings {
+            profile_id: "fixture".into(),
+            bindings: vec![],
+            expected: 0,
+        })),
+        Action::RuleLibrary(Box::new(Command::RuleSetApplyScheme {
+            scheme_id: "scheme".into(),
+            profile_id: "fixture".into(),
+            proxy_target: "Proxy".into(),
+            direct_target: None,
+            reject_target: None,
+            format: Format::Yaml,
+            expected: 0,
+        })),
+        Action::RuleLibrary(Box::new(Command::RuleSetImport {
+            draft: RuleSetImport {
+                id: Some(RuleSetId(uuid::Uuid::nil())),
+                label: "set-1".into(),
+                source: clash_client_core::config::rule_sets::RuleSetSource::LocalSnapshot,
+                format: Format::Yaml,
+                behavior: Behavior::Domain,
+                preset: None,
+            },
+            file: None,
+            expected: 0,
+        })),
+        Action::RuleLibrary(Box::new(Command::RuleSetRefresh {
+            id: RuleSetId(uuid::Uuid::nil()),
+        })),
+        Action::RuleLibrary(Box::new(Command::RuleSetRefreshAll)),
+        Action::RuleLibrary(Box::new(Command::RuleSetRemove {
+            id: RuleSetId(uuid::Uuid::nil()),
+            expected: 0,
+        })),
+    ];
+    for action in &reloading_actions {
+        assert!(
+            app.action_reloads_core(action),
+            "expected reload state for {action:?}"
+        );
+    }
+
+    let non_reloading_actions = [
+        Action::Refresh,
+        Action::Start,
+        Action::Appearance(ThemeMode::Dark),
+        Action::Mode("rule".into()),
+        Action::ProxyMode(ProxyMode::System),
+        Action::ToggleProxy(commands::ProxyMethod::System),
+        Action::Select("Proxy".into(), "DIRECT".into()),
+        Action::Close("conn-1".into()),
+        Action::CloseAll,
+        Action::ClearLogs,
+        Action::ExportLogs,
+        Action::LoadRules("fixture".into()),
+        Action::SaveRules("inactive".into(), (*rules).clone(), rules.clone()),
+        Action::DeleteProfile("inactive".into()),
+        Action::RuleLibrary(Box::new(Command::RuleSetList)),
+        Action::RuleLibrary(Box::new(Command::RuleSetPreview {
+            id: RuleSetId(uuid::Uuid::nil()),
+            include_revision: false,
+        })),
+        Action::RuleLibrary(Box::new(Command::RuleSetBindings {
+            profile_id: "inactive".into(),
+            bindings: vec![],
+            expected: 0,
+        })),
+        Action::RuleLibrary(Box::new(Command::RuleSetImport {
+            draft: RuleSetImport {
+                id: None,
+                label: "new-set".into(),
+                source: clash_client_core::config::rule_sets::RuleSetSource::LocalSnapshot,
+                format: Format::Yaml,
+                behavior: Behavior::Domain,
+                preset: None,
+            },
+            file: None,
+            expected: 0,
+        })),
+    ];
+    for action in &non_reloading_actions {
+        assert!(
+            !app.action_reloads_core(action),
+            "did not expect reload state for {action:?}"
+        );
+    }
+
+    // Stopped cores never report core_reloading for config mutations.
+    app.snapshot.running = false;
+    assert!(!app.action_reloads_core(&Action::SavePorts(7897)));
+    app.snapshot.running = true;
+
+    for toggle in [
+        (|a: &mut App, on: bool| a.yaml_reloading = on) as fn(&mut App, bool),
+        |a, on| a.subscription_reloads_core = on,
+        |a, on| a.profile_extension_reloading = on,
+        |a, on| a.load_balance_reloading = on,
+        |a, on| {
+            a.doctor.fixing_core = if on {
+                CoreActivity::Reloading
+            } else {
+                CoreActivity::Idle
+            };
+        },
+    ] {
+        toggle(&mut app, true);
+        assert!(app.core_reloading());
+        assert!(!app.core_starting());
+        toggle(&mut app, false);
+        assert!(!app.core_reloading());
+    }
+
+    // Doctor restart_core distinguishes stopped startup from running reload.
+    app.snapshot.running = false;
+    app.doctor.fixing_core = CoreActivity::Starting;
+    assert!(app.core_starting());
+    assert!(!app.core_reloading());
+    app.doctor.fixing_core = CoreActivity::Idle;
+
+    // Exiting suppresses both loading indicators.
+    app.snapshot.running = true;
+    app.yaml_reloading = true;
+    app.exiting = true;
+    assert!(!app.core_starting());
+    assert!(!app.core_reloading());
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn core_loading_dispatch_sets_and_clears_start_and_reload_activities() {
+    let directory = tempfile::tempdir().unwrap();
+    let engine = inactive_engine(directory.path());
+    let mut app = fixture(Page::Home);
+    app.engine = Some(Arc::new(Mutex::new(engine)));
+    app.snapshot.running = false;
+
+    let _ = app.dispatch(Action::Start);
+    assert!(app.core_starting());
+    assert!(!app.core_reloading());
+
+    let mut started = synchronized_reply(&app);
+    started.running = true;
+    started.snapshot.as_mut().unwrap().running = true;
+    let _ = app.update(Message::Finished(Box::new(started)));
+    assert!(!app.core_starting());
+    assert!(!app.core_reloading());
+
+    let _ = app.dispatch(Action::SavePorts(7897));
+    assert!(!app.core_starting());
+    assert!(app.core_reloading());
+
+    let reloaded = synchronized_reply(&app);
+    let _ = app.update(Message::Finished(Box::new(reloaded)));
+    assert!(!app.core_starting());
+    assert!(!app.core_reloading());
+
+    let _ = app.dispatch(Action::Mode("global".into()));
+    assert!(!app.core_starting());
+    assert!(!app.core_reloading());
+    let done = synchronized_reply(&app);
+    let _ = app.update(Message::Finished(Box::new(done)));
+
+    let _ = app.dispatch(Action::Refresh);
+    assert!(!app.core_starting());
+    assert!(!app.core_reloading());
+}
+
+#[test]
+fn core_loading_home_and_status_light_render_distinct_visuals() {
+    fn crop_bounds(frame: &[u8], bounds: [f32; 4]) -> Vec<u8> {
+        let x0 = (bounds[0].floor().max(0.0) as usize).min(950);
+        let y0 = (bounds[1].floor().max(0.0) as usize).min(700);
+        let x1 = ((bounds[0] + bounds[2]).ceil().max(0.0) as usize).min(950);
+        let y1 = ((bounds[1] + bounds[3]).ceil().max(0.0) as usize).min(700);
+        let mut out = Vec::with_capacity((x1 - x0) * (y1 - y0) * 4);
+        for y in y0..y1 {
+            let start = (y * 950 + x0) * 4;
+            let end = (y * 950 + x1) * 4;
+            out.extend_from_slice(&frame[start..end]);
+        }
+        out
+    }
+
+    ui_testing::initialize(950, 700);
+    let mut app = fixture(Page::Home);
+    app.snapshot.system_proxy = true;
+
+    let window = AppWindow::new().unwrap();
+    let data = window.global::<UiData>();
+    let mut models = ViewModels::default();
+    models.attach(&data);
+    track_targets(&window);
+    window.global::<clash_client_ui::Motion>().set_enabled(true);
+
+    app.present_slint(&data, &mut models);
+    window.show().unwrap();
+    let idle_frame = motion_frame(&window, 300);
+    let status_bounds = target_bounds("core-status");
+    let content_bounds = target_bounds("content");
+    assert!(!window.window().has_active_animations());
+
+    // Starting state: distinct top-left indicator, Home badge/button, and live animation.
+    app.snapshot.running = false;
+    app.snapshot.system_proxy = false;
+    app.core_activity = CoreActivity::Starting;
+    app.present_slint(&data, &mut models);
+    assert!(data.get_core_starting() && !data.get_core_reloading());
+    let starting_t0 = motion_frame(&window, 20);
+    assert!(window.window().has_active_animations());
+    let starting_t1 = motion_frame(&window, 220);
+    assert_ne!(
+        crop_bounds(&starting_t0, status_bounds),
+        crop_bounds(&starting_t1, status_bounds),
+        "starting indicator must animate on the top-left core status icon"
+    );
+    assert_ne!(
+        crop_bounds(&starting_t0, content_bounds),
+        crop_bounds(&starting_t1, content_bounds),
+        "starting indicator must animate on the Home page controls"
+    );
+
+    // Reloading state: distinct top-left indicator, Home badge/button, and live animation.
+    app.snapshot.running = true;
+    app.snapshot.system_proxy = true;
+    app.core_activity = CoreActivity::Reloading;
+    app.present_slint(&data, &mut models);
+    assert!(!data.get_core_starting() && data.get_core_reloading());
+    let reloading_t0 = motion_frame(&window, 20);
+    assert!(window.window().has_active_animations());
+    let reloading_t1 = motion_frame(&window, 220);
+    assert_ne!(
+        crop_bounds(&reloading_t0, status_bounds),
+        crop_bounds(&reloading_t1, status_bounds),
+        "reloading indicator must animate on the top-left core status icon"
+    );
+    assert_ne!(
+        crop_bounds(&reloading_t0, content_bounds),
+        crop_bounds(&reloading_t1, content_bounds),
+        "reloading indicator must animate on the Home page controls"
+    );
+
+    // Top-left indicator and Home page visuals must all be distinct across idle / starting / reloading.
+    assert_ne!(
+        crop_bounds(&idle_frame, status_bounds),
+        crop_bounds(&starting_t0, status_bounds)
+    );
+    assert_ne!(
+        crop_bounds(&idle_frame, status_bounds),
+        crop_bounds(&reloading_t0, status_bounds)
+    );
+    assert_ne!(
+        crop_bounds(&starting_t0, status_bounds),
+        crop_bounds(&reloading_t0, status_bounds)
+    );
+    assert_ne!(
+        crop_bounds(&idle_frame, content_bounds),
+        crop_bounds(&starting_t0, content_bounds)
+    );
+    assert_ne!(
+        crop_bounds(&idle_frame, content_bounds),
+        crop_bounds(&reloading_t0, content_bounds)
+    );
+    assert_ne!(
+        crop_bounds(&starting_t0, content_bounds),
+        crop_bounds(&reloading_t0, content_bounds)
+    );
+
+    // Returning to idle unmounts all animation-tick clocks cleanly.
+    app.core_activity = CoreActivity::Idle;
+    app.present_slint(&data, &mut models);
+    let _ = motion_frame(&window, 400);
+    assert!(
+        !window.window().has_active_animations(),
+        "returning to idle must leave zero active loading animations"
+    );
+    window.hide().unwrap();
 }

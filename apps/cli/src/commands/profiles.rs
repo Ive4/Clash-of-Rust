@@ -217,7 +217,10 @@ pub(crate) fn source_path(args: &Args, source: &str) -> Result<String> {
         config::atomic_write(&path, raw.as_bytes())?;
         return Ok(path.to_string_lossy().into_owned());
     }
-    if source.starts_with("http://") || source.starts_with("https://") {
+    if source.starts_with("http://")
+        || source.starts_with("https://")
+        || is_custom_scheme_uri(source)
+    {
         return Ok(source.into());
     }
     Ok(backend::absolute(source)?
@@ -228,4 +231,32 @@ pub(crate) fn source_path(args: &Args, source: &str) -> Result<String> {
         )?
         .to_string_lossy()
         .into_owned())
+}
+
+fn is_custom_scheme_uri(source: &str) -> bool {
+    let Some((scheme, rest)) = source.split_once("://") else {
+        return false;
+    };
+    let mut chars = scheme.chars();
+    scheme.len() >= 2
+        && chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+        && !rest.is_empty()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn custom_scheme_uris_bypass_local_canonicalize_without_matching_windows_drives() {
+        assert!(is_custom_scheme_uri(
+            "nextin://install-config?url=https%3A%2F%2Fa.b"
+        ));
+        assert!(is_custom_scheme_uri("sub+v2://token"));
+        assert!(!is_custom_scheme_uri("C:\\Users\\demo\\sub.yaml"));
+        assert!(!is_custom_scheme_uri("C:/Users/demo/sub.yaml"));
+        assert!(!is_custom_scheme_uri("C://demo"));
+        assert!(!is_custom_scheme_uri("nextin://"));
+    }
 }

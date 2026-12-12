@@ -10,6 +10,7 @@ import { StopAction, VpnAvailability, VpnPhase, VpnReceipt, createVpnGeneration,
   requestVpnStop, vpnAvailability } from '../vpn/VpnRequest';
 import { ApplicationScopeEditor, scopeModeLabel } from './ApplicationScopeEditor';
 import { ApplicationRuleEditor } from './ApplicationRuleEditor';
+import { ImportPluginsPanel, PluginActionResponse } from './ImportPluginsPanel';
 
 const FIRST_RECEIPT_TIMEOUT_MS = 15000;
 
@@ -27,6 +28,13 @@ struct Index {
   @State private saved: boolean = false;
   @State private availability: VpnAvailability = VpnAvailability.CoreUnavailable;
   @State private settingsOpen: boolean = false;
+  @State private pluginsOpen: boolean = false;
+  @State private pluginEditMode: boolean = false;
+  @State private pluginReauthMode: boolean = false;
+  @State private pluginReauthMessage: string = '';
+  @State private pluginRetryVpn: boolean = false;
+  @State private boundPluginName: string = '';
+  @State private pluginMissing: boolean = false;
   @State private vpnPhase: VpnPhase = VpnPhase.Stopped;
   @State private vpnStatusKnown: boolean = false;
   @State private vpnReadError: boolean = false;
@@ -80,12 +88,31 @@ struct Index {
 
   private async loadProfile(): Promise<void> {
     try {
-      this.saved = await profile.savedProfile(this.getContext().filesDir);
+      const filesDir = this.getContext().filesDir;
+      this.saved = await profile.savedProfile(filesDir);
       this.status = this.saved ? $r('app.string.profile_saved') : $r('app.string.profile_empty');
+      await this.loadPluginBinding(filesDir);
     } catch {
       this.status = $r('app.string.profile_read_error');
     } finally {
       this.busy = false;
+    }
+  }
+
+  private async loadPluginBinding(filesDir: string): Promise<void> {
+    try {
+      const raw = await profile.pluginAction(filesDir, JSON.stringify({ action: 'binding' }));
+      const res = JSON.parse(raw) as PluginActionResponse;
+      if (res.ok && res.binding !== null && res.binding !== undefined) {
+        this.boundPluginName = res.plugin?.name ?? res.binding.plugin_id;
+        this.pluginMissing = res.plugin_missing ?? false;
+      } else {
+        this.boundPluginName = '';
+        this.pluginMissing = false;
+      }
+    } catch {
+      this.boundPluginName = '';
+      this.pluginMissing = false;
     }
   }
 
@@ -197,6 +224,10 @@ struct Index {
       }
       this.saved = true;
       this.status = $r('app.string.profile_saved');
+      this.boundPluginName = '';
+      this.pluginMissing = false;
+      this.pluginReauthMessage = '';
+      this.pluginRetryVpn = false;
     } catch {
       this.importError = true;
     } finally {
@@ -288,6 +319,17 @@ struct Index {
     let control: object | null = null;
     try {
       const filesDir = this.getContext().filesDir;
+      const precheckRaw = await profile.pluginAction(filesDir, JSON.stringify({ action: 'before_activate' }));
+      const precheck = JSON.parse(precheckRaw) as PluginActionResponse;
+      if (!precheck.ok) {
+        this.pluginReauthMessage = precheck.error ?? '';
+        this.pluginReauthMode = precheck.reauth_required ?? false;
+        this.pluginRetryVpn = precheck.reauth_required ?? false;
+        this.vpnPhase = VpnPhase.Failed;
+        return;
+      }
+      this.pluginReauthMessage = '';
+      this.pluginReauthMode = false;
       const draft: ScopeDraft = JSON.parse(await profile.scopeRead(filesDir));
       this.observeDraft(draft);
       const checked = await checkApplicationScope(draft.scope, this.directory);
@@ -416,6 +458,31 @@ struct Index {
       Column({ space: 18 }) {
         if (this.settingsOpen) {
           this.settings()
+        } else if (this.pluginsOpen) {
+          ImportPluginsPanel({
+            filesDir: this.getContext().filesDir,
+            initialEditMode: this.pluginEditMode,
+            initialReauthMode: this.pluginReauthMode,
+            initialReauthMessage: this.pluginReauthMessage,
+            onClose: () => {
+              this.pluginsOpen = false;
+              this.pluginEditMode = false;
+              this.pluginReauthMode = false;
+            },
+            onProfileUpdated: (reauthenticated: boolean) => {
+              const retryVpn = reauthenticated && this.pluginRetryVpn;
+              this.pluginsOpen = false;
+              this.pluginEditMode = false;
+              this.pluginReauthMode = false;
+              this.pluginReauthMessage = '';
+              this.pluginRetryVpn = false;
+              this.loadProfile().then(() => {
+                if (retryVpn) {
+                  this.connectVpn();
+                }
+              });
+            },
+          })
         } else {
           Text($r('app.string.app_name'))
             .fontSize(32)
@@ -431,9 +498,42 @@ struct Index {
           Column({ space: 12 }) {
             Text($r('app.string.profile_heading')).fontSize(22).fontWeight(FontWeight.Medium)
             Text(this.status).fontSize(16)
-            Button(this.importing ? $r('app.string.profile_importing') : $r('app.string.profile_import'))
-              .enabled(!this.busy)
-              .onClick(() => { this.importProfile(); })
+            if (this.boundPluginName.length > 0) {
+              Text(this.boundPluginName).fontSize(14).opacity(0.8)
+            }
+            if (this.pluginReauthMessage.length > 0) {
+              Text(this.pluginReauthMessage).fontSize(14).fontColor('#DC2626')
+              Button($r('app.string.plugin_reauth_action'))
+                .enabled(!this.busy)
+                .onClick(() => {
+                  this.pluginEditMode = true;
+                  this.pluginReauthMode = true;
+                  this.pluginsOpen = true;
+                })
+            }
+            Row({ space: 8 }) {
+              Button(this.importing ? $r('app.string.profile_importing') : $r('app.string.profile_import'))
+                .enabled(!this.busy)
+                .onClick(() => { this.importProfile(); })
+              Button($r('app.string.plugins_open'))
+                .buttonStyle(ButtonStyleMode.NORMAL)
+                .enabled(!this.busy)
+                .onClick(() => {
+                  this.pluginEditMode = false;
+                  this.pluginReauthMode = false;
+                  this.pluginsOpen = true;
+                })
+            }
+            if (this.boundPluginName.length > 0 && !this.pluginMissing) {
+              Button($r('app.string.plugin_edit'))
+                .buttonStyle(ButtonStyleMode.NORMAL)
+                .enabled(!this.busy)
+                .onClick(() => {
+                  this.pluginEditMode = true;
+                  this.pluginReauthMode = false;
+                  this.pluginsOpen = true;
+                })
+            }
             if (this.importError) {
               Text($r('app.string.profile_import_error')).fontSize(16)
             }

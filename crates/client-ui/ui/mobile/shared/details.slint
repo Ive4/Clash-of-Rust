@@ -7,6 +7,7 @@ import { GeometryTarget } from "../../components/geometry.slint";
 import { YamlDocument } from "../../components/yaml-document.slint";
 import { MText, MSmall, MHeading, MParagraph, MCard, MButton, MRow, MDivider, MField, MSelect, MTag, MScroll, MCopyButton, MSwitch } from "controls.slint";
 import { MobileFakeIp, MobileRuleActions, MobileSiteResults } from "editors.slint";
+import { MobilePluginFieldsForm, MobileImportPluginsPage } from "import-plugins.slint";
 import { MobileReport } from "reports.slint";
 
 export component MobileConnectionDetails inherits VerticalLayout {
@@ -72,10 +73,33 @@ export component MobileConnectionDetails inherits VerticalLayout {
 component MobileEditorActions inherits HorizontalLayout {
     spacing: MobileTypography.small-gap;
     MButton { text: @tr("取消"); enabled: !MobileData.profile-busy; clicked => { MobileView.back(); } }
-    MButton { geometry-key: MobileView.detail == 3 ? "profile-save" : ""; text: MobileView.detail == 2 ? @tr("保存规则") : MobileData.profile-busy ? @tr("正在保存…") : MobileView.selected-id == "" ? @tr("导入") : @tr("保存订阅"); primary: true;
+    if MobileView.detail == 3 && MobileView.selected-id != "" && MobileData.edit-is-plugin && !MobileData.edit-plugin-missing: MButton {
+        geometry-key: "profile-plugin-secondary";
+        text: MobileData.edit-plugin-reauth-mode ? @tr("仅保存") : @tr("保存并刷新");
+        enabled: !MobileData.working && !MobileData.profile-busy && MobileData.import-plugin-can-submit;
+        clicked => {
+            MobileActions.request(
+                MobileIntent.import-plugin-reauth,
+                MobileData.edit-plugin-reauth-mode ? "save-only" : "save-and-refresh",
+                MobileView.profile-name
+            );
+        }
+    }
+    MButton {
+        geometry-key: MobileView.detail == 3 ? "profile-save" : "";
+        text: MobileView.detail == 2 ? @tr("保存规则")
+            : MobileData.profile-busy ? @tr("正在保存…")
+            : MobileView.selected-id == "" ? @tr("导入")
+            : MobileData.edit-is-plugin && MobileData.edit-plugin-reauth-mode ? @tr("保存并重新认证")
+            : @tr("保存订阅");
+        primary: true;
         enabled: !MobileData.working && !MobileData.profile-busy
-            && (MobileView.detail != 3 || MobileView.selected-id != ""
-                || (!MobileData.profile-file-pending && (MobileData.profile-file-selected || MobileView.profile-source != "")));
+            && (MobileView.detail != 3
+                || (MobileView.selected-id == ""
+                    ? (MobileData.import-mode == "plugin"
+                        ? MobileData.import-plugin-ids.length > 0 && MobileData.import-plugin-can-submit
+                        : (!MobileData.profile-file-pending && (MobileData.profile-file-selected || MobileView.profile-source != "")))
+                    : (!MobileData.edit-is-plugin || (!MobileData.edit-plugin-missing && MobileData.import-plugin-can-submit))));
         busy: MobileView.detail == 3 && MobileData.profile-busy;
         clicked => {
             if MobileView.detail == 2 {
@@ -100,6 +124,7 @@ export component MobileDetails inherits PageSurface {
     if MobileView.detail == 14: MobileFakeIp { }
     if MobileView.detail == 15: MobileRuleActions { }
     if MobileView.detail == 6: MobileSiteResults { }
+    if MobileView.detail == 23: MobileImportPluginsPage { }
     if MobileView.detail == 5: MobileConnectionDetails {
         width: parent.width; height: parent.height;
         selected-id: MobileView.selected-id; request: MobileView.connection-detail-request;
@@ -109,7 +134,7 @@ export component MobileDetails inherits PageSurface {
                 status: root.legacy-matches ? ConnectionDetailStatus.available : ConnectionDetailStatus.unavailable,
                 rows: root.legacy-matches ? root.legacy-rows : [] };
     }
-    if MobileView.detail != 14 && MobileView.detail != 15 && MobileView.detail != 6 && MobileView.detail != 5: VerticalLayout { spacing: MobileTypography.gap;
+    if MobileView.detail != 14 && MobileView.detail != 15 && MobileView.detail != 6 && MobileView.detail != 5 && MobileView.detail != 23: VerticalLayout { spacing: MobileTypography.gap;
         details-scroll := MScroll {
             content-key: MobileView.detail + "/" + MobileView.selected-id + "/" + MobileView.category + "/" + MobileView.claude-section + "/" + MobileView.site-status + "/" + MobileView.log-message;
             property <[length]> viewport: [self.absolute-position.x, self.absolute-position.y, self.width, self.height];
@@ -171,12 +196,15 @@ export component MobileDetails inherits PageSurface {
                 property <bool> name-focused: MobileView.profile-name-focused;
                 property <bool> source-focused: MobileView.profile-source-focused;
                 property <bool> age-key-focused: MobileView.profile-age-key-focused;
+                property <bool> add-mode: MobileView.selected-id == "";
+                property <bool> plugin-add: self.add-mode && MobileData.import-mode == "plugin";
+                property <bool> plugin-edit: !self.add-mode && MobileData.edit-is-plugin;
                 function reveal-profile-field() {
                     if self.keyboard > 0px {
-                        if self.name-focused {
-                            details-scroll.reveal(name-field.absolute-position.y, name-field.height);
-                        } else if self.source-focused {
-                            details-scroll.reveal(source-field.absolute-position.y, source-field.height);
+                        if self.name-focused && MobileView.profile-name-target.length == 4 {
+                            details-scroll.reveal(MobileView.profile-name-target[1], MobileView.profile-name-target[3]);
+                        } else if self.source-focused && MobileView.profile-source-target.length == 4 {
+                            details-scroll.reveal(MobileView.profile-source-target[1], MobileView.profile-source-target[3]);
                         } else if self.age-key-focused && MobileView.profile-age-key-target.length == 2 {
                             details-scroll.reveal(MobileView.profile-age-key-target[0], MobileView.profile-age-key-target[1]);
                         }
@@ -187,56 +215,168 @@ export component MobileDetails inherits PageSurface {
                 changed name-focused => { self.reveal-profile-field(); }
                 changed source-focused => { self.reveal-profile-field(); }
                 changed age-key-focused => { self.reveal-profile-field(); }
-                MSmall { text: @tr("名称"); }
-                name-field := MField { placeholder: @tr("输入名称"); enabled: !MobileData.profile-busy; text <=> MobileView.profile-name;
-                    property <[length]> target: [self.absolute-position.x, self.absolute-position.y, self.width, self.height];
-                    changed target => { MobileView.profile-name-target = self.target; }
-                    changed has-focus => {
-                        MobileView.profile-name-focused = self.has-focus;
+
+                if profile-form.add-mode: HorizontalLayout {
+                    spacing: MobileTypography.small-gap;
+                    MButton {
+                        geometry-key: "import-mode-standard";
+                        text: @tr("链接 / 文件");
+                        selected: MobileData.import-mode != "plugin";
+                        enabled: !MobileData.profile-busy && !MobileData.working;
+                        clicked => { MobileActions.request(MobileIntent.import-mode, "standard", ""); }
                     }
-                    init => { MobileView.profile-name-target = self.target; MobileView.profile-name-focused = self.has-focus; }
-                    edited(value) => { MobileView.draft-dirty = true; }
-                }
-                MSmall { text: MobileView.selected-id == "" ? @tr("订阅地址或本地文件") : @tr("订阅地址"); wrap: word-wrap; }
-                source-field := MField { geometry-key: "profile-source"; placeholder: "https://example.com/subscription";
-                    enabled: !MobileData.profile-busy && (MobileView.selected-id != "" || (!MobileData.profile-file-selected && !MobileData.profile-file-pending));
-                    text <=> MobileView.profile-source;
-                    property <[length]> target: [self.absolute-position.x, self.absolute-position.y, self.width, self.height];
-                    changed target => { MobileView.profile-source-target = self.target; }
-                    changed has-focus => {
-                        MobileView.profile-source-focused = self.has-focus;
+                    MButton {
+                        geometry-key: "import-mode-plugin";
+                        text: @tr("使用插件");
+                        selected: MobileData.import-mode == "plugin";
+                        enabled: !MobileData.profile-busy && !MobileData.working;
+                        clicked => { MobileActions.request(MobileIntent.import-mode, "plugin", ""); }
                     }
-                    init => { MobileView.profile-source-target = self.target; MobileView.profile-source-focused = self.has-focus; }
-                    edited(value) => { MobileView.draft-dirty = true; }
                 }
-                if !MobileData.profile-file-selected: VerticalLayout { spacing: MobileTypography.gap;
-                    MSmall { text: @tr("age 私钥（远程订阅可选）"); wrap: word-wrap; }
+
+                if profile-form.plugin-edit: VerticalLayout {
+                    spacing: MobileTypography.gap;
+                    if MobileData.edit-plugin-reauth-message != "": MParagraph {
+                        text: MobileData.edit-plugin-reauth-message;
+                        color: Theme.warning;
+                    }
+                    HorizontalLayout {
+                        spacing: MobileTypography.small-gap;
+                        cross-axis-alignment: center;
+                        MText {
+                            text: MobileData.edit-plugin-name != "" ? MobileData.edit-plugin-name : @tr("插件订阅");
+                            font-weight: 600;
+                        }
+                        if MobileData.edit-plugin-missing: MTag {
+                            text: @tr("插件不可用");
+                            tone: 3;
+                        }
+                        if !MobileData.edit-plugin-missing: MTag {
+                            text: MobileData.edit-plugin-has-session ? @tr("已保存会话") : @tr("无缓存会话");
+                            tone: MobileData.edit-plugin-has-session ? 1 : 4;
+                        }
+                    }
+                    if MobileData.edit-plugin-missing: MButton {
+                        text: @tr("打开插件管理");
+                        enabled: !MobileData.profile-busy;
+                        clicked => {
+                            MobileActions.request(MobileIntent.import-plugin-open, "", "");
+                            MobileView.detail = 23;
+                        }
+                    }
+                }
+
+                if profile-form.plugin-add && MobileData.import-plugin-ids.length == 0: VerticalLayout {
+                    spacing: MobileTypography.gap;
+                    MSmall {
+                        text: @tr("暂未启用任何导入插件。请先在「插件管理」中安装并启用插件。");
+                        wrap: word-wrap;
+                    }
+                    MButton {
+                        geometry-key: "import-open-plugin-manager";
+                        primary: true;
+                        text: @tr("打开插件管理");
+                        enabled: !MobileData.profile-busy;
+                        clicked => {
+                            MobileActions.request(MobileIntent.import-plugin-open, "", "");
+                            MobileView.detail = 23;
+                        }
+                    }
+                }
+
+                if profile-form.plugin-add && MobileData.import-plugin-ids.length > 0: VerticalLayout {
+                    spacing: MobileTypography.gap;
+                    HorizontalLayout {
+                        spacing: MobileTypography.small-gap;
+                        cross-axis-alignment: center;
+                        MSmall { text: @tr("导入插件"); }
+                        if MobileData.import-plugin-selected-before-activate: MTag {
+                            text: @tr("启用前刷新");
+                            tone: 0;
+                        }
+                    }
+                    MSelect {
+                        geometry-key: "import-plugin-select";
+                        enabled: !MobileData.profile-busy && !MobileData.working;
+                        options: MobileData.import-plugin-options;
+                        value: MobileData.import-plugin-selected-label;
+                        selected(index, _label) => {
+                            if index >= 0 && index < MobileData.import-plugin-ids.length {
+                                MobileActions.request(MobileIntent.import-plugin-select, MobileData.import-plugin-ids[index], "");
+                            }
+                        }
+                    }
+                    if MobileData.import-plugin-selected-summary != "": MSmall {
+                        text: MobileData.import-plugin-selected-summary;
+                        wrap: word-wrap;
+                    }
+                }
+
+                if !profile-form.plugin-add || MobileData.import-plugin-ids.length > 0: VerticalLayout {
+                    spacing: MobileTypography.small-gap;
+                    MSmall { text: @tr("名称"); }
                     MField {
-                        enabled: !MobileData.profile-busy && !MobileData.profile-file-pending && !MobileView.clear-profile-age-key;
-                        placeholder: MobileView.selected-id == "" ? "AGE-SECRET-KEY-…" : @tr("留空保留现有私钥");
-                        secret: true;
-                        text <=> MobileView.profile-age-key;
-                        property <[length]> target: [self.absolute-position.y, self.height];
-                        changed target => { MobileView.profile-age-key-target = self.target; }
-                        changed has-focus => { MobileView.profile-age-key-focused = self.has-focus; }
-                        init => { MobileView.profile-age-key-target = self.target; MobileView.profile-age-key-focused = self.has-focus; }
+                        placeholder: profile-form.plugin-add ? @tr("可选，留空自动识别") : @tr("输入名称");
+                        enabled: !MobileData.profile-busy;
+                        text <=> MobileView.profile-name;
+                        property <[length]> target: [self.absolute-position.x, self.absolute-position.y, self.width, self.height];
+                        changed target => { MobileView.profile-name-target = self.target; }
+                        changed has-focus => {
+                            MobileView.profile-name-focused = self.has-focus;
+                        }
+                        init => { MobileView.profile-name-target = self.target; MobileView.profile-name-focused = self.has-focus; }
                         edited(value) => { MobileView.draft-dirty = true; }
                     }
                 }
-                if MobileView.selected-id != "": MSwitch {
-                    title: @tr("移除已保存的 age 私钥"); checked: MobileView.clear-profile-age-key;
-                    enabled: !MobileData.profile-busy;
-                    toggled(value) => { MobileView.clear-profile-age-key = value; MobileView.draft-dirty = true; }
+
+                if !profile-form.plugin-add && !profile-form.plugin-edit: VerticalLayout {
+                    spacing: MobileTypography.gap;
+                    MSmall { text: MobileView.selected-id == "" ? @tr("订阅地址或本地文件") : @tr("订阅地址"); wrap: word-wrap; }
+                    MField { geometry-key: "profile-source"; placeholder: "https://example.com/subscription";
+                        enabled: !MobileData.profile-busy && (MobileView.selected-id != "" || (!MobileData.profile-file-selected && !MobileData.profile-file-pending));
+                        text <=> MobileView.profile-source;
+                        property <[length]> target: [self.absolute-position.x, self.absolute-position.y, self.width, self.height];
+                        changed target => { MobileView.profile-source-target = self.target; }
+                        changed has-focus => {
+                            MobileView.profile-source-focused = self.has-focus;
+                        }
+                        init => { MobileView.profile-source-target = self.target; MobileView.profile-source-focused = self.has-focus; }
+                        edited(value) => { MobileView.draft-dirty = true; }
+                    }
+                    if !MobileData.profile-file-selected: VerticalLayout { spacing: MobileTypography.gap;
+                        MSmall { text: @tr("age 私钥（远程订阅可选）"); wrap: word-wrap; }
+                        MField {
+                            enabled: !MobileData.profile-busy && !MobileData.profile-file-pending && !MobileView.clear-profile-age-key;
+                            placeholder: MobileView.selected-id == "" ? "AGE-SECRET-KEY-…" : @tr("留空保留现有私钥");
+                            secret: true;
+                            text <=> MobileView.profile-age-key;
+                            property <[length]> target: [self.absolute-position.y, self.height];
+                            changed target => { MobileView.profile-age-key-target = self.target; }
+                            changed has-focus => { MobileView.profile-age-key-focused = self.has-focus; }
+                            init => { MobileView.profile-age-key-target = self.target; MobileView.profile-age-key-focused = self.has-focus; }
+                            edited(value) => { MobileView.draft-dirty = true; }
+                        }
+                    }
+                    if MobileView.selected-id != "": MSwitch {
+                        title: @tr("移除已保存的 age 私钥"); checked: MobileView.clear-profile-age-key;
+                        enabled: !MobileData.profile-busy;
+                        toggled(value) => { MobileView.clear-profile-age-key = value; MobileView.draft-dirty = true; }
+                    }
+                    if MobileView.selected-id == "": HorizontalLayout { spacing: MobileTypography.small-gap;
+                        MButton { geometry-key: "profile-pick-file"; text: @tr("选择文件");
+                            enabled: !MobileData.profile-busy && !MobileData.profile-file-pending;
+                            clicked => { MobileActions.request(MobileIntent.pick-file, "", ""); }
+                        }
+                        if MobileData.profile-file-selected: MButton { geometry-key: "profile-clear-file"; text: @tr("移除");
+                            enabled: !MobileData.profile-busy && !MobileData.profile-file-pending;
+                            clicked => { MobileActions.request(MobileIntent.profile-clear-file, "", ""); }
+                        }
+                    }
                 }
-                if MobileView.selected-id == "": HorizontalLayout { spacing: MobileTypography.small-gap;
-                    MButton { geometry-key: "profile-pick-file"; text: @tr("选择文件");
-                        enabled: !MobileData.profile-busy && !MobileData.profile-file-pending;
-                        clicked => { MobileActions.request(MobileIntent.pick-file, "", ""); }
-                    }
-                    if MobileData.profile-file-selected: MButton { geometry-key: "profile-clear-file"; text: @tr("移除");
-                        enabled: !MobileData.profile-busy && !MobileData.profile-file-pending;
-                        clicked => { MobileActions.request(MobileIntent.profile-clear-file, "", ""); }
-                    }
+
+                if (profile-form.plugin-add && MobileData.import-plugin-ids.length > 0) || (profile-form.plugin-edit && !MobileData.edit-plugin-missing): MobilePluginFieldsForm {
+                    edit-mode: profile-form.plugin-edit;
+                    enabled: !MobileData.profile-busy && !MobileData.working;
                 }
                 if MobileData.profile-busy: MSmall { text: @tr("正在保存订阅，请稍候…"); wrap: word-wrap; }
             }

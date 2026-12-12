@@ -185,15 +185,38 @@ impl PageAction {
                     .into();
             }
             Self::EditProfile => {
+                let id = selected.unwrap();
+                let is_plugin = state
+                    .poll
+                    .as_ref()
+                    .and_then(|poll| poll.meta.profiles.iter().find(|p| p.id == id))
+                    .is_some_and(clash_client_core::config::Profile::is_plugin);
                 form.fields[1].label = language
                     .text("新名称（选填）", "New name (optional)")
                     .into();
-                form.fields[2].label = language
-                    .text(
-                        "新网址或本地 YAML 路径（选填）",
-                        "New URL or local YAML path (optional)",
-                    )
-                    .into();
+                if is_plugin {
+                    form.fields[2].value.clear();
+                    form.fields[2].locked = true;
+                    form.fields[2].label = language
+                        .text(
+                            "插件来源（字段与凭据请在 CLI 使用 cor plugin edit）",
+                            "Plugin source (edit fields via `cor plugin edit`)",
+                        )
+                        .into();
+                    for idx in [3usize, 4usize] {
+                        if let Some(field) = form.fields.get_mut(idx) {
+                            field.value.clear();
+                            field.locked = true;
+                        }
+                    }
+                } else {
+                    form.fields[2].label = language
+                        .text(
+                            "新网址或本地 YAML 路径（选填）",
+                            "New URL or local YAML path (optional)",
+                        )
+                        .into();
+                }
             }
             Self::ProfileSource => form.fields[1].value = "original".into(),
             Self::Autostart => {

@@ -617,6 +617,13 @@ pub fn run() -> anyhow::Result<()> {
             window.window().set_minimized(true);
         }
     });
+    let weak = window.as_weak();
+    let sidebar_output = output.clone();
+    window.on_sidebar_toggled(move || {
+        if let Some(window) = weak.upgrade() {
+            geometry(&sidebar_output, &window);
+        }
+    });
     crate::motion::refresh(&window);
     window.set_app_title(clash_client_core::WINDOW_TITLE.into());
     let mut models = ViewModels::default();
@@ -740,14 +747,19 @@ pub fn run() -> anyhow::Result<()> {
                     repaint_state.before_draw(native_window);
                 }
                 WindowEvent::Resized(size) => {
-                    #[cfg(windows)]
-                    if let Some(metrics) =
-                        native_window.with_winit_window(activation::apply_window_corners)
-                    {
-                        activation::apply_corner_metrics(&window, metrics);
+                    let minimized = native_window
+                        .with_winit_window(|native| native.is_minimized().unwrap_or(false))
+                        .unwrap_or(false);
+                    if !minimized {
+                        #[cfg(windows)]
+                        if let Some(metrics) =
+                            native_window.with_winit_window(activation::apply_window_corners)
+                        {
+                            activation::apply_corner_metrics(&window, metrics);
+                        }
+                        let s = size.to_logical::<f32>(f64::from(native_window.scale_factor()));
+                        repaint::resized(native_window, s.width, s.height);
                     }
-                    let s = size.to_logical::<f32>(f64::from(native_window.scale_factor()));
-                    repaint::resized(native_window, s.width, s.height);
                     let weak = window.as_weak();
                     let output = native.clone();
                     geometry_timer.start(
@@ -759,6 +771,9 @@ pub fn run() -> anyhow::Result<()> {
                             }
                         },
                     );
+                    if minimized && size.width > 0 && size.height > 0 {
+                        return EventResult::PreventDefault;
+                    }
                 }
                 WindowEvent::Moved(_) | WindowEvent::ThemeChanged(_) => geometry(&native, &window),
                 WindowEvent::ScaleFactorChanged { .. } => {

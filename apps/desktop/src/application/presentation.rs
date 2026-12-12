@@ -754,6 +754,12 @@ impl App {
             &self.backup_webdav_url_input
         );
         set!(get_running, set_running, self.snapshot.running);
+        set!(get_core_starting, set_core_starting, self.core_starting());
+        set!(
+            get_core_reloading,
+            set_core_reloading,
+            self.core_reloading()
+        );
         text!(
             get_network_alert,
             set_network_alert,
@@ -884,6 +890,11 @@ impl App {
             get_notice_critical,
             set_notice_critical,
             self.notice_critical
+        );
+        text!(
+            get_notice_reauth_profile,
+            set_notice_reauth_profile,
+            self.notice_reauth_profile.as_deref().unwrap_or("")
         );
         set!(get_diagnosing, set_diagnosing, self.diagnosing);
         set!(
@@ -1289,6 +1300,8 @@ impl App {
                         active: self.settings.active_profile.as_deref() == Some(&profile.id),
                         local: profile.is_local(),
                         builtin: profile.is_default(),
+                        plugin: profile.is_plugin(),
+                        plugin_label: profile.plugin_id().unwrap_or_default().into(),
                         detail: profile_detail_summary(profile, language).into(),
                     })
                     .collect(),
@@ -1844,6 +1857,12 @@ impl App {
                 .as_ref()
                 .is_some_and(|editor| editor.clear_age_key),
         );
+        data.set_edit_is_plugin(false);
+        data.set_edit_plugin_missing(false);
+        data.set_edit_plugin_reauth_mode(false);
+        data.set_edit_plugin_reauth_message("".into());
+        data.set_edit_plugin_has_session(false);
+        data.set_edit_plugin_name("".into());
         if let Some(confirmation) = &self.confirmation {
             kind = 1;
             data.set_modal_title(confirmation.title.as_str().into());
@@ -2158,7 +2177,6 @@ impl App {
         } else if let Some(editor) = &self.profile_editor {
             kind = 2;
             let current = self.profiles.iter().find(|p| p.id == editor.id);
-            data.set_modal_title(messages::subscription_edit_title(language).into());
             data.set_edit_id(editor.id.as_str().into());
             data.set_edit_name(editor.name.as_str().into());
             data.set_edit_source(editor.source.as_str().into());
@@ -2175,12 +2193,74 @@ impl App {
                     .as_ref()
                     .into(),
             );
-            data.set_modal_accept(messages::button_save(language).into());
+            if let Some(form) = &editor.plugin_form {
+                data.set_edit_is_plugin(true);
+                data.set_edit_plugin_missing(form.missing_plugin);
+                data.set_edit_plugin_has_session(form.has_session);
+                data.set_edit_plugin_reauth_mode(form.reauth_mode);
+                data.set_edit_plugin_reauth_message(form.reauth_message.as_str().into());
+                data.set_edit_plugin_name(form.plugin_display_name().into());
+                if form.reauth_mode {
+                    data.set_modal_title(
+                        language
+                            .text("重新认证插件订阅", "Re-authenticate plugin subscription")
+                            .into(),
+                    );
+                    data.set_modal_accept(
+                        language
+                            .text("保存并重新认证", "Save & re-authenticate")
+                            .into(),
+                    );
+                } else {
+                    data.set_modal_title(messages::subscription_edit_title(language).into());
+                    data.set_modal_accept(messages::button_save(language).into());
+                }
+                form.present(data, true);
+                data.set_modal_can_accept(
+                    !self.working
+                        && !self.subscription_busy
+                        && !self.exiting
+                        && form.can_submit(true, &editor.name),
+                );
+            } else {
+                data.set_modal_title(messages::subscription_edit_title(language).into());
+                data.set_modal_accept(messages::button_save(language).into());
+            }
         } else if self.import_open {
             kind = 3;
             data.set_modal_title(messages::subscription_add_title(language).into());
             data.set_modal_accept(messages::button_import(language).into());
-            data.set_modal_can_accept(!self.working && !self.profile_source.trim().is_empty());
+            match self.import_mode {
+                import_plugins::ImportMode::Plugin => {
+                    data.set_import_mode("plugin".into());
+                    self.import_plugin_form.present(data, false);
+                    data.set_modal_error(
+                        clash_client_core::error_message::localize(
+                            &self.import_plugin_form.error,
+                            language,
+                        )
+                        .as_ref()
+                        .into(),
+                    );
+                    data.set_modal_can_accept(
+                        !self.working
+                            && !self.subscription_busy
+                            && !self.exiting
+                            && self
+                                .import_plugin_form
+                                .can_submit(false, &self.profile_name),
+                    );
+                }
+                import_plugins::ImportMode::Standard => {
+                    data.set_import_mode("standard".into());
+                    data.set_modal_can_accept(
+                        !self.working
+                            && !self.subscription_busy
+                            && !self.exiting
+                            && !self.profile_source.trim().is_empty(),
+                    );
+                }
+            }
         } else if let Some(editor) = &self.application_capture.editor {
             kind = 19;
             self.present_application_capture_dialog(data, editor);

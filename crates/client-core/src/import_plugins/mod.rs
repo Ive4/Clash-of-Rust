@@ -11,16 +11,17 @@ pub use github::{
 };
 
 pub use manifest::{
-    DEFAULT_MAX_REQUESTS, FieldSpec, FieldType, LifecycleSpec, MAX_PLUGIN_BYTES,
-    MAX_REQUESTS_LIMIT, MatchSpec, NetworkPermissions, PermissionsSpec, PluginManifest,
-    SUPPORTED_API_VERSION, collect_input_hosts, validate_plugin_id,
+    DEFAULT_MAX_REQUESTS, FieldCondition, FieldOption, FieldSpec, FieldType, LifecycleSpec,
+    MAX_PLUGIN_BYTES, MAX_REQUESTS_LIMIT, MatchSpec, NetworkPermissions, PermissionsSpec,
+    PluginManifest, RawInputSpec, SUPPORTED_API_VERSION, collect_input_hosts, validate_plugin_id,
 };
 pub use runtime::{
-    HttpTraceStep, PluginEvent, PluginOutcome, PluginRunInput, SessionUpdate, run_plugin,
+    HttpTraceStep, PluginEvent, PluginOutcome, PluginRunInput, ReauthRequiredError, SessionUpdate,
+    reauth_error_message, run_plugin,
 };
 pub use store::{
     InstalledPlugin, PluginApproval, PluginDigest, PluginSummary, ProfilePluginBinding,
-    load_plugin_from_dir,
+    ProfilePluginBindingView, load_plugin_from_dir,
 };
 
 use serde_json::Value;

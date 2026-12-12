@@ -8,7 +8,7 @@ mod control;
 mod core_recovery;
 mod desktop_application;
 mod import_plugins;
-pub use import_plugins::PluginImportReceipt;
+pub use import_plugins::{EditProfilePluginRequest, PluginImportReceipt};
 mod load_balance_groups;
 pub mod running_processes;
 use desktop_application::{ProfilePayload, RuleIngress, RuntimeReceipt, live_yaml};
@@ -2143,15 +2143,28 @@ impl Engine {
         if name.is_empty() || (source.is_empty() && !profile.source.is_empty()) {
             bail!("配置名称与来源不能为空");
         }
-        let remote = source.starts_with("http://") || source.starts_with("https://");
+        let is_plugin = profile.is_plugin();
+        if is_plugin {
+            ensure!(
+                source == profile.source,
+                "插件订阅请通过插件配置编辑，不能直接修改 plugin:// 来源"
+            );
+        }
+        let remote =
+            !is_plugin && (source.starts_with("http://") || source.starts_with("https://"));
         if remote {
             reqwest::Url::parse(source).context("订阅 URL 无效")?;
-        } else if source.contains("://") {
+        } else if !is_plugin && source.contains("://") {
             bail!("订阅链接仅支持 HTTP 或 HTTPS");
         }
         profile.name = name.to_owned();
         profile.source = source.to_owned();
-        profile.age_secret_key = age.resolve(remote, profile.age_secret_key.take())?;
+        profile.age_secret_key = if is_plugin {
+            age.resolve(false, None)?;
+            None
+        } else {
+            age.resolve(remote, profile.age_secret_key.take())?
+        };
         self.store.save_profiles(&profiles)?;
         self.profiles = profiles;
         self.subscription_failure = None;

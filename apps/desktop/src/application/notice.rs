@@ -340,6 +340,7 @@ impl App {
         self.unreachable_notice = None;
         self.notice_update_failure = false;
         self.notice_copy_failed = copy_failed;
+        self.notice_reauth_profile = None;
         self.notice_visible = true;
         self.notice_started = Some(Instant::now());
         self.notice_revision = self.notice_revision.wrapping_add(1);
@@ -372,6 +373,7 @@ impl App {
         self.unreachable_notice = None;
         self.notice_update_failure = false;
         self.notice_copy_failed = false;
+        self.notice_reauth_profile = None;
         self.notice_started = None;
         self.notice_revision = self.notice_revision.wrapping_add(1);
         if let Some(timer) = self.notice_timer.take() {
@@ -413,6 +415,7 @@ mod tests {
             autostart: false,
             protection_changed: false,
             tray_nodes: None,
+            reauth_profile: None,
         })));
     }
 

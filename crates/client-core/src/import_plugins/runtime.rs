@@ -49,6 +49,7 @@ pub enum PluginEvent {
     Import,
     Refresh,
     BeforeActivate,
+    Reauth,
 }
 
 impl PluginEvent {
@@ -57,8 +58,43 @@ impl PluginEvent {
             Self::Import => "import",
             Self::Refresh => "refresh",
             Self::BeforeActivate => "before_activate",
+            Self::Reauth => "reauth",
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReauthRequiredError {
+    pub plugin_id: String,
+    pub plugin_name: String,
+    pub profile_id: Option<String>,
+    pub message: String,
+}
+
+impl std::fmt::Display for ReauthRequiredError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "订阅需要重新认证：{}", self.message)
+    }
+}
+
+impl std::error::Error for ReauthRequiredError {}
+
+pub fn reauth_error_message(err: &anyhow::Error) -> Option<String> {
+    for cause in err.chain() {
+        if let Some(reauth) = cause.downcast_ref::<ReauthRequiredError>() {
+            return Some(reauth.message.clone());
+        }
+    }
+    let text = format!("{err:#}");
+    for prefix in ["订阅需要重新认证：", "插件认证失败："] {
+        if let Some(rest) = text.split(prefix).nth(1) {
+            let trimmed = rest.lines().next().unwrap_or(rest).trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_owned());
+            }
+        }
+    }
+    None
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -671,7 +707,7 @@ mod tests {
     fn sample_manifest(before_activate: bool) -> PluginManifest {
         PluginManifest::parse_json(
             serde_json::to_vec(&json!({
-                "api_version": 1,
+                "api_version": 2,
                 "id": "example.test",
                 "name": "Test Importer",
                 "version": "0.1.0",
@@ -776,6 +812,48 @@ function resolve(ctx) {
                 clear_session: true,
                 trace: Vec::new(),
             }
+        );
+    }
+
+    #[tokio::test]
+    async fn reauth_event_is_dispatched_and_error_is_extracted() {
+        let script = r#"
+function resolve(ctx) {
+  if (ctx.event === "reauth" && ctx.fields.token === "fresh") {
+    return {
+      action: "result",
+      yaml: "proxies:\n  - {name: demo, type: socks5, server: 1.1.1.1, port: 1080}\n",
+      session: { token: "renewed" }
+    };
+  }
+  return { action: "reauth_required", message: "bad token", clear_session: true };
+}
+"#;
+        let outcome = run_plugin(
+            &sample_manifest(true),
+            script,
+            PluginRunInput {
+                event: PluginEvent::Reauth,
+                raw_input: None,
+                fields: BTreeMap::from([("token".into(), "fresh".into())]),
+                session: None,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+        assert!(matches!(outcome, PluginOutcome::Yaml { .. }));
+
+        let err = anyhow::Error::new(ReauthRequiredError {
+            plugin_id: "example.test".into(),
+            plugin_name: "Test".into(),
+            profile_id: Some("prof-1".into()),
+            message: "session expired".into(),
+        })
+        .context("outer context");
+        assert_eq!(
+            reauth_error_message(&err).as_deref(),
+            Some("session expired")
         );
     }
 

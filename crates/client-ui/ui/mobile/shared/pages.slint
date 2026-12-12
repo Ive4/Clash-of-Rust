@@ -348,6 +348,9 @@ export component MobileSubscriptions inherits PageSurface {
                 init => { MobileView.profile-add-target = self.target; }
                 clicked => { MobileActions.request(MobileIntent.profile-new, "", ""); MobileView.selected-id = ""; MobileView.profile-name = ""; MobileView.detail = 3; }
             }
+            MButton { geometry-key: "profile-plugins"; text: @tr("插件管理"); compact: true; quiet: true; enabled: !MobileData.profile-busy; width: max(76px, self.natural-width + 12px); horizontal-stretch: 0;
+                clicked => { MobileActions.request(MobileIntent.import-plugin-open, "", ""); MobileView.detail = 23; }
+            }
         }
         HorizontalLayout { cross-axis-alignment: center; spacing: MobileTypography.small-gap;
             MSmall { text: MobileData.profile-page; }
@@ -380,7 +383,10 @@ export component MobileSubscriptions inherits PageSurface {
                     Image { source: @image-url("../../icons/subscriptions.svg"); colorize: profile.active ? (Theme.seasonal ? Theme.chrome-ink : Theme.accent) : Theme.secondary; x: 7px; y: 7px; width: 18px; height: 18px; }
                 }
                 MHeading { text: profile.name; preferred-width: 0px; font-size: MobileTypography.font-size(15); }
-                MTag { text: profile.local ? @tr("本地") : @tr("订阅"); tone: 4; }
+                MTag {
+                    text: profile.plugin ? (profile.plugin-label != "" ? profile.plugin-label : @tr("插件")) : profile.local ? @tr("本地") : @tr("订阅");
+                    tone: profile.plugin ? 0 : 4;
+                }
             }
             if !PageViews.profiles-list: VerticalLayout { spacing: 4px * MobileTypography.density;
                 MSmall { text: profile.source; font-size: MobileTypography.font-size(12); }
@@ -412,7 +418,9 @@ export component MobileSubscriptions inherits PageSurface {
                     MButton { geometry-key: "profile-edit:" + profile.id; text: @tr("编辑"); compact: true; quiet: true; enabled: !profile.builtin && card.mutable;
                         clicked => {
                             MobileView.selected-id = profile.id; MobileView.profile-name = profile.name; MobileView.profile-source = profile.source;
-                            MobileView.profile-age-key = ""; MobileView.clear-profile-age-key = false; MobileView.detail = 3;
+                            MobileView.profile-age-key = ""; MobileView.clear-profile-age-key = false;
+                            MobileActions.request(MobileIntent.edit-profile-open, profile.id, "");
+                            MobileView.detail = 3;
                         }
                     }
                     MButton { geometry-key: "profile-delete:" + profile.id; text: @tr("删除"); compact: true; danger: !profile.builtin; enabled: !profile.builtin && card.mutable;

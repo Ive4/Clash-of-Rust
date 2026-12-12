@@ -83,6 +83,15 @@ export component ImportPluginsDialog inherits VerticalLayout {
                 spacing: 6px;
                 horizontal-stretch: 0;
                 cross-axis-alignment: center;
+                if item.active: ActionButton {
+                    modal-control: true;
+                    compact: true;
+                    primary: true;
+                    geometry-key: "import-plugin-use:" + item.id;
+                    text: @tr("导入订阅");
+                    enabled: !UiData.import-plugin-busy && !UiData.exiting;
+                    clicked => { UiActions.dispatch(Intent.import-plugin-action, "use", item.id); }
+                }
                 ActionButton {
                     modal-control: true;
                     compact: true;

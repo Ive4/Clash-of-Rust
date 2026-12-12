@@ -62,6 +62,8 @@ struct Geometry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     position: Option<(i32, i32)>,
     #[serde(default)]
+    sidebar_collapsed: bool,
+    #[serde(default)]
     nodes_list: bool,
     #[serde(default)]
     profiles_list: bool,
@@ -88,7 +90,7 @@ pub(super) struct State(Arc<Inner>);
 
 impl Default for State {
     fn default() -> Self {
-        Self::new(DEFAULT_WINDOW_SIZE, None, None, (false, false, 0))
+        Self::new(DEFAULT_WINDOW_SIZE, None, None, false, (false, false, 0))
     }
 }
 
@@ -97,11 +99,13 @@ impl State {
         size: Size,
         position: Option<(i32, i32)>,
         path: Option<PathBuf>,
+        sidebar_collapsed: bool,
         list_views: (bool, bool, u8),
     ) -> Self {
         let geometry = Geometry {
             dimensions: Dimensions::from_size(size).expect("valid initial window size"),
             position: position.filter(|p| valid_position(*p)),
+            sidebar_collapsed,
             nodes_list: list_views.0,
             profiles_list: list_views.1,
             profiles_density: list_views.2.min(3),
@@ -128,6 +132,7 @@ impl State {
             stored.map_or(DEFAULT_WINDOW_SIZE, |g| g.dimensions.size()),
             stored.and_then(|g| g.position),
             Some(path),
+            stored.is_some_and(|g| g.sidebar_collapsed),
             stored.map_or((false, false, 0), |geometry| {
                 (
                     geometry.nodes_list,
@@ -144,6 +149,17 @@ impl State {
 
     pub(super) fn position(&self) -> Option<(i32, i32)> {
         self.0.geometry.lock().unwrap().normal.position
+    }
+
+    pub(super) fn sidebar_collapsed(&self) -> bool {
+        self.0.geometry.lock().unwrap().normal.sidebar_collapsed
+    }
+
+    pub(super) fn capture_sidebar_collapsed(&self, sidebar_collapsed: bool) -> bool {
+        let mut geometry = self.0.geometry.lock().unwrap();
+        let changed = geometry.normal.sidebar_collapsed != sidebar_collapsed;
+        geometry.normal.sidebar_collapsed = sidebar_collapsed;
+        changed
     }
 
     pub(super) fn list_views(&self) -> (bool, bool, u8) {
@@ -362,6 +378,7 @@ mod tests {
         let state = State::load(&store);
         assert_eq!(state.size(), Size::new(900.0, 500.0));
         assert_eq!(state.position(), None);
+        assert!(!state.sidebar_collapsed());
         assert_eq!(state.list_views(), (false, false, 0));
         assert!(state.capture_position(Some((-1800, 120)), false, false, false));
         assert!(!state.capture_position(Some((0, 0)), true, false, false));
@@ -399,5 +416,29 @@ mod tests {
             std::fs::write(store.root.join("window-state.json"), bytes).unwrap();
             assert_eq!(State::load(&store).size(), DEFAULT_WINDOW_SIZE);
         }
+    }
+
+    #[tokio::test]
+    async fn sidebar_collapsed_survives_relaunch_without_changing_core_settings() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::at(directory.path().to_owned()).unwrap();
+        store.load_settings().unwrap();
+        let before = std::fs::read(store.root.join("settings.json")).unwrap();
+        let state = State::load(&store);
+        assert!(!state.sidebar_collapsed());
+        assert!(!state.capture_sidebar_collapsed(false));
+        assert!(state.capture_sidebar_collapsed(true));
+        assert!(state.dirty());
+        state.save().await.unwrap();
+        let restored = State::load(&store);
+        assert!(restored.sidebar_collapsed());
+        assert!(!restored.dirty());
+        assert!(restored.capture_sidebar_collapsed(false));
+        restored.save().await.unwrap();
+        assert!(!State::load(&store).sidebar_collapsed());
+        assert_eq!(
+            std::fs::read(store.root.join("settings.json")).unwrap(),
+            before
+        );
     }
 }

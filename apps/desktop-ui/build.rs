@@ -5,7 +5,9 @@ use std::{env, fs, path::PathBuf};
 fn mapped_rows(kind: &str) -> String {
     match kind {
         "int" | "bool" | "float" | "length" => "rows.to_vec()".into(),
-        "string" => "rows.iter().map(|v|v.as_str().into()).collect::<Vec<_>>()".into(),
+        "string" => {
+            "rows.iter().map(|v|v.as_str().into()).collect::<Vec<slint::SharedString>>()".into()
+        }
         kind => format!(
             "rows.iter().map(convert_{}).collect::<Vec<_>>()",
             rust_name(kind)

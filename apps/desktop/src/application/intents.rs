@@ -738,6 +738,12 @@ impl App {
             }
             Intent::ImportPluginOpen => return self.open_import_plugins(),
             Intent::ImportPluginAction => return self.handle_import_plugin_action(a, b),
+            Intent::ImportMode
+            | Intent::ImportPluginSelect
+            | Intent::ImportPluginInput
+            | Intent::ImportPluginField
+            | Intent::ImportPluginClearSecret
+            | Intent::ImportPluginReauth => return self.plugin_form_intent(intent, a, b),
             Intent::DoctorOpen => Message::DoctorOpen,
             Intent::DoctorRun => Message::DoctorRun,
             Intent::DoctorOnline => Message::DoctorOnline(boolean(a)),
@@ -795,6 +801,10 @@ impl App {
         }
         if self.lb_editor.is_some() {
             return self.apply_lb_editor();
+        }
+        if self.import_plugins.is_some() {
+            self.import_plugins = None;
+            return Task::none();
         }
         if self.profile_editor.is_some() {
             return self.update(Message::SaveProfileEdit);

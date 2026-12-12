@@ -1,0 +1,218 @@
+import { Theme } from "../theme/palette.slint";
+import { UiData, UiActions, Intent, PluginFieldItem } from "../state.slint";
+import { ActionButton, Badge, Caption, ContentPanel, Divider, Field, Label, Select, SettingRow } from "../components/controls.slint";
+
+component PluginRawInputBlock inherits VerticalLayout {
+    in property <bool> enabled: true;
+    property <int> revision: UiData.import-plugin-input-reset;
+    property <string> draft: UiData.import-plugin-input-initial;
+    changed revision => { self.draft = UiData.import-plugin-input-initial; }
+    spacing: 4px;
+    Caption {
+        text: (UiData.import-plugin-input-label != "" ? UiData.import-plugin-input-label : @tr("链接或识别码"))
+            + (UiData.import-plugin-input-required ? " *" : "");
+        wrap: word-wrap;
+    }
+    Field {
+        modal-control: true;
+        focus-id: "import-plugin-raw-input";
+        enabled: root.enabled;
+        placeholder: UiData.import-plugin-input-placeholder != ""
+            ? UiData.import-plugin-input-placeholder
+            : @tr("可选，粘贴插件匹配链接或原始输入");
+        text <=> root.draft;
+        edited(value) => { UiActions.dispatch(Intent.import-plugin-input, value, ""); }
+        accepted => {
+            if UiData.modal-can-accept && !UiData.working && !UiData.exiting {
+                UiActions.dispatch(Intent.confirm, "", "");
+            }
+        }
+    }
+    if UiData.import-plugin-input-description != "": Caption {
+        text: UiData.import-plugin-input-description;
+        wrap: word-wrap;
+    }
+}
+
+component PluginFieldRow inherits VerticalLayout {
+    in property <PluginFieldItem> field;
+    in property <bool> edit-mode: false;
+    in property <bool> enabled: true;
+    property <int> revision: root.field.reset-revision;
+    property <string> draft: root.field.initial-value;
+    changed revision => { self.draft = root.field.initial-value; }
+    spacing: 4px;
+
+    if root.field.kind == "checkbox": SettingRow {
+        modal-control: true;
+        title: root.field.label + (root.field.required ? " *" : "");
+        description: root.field.description;
+        checked: root.field.checked;
+        enabled: root.enabled;
+        toggled(value) => {
+            UiActions.dispatch(Intent.import-plugin-field, root.field.key, value ? "true" : "false");
+        }
+    }
+
+    if root.field.kind != "checkbox": VerticalLayout {
+        spacing: 4px;
+        HorizontalLayout {
+            spacing: 6px;
+            cross-axis-alignment: center;
+            Caption {
+                text: root.field.label + (root.field.required ? " *" : "");
+                horizontal-stretch: 1;
+                wrap: word-wrap;
+            }
+            if root.edit-mode && root.field.kind == "secret" && root.field.has-saved-secret && !root.field.clear-secret: Badge {
+                text: @tr("已保存");
+                tone: 1;
+            }
+        }
+        if root.field.kind == "select": Select {
+            geometry-key: "plugin-field:" + root.field.key;
+            modal-control: true;
+            enabled: root.enabled;
+            options: root.field.option-labels;
+            value: root.field.selected-label;
+            selected(index, _label) => {
+                if index >= 0 && index < root.field.option-values.length {
+                    UiActions.dispatch(Intent.import-plugin-field, root.field.key, root.field.option-values[index]);
+                }
+            }
+        }
+        if root.field.kind != "select": HorizontalLayout {
+            spacing: Theme.content-gap;
+            cross-axis-alignment: center;
+            Field {
+                modal-control: true;
+                secret: root.field.kind == "secret";
+                enabled: root.enabled && !(root.field.kind == "secret" && root.field.clear-secret);
+                focus-id: "plugin-field:" + root.field.key;
+                placeholder: root.field.kind == "secret"
+                    ? (root.field.clear-secret
+                        ? @tr("保存时清除已保存凭据")
+                        : (root.edit-mode && root.field.has-saved-secret
+                            ? @tr("留空保留已保存凭据")
+                            : (root.field.placeholder != "" ? root.field.placeholder : @tr("请输入"))))
+                    : root.field.placeholder;
+                text <=> root.draft;
+                edited(value) => { UiActions.dispatch(Intent.import-plugin-field, root.field.key, value); }
+                accepted => {
+                    if UiData.modal-can-accept && !UiData.working && !UiData.exiting {
+                        UiActions.dispatch(Intent.confirm, "", "");
+                    }
+                }
+            }
+            if root.edit-mode && root.field.kind == "secret" && root.field.has-saved-secret: ActionButton {
+                modal-control: true;
+                compact: true;
+                enabled: root.enabled;
+                selected: root.field.clear-secret;
+                text: @tr("清除凭据");
+                clicked => {
+                    UiActions.dispatch(
+                        Intent.import-plugin-clear-secret,
+                        root.field.key,
+                        root.field.clear-secret ? "false" : "true"
+                    );
+                }
+            }
+        }
+        if root.field.description != "": Caption {
+            text: root.field.description;
+            wrap: word-wrap;
+        }
+    }
+}
+
+export component PluginFieldsForm inherits VerticalLayout {
+    in property <bool> edit-mode: false;
+    in property <bool> enabled: true;
+    property <bool> expand-trigger: UiData.import-plugin-expand-advanced;
+    property <string> plugin-context: UiData.import-plugin-selected-id + "/" + (root.edit-mode ? "edit" : "add");
+    property <bool> show-advanced: UiData.import-plugin-expand-advanced;
+    changed expand-trigger => { root.show-advanced = root.expand-trigger; }
+    changed plugin-context => { root.show-advanced = UiData.import-plugin-expand-advanced; }
+    spacing: 0px;
+
+    for field in UiData.import-plugin-fields: VerticalLayout {
+        if field.visible && !field.advanced && field.kind == "select": VerticalLayout {
+            padding-bottom: Theme.content-gap;
+            spacing: 4px;
+            Caption {
+                text: field.label + (field.required ? " *" : "");
+                wrap: word-wrap;
+            }
+            Select {
+                geometry-key: "plugin-field:" + field.key;
+                modal-control: true;
+                enabled: root.enabled;
+                options: field.option-labels;
+                value: field.selected-label;
+                selected(index, _label) => {
+                    if index >= 0 && index < field.option-values.length {
+                        UiActions.dispatch(Intent.import-plugin-field, field.key, field.option-values[index]);
+                    }
+                }
+            }
+            if field.description != "": Caption {
+                text: field.description;
+                wrap: word-wrap;
+            }
+        }
+    }
+
+    if UiData.import-plugin-show-input: VerticalLayout {
+        padding-bottom: Theme.content-gap;
+        PluginRawInputBlock {
+            enabled: root.enabled;
+        }
+    }
+
+    for field in UiData.import-plugin-fields: VerticalLayout {
+        if field.visible && !field.advanced && field.kind != "select": VerticalLayout {
+            padding-bottom: Theme.content-gap;
+            PluginFieldRow {
+                field: field;
+                edit-mode: root.edit-mode;
+                enabled: root.enabled;
+            }
+        }
+    }
+
+    if UiData.import-plugin-has-advanced: VerticalLayout {
+        spacing: Theme.content-gap;
+        Divider { }
+        HorizontalLayout {
+            spacing: Theme.content-gap;
+            cross-axis-alignment: center;
+            Label {
+                text: @tr("高级选项");
+                font-weight: 600;
+                horizontal-stretch: 1;
+            }
+            ActionButton {
+                geometry-key: "plugin-toggle-advanced";
+                modal-control: true;
+                compact: true;
+                quiet: true;
+                text: root.show-advanced ? @tr("收起高级选项") : @tr("展开高级选项");
+                clicked => { root.show-advanced = !root.show-advanced; }
+            }
+        }
+        if root.show-advanced: VerticalLayout {
+            spacing: 0px;
+            for field in UiData.import-plugin-fields: VerticalLayout {
+                if field.visible && field.advanced: VerticalLayout {
+                    padding-bottom: Theme.content-gap;
+                    PluginFieldRow {
+                        field: field;
+                        edit-mode: root.edit-mode;
+                        enabled: root.enabled;
+                    }
+                }
+            }
+        }
+    }
+}

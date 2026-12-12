@@ -1,0 +1,340 @@
+import { MobileTypography } from "typography.slint";
+import { Theme } from "../../theme/palette.slint";
+import { MobileData, MobileView, MobileActions, MobileIntent } from "state.slint";
+import { PluginFieldItem } from "../../models.slint";
+import { MText, MSmall, MHeading, MParagraph, MCard, MButton, MDivider, MField, MSelect, MSwitch, MTag, MScroll } from "controls.slint";
+
+component MobilePluginRawInputBlock inherits VerticalLayout {
+    in property <bool> enabled: true;
+    property <int> revision: MobileData.import-plugin-input-reset;
+    property <string> draft: MobileData.import-plugin-input-initial;
+    changed revision => { self.draft = MobileData.import-plugin-input-initial; }
+    spacing: MobileTypography.small-gap;
+    MSmall {
+        text: (MobileData.import-plugin-input-label != "" ? MobileData.import-plugin-input-label : @tr("链接或识别码"))
+            + (MobileData.import-plugin-input-required ? " *" : "");
+        wrap: word-wrap;
+    }
+    MField {
+        geometry-key: "import-plugin-raw-input";
+        enabled: root.enabled;
+        placeholder: MobileData.import-plugin-input-placeholder != ""
+            ? MobileData.import-plugin-input-placeholder
+            : @tr("可选，粘贴插件匹配链接或原始输入");
+        text <=> root.draft;
+        edited(value) => {
+            MobileView.draft-dirty = true;
+            MobileActions.request(MobileIntent.import-plugin-input, value, "");
+        }
+    }
+    if MobileData.import-plugin-input-description != "": MSmall {
+        text: MobileData.import-plugin-input-description;
+        wrap: word-wrap;
+    }
+}
+
+component MobilePluginSelectField inherits VerticalLayout {
+    in property <PluginFieldItem> field;
+    in property <bool> enabled: true;
+    spacing: MobileTypography.small-gap;
+    MSmall {
+        text: root.field.label + (root.field.required ? " *" : "");
+        wrap: word-wrap;
+    }
+    MSelect {
+        geometry-key: "plugin-field:" + root.field.key;
+        enabled: root.enabled;
+        options: root.field.option-labels;
+        value: root.field.selected-label;
+        selected(index, _label) => {
+            if index >= 0 && index < root.field.option-values.length {
+                MobileView.draft-dirty = true;
+                MobileActions.request(MobileIntent.import-plugin-field, root.field.key, root.field.option-values[index]);
+            }
+        }
+    }
+    if root.field.description != "": MSmall {
+        text: root.field.description;
+        wrap: word-wrap;
+    }
+}
+
+component MobilePluginFieldRow inherits VerticalLayout {
+    in property <PluginFieldItem> field;
+    in property <bool> edit-mode: false;
+    in property <bool> enabled: true;
+    property <int> revision: root.field.reset-revision;
+    property <string> draft: root.field.initial-value;
+    changed revision => { self.draft = root.field.initial-value; }
+    spacing: MobileTypography.small-gap;
+
+    if root.field.kind == "checkbox": MSwitch {
+        geometry-key: "plugin-field:" + root.field.key;
+        title: root.field.label + (root.field.required ? " *" : "");
+        subtitle: root.field.description;
+        checked: root.field.checked;
+        enabled: root.enabled;
+        toggled(value) => {
+            MobileView.draft-dirty = true;
+            MobileActions.request(MobileIntent.import-plugin-field, root.field.key, value ? "true" : "false");
+        }
+    }
+
+    if root.field.kind != "checkbox": VerticalLayout {
+        spacing: MobileTypography.small-gap;
+        HorizontalLayout {
+            spacing: MobileTypography.small-gap;
+            cross-axis-alignment: center;
+            MSmall {
+                text: root.field.label + (root.field.required ? " *" : "");
+                wrap: word-wrap;
+            }
+            if root.edit-mode && root.field.kind == "secret" && root.field.has-saved-secret && !root.field.clear-secret: MTag {
+                text: @tr("已保存");
+                tone: 1;
+            }
+        }
+        MField {
+            geometry-key: "plugin-field:" + root.field.key;
+            secret: root.field.kind == "secret";
+            enabled: root.enabled && !(root.field.kind == "secret" && root.field.clear-secret);
+            placeholder: root.field.kind == "secret"
+                ? (root.field.clear-secret
+                    ? @tr("保存时清除已保存凭据")
+                    : (root.edit-mode && root.field.has-saved-secret
+                        ? @tr("留空保留已保存凭据")
+                        : (root.field.placeholder != "" ? root.field.placeholder : @tr("请输入"))))
+                : root.field.placeholder;
+            text <=> root.draft;
+            edited(value) => {
+                MobileView.draft-dirty = true;
+                MobileActions.request(MobileIntent.import-plugin-field, root.field.key, value);
+            }
+        }
+        if root.edit-mode && root.field.kind == "secret" && root.field.has-saved-secret: MButton {
+            geometry-key: "plugin-clear-secret:" + root.field.key;
+            compact: true;
+            enabled: root.enabled;
+            selected: root.field.clear-secret;
+            text: @tr("清除凭据");
+            clicked => {
+                MobileView.draft-dirty = true;
+                MobileActions.request(
+                    MobileIntent.import-plugin-clear-secret,
+                    root.field.key,
+                    root.field.clear-secret ? "false" : "true"
+                );
+            }
+        }
+        if root.field.description != "": MSmall {
+            text: root.field.description;
+            wrap: word-wrap;
+        }
+    }
+}
+
+export component MobilePluginFieldsForm inherits VerticalLayout {
+    in property <bool> edit-mode: false;
+    in property <bool> enabled: true;
+    property <bool> expand-trigger: MobileData.import-plugin-expand-advanced;
+    property <string> plugin-context: MobileData.import-plugin-selected-id + "/" + (root.edit-mode ? "edit" : "add");
+    property <bool> show-advanced: MobileData.import-plugin-expand-advanced;
+    changed expand-trigger => { root.show-advanced = root.expand-trigger; }
+    changed plugin-context => { root.show-advanced = MobileData.import-plugin-expand-advanced; }
+    spacing: 0px;
+
+    for field in MobileData.import-plugin-fields: VerticalLayout {
+        if field.visible && !field.advanced && field.kind == "select": VerticalLayout {
+            padding-bottom: MobileTypography.gap;
+            MobilePluginSelectField {
+                field: field;
+                enabled: root.enabled;
+            }
+        }
+    }
+
+    if MobileData.import-plugin-show-input: VerticalLayout {
+        padding-bottom: MobileTypography.gap;
+        MobilePluginRawInputBlock {
+            enabled: root.enabled;
+        }
+    }
+
+    for field in MobileData.import-plugin-fields: VerticalLayout {
+        if field.visible && !field.advanced && field.kind != "select": VerticalLayout {
+            padding-bottom: MobileTypography.gap;
+            MobilePluginFieldRow {
+                field: field;
+                edit-mode: root.edit-mode;
+                enabled: root.enabled;
+            }
+        }
+    }
+
+    if MobileData.import-plugin-has-advanced: VerticalLayout {
+        spacing: MobileTypography.gap;
+        MDivider { }
+        HorizontalLayout {
+            spacing: MobileTypography.small-gap;
+            cross-axis-alignment: center;
+            MText {
+                text: @tr("高级选项");
+                font-weight: 600;
+            }
+            MButton {
+                geometry-key: "plugin-toggle-advanced";
+                compact: true;
+                quiet: true;
+                width: max(108px, self.natural-width + 16px);
+                horizontal-stretch: 0;
+                text: root.show-advanced ? @tr("收起高级选项") : @tr("展开高级选项");
+                clicked => { root.show-advanced = !root.show-advanced; }
+            }
+        }
+        if root.show-advanced: VerticalLayout {
+            spacing: 0px;
+            for field in MobileData.import-plugin-fields: VerticalLayout {
+                if field.visible && field.advanced: VerticalLayout {
+                    padding-bottom: MobileTypography.gap;
+                    if field.kind == "select": MobilePluginSelectField {
+                        field: field;
+                        enabled: root.enabled;
+                    }
+                    if field.kind != "select": MobilePluginFieldRow {
+                        field: field;
+                        edit-mode: root.edit-mode;
+                        enabled: root.enabled;
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component MobileImportPluginsPage inherits VerticalLayout {
+    property <string> install-source;
+    property <int> install-reset: MobileData.import-plugin-install-reset;
+    changed install-reset => { self.install-source = ""; }
+    property <bool> can-manage: !MobileData.import-plugin-busy && !MobileData.protected && !MobileData.protection-pending;
+
+    MScroll {
+        content-key: "import-plugins-page";
+        VerticalLayout {
+            alignment: start;
+            spacing: MobileTypography.gap;
+            padding-bottom: MobileTypography.padding;
+
+            MCard {
+                MText { text: @tr("安装导入插件"); font-weight: 600; }
+                MSmall {
+                    text: @tr("输入 GitHub 仓库（如 owner/repo 或 tree 链接）或本地插件目录。插件安装后仅在「使用插件」或匹配对应链接时运行，请确认来源可信。");
+                    wrap: word-wrap;
+                }
+                MField {
+                    geometry-key: "import-plugin-source";
+                    placeholder: "ive4/Clash-Plugins/nextin";
+                    enabled: root.can-manage;
+                    text <=> root.install-source;
+                }
+                MButton {
+                    geometry-key: "import-plugin-install";
+                    primary: true;
+                    busy: MobileData.import-plugin-busy;
+                    enabled: root.can-manage && root.install-source != "";
+                    text: MobileData.import-plugin-busy ? @tr("正在处理…") : @tr("安装并启用");
+                    clicked => {
+                        MobileActions.request(MobileIntent.import-plugin-action, "install", root.install-source);
+                    }
+                }
+            }
+
+            if MobileData.import-plugin-error != "": MCard {
+                border-color: Theme.danger;
+                MParagraph {
+                    text: MobileData.import-plugin-error;
+                    color: Theme.danger;
+                }
+            }
+
+            if MobileData.import-plugins.length == 0: MCard {
+                MSmall {
+                    text: @tr("尚未安装任何导入插件。请在上方输入插件仓库或目录并安装。");
+                    wrap: word-wrap;
+                }
+            }
+
+            for plugin in MobileData.import-plugins: MCard {
+                HorizontalLayout {
+                    spacing: MobileTypography.small-gap;
+                    cross-axis-alignment: center;
+                    MHeading {
+                        text: plugin.name != "" ? plugin.name : plugin.id;
+                        font-size: MobileTypography.font-size(16);
+                    }
+                    MTag {
+                        text: plugin.invalid ? @tr("清单无效") : plugin.enabled ? @tr("已启用") : @tr("已禁用");
+                        tone: plugin.invalid ? 3 : plugin.enabled ? 1 : 4;
+                    }
+                }
+                HorizontalLayout {
+                    spacing: MobileTypography.small-gap;
+                    cross-axis-alignment: center;
+                    MSmall {
+                        text: plugin.id + (plugin.version != "" ? " · v" + plugin.version : "");
+                        wrap: word-wrap;
+                    }
+                    if plugin.before-activate: MTag {
+                        text: @tr("启用前刷新");
+                        tone: 0;
+                    }
+                }
+                if plugin.description != "": MParagraph {
+                    text: plugin.description;
+                    font-size: MobileTypography.font-size(13);
+                }
+                if plugin.error != "": MParagraph {
+                    text: plugin.error;
+                    color: Theme.danger;
+                    font-size: MobileTypography.font-size(13);
+                }
+                if plugin.source != "": MSmall {
+                    text: plugin.source;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: MobileTypography.small-gap;
+                    if plugin.enabled && !plugin.invalid: MButton {
+                        geometry-key: "import-plugin-use:" + plugin.id;
+                        text: @tr("导入订阅");
+                        compact: true;
+                        primary: true;
+                        enabled: root.can-manage && !MobileData.profile-busy;
+                        clicked => {
+                            MobileActions.request(MobileIntent.import-plugin-action, "use", plugin.id);
+                        }
+                    }
+                    if !plugin.invalid: MButton {
+                        geometry-key: "import-plugin-toggle:" + plugin.id;
+                        text: plugin.enabled ? @tr("停用") : @tr("启用");
+                        compact: true;
+                        quiet: true;
+                        enabled: root.can-manage;
+                        clicked => {
+                            MobileActions.request(MobileIntent.import-plugin-action, "toggle", plugin.id);
+                        }
+                    }
+                    MButton {
+                        geometry-key: "import-plugin-remove:" + plugin.id;
+                        text: @tr("移除");
+                        compact: true;
+                        danger: true;
+                        enabled: root.can-manage;
+                        clicked => {
+                            MobileActions.request(MobileIntent.import-plugin-action, "remove", plugin.id);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

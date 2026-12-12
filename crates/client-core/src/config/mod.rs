@@ -1839,14 +1839,19 @@ mod tests {
 
     #[test]
     fn profile_origin_distinguishes_imported_files_from_remote_subscriptions() {
-        for (source, local) in [
-            ("", true),
-            ("/home/example/subscription.yaml", true),
-            (r"C:\Users\Example\subscription.yaml", true),
-            ("default.yaml", true),
-            ("https://example.test/subscription", false),
-            ("http://example.test/config.yaml?token=example", false),
-            ("HTTPS://example.test/subscription", false),
+        for (source, local, plugin) in [
+            ("", true, false),
+            ("/home/example/subscription.yaml", true, false),
+            (r"C:\Users\Example\subscription.yaml", true, false),
+            ("default.yaml", true, false),
+            ("https://example.test/subscription", false, false),
+            (
+                "http://example.test/config.yaml?token=example",
+                false,
+                false,
+            ),
+            ("HTTPS://example.test/subscription", false, false),
+            ("plugin://ive4.nextin", false, true),
         ] {
             let profile = Profile {
                 age_secret_key: None,
@@ -1858,6 +1863,13 @@ mod tests {
                 usage: None,
             };
             assert_eq!(profile.is_local(), local, "{source}");
+            assert_eq!(profile.is_plugin(), plugin, "{source}");
+            assert_eq!(
+                profile.plugin_id(),
+                plugin.then_some("ive4.nextin"),
+                "{source}"
+            );
+            assert!(!profile.is_default());
         }
     }
 

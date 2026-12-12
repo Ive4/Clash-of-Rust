@@ -257,6 +257,8 @@ async fn execute_inner(
             | Command::UpdateSelected { .. }
             | Command::Import { .. }
             | Command::ImportWithAge { .. }
+            | Command::ImportWithPlugin { .. }
+            | Command::EditProfilePlugin { .. }
             | Command::ProfileExtensionPreview { .. }
             | Command::ProfileScriptFetch { .. }
             | Command::BackupCreate { .. }
@@ -419,6 +421,48 @@ fn dispatch_transfers_and_updates<'a>(
                 .await?;
                 Ok(json!(imported).into())
             }
+            Command::ImportWithPlugin {
+                plugin_id,
+                name,
+                raw_input,
+                fields,
+            } => json_payload(
+                Engine::import_with_plugin_shared(
+                    shared,
+                    plugin_id,
+                    name,
+                    raw_input,
+                    fields,
+                    disconnected,
+                )
+                .await?,
+            ),
+            Command::EditProfilePlugin {
+                id,
+                name,
+                raw_input,
+                fields,
+                cleared_secrets,
+                clear_session,
+                refresh,
+                reauth,
+            } => json_payload(
+                Engine::edit_profile_plugin_shared(
+                    shared,
+                    crate::engine::EditProfilePluginRequest {
+                        id,
+                        name,
+                        raw_input,
+                        fields,
+                        cleared_secrets,
+                        clear_session,
+                        refresh,
+                        reauth,
+                    },
+                    disconnected,
+                )
+                .await?,
+            ),
             Command::ProfileExtensionPreview {
                 profile_id,
                 draft,
@@ -510,6 +554,9 @@ async fn dispatch_locked_inner(
         engine.invalidate_views();
     }
     match operation {
+        Command::ProfilePluginBindingShow { profile_id } => {
+            return json_payload(engine.profile_plugin_binding_view(&profile_id).await?);
+        }
         Command::ProfileExtensionShow { profile_id } => {
             return json_payload(engine.profile_extension_document(&profile_id)?);
         }
@@ -651,19 +698,11 @@ async fn dispatch_locked_inner(
             .await?;
         }
         Command::Ports { mixed } => engine.save_ports(mixed).await?,
-        Command::Import { .. } | Command::ImportWithAge { .. } => {
+        Command::Import { .. }
+        | Command::ImportWithAge { .. }
+        | Command::ImportWithPlugin { .. }
+        | Command::EditProfilePlugin { .. } => {
             unreachable!("handled before locking the owner")
-        }
-        Command::ImportWithPlugin {
-            plugin_id,
-            name,
-            raw_input,
-            fields,
-        } => {
-            let receipt = engine
-                .import_with_plugin(plugin_id, name, raw_input, fields)
-                .await?;
-            return Ok(Payload::Json(serde_json::to_value(receipt)?));
         }
         Command::EditProfile { id, name, source } => engine.edit_profile(&id, &name, &source)?,
         Command::EditProfileAge {

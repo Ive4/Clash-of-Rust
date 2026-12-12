@@ -487,6 +487,7 @@ pub(super) fn run(
     let (nodes_list, profiles_list, profiles_density) = state.list_views();
     let saved_view = Some(wire::ViewState {
         position: state.position(),
+        sidebar_collapsed: state.sidebar_collapsed(),
         nodes_list,
         profiles_list,
         profiles_density,
@@ -698,6 +699,10 @@ impl DesktopHost {
     }
     fn remember_view(&mut self, mut view: wire::ViewState) {
         let minimized = self.window.as_ref().is_some_and(|w| w.metrics.minimized);
+        let sidebar_changed = self
+            .app
+            .window_state
+            .capture_sidebar_collapsed(view.sidebar_collapsed);
         let views_changed = self.app.window_state.capture_list_views(
             view.nodes_list,
             view.profiles_list,
@@ -709,6 +714,7 @@ impl DesktopHost {
             minimized,
             view.fullscreen,
         ) || views_changed
+            || sidebar_changed
         {
             self.position_save_at = Some(Instant::now() + Duration::from_millis(750));
         }
@@ -788,6 +794,7 @@ impl DesktopHost {
         }
         window.cancel_yaml();
         window.yaml_external = None;
+        self.app.yaml_reloading = false;
         window.send(HostPacket::Command(wire::WindowCommand::Destroy));
         window.closing = Some(Instant::now());
         let _ = window.frames.send(None);
@@ -809,6 +816,7 @@ impl DesktopHost {
                 reaped = true;
                 let expected = window.closing.is_some();
                 self.window = None;
+                self.app.yaml_reloading = false;
                 if !expected && !self.app.exiting {
                     #[cfg(target_os = "macos")]
                     for (_, sender) in std::mem::take(&mut self.pickers) {
@@ -922,6 +930,7 @@ impl DesktopHost {
                 let window = self.window.as_mut().unwrap();
                 window.cancel_yaml();
                 window.yaml_external = None;
+                self.app.yaml_reloading = false;
                 self.remember_view(view);
                 self.message(Message::Window((id, window::Event::CloseRequested)));
             }
@@ -952,11 +961,16 @@ impl DesktopHost {
     }
 
     fn run_yaml(&mut self, window_id: window::Id, id: i32, action: Option<String>) {
+        let was_yaml_reloading = self.app.yaml_reloading;
+        self.app.yaml_reloading = false;
         let window = self.window.as_mut().expect("current renderer");
         window.cancel_yaml();
         let Some(action) = action else {
             window.yaml_external = None;
             window.yaml_poll_failed = false;
+            if was_yaml_reloading {
+                self.sync();
+            }
             return;
         };
         let action = match serde_json::from_str::<documents::Action>(&action) {
@@ -966,6 +980,9 @@ impl DesktopHost {
                     id,
                     result: Err("YAML 请求无效".into()),
                 }));
+                if was_yaml_reloading {
+                    self.sync();
+                }
                 return;
             }
         };
@@ -978,6 +995,15 @@ impl DesktopHost {
         let mut operation = action.operation();
         let (cancel, cancellation) = tokio::sync::watch::channel(false);
         window.yaml_request = Some((id, cancel));
+        let reloading = self.app.snapshot.running
+            && matches!(
+                &action,
+                documents::Action::Apply(_) | documents::Action::WriteExternal { apply: true, .. }
+            );
+        self.app.yaml_reloading = reloading;
+        if was_yaml_reloading != reloading {
+            self.sync();
+        }
         let engine = self.app.engine.clone();
         let transition = self.app.claude.protection_pending.is_some();
         let proxy = self.proxy.clone();
@@ -1123,6 +1149,7 @@ impl DesktopHost {
             }
             HostEvent::Ui(id, event) => self.ui_event(id, event),
             HostEvent::Yaml(window_id, id, operation, polling, mut result, opened) => {
+                let was_yaml_reloading = self.app.yaml_reloading;
                 let window = self.window.as_mut().filter(|window| {
                     window.id == window_id
                         && window.closing.is_none()
@@ -1132,6 +1159,9 @@ impl DesktopHost {
                             .is_some_and(|(current, _)| *current == id)
                 });
                 let active = window.is_some();
+                if active {
+                    self.app.yaml_reloading = false;
+                }
                 let mut status = None;
                 let mut failure = result
                     .as_ref()
@@ -1195,6 +1225,8 @@ impl DesktopHost {
                     self.app.show_notice(status.into(), false);
                     let task = self.app.schedule_notice(previous, Task::none());
                     self.spawn(task);
+                    self.sync();
+                } else if was_yaml_reloading && !self.app.yaml_reloading {
                     self.sync();
                 }
             }

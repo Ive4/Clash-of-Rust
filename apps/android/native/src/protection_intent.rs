@@ -56,6 +56,13 @@ fn allowed(intent: MobileIntent, value: &str) -> bool {
             | MobileIntent::ProfileClose
             | MobileIntent::PickFile
             | MobileIntent::ProfileClearFile
+            | MobileIntent::ImportPluginOpen
+            | MobileIntent::ImportMode
+            | MobileIntent::ImportPluginSelect
+            | MobileIntent::ImportPluginInput
+            | MobileIntent::ImportPluginField
+            | MobileIntent::ImportPluginClearSecret
+            | MobileIntent::EditProfileOpen
             | MobileIntent::ConnectionPage
             | MobileIntent::RulePage
             | MobileIntent::RuleFilter
@@ -154,6 +161,16 @@ mod tests {
             );
             assert_eq!(
                 check(MobileIntent::FakeIpFilterPreset, "DustinWin Lite").is_ok(),
+                !(configured || pending)
+            );
+            assert!(check(MobileIntent::ImportPluginOpen, "").is_ok());
+            assert!(check(MobileIntent::EditProfileOpen, "sub-1").is_ok());
+            assert_eq!(
+                check(MobileIntent::ImportPluginAction, "install").is_ok(),
+                !(configured || pending)
+            );
+            assert_eq!(
+                check(MobileIntent::ImportPluginReauth, "sub-1").is_ok(),
                 !(configured || pending)
             );
         }

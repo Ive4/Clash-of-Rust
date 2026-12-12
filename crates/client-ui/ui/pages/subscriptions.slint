@@ -137,7 +137,7 @@ component ProfileCard inherits ContentPanel {
             wrap: no-wrap; overflow: elide;
         }
         Badge {
-            text: root.profile.active ? @tr("使用中") : root.profile.local ? @tr("本地") : @tr("badge" => "订阅");
+            text: root.profile.active ? @tr("使用中") : root.profile.plugin ? @tr("插件") : root.profile.local ? @tr("本地") : @tr("badge" => "订阅");
             tone: root.profile.active ? 1 : 4;
         }
         ProfileActions {
@@ -165,7 +165,7 @@ component ProfileCard inherits ContentPanel {
             }
             Label { text: root.profile.name; font-size: 14.5px * Theme.text-scale; font-weight: 600; preferred-width: 0px; wrap: no-wrap; overflow: elide; }
             Badge {
-                text: root.profile.active ? @tr("使用中") : root.profile.local ? @tr("本地") : @tr("badge" => "订阅");
+                text: root.profile.active ? @tr("使用中") : root.profile.plugin ? @tr("插件") : root.profile.local ? @tr("本地") : @tr("badge" => "订阅");
                 tone: root.profile.active ? 1 : 4;
             }
         }
@@ -208,7 +208,7 @@ export component SubscriptionsPage inherits PageSurface {
     property <length> anchor-w;
     property <ProfileItem> active-menu-profile: root.card-menu-index >= 0 && root.card-menu-index < UiData.profiles.length
         ? UiData.profiles[root.card-menu-index]
-        : { id: "", name: "", source: "", detail: "", active: false, local: false, builtin: false };
+        : { id: "", name: "", source: "", detail: "", active: false, local: false, builtin: false, plugin: false, plugin-label: "" };
     property <bool> card-menu-mounted: root.card-menu-index >= 0 && root.card-menu-index < UiData.profiles.length;
     property <bool> mutable: !UiData.working && !UiData.protected && !UiData.protection-pending;
     changed card-menu-mounted => { if !self.card-menu-mounted { root.card-menu-index = -1; } }

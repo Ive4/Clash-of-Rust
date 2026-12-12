@@ -226,6 +226,25 @@ pub enum Command {
         #[serde(default)]
         fields: std::collections::BTreeMap<String, String>,
     },
+    ProfilePluginBindingShow {
+        profile_id: String,
+    },
+    EditProfilePlugin {
+        id: String,
+        name: String,
+        #[serde(default)]
+        raw_input: Option<String>,
+        #[serde(default)]
+        fields: std::collections::BTreeMap<String, String>,
+        #[serde(default)]
+        cleared_secrets: Vec<String>,
+        #[serde(default)]
+        clear_session: bool,
+        #[serde(default)]
+        refresh: bool,
+        #[serde(default)]
+        reauth: bool,
+    },
     EditProfile {
         id: String,
         name: String,
@@ -637,6 +656,7 @@ impl Command {
             | Self::ListRunningProcesses
             | Self::GlobalOverrideDocument
             | Self::SubscriptionSource { .. }
+            | Self::ProfilePluginBindingShow { .. }
             | Self::ProfileExtensionShow { .. }
             | Self::ProfileExtensionCancel { .. }
             | Self::ProfileScriptRead { .. }
@@ -665,6 +685,7 @@ impl Command {
             | Self::Import { .. }
             | Self::ImportWithAge { .. }
             | Self::ImportWithPlugin { .. }
+            | Self::EditProfilePlugin { .. }
             | Self::EditProfile { .. }
             | Self::EditProfileAge { .. }
             | Self::Activate { .. }

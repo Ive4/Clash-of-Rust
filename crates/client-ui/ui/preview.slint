@@ -103,6 +103,8 @@ export component Preview inherits AppWindow {
     in-out property <bool> preview-notice-critical <=> UiData.notice-critical;
     in-out property <bool> preview-notice-recover-network <=> UiData.notice-recover-network;
     in-out property <bool> preview-core-running <=> UiData.running;
+    in-out property <bool> preview-core-starting <=> UiData.core-starting;
+    in-out property <bool> preview-core-reloading <=> UiData.core-reloading;
     changed preview-core-running => {
         UiData.retry-core = !root.preview-core-running;
         if !root.preview-core-running {

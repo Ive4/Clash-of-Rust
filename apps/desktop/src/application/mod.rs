@@ -506,6 +506,10 @@ enum Message {
     ExitWindowState(Option<(desktop_runtime::Size, bool, Option<bool>)>),
     ExitFinished(Result<(), String>),
     ImportPluginInstalled(Result<clash_client_core::import_plugins::InstalledPlugin, String>),
+    ProfilePluginBindingLoaded(
+        String,
+        Result<Option<clash_client_core::import_plugins::ProfilePluginBindingView>, String>,
+    ),
     DoctorOpen,
     DoctorRun,
     DoctorOnline(bool),
@@ -550,11 +554,22 @@ impl NetworkResult {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum CoreActivity {
+    #[default]
+    Idle,
+    Starting,
+    Reloading,
+}
+
 #[derive(Debug, Clone)]
 struct SubscriptionReply {
     import: bool,
+    edit_plugin: bool,
     updated: bool,
     updated_active: bool,
+    reauth_profile: Option<String>,
+    retry_activate: Option<String>,
     view_revision: u64,
     settings: Settings,
     profiles: Vec<Profile>,
@@ -571,6 +586,8 @@ struct App {
     import_plugins: Option<import_plugins::ImportPluginManager>,
     subscription_conflict: Option<clash_client_runtime::engine::PendingSubscriptionConflict>,
     import_open: bool,
+    import_mode: import_plugins::ImportMode,
+    import_plugin_form: import_plugins::PluginFormDraft,
     accent_open: bool,
     connection_detail: Option<String>,
     log_level: Option<logs::Level>,
@@ -604,6 +621,11 @@ struct App {
     busy: bool,
     working: bool,
     subscription_busy: bool,
+    core_activity: CoreActivity,
+    subscription_reloads_core: bool,
+    pub(super) yaml_reloading: bool,
+    pub(super) profile_extension_reloading: bool,
+    pub(super) load_balance_reloading: bool,
     pending_refresh: bool,
     queued_actions: VecDeque<Action>,
     probing: bool,
@@ -671,6 +693,7 @@ struct App {
     unreachable_notice: Option<notice::UnreachableNotice>,
     notice_update_failure: bool,
     notice_copy_failed: bool,
+    notice_reauth_profile: Option<String>,
     update_check_notice_revision: Option<u64>,
     pending_update_failure: Option<String>,
     installation_root: Option<std::path::PathBuf>,
@@ -786,6 +809,7 @@ impl App {
         self.notice_copy_failed = false;
         self.busy = true;
         self.working = true;
+        self.core_activity = CoreActivity::Starting;
         if let Some(error) = self.tray_failure.clone() {
             self.show_notice(tray_unavailable(&error), true);
         }
@@ -851,6 +875,8 @@ impl App {
             import_plugins: None,
             subscription_conflict: None,
             import_open: false,
+            import_mode: import_plugins::ImportMode::default(),
+            import_plugin_form: import_plugins::PluginFormDraft::default(),
             accent_open: false,
             connection_detail: None,
             log_level: None,
@@ -912,6 +938,7 @@ impl App {
             unreachable_notice: None,
             notice_update_failure: false,
             notice_copy_failed: false,
+            notice_reauth_profile: None,
             update_check_notice_revision: None,
             pending_update_failure: None,
             installation_root: None,
@@ -934,6 +961,11 @@ impl App {
             busy: false,
             working: false,
             subscription_busy: false,
+            core_activity: CoreActivity::Idle,
+            subscription_reloads_core: false,
+            yaml_reloading: false,
+            profile_extension_reloading: false,
+            load_balance_reloading: false,
             pending_refresh: false,
             queued_actions: VecDeque::new(),
             probing: false,
@@ -1006,6 +1038,71 @@ impl App {
             && !self.updates.busy()
     }
 
+    pub(super) fn core_starting(&self) -> bool {
+        if self.exiting || self.snapshot.running {
+            return false;
+        }
+        self.core_activity == CoreActivity::Starting
+            || self.doctor.fixing_core == CoreActivity::Starting
+            || matches!(
+                self.snapshot.core_recovery,
+                Some(CoreRecoveryStatus::Retrying)
+            )
+    }
+
+    pub(super) fn core_reloading(&self) -> bool {
+        if self.exiting || !self.snapshot.running {
+            return false;
+        }
+        self.core_activity == CoreActivity::Reloading
+            || self.doctor.fixing_core == CoreActivity::Reloading
+            || self.subscription_reloads_core
+            || self.yaml_reloading
+            || self.profile_extension_reloading
+            || self.load_balance_reloading
+            || self
+                .application_rules
+                .saving_for(self.settings.active_profile.as_deref())
+            || self.application_capture.saving()
+    }
+
+    fn action_reloads_core(&self, action: &Action) -> bool {
+        if !self.snapshot.running {
+            return false;
+        }
+        let active = self.settings.active_profile.as_deref();
+        match action {
+            Action::SavePorts(_)
+            | Action::Activate(_)
+            | Action::ClaudeProtection(_)
+            | Action::RestoreBackup { .. } => true,
+            Action::SaveRules(id, _, _) | Action::DeleteProfile(id) => active == Some(id.as_str()),
+            Action::DnsOverride(_)
+            | Action::FakeIp(_)
+            | Action::FakeIpAdd(_)
+            | Action::FakeIpRemove(_)
+            | Action::FakeIpRestoreDefaults
+            | Action::FakeIpFilterPreset(_)
+            | Action::Ipv6(_)
+            | Action::Udp(_)
+            | Action::SubscriptionGroupConflict(_) => active.is_some(),
+            Action::RuleLibrary(command) => match command.as_ref() {
+                clash_of_rust::control::Command::RuleSetBindings { profile_id, .. }
+                | clash_of_rust::control::Command::RuleSetApplyScheme { profile_id, .. } => {
+                    active == Some(profile_id.as_str())
+                }
+                clash_of_rust::control::Command::RuleSetImport { draft, .. } => {
+                    draft.id.is_some() && active.is_some()
+                }
+                clash_of_rust::control::Command::RuleSetRefresh { .. }
+                | clash_of_rust::control::Command::RuleSetRefreshAll
+                | clash_of_rust::control::Command::RuleSetRemove { .. } => active.is_some(),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
     fn auto_check_update(&mut self) -> Task<Message> {
         if self.update_schedule.due(
             self.settings.update_check_interval_minutes,
@@ -1059,51 +1156,134 @@ impl App {
         };
         let language = self.presentation_language;
         self.subscription_busy = true;
+        let active = self.settings.active_profile.as_deref();
+        self.subscription_reloads_core = self.snapshot.running
+            && match &action {
+                Action::UpdateProfile(id) => active == Some(id.as_str()),
+                Action::EditProfilePlugin { request, .. } => {
+                    (request.refresh || request.reauth) && active == Some(request.id.as_str())
+                }
+                _ => false,
+            };
         Task::perform(
             async move {
-                let (import, updated, updated_id, conflict, outcome) = match action {
-                    Action::Import(name, source, age_key) => (
-                        true,
-                        false,
-                        None,
-                        None,
-                        Engine::import_shared(&engine, name, source, None, age_key)
-                            .await
-                            .map(|()| messages::action_config_imported(language).into()),
-                    ),
-                    Action::UpdateProfile(id) => {
-                        let profile = engine
-                            .lock()
-                            .await
-                            .profiles
-                            .iter()
-                            .find(|profile| profile.id == id)
-                            .cloned();
-                        let (conflict, result) = match profile {
-                            Some(profile) => match Engine::update_profile_interactive(
-                                &engine,
-                                profile.name,
-                                profile.source,
-                                profile.id,
+                let (import, edit_plugin, updated, updated_id, retry_activate, conflict, outcome) =
+                    match action {
+                        Action::Import(name, source, age_key) => (
+                            true,
+                            false,
+                            false,
+                            None,
+                            None,
+                            None,
+                            Engine::import_shared(&engine, name, source, None, age_key)
+                                .await
+                                .map(|()| messages::action_config_imported(language).into()),
+                        ),
+                        Action::ImportWithPlugin {
+                            plugin_id,
+                            name,
+                            raw_input,
+                            fields,
+                        } => (
+                            true,
+                            false,
+                            false,
+                            None,
+                            None,
+                            None,
+                            Engine::import_with_plugin_shared(
+                                &engine, plugin_id, name, raw_input, fields, None,
                             )
                             .await
-                            {
-                                Ok(clash_client_runtime::engine::SubscriptionUpdateOutcome::Updated) => {
-                                    (None, Ok(messages::action_subscription_updated(language).into()))
+                            .map(|receipt| {
+                                let mut text: String =
+                                    messages::action_config_imported(language).into();
+                                if !receipt.warnings.is_empty() {
+                                    text.push('\n');
+                                    text.push_str(&receipt.warnings.join("\n"));
                                 }
-                                Ok(clash_client_runtime::engine::SubscriptionUpdateOutcome::Conflict(
-                                    pending,
-                                )) => (Some(pending), Ok(String::new())),
-                                Err(error) => (None, Err(error)),
-                            },
-                            None => (None, Err(anyhow::anyhow!("配置不存在"))),
-                        };
-                        (false, conflict.is_none(), Some(id), conflict, result)
-                    }
-                    _ => {
-                        unreachable!("dispatch_subscription handles only Import and UpdateProfile")
-                    }
-                };
+                                text
+                            }),
+                        ),
+                        Action::EditProfilePlugin {
+                            request,
+                            retry_activate,
+                        } => {
+                            let profile_id = request.id.clone();
+                            let refreshed = request.refresh || request.reauth;
+                            let result = Engine::edit_profile_plugin_shared(&engine, request, None)
+                                .await
+                                .map(|receipt| {
+                                    let mut text: String = if refreshed {
+                                        messages::action_subscription_updated(language).into()
+                                    } else {
+                                        messages::action_subscription_edited(language).into()
+                                    };
+                                    if !receipt.warnings.is_empty() {
+                                        text.push('\n');
+                                        text.push_str(&receipt.warnings.join("\n"));
+                                    }
+                                    text
+                                });
+                            (
+                                false,
+                                true,
+                                refreshed,
+                                Some(profile_id.clone()),
+                                retry_activate.then_some(profile_id),
+                                None,
+                                result,
+                            )
+                        }
+                        Action::UpdateProfile(id) => {
+                            let profile = engine
+                                .lock()
+                                .await
+                                .profiles
+                                .iter()
+                                .find(|profile| profile.id == id)
+                                .cloned();
+                            let (conflict, result) = match profile {
+                                Some(profile) => match Engine::update_profile_interactive(
+                                    &engine,
+                                    profile.name,
+                                    profile.source,
+                                    profile.id,
+                                )
+                                .await
+                                {
+                                    Ok(clash_client_runtime::engine::SubscriptionUpdateOutcome::Updated) => {
+                                        (None, Ok(messages::action_subscription_updated(language).into()))
+                                    }
+                                    Ok(clash_client_runtime::engine::SubscriptionUpdateOutcome::Conflict(
+                                        pending,
+                                    )) => (Some(pending), Ok(String::new())),
+                                    Err(error) => (None, Err(error)),
+                                },
+                                None => (None, Err(anyhow::anyhow!("配置不存在"))),
+                            };
+                            (
+                                false,
+                                false,
+                                conflict.is_none(),
+                                Some(id),
+                                None,
+                                conflict,
+                                result,
+                            )
+                        }
+                        _ => {
+                            unreachable!(
+                                "dispatch_subscription handles only Import, ImportWithPlugin, EditProfilePlugin and UpdateProfile"
+                            )
+                        }
+                    };
+                let reauth_profile = outcome
+                    .as_ref()
+                    .err()
+                    .and_then(clash_client_core::import_plugins::reauth_error_message)
+                    .and_then(|_| updated_id.clone());
                 let notice = outcome.map_err(|e| format!("{e:#}"));
                 let engine = engine.lock().await;
                 if let Err(error) = &notice {
@@ -1113,8 +1293,11 @@ impl App {
                     updated && updated_id.as_deref() == engine.settings.active_profile.as_deref();
                 SubscriptionReply {
                     import,
+                    edit_plugin,
                     updated: updated && notice.is_ok(),
                     updated_active: updated_active && notice.is_ok(),
+                    reauth_profile,
+                    retry_activate: notice.is_ok().then_some(retry_activate).flatten(),
                     view_revision: engine.view_revision(),
                     settings: engine.settings.clone(),
                     profiles: engine.profiles.clone(),
@@ -1251,6 +1434,13 @@ impl App {
         }
         self.busy = true;
         self.working = !matches!(action, Action::Refresh);
+        self.core_activity = if matches!(action, Action::Start) {
+            CoreActivity::Starting
+        } else if self.action_reloads_core(&action) {
+            CoreActivity::Reloading
+        } else {
+            CoreActivity::Idle
+        };
         if let Action::ClaudeProtection(enabled) = &action {
             self.claude.protection_pending = Some(*enabled);
         }
@@ -1584,6 +1774,7 @@ impl App {
                 self.network_watch.transition(true);
                 self.busy = true;
                 self.working = true;
+                self.core_activity = CoreActivity::Starting;
                 return Task::perform(
                     async {
                         initialize_engine()
@@ -1597,6 +1788,7 @@ impl App {
                 self.network_watch.transition(false);
                 self.busy = false;
                 self.working = false;
+                self.core_activity = CoreActivity::Idle;
                 self.geo_updating = false;
                 if self.exiting {
                     return Task::none();
@@ -2342,7 +2534,13 @@ impl App {
                 return self.dispatch(Action::Refresh);
             }
             Message::Action(action) => {
-                if matches!(action, Action::Import(..) | Action::UpdateProfile(_)) {
+                if matches!(
+                    action,
+                    Action::Import(..)
+                        | Action::ImportWithPlugin { .. }
+                        | Action::EditProfilePlugin { .. }
+                        | Action::UpdateProfile(_)
+                ) {
                     return self.dispatch_subscription(action);
                 }
                 if !matches!(action, Action::UpdateProfile(_)) {
@@ -3017,6 +3215,8 @@ impl App {
                 let language = self.presentation_language;
                 let updated_id = conflict.profile_id.clone();
                 self.subscription_busy = true;
+                self.subscription_reloads_core = self.snapshot.running
+                    && self.settings.active_profile.as_deref() == Some(updated_id.as_str());
                 return Task::perform(
                     async move {
                         let outcome =
@@ -3032,8 +3232,11 @@ impl App {
                             engine.settings.active_profile.as_deref() == Some(updated_id.as_str());
                         SubscriptionReply {
                             import: false,
+                            edit_plugin: false,
                             updated: notice.is_ok(),
                             updated_active: updated_active && notice.is_ok(),
+                            reauth_profile: None,
+                            retry_activate: None,
                             view_revision: engine.view_revision(),
                             settings: engine.settings.clone(),
                             profiles: engine.profiles.clone(),
@@ -3047,8 +3250,11 @@ impl App {
             Message::SubscriptionFinished(reply) => {
                 let SubscriptionReply {
                     import,
+                    edit_plugin,
                     updated,
                     updated_active,
+                    reauth_profile,
+                    retry_activate,
                     view_revision,
                     settings,
                     profiles,
@@ -3056,6 +3262,7 @@ impl App {
                     conflict,
                 } = *reply;
                 self.subscription_busy = false;
+                self.subscription_reloads_core = false;
                 if conflict.is_some() {
                     self.subscription_conflict = conflict;
                 }
@@ -3068,24 +3275,85 @@ impl App {
                     self.proxy_order.get_mut().clear();
                 }
                 self.view_revision = view_revision;
-                if import && notice.is_ok() {
-                    self.import_open = false;
-                    self.profile_name.clear();
-                    self.profile_source.clear();
-                    self.reset_import_age_key();
-                }
                 self.settings = settings;
                 for queued in &self.queued_actions {
                     queued.preview_appearance(&mut self.settings);
                 }
                 self.sync_appearance();
                 self.profiles = profiles;
-                match notice {
-                    Ok(message) if !message.is_empty() => self.show_notice(message, false),
-                    Ok(_) => {}
-                    Err(error) => self.show_notice(error, true),
+
+                let mut keep_modal_error = false;
+                if import {
+                    if notice.is_ok() {
+                        self.import_open = false;
+                        self.import_mode = import_plugins::ImportMode::Standard;
+                        self.import_plugin_form.reset_for_close();
+                        self.profile_name.clear();
+                        self.profile_source.clear();
+                        self.reset_import_age_key();
+                    } else if let Err(error) = &notice
+                        && self.import_open
+                        && self.import_mode == import_plugins::ImportMode::Plugin
+                    {
+                        self.import_plugin_form.error = error.clone();
+                        keep_modal_error = true;
+                    }
                 }
-                if updated_active {
+                if edit_plugin {
+                    if notice.is_ok() {
+                        self.reset_edit_age_key();
+                        self.profile_editor = None;
+                        self.notice_reauth_profile = None;
+                    } else if let Err(error) = &notice {
+                        let plugin_store = (!self.backend_remote)
+                            .then(|| self.plugin_store().ok())
+                            .flatten();
+                        let language = self.presentation_language;
+                        if let Some(editor) = &mut self.profile_editor {
+                            editor.error = error.clone();
+                            if let Some(form) = &mut editor.plugin_form {
+                                if reauth_profile.is_some() {
+                                    form.reauth_mode = true;
+                                    form.reauth_message =
+                                        clash_client_core::error_message::localize(error, language)
+                                            .into_owned();
+                                }
+                                if let Some(store) = &plugin_store
+                                    && let Ok(Some(binding)) =
+                                        store.load_profile_plugin_binding(&editor.id)
+                                {
+                                    form.has_session = binding.session.is_some();
+                                }
+                            }
+                            keep_modal_error = true;
+                        }
+                    }
+                }
+
+                if !keep_modal_error {
+                    match notice {
+                        Ok(message) if !message.is_empty() => self.show_notice(message, false),
+                        Ok(_) => {}
+                        Err(error) => {
+                            self.show_notice(error, true);
+                            if reauth_profile.is_some() {
+                                self.notice_reauth_profile = reauth_profile;
+                            }
+                        }
+                    }
+                }
+                if let Some(profile_id) = retry_activate {
+                    if self.settings.active_profile.as_deref() == Some(profile_id.as_str()) {
+                        if !self.snapshot.running {
+                            return self.dispatch(Action::Start);
+                        }
+                        if updated_active {
+                            return self.dispatch(Action::Refresh);
+                        }
+                    } else {
+                        return self.dispatch(Action::Activate(profile_id));
+                    }
+                } else if updated_active {
                     return self.dispatch(Action::Refresh);
                 }
             }
@@ -3194,6 +3462,7 @@ impl App {
                 }
                 self.busy = false;
                 self.working = false;
+                self.core_activity = CoreActivity::Idle;
                 self.autostart = reply.autostart;
                 if let Some(doc) = reply.rule_document
                     && self.page == Page::Rules
@@ -3481,6 +3750,9 @@ impl App {
                     Err(error) => {
                         if !core_failed {
                             self.show_notice(error, true);
+                            if reply.reauth_profile.is_some() {
+                                self.notice_reauth_profile = reply.reauth_profile;
+                            }
                         }
                     }
                 }
@@ -3716,6 +3988,18 @@ impl App {
             }
             Message::ImportPluginInstalled(result) => {
                 self.finish_import_plugin_install(result);
+            }
+            Message::ProfilePluginBindingLoaded(id, result) => {
+                if let Some(editor) = &mut self.profile_editor
+                    && editor.id == id
+                    && let Some(form) = &mut editor.plugin_form
+                {
+                    match result {
+                        Ok(Some(binding)) => form.apply_binding(&binding),
+                        Ok(None) => {}
+                        Err(error) => editor.error = error,
+                    }
+                }
             }
             Message::DoctorOpen => return self.open_doctor(),
             Message::DoctorRun => return self.run_doctor(),
@@ -4758,6 +5042,7 @@ mod async_state_tests {
             autostart: false,
             protection_changed: false,
             tray_nodes: None,
+            reauth_profile: None,
         })));
         assert!(app.core_failure.is_none());
         let _ = app.update(Message::RestartCore);
@@ -4792,6 +5077,7 @@ mod async_state_tests {
             autostart: false,
             protection_changed: false,
             tray_nodes: None,
+            reauth_profile: None,
         })));
         assert_eq!(app.core_failure.as_deref(), Some("内核程序被系统阻止"));
         assert!(app.notice.contains("开机启动"));
@@ -4821,6 +5107,7 @@ mod async_state_tests {
             autostart: false,
             protection_changed: false,
             tray_nodes: None,
+            reauth_profile: None,
         })));
         assert_eq!(
             app.core_failure.as_deref(),
@@ -5415,8 +5702,11 @@ mod dev2_tests {
         };
         let _ = app.update(Message::SubscriptionFinished(Box::new(SubscriptionReply {
             import: true,
+            edit_plugin: false,
             updated: false,
             updated_active: false,
+            reauth_profile: None,
+            retry_activate: None,
             view_revision: 1,
             settings: app.settings.clone(),
             profiles: vec![profile.clone()],

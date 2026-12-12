@@ -12,6 +12,7 @@ macro_rules! view_state {
             ViewState{page:data.get_page(),scroll:[$(data.$get()),+],accent:(data.get_modal()==12).then(||window.get_accent_draft()),position,maximized,fullscreen,sidebar_collapsed:window.get_sidebar_collapsed(),nodes_list:views.get_nodes_list(),profiles_list:views.get_profiles_list(),profiles_density:views.get_profiles_density().clamp(0,3) as u8}
         }
         pub fn prepare(state:&ViewState,window:&AppWindow)->bool{
+            window.set_sidebar_collapsed(state.sidebar_collapsed);
             window.global::<PageViews>().set_nodes_list(state.nodes_list);
             window.global::<PageViews>().set_profiles_list(state.profiles_list);
             window.global::<PageViews>().set_profiles_density(i32::from(state.profiles_density.min(3)));
@@ -21,7 +22,6 @@ macro_rules! view_state {
             state.maximized||state.fullscreen
         }
         pub fn restore(state:&ViewState,window:&AppWindow){
-            window.set_sidebar_collapsed(state.sidebar_collapsed);
             let weak=window.as_weak();let state=state.clone();
             Timer::single_shot(Duration::from_millis(16),move||{
                 let Some(window)=weak.upgrade()else{return;};let data=window.global::<UiData>();if data.get_page()!=state.page{return;}
@@ -175,14 +175,15 @@ mod tests {
     #[test]
     fn list_views_restore_before_initial_geometry_and_late_frames_preserve_new_input() {
         slint::platform::set_platform(Box::new(Headless)).unwrap();
-        for (nodes_list, profiles_list, profiles_density) in
-            [(true, false, 2_u8), (false, true, 3_u8)]
+        for (nodes_list, profiles_list, profiles_density, sidebar_collapsed) in
+            [(true, false, 2_u8, true), (false, true, 3_u8, false)]
         {
             let window = AppWindow::new().unwrap();
             let saved = ViewState {
                 nodes_list,
                 profiles_list,
                 profiles_density,
+                sidebar_collapsed,
                 ..Default::default()
             };
             prepare(&saved, &window);
@@ -191,24 +192,37 @@ mod tests {
                 (
                     initial.nodes_list,
                     initial.profiles_list,
-                    initial.profiles_density
+                    initial.profiles_density,
+                    initial.sidebar_collapsed,
                 ),
-                (nodes_list, profiles_list, profiles_density)
+                (
+                    nodes_list,
+                    profiles_list,
+                    profiles_density,
+                    sidebar_collapsed,
+                )
             );
             let next_density = if profiles_density == 0 { 1 } else { 0 };
             let views = window.global::<PageViews>();
             views.set_nodes_list(!nodes_list);
             views.set_profiles_list(!profiles_list);
             views.set_profiles_density(i32::from(next_density));
+            window.set_sidebar_collapsed(!sidebar_collapsed);
             restore(&saved, &window);
             let current = capture(&window);
             assert_eq!(
                 (
                     current.nodes_list,
                     current.profiles_list,
-                    current.profiles_density
+                    current.profiles_density,
+                    current.sidebar_collapsed,
                 ),
-                (!nodes_list, !profiles_list, next_density)
+                (
+                    !nodes_list,
+                    !profiles_list,
+                    next_density,
+                    !sidebar_collapsed,
+                )
             );
         }
     }

@@ -4,6 +4,7 @@ mod bridge;
 mod core;
 #[cfg(any(target_env = "ohos", test))]
 mod core_ipc;
+pub mod import_plugins;
 #[cfg(any(target_env = "ohos", test))]
 mod owner_requests;
 pub mod profile;

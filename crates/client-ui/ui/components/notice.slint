@@ -100,6 +100,11 @@ export component DesktopNotice inherits Rectangle {
                 }
             }
             if UiData.notice-error: DiagnosticActions { context: root.message; notice-control: true;
+                if UiData.notice-reauth-profile != "": ActionButton {
+                    geometry-key: "notice-reauth"; modal-control: true; notice-control: true; compact: true; primary: true;
+                    text: @tr("重新认证"); enabled: !UiData.working && !UiData.protected && !UiData.protection-pending;
+                    clicked => { UiActions.dispatch(Intent.import-plugin-reauth, UiData.notice-reauth-profile, "open"); }
+                }
                 if UiData.notice-recover-network && (UiData.proxy-system || UiData.proxy-tun || UiData.proxy-pac) && !UiData.protected && !UiData.protection-pending: ActionButton {
                     modal-control: true; notice-control: true; compact: true; quiet: true; text: @tr("仅端口代理"); enabled: !UiData.working;
                     clicked => { UiActions.dispatch(Intent.proxy-mode, "2", ""); }

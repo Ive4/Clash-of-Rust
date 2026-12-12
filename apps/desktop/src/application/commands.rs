@@ -19,7 +19,10 @@ pub(super) enum Action {
     SaveRules(String, ProfileRules, Arc<ProfileRules>),
     LoadRules(String),
     RuleLibrary(Box<Command>),
-    RestoreBackup { ticket: uuid::Uuid, expected: u64 },
+    RestoreBackup {
+        ticket: uuid::Uuid,
+        expected: u64,
+    },
     Appearance(ThemeMode),
     ThemeChoice(clash_client_core::config::appearance::ThemeChoice),
     HideSeasonalGreeting,
@@ -49,7 +52,17 @@ pub(super) enum Action {
     GroupPagination(bool),
     ProfilePagination(bool),
     Import(String, String, Option<AgeSecretKey>),
+    ImportWithPlugin {
+        plugin_id: String,
+        name: String,
+        raw_input: Option<String>,
+        fields: BTreeMap<String, String>,
+    },
     EditProfile(String, String, String, AgeKeyUpdate),
+    EditProfilePlugin {
+        request: clash_of_rust::engine::EditProfilePluginRequest,
+        retry_activate: bool,
+    },
     RefreshTray,
     Activate(String),
     UpdateProfile(String),
@@ -61,7 +74,10 @@ pub(super) enum Action {
     Select(String, String),
     Close(String),
     CloseAll,
-    RequestDiagnostics { enabled: bool, revision: u64 },
+    RequestDiagnostics {
+        enabled: bool,
+        revision: u64,
+    },
     ClearLogs,
     ExportLogs,
 }
@@ -136,6 +152,7 @@ pub(super) struct Reply {
     pub(super) autostart: bool,
     pub(super) protection_changed: bool,
     pub(super) tray_nodes: Option<Option<tray::Nodes>>,
+    pub(super) reauth_profile: Option<String>,
 }
 
 pub(super) struct ViewContext {
@@ -211,6 +228,11 @@ pub(super) async fn execute(
     };
     let saving_rules = matches!(action, Action::SaveRules(..));
     let protection_requested = matches!(action, Action::ClaudeProtection(_));
+    let start_requested_flag = matches!(action, Action::Start);
+    let activate_target = match &action {
+        Action::Activate(id) => Some(id.clone()),
+        _ => None,
+    };
     let import_result = match &action {
         Action::Import(name, source, age_key) => Some(
             Engine::import_shared(&engine, name.clone(), source.clone(), None, age_key.clone())
@@ -312,6 +334,7 @@ pub(super) async fn execute(
         None
     };
     let mut engine = engine.lock().await;
+    let active_before = engine.settings.active_profile.clone();
     if matches!(
         &action,
         Action::Start
@@ -653,7 +676,10 @@ pub(super) async fn execute(
                 platform::open_directory(&engine.store.root.join("profiles"))?;
                 Ok(messages::action_subscription_directory_opened(language).into())
             }
-            Action::Import(..) | Action::UpdateProfile(_) => {
+            Action::Import(..)
+            | Action::ImportWithPlugin { .. }
+            | Action::EditProfilePlugin { .. }
+            | Action::UpdateProfile(_) => {
                 import_result.expect("import actions are handled before locking")
             }
             Action::EditProfile(id, name, source, age) => {
@@ -749,6 +775,11 @@ pub(super) async fn execute(
     let rules_applied = saving_rules && result.is_ok();
     let profile_updated = updating_profile && result.is_ok();
     let protection_changed = protection_requested && result.is_ok();
+    let reauth_error = result
+        .as_ref()
+        .err()
+        .and_then(clash_client_core::import_plugins::reauth_error_message)
+        .is_some();
     let mut notice = result.map_err(|e| format!("{e:#}"));
     // The editor uses the original YAML, not the lossy core rule API. Avoid
     // retaining a second complete rule list on this page.
@@ -832,6 +863,11 @@ pub(super) async fn execute(
         None
     };
     let application_capture = engine.application_capture_state();
+    let reauth_profile = if notice.is_err() && reauth_error {
+        activate_target.or_else(|| start_requested_flag.then_some(active_before).flatten())
+    } else {
+        None
+    };
     Reply {
         view_revision: engine.view_revision(),
         request_diagnostics_enabled: engine.request_diagnostics_enabled(),
@@ -856,6 +892,7 @@ pub(super) async fn execute(
         geo_status: engine.geo_manifest.display_status(),
         autostart: platform::autostart_enabled().unwrap_or(false),
         protection_changed,
+        reauth_profile,
     }
 }
 

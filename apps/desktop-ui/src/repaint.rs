@@ -75,10 +75,10 @@ mod windows {
         UI::{
             Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
             WindowsAndMessaging::{
-                GWL_STYLE, GetWindowLongW, GetWindowTextLengthW, GetWindowTextW, IsIconic,
-                KillTimer, SetTimer, SetWindowLongW, WM_ENTERSIZEMOVE, WM_ERASEBKGND,
-                WM_EXITSIZEMOVE, WM_NCACTIVATE, WM_NCDESTROY, WM_NCPAINT, WM_SETICON, WM_SETTEXT,
-                WM_TIMER, WS_VISIBLE,
+                DefWindowProcW, GWL_STYLE, GetWindowLongW, GetWindowTextLengthW, GetWindowTextW,
+                IsIconic, KillTimer, SetTimer, SetWindowLongW, WM_ENTERSIZEMOVE, WM_ERASEBKGND,
+                WM_EXITSIZEMOVE, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCPAINT,
+                WM_SETICON, WM_SETTEXT, WM_TIMER, WS_VISIBLE,
             },
         },
     };
@@ -176,6 +176,19 @@ mod windows {
         _data: usize,
     ) -> LRESULT {
         match message {
+            WM_NCCALCSIZE => {
+                if wparam != 0 {
+                    // SAFETY: `hwnd` is a live Win32 window handle on the UI thread inside
+                    // `drag_proc`. Iconic frameless windows must delegate `WM_NCCALCSIZE` to
+                    // `DefWindowProcW` so Windows computes a 0x0 client area instead of keeping
+                    // the minimized bounding rect as a non-zero client size.
+                    unsafe {
+                        if IsIconic(hwnd) != 0 {
+                            return DefWindowProcW(hwnd, message, wparam, lparam);
+                        }
+                    }
+                }
+            }
             WM_NCPAINT => {
                 // SAFETY: `hwnd` is a live Win32 handle on the UI thread; frameless windows
                 // paint their entire surface inside the client area.

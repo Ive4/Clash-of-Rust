@@ -1,4 +1,4 @@
-import { Motion, Entrance, ProgressTrack, BusySpinner } from "motion.slint";
+import { Motion, Entrance, ProgressTrack, BusySpinner, CoreStartSpinner, CoreReloadSpinner } from "motion.slint";
 import { Theme } from "../theme/palette.slint";
 import { PostalAirmail, PostalPerforation, PostalPostmark } from "../theme/postal.slint";
 import { ControlAccess } from "control-access.slint";
@@ -306,10 +306,14 @@ export component Badge inherits Rectangle {
     in property <string> text;
     // 0 accent, 1 success, 2 warning, 3 danger, 4 neutral.
     in property <int> tone: 0;
+    // 0 none, 1 core starting, 2 core reloading.
+    in property <int> loading-kind: 0;
     in property <length> width-limit: 320px;
     in property <length> font-size: Theme.detail-size;
+    property <color> fg: root.tone == 1 ? Theme.success : root.tone == 2 ? Theme.warning : root.tone == 3 ? Theme.danger : root.tone == 4 ? Theme.secondary : Theme.accent;
+    property <length> spinner-size: max(10px, root.font-size * 0.85);
     height: max(22px, root.font-size * 1.4 + 4px);
-    width: min(label.preferred-width + 18px, root.width-limit);
+    width: min(label.preferred-width + (root.loading-kind > 0 ? root.spinner-size + 24px : 18px), root.width-limit);
     horizontal-stretch: 0;
     border-radius: self.height / 2;
     border-width: 1px;
@@ -319,14 +323,29 @@ export component Badge inherits Rectangle {
         : tone == 4 ? Theme.subtle-line
         : Theme.accent.with-alpha(0.26);
     background: tone == 1 ? Theme.success-wash : tone == 2 ? Theme.warning-wash : tone == 3 ? Theme.danger-wash : tone == 4 ? Theme.inset : Theme.accent-wash;
-    animate background { duration: Motion.control; enabled: Motion.active; }
+    animate background, border-color { duration: Motion.control; enabled: Motion.active; }
+    if root.loading-kind == 1: CoreStartSpinner {
+        x: 9px;
+        y: (parent.height - self.height) / 2;
+        size: root.spinner-size;
+        stroke-width: 1.5px;
+        fill: root.fg;
+    }
+    if root.loading-kind == 2: CoreReloadSpinner {
+        x: 9px;
+        y: (parent.height - self.height) / 2;
+        size: root.spinner-size;
+        stroke-width: 1.5px;
+        fill: root.fg;
+    }
     label := Caption {
-        width: parent.width;
+        x: root.loading-kind > 0 ? 9px + root.spinner-size + 6px : 0px;
+        width: root.loading-kind > 0 ? max(0px, parent.width - self.x - 9px) : parent.width;
         height: parent.height;
         text: root.text;
         font-size: root.font-size;
-        color: root.tone == 1 ? Theme.success : root.tone == 2 ? Theme.warning : root.tone == 3 ? Theme.danger : root.tone == 4 ? Theme.secondary : Theme.accent;
-        horizontal-alignment: center;
+        color: root.fg;
+        horizontal-alignment: root.loading-kind > 0 ? left : center;
     }
 }
 

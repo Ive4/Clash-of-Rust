@@ -484,6 +484,9 @@ struct State {
     backup: backup::Backup,
     theme_revision: i32,
     picked_profile_name: Option<String>,
+    import_plugins: crate::import_plugins::MobileImportPluginState,
+    notice_reauth_profile: Option<String>,
+    notice_reauth_clear: bool,
 }
 
 #[unsafe(no_mangle)]
@@ -665,13 +668,21 @@ fn run(app: slint::android::AndroidApp) -> Result<()> {
                     _ => return,
                 }
             }
+            let plugin_action_use =
+                intent == MobileIntent::ImportPluginAction && a.as_str() == "use";
+            let plugin_reauth_open =
+                intent == MobileIntent::ImportPluginReauth && b.as_str() == "open";
             let profile_ticket = if matches!(
                 intent,
                 MobileIntent::SaveProfile
                     | MobileIntent::UpdateProfile
                     | MobileIntent::ActivateProfile
                     | MobileIntent::DeleteProfile
-            ) {
+                    | MobileIntent::ImportPluginAction
+                    | MobileIntent::ImportPluginReauth
+            ) && !plugin_action_use
+                && !plugin_reauth_open
+            {
                 let Some(ticket) = gate.begin() else {
                     return;
                 };
@@ -689,12 +700,25 @@ fn run(app: slint::android::AndroidApp) -> Result<()> {
                 view.set_profile_age_key_focused(false);
             }
             ui.global::<MobileData>().set_profile_busy(gate.busy());
+            ui.global::<MobileData>()
+                .set_import_plugin_busy(gate.busy());
             ui.global::<MobileData>().set_working(
                 gate.busy()
-                    || !matches!(
-                        intent,
-                        MobileIntent::Navigate | MobileIntent::Query | MobileIntent::RuleTextMode
-                    ),
+                    || (!plugin_action_use
+                        && !plugin_reauth_open
+                        && !matches!(
+                            intent,
+                            MobileIntent::Navigate
+                                | MobileIntent::Query
+                                | MobileIntent::RuleTextMode
+                                | MobileIntent::ImportMode
+                                | MobileIntent::ImportPluginSelect
+                                | MobileIntent::ImportPluginInput
+                                | MobileIntent::ImportPluginField
+                                | MobileIntent::ImportPluginClearSecret
+                                | MobileIntent::ImportPluginOpen
+                                | MobileIntent::EditProfileOpen
+                        )),
             );
             let detail_request = if intent == MobileIntent::ConnectionDetail {
                 b.as_str()
@@ -744,6 +768,8 @@ fn run(app: slint::android::AndroidApp) -> Result<()> {
                     gate.finish(ticket);
                 }
                 ui.global::<MobileData>().set_profile_busy(gate.busy());
+                ui.global::<MobileData>()
+                    .set_import_plugin_busy(gate.busy());
                 ui.global::<MobileData>().set_working(gate.busy());
                 ui.invoke_notify(
                     language_ui::current(&ui)
@@ -1122,11 +1148,13 @@ fn show_startup_failure(
             let message = crate::startup_presentation::failure(&error, detail.as_deref(), language);
             let data = ui.global::<MobileData>();
             data.set_profile_busy(gate.busy());
+            data.set_import_plugin_busy(gate.busy());
             data.set_working(recovery.opening() || gate.busy());
             let view = ui.global::<MobileView>();
             view.set_notice_error(true);
             view.set_notice_critical(true);
             view.set_notice_recover_network(false);
+            view.set_notice_reauth_profile("".into());
             ui.invoke_notify(message.into());
         }
     })?;
@@ -1292,6 +1320,7 @@ async fn run_loop(
     let saved_protection_recovery =
         SavedProtectionRecovery::for_process(&session.store.root, startup.language);
     let theme_revision = config::theme_pack::revision(&session.store.root);
+    let import_plugins = crate::import_plugins::MobileImportPluginState::open(&session.store);
     let mut state = State {
         session,
         presentation_language: startup.language,
@@ -1374,6 +1403,9 @@ async fn run_loop(
         backup: backup::Backup::new(&startup.cache),
         theme_revision,
         picked_profile_name: None,
+        import_plugins,
+        notice_reauth_profile: None,
+        notice_reauth_clear: false,
     };
     if let Some(error) = state.saved_protection_recovery.last_error() {
         present_rollback(&mut state, RollbackProgress::Failed(error));
@@ -1488,13 +1520,30 @@ async fn run_loop(
                     invalidate_diagnostics(&mut state, &mut diagnostics_job, &diagnostics_generation);
                     diagnostics_requested = true;
                 }
+                let req_a = request.a.clone();
+                let req_b = request.b.clone();
+                let req_selected = request.selected.clone();
+                let plugin_reauth_mutates =
+                    intent == MobileIntent::ImportPluginReauth && req_b != "open";
+                let plugin_reauth_refreshes =
+                    intent == MobileIntent::ImportPluginReauth && req_a == "save-and-refresh";
+                let plugin_action_mutates =
+                    intent == MobileIntent::ImportPluginAction && req_a != "use";
+                let plugin_edit_refreshes = intent == MobileIntent::SaveProfile
+                    && !req_selected.is_empty()
+                    && state.import_plugins.editing_profile_id.as_deref()
+                        == Some(req_selected.as_str())
+                    && state.import_plugins.form.reauth_mode;
                 if matches!(intent, MobileIntent::Connect | MobileIntent::Disconnect
                     | MobileIntent::RestartCore | MobileIntent::Mode | MobileIntent::SelectNode
                     | MobileIntent::ActivateProfile | MobileIntent::UpdateProfile | MobileIntent::SaveProfile
                     | MobileIntent::SavePorts | MobileIntent::ClaudeProtection | MobileIntent::DnsOverride
                     | MobileIntent::FakeIp | MobileIntent::FakeIpAdd | MobileIntent::FakeIpRemove
                     | MobileIntent::FakeIpRestoreDefaults | MobileIntent::Ipv6 | MobileIntent::Udp
-                    | MobileIntent::RuleApply) {
+                    | MobileIntent::RuleApply)
+                    || plugin_reauth_mutates
+                    || plugin_action_mutates
+                {
                     state.overview_epoch = state.overview_epoch.wrapping_add(1);
                 }
                 if matches!(intent, MobileIntent::Connect | MobileIntent::Disconnect
@@ -1508,7 +1557,9 @@ async fn run_loop(
                     | MobileIntent::ActivateProfile | MobileIntent::UpdateProfile | MobileIntent::SaveProfile
                     | MobileIntent::ClaudeProtection | MobileIntent::DnsOverride | MobileIntent::FakeIp
                     | MobileIntent::FakeIpAdd | MobileIntent::FakeIpRemove | MobileIntent::FakeIpRestoreDefaults
-                    | MobileIntent::Ipv6 | MobileIntent::Udp | MobileIntent::SavePorts | MobileIntent::RuleApply) {
+                    | MobileIntent::Ipv6 | MobileIntent::Udp | MobileIntent::SavePorts | MobileIntent::RuleApply)
+                    || plugin_reauth_mutates
+                {
                     network_generation = network_generation.wrapping_add(1);
                     if let Some(job) = network_job.take() { job.abort(); }
                     state.probe = Default::default();
@@ -1527,7 +1578,13 @@ async fn run_loop(
                     if let Some(job) = recovery_job.take() { job.abort(); let _ = job.await; }
                 }
                 let edited_profile = match intent {
-                    MobileIntent::UpdateProfile => Some(request.a.as_str()),
+                    MobileIntent::UpdateProfile => Some(req_a.as_str()),
+                    MobileIntent::ImportPluginReauth if plugin_reauth_refreshes => {
+                        Some(req_selected.as_str())
+                    }
+                    MobileIntent::SaveProfile if plugin_edit_refreshes => {
+                        Some(req_selected.as_str())
+                    }
                     _ => None,
                 };
                 let subscription_affects_active = edited_profile.is_some_and(|id| {
@@ -1541,7 +1598,10 @@ async fn run_loop(
                 if matches!(intent, MobileIntent::RuleSelect | MobileIntent::RuleSave | MobileIntent::RuleMove
                     | MobileIntent::RuleDelete | MobileIntent::RuleDrop | MobileIntent::RuleEnable | MobileIntent::RuleRestore | MobileIntent::RuleApply | MobileIntent::RuleDiscard
                     | MobileIntent::RuleShortcut | MobileIntent::ActivateProfile | MobileIntent::UpdateProfile
-                    | MobileIntent::SaveProfile | MobileIntent::DeleteProfile) {
+                    | MobileIntent::SaveProfile | MobileIntent::DeleteProfile)
+                    || plugin_reauth_refreshes
+                    || plugin_edit_refreshes
+                {
                     state.rule_rows = None;
                 }
                 if matches!(intent, MobileIntent::Probe | MobileIntent::SiteStart | MobileIntent::SiteRetest
@@ -1910,6 +1970,8 @@ async fn run_loop(
                 } else if intent != MobileIntent::RequestDiagnostics || current_diagnostics_switch {
                     state.notice_error = false;
                     state.notice_critical = false;
+                    state.notice_reauth_profile = None;
+                    state.notice_reauth_clear = false;
                     state.notice_followup = matches!(intent, MobileIntent::ExportDiagnostics | MobileIntent::CopyDiagnostics | MobileIntent::ReportIssue | MobileIntent::ExportThemePrompt);
                     let recovering_protection = intent == MobileIntent::RestartCore
                         && state.saved_protection_recovery.is_active();
@@ -1919,8 +1981,22 @@ async fn run_loop(
                                 && !recovering_protection
                                 && (intent != MobileIntent::RestartCore
                                     || state.protection_rollback_error.is_none())
+                                && !(intent == MobileIntent::ImportPluginReauth && req_b == "open")
+                                && intent != MobileIntent::ImportPluginAction
                             {
                                 state.completed = Some(intent);
+                            }
+                            if matches!(
+                                intent,
+                                MobileIntent::SaveProfile
+                                    | MobileIntent::UpdateProfile
+                                    | MobileIntent::ActivateProfile
+                                    | MobileIntent::DeleteProfile
+                                    | MobileIntent::RestartCore
+                                    | MobileIntent::Connect
+                            ) || plugin_reauth_mutates
+                            {
+                                state.notice_reauth_clear = true;
                             }
                             if matches!(intent, MobileIntent::CloseConnection | MobileIntent::CloseAll)
                                 && state.connection_detail.as_ref().is_some_and(|detail| detail.status() == DetailStatus::Loading)
@@ -1940,7 +2016,12 @@ async fn run_loop(
                             if matches!(intent,MobileIntent::SelectNode|MobileIntent::ActivateProfile|MobileIntent::UpdateProfile
                                 |MobileIntent::SaveProfile|MobileIntent::DeleteProfile|MobileIntent::RestartCore|MobileIntent::Mode
                                 |MobileIntent::DnsOverride|MobileIntent::FakeIp|MobileIntent::FakeIpAdd|MobileIntent::FakeIpRemove|MobileIntent::FakeIpRestoreDefaults|MobileIntent::Ipv6|MobileIntent::Udp|MobileIntent::SavePorts
-                                |MobileIntent::ClaudeProtection) {cancel_delay(&mut state,&mut delay_jobs);}
+                                |MobileIntent::ClaudeProtection)
+                                || plugin_reauth_refreshes
+                                || plugin_edit_refreshes
+                            {
+                                cancel_delay(&mut state, &mut delay_jobs);
+                            }
                             if !matches!(intent, MobileIntent::Query | MobileIntent::Copy | MobileIntent::ConnectionSort
                                 | MobileIntent::ConnectionPage | MobileIntent::RulePage
                                 | MobileIntent::LogLevel | MobileIntent::ClearLogs | MobileIntent::ExportLogs | MobileIntent::ExportDiagnostics | MobileIntent::CopyDiagnostics | MobileIntent::ReportIssue | MobileIntent::RuleTextMode
@@ -1949,16 +2030,61 @@ async fn run_loop(
                                 | MobileIntent::RuleDiscard | MobileIntent::NodePage | MobileIntent::NodeSort
                                 | MobileIntent::GroupExpansion | MobileIntent::GroupPage | MobileIntent::GroupPagination
                                 | MobileIntent::ProfilePage | MobileIntent::ProfilePagination
+                                | MobileIntent::EditProfileOpen | MobileIntent::ImportPluginOpen | MobileIntent::ImportPluginAction
+                                | MobileIntent::ImportMode | MobileIntent::ImportPluginSelect | MobileIntent::ImportPluginInput
+                                | MobileIntent::ImportPluginField | MobileIntent::ImportPluginClearSecret
                                 | MobileIntent::Appearance | MobileIntent::AppearanceStyle | MobileIntent::ThemeChoice | MobileIntent::Accent | MobileIntent::TextScale
                                 | MobileIntent::HideSeasonalGreeting | MobileIntent::OpenWebsite
                                 | MobileIntent::ImportTheme | MobileIntent::RemoveTheme | MobileIntent::ExportThemePrompt
-                                | MobileIntent::Language) {
+                                | MobileIntent::Language)
+                                && (!matches!(intent, MobileIntent::ImportPluginReauth) || plugin_reauth_refreshes)
+                            {
                                 if let Some(job) = refresh_job.take() { job.abort(); }
                                 refresh_generation += 1;
                                 refresh_requested = true;
                             }
                         },
                         Err(error) => {
+                            if let Some(msg) = core::import_plugins::reauth_error_message(&error) {
+                                let localized =
+                                    core::error_message::localize(msg, state.presentation_language)
+                                        .into_owned();
+                                let profile_id = match intent {
+                                    MobileIntent::UpdateProfile | MobileIntent::ActivateProfile => {
+                                        (!req_a.is_empty()).then(|| req_a.clone())
+                                    }
+                                    MobileIntent::Connect | MobileIntent::RestartCore => {
+                                        state.session.settings.active_profile.clone()
+                                    }
+                                    MobileIntent::SaveProfile | MobileIntent::ImportPluginReauth => {
+                                        (!req_selected.is_empty()).then(|| req_selected.clone())
+                                    }
+                                    _ => None,
+                                };
+                                if let Some(pid) = profile_id {
+                                    state.notice_reauth_profile = Some(pid.clone());
+                                    state.notice_reauth_clear = false;
+                                    state.import_plugins.pending_reauth_retry = match intent {
+                                        MobileIntent::ActivateProfile => Some(
+                                            crate::import_plugins::ReauthRetryAction::Activate(
+                                                req_a.clone(),
+                                            ),
+                                        ),
+                                        MobileIntent::Connect => {
+                                            Some(crate::import_plugins::ReauthRetryAction::Connect)
+                                        }
+                                        MobileIntent::RestartCore => Some(
+                                            crate::import_plugins::ReauthRetryAction::RestartCore,
+                                        ),
+                                        _ => state.import_plugins.pending_reauth_retry.take(),
+                                    };
+                                    state.import_plugins.mark_reauth_required(
+                                        &state.session.store,
+                                        &pid,
+                                        localized,
+                                    );
+                                }
+                            }
                             state.notice = format!("{error:#}");
                             state.notice_error = true;
                             state.notice_critical = intent == MobileIntent::RestartCore
@@ -2976,6 +3102,8 @@ async fn run_loop(
         let notice_error = std::mem::take(&mut state.notice_error);
         let notice_critical = std::mem::take(&mut state.notice_critical);
         let notice_network_recovery = std::mem::take(&mut state.notice_network_recovery);
+        let notice_reauth_profile =
+            std::mem::take(&mut state.notice_reauth_profile).unwrap_or_default();
         let notice_followup = std::mem::take(&mut state.notice_followup);
         let yaml_notice_active = move |cancel: Option<&watch::Receiver<bool>>| {
             notice_critical || cancel.is_none_or(|cancel| !*cancel.borrow())
@@ -3018,11 +3146,14 @@ async fn run_loop(
                     gate.finish(ticket);
                 }
                 ui.global::<MobileData>().set_profile_busy(gate.busy());
+                ui.global::<MobileData>()
+                    .set_import_plugin_busy(gate.busy());
                 if clear_startup_notice || protection_reservation_released {
                     let view = ui.global::<MobileView>();
                     view.set_notice_error(false);
                     view.set_notice_critical(false);
                     view.set_notice_recover_network(false);
+                    view.set_notice_reauth_profile("".into());
                     view.set_notice("".into());
                 }
                 let page = view.page;
@@ -3059,6 +3190,7 @@ async fn run_loop(
                         current.set_notice_error(notice_error);
                         current.set_notice_critical(notice_critical);
                         current.set_notice_recover_network(notice_network_recovery);
+                        current.set_notice_reauth_profile(notice_reauth_profile.into());
                         ui.invoke_notify(notice.into());
                         true
                     } else {
@@ -3897,6 +4029,51 @@ async fn native_event(state: &mut State, value: &Value) -> Result<()> {
     Ok(())
 }
 
+async fn retry_after_reauth(
+    session: &mut Session,
+    retry: Option<crate::import_plugins::ReauthRetryAction>,
+) -> Result<()> {
+    let Some(retry_action) = retry else {
+        return Ok(());
+    };
+    match retry_action {
+        crate::import_plugins::ReauthRetryAction::Activate(id) => {
+            session.activate(&id)?;
+        }
+        crate::import_plugins::ReauthRetryAction::Connect => {
+            session.native.request(json!({"op": "connect"}))?;
+        }
+        crate::import_plugins::ReauthRetryAction::RestartCore => {
+            if session.settings.claude_protection.is_none() {
+                session.initialize()?;
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn save_plugin_edit_and_retry(
+    state: &mut State,
+    request: clash_mobile_runtime::import_plugins::EditProfilePluginRequest,
+    take_retry: bool,
+    success_notice: String,
+) -> Result<()> {
+    state.session.edit_profile_plugin(request).await?;
+    let retry = take_retry
+        .then(|| state.import_plugins.form.retry_action.take())
+        .flatten();
+    state.notice_reauth_profile = None;
+    if let Some(file_request) = state.profile_picker.pending() {
+        EVENTS.finish_file(file_request);
+    }
+    state.profile_picker.discard();
+    state.picked_profile_name = None;
+    state.import_plugins.close_editor();
+    retry_after_reauth(&mut state.session, retry).await?;
+    state.notice = success_notice;
+    Ok(())
+}
+
 async fn handle(state: &mut State, request: Request, updates: &mpsc::Sender<Update>) -> Result<()> {
     let language = state.presentation_language;
     let Request {
@@ -3997,6 +4174,9 @@ async fn handle(state: &mut State, request: Request, updates: &mpsc::Sender<Upda
                     "Disable Claude protection before disconnecting the VPN",
                 )
             );
+            if intent == MobileIntent::Connect {
+                session.prepare_active_before_activate().await?;
+            }
             session.native.request(
                 json!({"op":if intent == MobileIntent::Connect {"connect"} else {"disconnect"}}),
             )?;
@@ -4016,6 +4196,7 @@ async fn handle(state: &mut State, request: Request, updates: &mpsc::Sender<Upda
                     RetryOutcome::RollbackPending => {}
                 }
             } else if session.settings.claude_protection.is_none() {
+                session.prepare_active_before_activate().await?;
                 session.initialize()?;
             } else if state.protection_rollback_error.is_none() {
                 session.attach_or_initialize()?;
@@ -4209,6 +4390,9 @@ async fn handle(state: &mut State, request: Request, updates: &mpsc::Sender<Upda
             }
             state.profile_picker.open();
             state.picked_profile_name = None;
+            state
+                .import_plugins
+                .open_add(&session.store, None, language);
         }
         MobileIntent::ProfileClose => {
             if let Some(request) = state.profile_picker.pending() {
@@ -4216,27 +4400,262 @@ async fn handle(state: &mut State, request: Request, updates: &mpsc::Sender<Upda
             }
             state.profile_picker.discard();
             state.picked_profile_name = None;
+            state.import_plugins.close_editor();
         }
-        MobileIntent::ProfileClearFile => state.profile_picker.clear_file(),
-        MobileIntent::SaveProfile => {
-            let (key, clear) = profile_age.unwrap_or_default();
-            let age = core::subscription::AgeKeyUpdate::from_editor(&key, clear)?;
-            if selected.is_empty() {
-                let content = state.profile_picker.save_content(&b, language)?;
-                session
-                    .save_profile_with_age(None, &a, b.trim(), content, age)
-                    .await?;
-            } else {
-                session.edit_profile_with_age(&selected, &a, &b, age)?;
-            }
+        MobileIntent::EditProfileOpen => {
             if let Some(request) = state.profile_picker.pending() {
                 EVENTS.finish_file(request);
             }
             state.profile_picker.discard();
             state.picked_profile_name = None;
-            state.notice = language.text("订阅已保存", "Subscription saved").into();
+            state
+                .import_plugins
+                .open_edit(session, &a, None, None, language);
+        }
+        MobileIntent::ImportPluginOpen => {
+            state.import_plugins.error.clear();
+            if let Err(err) = state
+                .import_plugins
+                .reload_catalog(&session.store, language)
+            {
+                state.import_plugins.error =
+                    core::error_message::localize(&format!("{err:#}"), language).into_owned();
+            }
+        }
+        MobileIntent::ImportPluginAction => {
+            state.import_plugins.error.clear();
+            match a.as_str() {
+                "use" => {
+                    state
+                        .import_plugins
+                        .open_use_plugin(&session.store, &b, language);
+                }
+                "install" => match session.install_import_plugin(&b).await {
+                    Ok(installed) => {
+                        let _ = state
+                            .import_plugins
+                            .reload_catalog(&session.store, language);
+                        state.import_plugins.install_reset =
+                            state.import_plugins.install_reset.wrapping_add(1);
+                        state.notice = match language {
+                            config::Language::SimplifiedChinese => {
+                                format!("已安装并启用插件：{}", installed.manifest.name)
+                            }
+                            _ => {
+                                format!("Installed and enabled plugin: {}", installed.manifest.name)
+                            }
+                        };
+                    }
+                    Err(err) => {
+                        state.import_plugins.error =
+                            core::error_message::localize(&format!("{err:#}"), language)
+                                .into_owned();
+                    }
+                },
+                "toggle" => {
+                    let next = !state.import_plugins.plugin_is_enabled(&b);
+                    match session.set_import_plugin_enabled(&b, next) {
+                        Ok(updated) => {
+                            let _ = state
+                                .import_plugins
+                                .reload_catalog(&session.store, language);
+                            state.notice = if updated.is_active() {
+                                match language {
+                                    config::Language::SimplifiedChinese => {
+                                        format!("已启用插件：{}", updated.manifest.name)
+                                    }
+                                    _ => format!("Enabled plugin: {}", updated.manifest.name),
+                                }
+                            } else {
+                                match language {
+                                    config::Language::SimplifiedChinese => {
+                                        format!("已禁用插件：{}", updated.manifest.name)
+                                    }
+                                    _ => format!("Disabled plugin: {}", updated.manifest.name),
+                                }
+                            };
+                        }
+                        Err(err) => {
+                            state.import_plugins.error =
+                                core::error_message::localize(&format!("{err:#}"), language)
+                                    .into_owned();
+                        }
+                    }
+                }
+                "remove" => {
+                    let removed_name = state
+                        .import_plugins
+                        .plugins
+                        .iter()
+                        .find(|p| p.id == b)
+                        .map(|p| p.name.clone())
+                        .unwrap_or_else(|| b.clone());
+                    match session.remove_import_plugin(&b) {
+                        Ok(()) => {
+                            let _ = state
+                                .import_plugins
+                                .reload_catalog(&session.store, language);
+                            state.notice = match language {
+                                config::Language::SimplifiedChinese => {
+                                    format!("已删除插件：{removed_name}")
+                                }
+                                _ => format!("Removed plugin: {removed_name}"),
+                            };
+                        }
+                        Err(err) => {
+                            state.import_plugins.error =
+                                core::error_message::localize(&format!("{err:#}"), language)
+                                    .into_owned();
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        MobileIntent::ImportMode => {
+            state.import_plugins.set_mode(&session.store, &a, language);
+        }
+        MobileIntent::ImportPluginSelect => {
+            state.import_plugins.form.select_plugin(&a);
+        }
+        MobileIntent::ImportPluginInput => {
+            state.import_plugins.form.set_raw_input(a);
+        }
+        MobileIntent::ImportPluginField => {
+            state.import_plugins.form.set_field(&a, b);
+        }
+        MobileIntent::ImportPluginClearSecret => {
+            state.import_plugins.form.set_clear_secret(&a, b == "true");
+        }
+        MobileIntent::ImportPluginReauth => {
+            if b == "open" {
+                state
+                    .import_plugins
+                    .open_reauth_from_notice(session, &a, None, language);
+            } else if matches!(a.as_str(), "save-only" | "save-and-refresh")
+                && !selected.is_empty()
+                && state.import_plugins.editing_profile_id.as_deref() == Some(selected.as_str())
+            {
+                let refresh = a == "save-and-refresh";
+                let (_, raw_opt, fields, clear_secrets) = state
+                    .import_plugins
+                    .form
+                    .submission(true)
+                    .map_err(|err| anyhow::anyhow!("{err}"))?;
+                let clear_raw_input = raw_opt.as_deref().is_none_or(|s| s.trim().is_empty());
+                let raw_input = raw_opt.filter(|s| !s.trim().is_empty());
+                let notice = if refresh {
+                    language
+                        .text("订阅已保存并刷新", "Subscription saved and refreshed")
+                        .into()
+                } else {
+                    language.text("订阅已保存", "Subscription saved").into()
+                };
+                save_plugin_edit_and_retry(
+                    state,
+                    clash_mobile_runtime::import_plugins::EditProfilePluginRequest {
+                        id: selected,
+                        name: b,
+                        raw_input,
+                        clear_raw_input,
+                        fields,
+                        clear_secrets,
+                        clear_session: false,
+                        action: refresh.then_some(core::import_plugins::PluginEvent::Refresh),
+                    },
+                    refresh,
+                    notice,
+                )
+                .await?;
+            }
+        }
+        MobileIntent::ProfileClearFile => state.profile_picker.clear_file(),
+        MobileIntent::SaveProfile => {
+            if selected.is_empty()
+                && state.import_plugins.mode == crate::import_plugins::MobileImportMode::Plugin
+            {
+                let (plugin_id, raw_opt, fields, _) = state
+                    .import_plugins
+                    .form
+                    .submission(false)
+                    .map_err(|err| anyhow::anyhow!("{err}"))?;
+                let name = (!a.trim().is_empty()).then(|| a.trim());
+                let raw_input = raw_opt.as_deref().filter(|s| !s.trim().is_empty());
+                let profile = session
+                    .import_with_plugin(&plugin_id, name, raw_input, fields)
+                    .await?;
+                if let Some(request) = state.profile_picker.pending() {
+                    EVENTS.finish_file(request);
+                }
+                state.profile_picker.discard();
+                state.picked_profile_name = None;
+                state.import_plugins.close_editor();
+                state.notice = match language {
+                    config::Language::SimplifiedChinese => {
+                        format!("已导入订阅：{}", profile.display_name(language))
+                    }
+                    _ => format!("Imported subscription: {}", profile.display_name(language)),
+                };
+            } else if !selected.is_empty()
+                && state.import_plugins.editing_profile_id.as_deref() == Some(selected.as_str())
+                && !state.import_plugins.form.missing_plugin
+            {
+                let reauth = state.import_plugins.form.reauth_mode;
+                let (_, raw_opt, fields, clear_secrets) = state
+                    .import_plugins
+                    .form
+                    .submission(true)
+                    .map_err(|err| anyhow::anyhow!("{err}"))?;
+                let clear_raw_input = raw_opt.as_deref().is_none_or(|s| s.trim().is_empty());
+                let raw_input = raw_opt.filter(|s| !s.trim().is_empty());
+                let notice = if reauth {
+                    language
+                        .text(
+                            "重新认证成功并已更新订阅",
+                            "Re-authenticated and updated subscription",
+                        )
+                        .into()
+                } else {
+                    language.text("订阅已保存", "Subscription saved").into()
+                };
+                save_plugin_edit_and_retry(
+                    state,
+                    clash_mobile_runtime::import_plugins::EditProfilePluginRequest {
+                        id: selected,
+                        name: a,
+                        raw_input,
+                        clear_raw_input,
+                        fields,
+                        clear_secrets,
+                        clear_session: false,
+                        action: reauth.then_some(core::import_plugins::PluginEvent::Reauth),
+                    },
+                    reauth,
+                    notice,
+                )
+                .await?;
+            } else {
+                let (key, clear) = profile_age.unwrap_or_default();
+                let age = core::subscription::AgeKeyUpdate::from_editor(&key, clear)?;
+                if selected.is_empty() {
+                    let content = state.profile_picker.save_content(&b, language)?;
+                    session
+                        .save_profile_with_age(None, &a, b.trim(), content, age)
+                        .await?;
+                } else {
+                    session.edit_profile_with_age(&selected, &a, &b, age)?;
+                }
+                if let Some(request) = state.profile_picker.pending() {
+                    EVENTS.finish_file(request);
+                }
+                state.profile_picker.discard();
+                state.picked_profile_name = None;
+                state.import_plugins.close_editor();
+                state.notice = language.text("订阅已保存", "Subscription saved").into();
+            }
         }
         MobileIntent::ActivateProfile => {
+            session.prepare_before_activate(&a).await?;
             session.activate(&a)?;
         }
         MobileIntent::DeleteProfile => {
@@ -5073,6 +5492,8 @@ struct Projection {
     protection_status: String,
     protection_health: core::protection::status::Status,
     theme_pack_revision: i32,
+    import_plugins: crate::import_plugins::PluginManagerProjection,
+    notice_reauth_clear: bool,
 }
 struct ReportRow {
     id: String,
@@ -5749,6 +6170,8 @@ fn project(state: &mut State, appearance: config::appearance::Appearance) -> Pro
         },
         connection_detail,
         diagnostics,
+        import_plugins: state.import_plugins.take_projection(),
+        notice_reauth_clear: std::mem::take(&mut state.notice_reauth_clear),
     }
 }
 
@@ -6116,14 +6539,124 @@ fn apply(
     if matches!(
         p.completed,
         Some(MobileIntent::SaveProfile | MobileIntent::RuleSave | MobileIntent::DeleteProfile)
-    ) {
+    ) || (p.completed == Some(MobileIntent::ImportPluginReauth) && !p.import_plugins.editing)
+    {
         ui.global::<MobileView>().set_draft_dirty(false);
         ui.set_current_detail(0);
     }
-    if p.completed == Some(MobileIntent::SaveProfile) {
+    if p.completed == Some(MobileIntent::SaveProfile)
+        || (p.completed == Some(MobileIntent::ImportPluginReauth) && !p.import_plugins.editing)
+    {
         view.set_profile_age_key("".into());
         view.set_clear_profile_age_key(false);
         view.set_profile_age_key_focused(false);
+    }
+    if p.notice_reauth_clear {
+        view.set_notice_reauth_profile("".into());
+    }
+    let ip = p.import_plugins;
+    data.set_import_plugins(stable(
+        data.get_import_plugins(),
+        rows(
+            ip.plugins
+                .into_iter()
+                .map(|plugin| MobileImportPluginItem {
+                    id: plugin.id.into(),
+                    name: plugin.name.into(),
+                    version: plugin.version.into(),
+                    description: plugin.description.into(),
+                    enabled: plugin.enabled,
+                    before_activate: plugin.before_activate,
+                    source: plugin.source.into(),
+                    error: plugin.error.into(),
+                    invalid: plugin.invalid,
+                })
+                .collect(),
+        ),
+    ));
+    data.set_import_plugin_error(ip.error.into());
+    data.set_import_plugin_install_reset(ip.install_reset);
+    data.set_import_mode(ip.import_mode.into());
+    data.set_import_plugin_options(stable(
+        data.get_import_plugin_options(),
+        rows(ip.options.into_iter().map(Into::into).collect()),
+    ));
+    data.set_import_plugin_ids(stable(
+        data.get_import_plugin_ids(),
+        rows(ip.ids.into_iter().map(Into::into).collect()),
+    ));
+    data.set_import_plugin_selected_id(ip.selected_id.into());
+    data.set_import_plugin_selected_label(ip.selected_label.into());
+    data.set_import_plugin_selected_summary(ip.selected_summary.into());
+    data.set_import_plugin_selected_before_activate(ip.selected_before_activate);
+    data.set_import_plugin_show_input(ip.show_input);
+    data.set_import_plugin_input_required(ip.input_required);
+    data.set_import_plugin_input_label(ip.input_label.into());
+    data.set_import_plugin_input_placeholder(ip.input_placeholder.into());
+    data.set_import_plugin_input_description(ip.input_description.into());
+    data.set_import_plugin_input_initial(ip.input_initial.into());
+    data.set_import_plugin_input_reset(ip.input_reset);
+    let previous_fields = data.get_import_plugin_fields();
+    data.set_import_plugin_fields(stable(
+        previous_fields.clone(),
+        rows(
+            ip.fields
+                .into_iter()
+                .map(|field| {
+                    let prev = previous_fields
+                        .iter()
+                        .find(|old| old.key.as_str() == field.key);
+                    PluginFieldItem {
+                        key: field.key.into(),
+                        label: field.label.into(),
+                        kind: field.kind.into(),
+                        required: field.required,
+                        placeholder: field.placeholder.into(),
+                        description: field.description.into(),
+                        advanced: field.advanced,
+                        visible: field.visible,
+                        initial_value: field.initial_value.into(),
+                        checked: field.checked,
+                        selected_value: field.selected_value.into(),
+                        selected_label: field.selected_label.into(),
+                        option_values: stable(
+                            prev.as_ref()
+                                .map(|old| old.option_values.clone())
+                                .unwrap_or_default(),
+                            rows(field.option_values.into_iter().map(Into::into).collect()),
+                        ),
+                        option_labels: stable(
+                            prev.as_ref()
+                                .map(|old| old.option_labels.clone())
+                                .unwrap_or_default(),
+                            rows(field.option_labels.into_iter().map(Into::into).collect()),
+                        ),
+                        has_saved_secret: field.has_saved_secret,
+                        clear_secret: field.clear_secret,
+                        reset_revision: field.reset_revision,
+                    }
+                })
+                .collect(),
+        ),
+    ));
+    data.set_import_plugin_has_advanced(ip.has_advanced);
+    data.set_import_plugin_expand_advanced(ip.expand_advanced);
+    data.set_import_plugin_can_submit(ip.can_submit);
+    data.set_edit_is_plugin(ip.edit_is_plugin);
+    data.set_edit_plugin_name(ip.edit_plugin_name.into());
+    data.set_edit_plugin_missing(ip.edit_plugin_missing);
+    data.set_edit_plugin_has_session(ip.edit_plugin_has_session);
+    data.set_edit_plugin_reauth_mode(ip.edit_plugin_reauth_mode);
+    data.set_edit_plugin_reauth_message(ip.edit_plugin_reauth_message.into());
+    if let Some(open) = ip.pending_editor {
+        view.set_selected_id(open.selected_id.into());
+        view.set_profile_name(open.profile_name.into());
+        view.set_profile_source("".into());
+        view.set_profile_age_key("".into());
+        view.set_clear_profile_age_key(false);
+        view.set_profile_age_key_focused(false);
+        view.set_draft_dirty(false);
+        view.set_detail(3);
     }
     data.set_detecting(p.detecting);
     data.set_progress(if p.progress.1 == 0 {
@@ -6213,6 +6746,7 @@ fn apply(
         view.set_notice_error(false);
         view.set_notice_critical(false);
         view.set_notice_recover_network(false);
+        view.set_notice_reauth_profile("".into());
         ui.invoke_notify(language.text("内核已启动", "Core started").into());
     }
     data.set_vpn_connected(p.vpn);
@@ -6449,6 +6983,11 @@ fn apply(
                         active: p.settings.active_profile.as_deref() == Some(&profile.id),
                         local,
                         builtin,
+                        plugin: profile.is_plugin(),
+                        plugin_label: crate::import_plugins::profile_plugin_label(
+                            &profile, language,
+                        )
+                        .into(),
                     }
                 })
                 .collect(),

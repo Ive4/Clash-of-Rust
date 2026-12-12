@@ -12,9 +12,9 @@ use std::{
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, RECT},
     UI::WindowsAndMessaging::{
-        AllowSetForegroundWindow, EnumWindows, GetSystemMetrics, GetWindowRect, GetWindowTextW,
-        GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, PostMessageW,
-        SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+        AllowSetForegroundWindow, EnumWindows, GetClientRect, GetSystemMetrics, GetWindowRect,
+        GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed,
+        PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
         SMTO_ABORTIFHUNG, SW_HIDE, SW_SHOWMINNOACTIVE, SendMessageTimeoutW, ShowWindowAsync,
         WM_CLOSE, WM_NULL,
     },
@@ -27,6 +27,9 @@ struct Renderer {
 }
 impl Renderer {
     fn open(view: ViewState) -> Self {
+        Self::open_with(view, true)
+    }
+    fn open_with(view: ViewState, view_ready: bool) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_clash-desktop-ui"))
             .arg("--desktop-renderer")
             .stdin(Stdio::piped())
@@ -63,7 +66,7 @@ impl Renderer {
             visible: true,
             view: Some(view),
             frame: wire::Frame::default(),
-            view_ready: true,
+            view_ready,
         });
         renderer
     }
@@ -257,6 +260,13 @@ fn recreated_renderer_is_reachable_and_show_restores_native_visibility_without_l
         // considers the window visible. This is also the fresh-window path.
         unsafe { ShowWindowAsync(hwnd, SW_SHOWMINNOACTIVE) };
         wait_until(|| unsafe { IsIconic(hwnd) != 0 });
+        let mut client = RECT::default();
+        assert_ne!(unsafe { GetClientRect(hwnd, &mut client) }, 0);
+        assert_eq!(
+            (client.right - client.left, client.bottom - client.top),
+            (0, 0),
+            "minimized frameless window must keep a 0x0 client area"
+        );
         eprintln!("renderer cycle {cycle}: restore minimized window");
         renderer.command(WindowCommand::Show);
         assert_visible_and_responsive(hwnd, maximized);
@@ -273,5 +283,59 @@ fn recreated_renderer_is_reachable_and_show_restores_native_visibility_without_l
             "renderer close/reopen cycle {cycle}: {:?}",
             started.elapsed()
         );
+    }
+}
+
+#[test]
+fn minimizing_keeps_zero_client_rect_and_reopen_preserves_sidebar_state() {
+    for sidebar_collapsed in [false, true] {
+        let mut renderer = Renderer::open_with(
+            ViewState {
+                position: Some((40, 40)),
+                sidebar_collapsed,
+                ..Default::default()
+            },
+            false,
+        );
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut opened = false;
+        let mut saw_geometry = false;
+        while !(opened && saw_geometry) {
+            let event = renderer
+                .events
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("renderer did not report initial opened and geometry events");
+            match event {
+                UiEvent::Error(error) => panic!("renderer error: {error}"),
+                UiEvent::Opened { .. } => opened = true,
+                UiEvent::Geometry { view, .. } => {
+                    assert_eq!(view.sidebar_collapsed, sidebar_collapsed);
+                    saw_geometry = true;
+                }
+                _ => {}
+            }
+        }
+        let hwnd = renderer.window();
+        assert_visible_and_responsive(hwnd, false);
+        unsafe { ShowWindowAsync(hwnd, SW_SHOWMINNOACTIVE) };
+        wait_until(|| unsafe { IsIconic(hwnd) != 0 });
+        let mut client = RECT::default();
+        assert_ne!(unsafe { GetClientRect(hwnd, &mut client) }, 0);
+        assert_eq!(
+            (client.right - client.left, client.bottom - client.top),
+            (0, 0),
+            "minimized frameless window must keep a 0x0 client area"
+        );
+        renderer.command(WindowCommand::Show);
+        assert_visible_and_responsive(hwnd, false);
+        assert_ne!(unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) }, 0);
+        let UiEvent::Close(closed_view) =
+            renderer.event(|event| matches!(event, UiEvent::Close(_)))
+        else {
+            unreachable!()
+        };
+        assert_eq!(closed_view.sidebar_collapsed, sidebar_collapsed);
+        renderer.command(WindowCommand::Destroy);
+        renderer.stopped();
     }
 }

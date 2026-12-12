@@ -156,10 +156,40 @@ component TelemetryCell inherits Rectangle {
 export component HomePage inherits PageSurface {
     property <bool> any-proxy: UiData.proxy-system || UiData.proxy-tun || UiData.proxy-pac;
     property <bool> combined-proxy: UiData.proxy-tun && (UiData.proxy-system || UiData.proxy-pac);
-    property <bool> controls-enabled: UiData.running && !UiData.working && !UiData.protected && !UiData.protection-pending;
-    property <bool> system-error: UiData.retry-core || (UiData.proxy-system && (!UiData.running || UiData.network-alert != ""));
-    property <bool> tun-error: UiData.retry-core || (UiData.proxy-tun && (!UiData.running || UiData.network-alert != ""));
-    property <bool> pac-error: UiData.retry-core || (UiData.proxy-pac && (UiData.pac-error != "" || !UiData.running || UiData.network-alert != ""));
+    property <bool> controls-enabled: UiData.running && !UiData.working && !UiData.core-reloading && !UiData.protected && !UiData.protection-pending;
+    property <bool> system-error: (UiData.retry-core && !UiData.core-starting) || (UiData.proxy-system && (!UiData.running || UiData.network-alert != ""));
+    property <bool> tun-error: (UiData.retry-core && !UiData.core-starting) || (UiData.proxy-tun && (!UiData.running || UiData.network-alert != ""));
+    property <bool> pac-error: (UiData.retry-core && !UiData.core-starting) || (UiData.proxy-pac && (UiData.pac-error != "" || !UiData.running || UiData.network-alert != ""));
+    property <int> status-loading: UiData.core-starting ? 1 : UiData.core-reloading ? 2 : 0;
+    property <int> status-tone: UiData.core-starting ? 2 : UiData.core-reloading ? 0 : UiData.running && root.any-proxy ? 1 : 4;
+    property <string> status-text: UiData.core-starting ? (!UiData.ready ? @tr("正在初始化") : @tr("内核启动中"))
+        : UiData.core-reloading ? @tr("重新加载中")
+        : "● " + (!UiData.running ? @tr("内核未启动") : root.any-proxy ? @tr("已连接") : @tr("仅端口代理"));
+    property <string> status-caption-full: UiData.core-starting
+        ? (!UiData.ready ? @tr("正在初始化内核与配置…") : @tr("正在启动内核，请稍候…"))
+        : UiData.core-reloading ? @tr("正在重新加载内核配置…")
+        : !UiData.running ? @tr("启动内核以恢复连接")
+        : root.route-summary + "  ·  " + root.mode-label + @tr("模式  ·  点击节点可切换");
+    property <string> status-caption-compact: UiData.core-starting
+        ? (!UiData.ready ? @tr("正在初始化内核与配置…") : @tr("正在启动内核，请稍候…"))
+        : UiData.core-reloading ? @tr("正在重新加载内核配置…")
+        : !UiData.running ? @tr("启动内核以恢复连接")
+        : root.route-summary + "  ·  " + root.mode-label + @tr("模式");
+    property <string> power-label: UiData.core-starting ? @tr("内核启动中")
+        : UiData.core-reloading ? @tr("内核重新加载中")
+        : UiData.retry-core ? @tr("重试启动")
+        : root.combined-proxy ? @tr("关闭全部代理")
+        : UiData.proxy-tun ? @tr("关闭 TUN")
+        : UiData.proxy-system ? @tr("关闭系统代理")
+        : UiData.proxy-pac ? @tr("关闭 PAC 模式")
+        : @tr("开启系统代理");
+    property <bool> power-enabled: (UiData.ready || UiData.retry-core) && !UiData.working && !UiData.core-reloading && (UiData.retry-core || (!UiData.core-starting && !UiData.protected && !UiData.protection-pending)) && UiData.modal == 0 && !UiData.notice-modal;
+    property <string> route-cell-value: UiData.core-starting ? @tr("启动中")
+        : UiData.core-reloading ? @tr("重载中")
+        : UiData.running ? root.route-summary : @tr("未运行");
+    property <color> route-cell-color: UiData.core-starting ? Theme.warning
+        : UiData.core-reloading ? Theme.accent
+        : UiData.running && root.any-proxy ? Theme.ink : Theme.muted;
     property <bool> split-hero: root.width >= 660px && Theme.text-scale <= 1.25;
     property <length> hero-controls-width: root.split-hero
         ? max(240px, (root.width - 10px) * 0.58 - 28px)
@@ -213,8 +243,9 @@ export component HomePage inherits PageSurface {
                                     HorizontalLayout {
                                         spacing: 8px; cross-axis-alignment: center;
                                         Badge {
-                                            text: "● " + (!UiData.running ? @tr("内核未启动") : root.any-proxy ? @tr("已连接") : @tr("仅端口代理"));
-                                            tone: UiData.running && root.any-proxy ? 1 : 4;
+                                            text: root.status-text;
+                                            tone: root.status-tone;
+                                            loading-kind: root.status-loading;
                                         }
                                         Caption { text: UiData.profile; preferred-width: 0px; font-size: 12px * Theme.text-scale; }
                                     }
@@ -229,20 +260,16 @@ export component HomePage inherits PageSurface {
                                     }
                                     Caption {
                                         font-size: 12px * Theme.text-scale;
-                                        text: !UiData.running ? @tr("启动内核以恢复连接")
-                                            : root.route-summary + "  ·  " + root.mode-label + @tr("模式  ·  点击节点可切换");
+                                        text: root.status-caption-full;
                                     }
                                 }
                                 ConnectionPower {
                                     width: 46px; height: 46px;
                                     connected: UiData.running && root.any-proxy;
-                                    label: UiData.retry-core ? @tr("重试启动")
-                                        : root.combined-proxy ? @tr("关闭全部代理")
-                                        : UiData.proxy-tun ? @tr("关闭 TUN")
-                                        : UiData.proxy-system ? @tr("关闭系统代理")
-                                        : UiData.proxy-pac ? @tr("关闭 PAC 模式")
-                                        : @tr("开启系统代理");
-                                    enabled: (UiData.ready || UiData.retry-core) && !UiData.working && (UiData.retry-core || (!UiData.protected && !UiData.protection-pending)) && UiData.modal == 0 && !UiData.notice-modal;
+                                    starting: UiData.core-starting;
+                                    reloading: UiData.core-reloading;
+                                    label: root.power-label;
+                                    enabled: root.power-enabled;
                                     clicked => {
                                         if UiData.retry-core { UiActions.dispatch(Intent.restart-core, "", ""); }
                                         else { UiActions.dispatch(Intent.proxy-mode, root.any-proxy ? "2" : "0", ""); }
@@ -313,8 +340,8 @@ export component HomePage inherits PageSurface {
                             Rectangle { width: 1px; background: Theme.subtle-line; }
                             TelemetryCell {
                                 title: @tr("当前接管");
-                                value: UiData.running ? root.route-summary : @tr("未运行");
-                                value-color: UiData.running && root.any-proxy ? Theme.ink : Theme.muted;
+                                value: root.route-cell-value;
+                                value-color: root.route-cell-color;
                                 detail: root.mode-label + @tr("模式");
                             }
                         }
@@ -346,8 +373,9 @@ export component HomePage inherits PageSurface {
                                     HorizontalLayout {
                                         spacing: 8px; cross-axis-alignment: center;
                                         Badge {
-                                            text: "● " + (!UiData.running ? @tr("内核未启动") : root.any-proxy ? @tr("已连接") : @tr("仅端口代理"));
-                                            tone: UiData.running && root.any-proxy ? 1 : 4;
+                                            text: root.status-text;
+                                            tone: root.status-tone;
+                                            loading-kind: root.status-loading;
                                         }
                                         Caption { text: UiData.profile; preferred-width: 0px; }
                                     }
@@ -361,19 +389,16 @@ export component HomePage inherits PageSurface {
                                         TouchArea { mouse-cursor: pointer; clicked => { UiActions.dispatch(Intent.navigate, "1", ""); } }
                                     }
                                     Caption {
-                                        text: !UiData.running ? @tr("启动内核以恢复连接") : root.route-summary + "  ·  " + root.mode-label + @tr("模式");
+                                        text: root.status-caption-compact;
                                     }
                                 }
                                 ConnectionPower {
                                     width: 44px; height: 44px;
                                     connected: UiData.running && root.any-proxy;
-                                    label: UiData.retry-core ? @tr("重试启动")
-                                        : root.combined-proxy ? @tr("关闭全部代理")
-                                        : UiData.proxy-tun ? @tr("关闭 TUN")
-                                        : UiData.proxy-system ? @tr("关闭系统代理")
-                                        : UiData.proxy-pac ? @tr("关闭 PAC 模式")
-                                        : @tr("开启系统代理");
-                                    enabled: (UiData.ready || UiData.retry-core) && !UiData.working && (UiData.retry-core || (!UiData.protected && !UiData.protection-pending)) && UiData.modal == 0 && !UiData.notice-modal;
+                                    starting: UiData.core-starting;
+                                    reloading: UiData.core-reloading;
+                                    label: root.power-label;
+                                    enabled: root.power-enabled;
                                     clicked => {
                                         if UiData.retry-core { UiActions.dispatch(Intent.restart-core, "", ""); }
                                         else { UiActions.dispatch(Intent.proxy-mode, root.any-proxy ? "2" : "0", ""); }
@@ -415,7 +440,7 @@ export component HomePage inherits PageSurface {
                         TelemetryCell { col: 0; row: 0; title: @tr("↓ 下载速率"); value: UiData.running ? UiData.download-rate : "—"; value-color: UiData.running ? Theme.accent : Theme.muted; detail: @tr("累计 {}", UiData.download-total); }
                         TelemetryCell { col: 1; row: 0; title: @tr("↑ 上传速率"); value: UiData.running ? UiData.upload-rate : "—"; value-color: UiData.running ? Theme.success : Theme.muted; detail: @tr("累计 {}", UiData.upload-total); }
                         TelemetryCell { col: 0; row: 1; title: @tr("活跃连接"); value: UiData.running ? UiData.connection-count : "0"; detail: @tr("点击查看连接详情"); interactive: UiData.modal == 0 && !UiData.notice-modal; clicked => { UiActions.dispatch(Intent.navigate, "3", ""); } }
-                        TelemetryCell { col: 1; row: 1; title: @tr("当前接管"); value: UiData.running ? root.route-summary : @tr("未运行"); value-color: UiData.running && root.any-proxy ? Theme.ink : Theme.muted; detail: root.mode-label + @tr("模式"); }
+                        TelemetryCell { col: 1; row: 1; title: @tr("当前接管"); value: root.route-cell-value; value-color: root.route-cell-color; detail: root.mode-label + @tr("模式"); }
                     }
                 }
             }

@@ -1,8 +1,9 @@
 use crate::test_ui::{
     AndroidActions, AndroidData, AndroidIntent, AndroidWindow, ConnectionDetailSnapshot,
-    ConnectionDetailStatus, DetailItem, MobileActions, MobileData, MobileIntent, MobileView,
-    RequestDiagnosticsRow, RequestDiagnosticsSnapshotStatus, RequestDiagnosticsStatus,
-    SelectOption, Theme, UiGeometry, YamlDocument,
+    ConnectionDetailStatus, DetailItem, MobileActions, MobileData, MobileImportPluginItem,
+    MobileIntent, MobileView, PluginFieldItem, ProfileItem, RequestDiagnosticsRow,
+    RequestDiagnosticsSnapshotStatus, RequestDiagnosticsStatus, SelectOption, Theme, UiGeometry,
+    YamlDocument,
 };
 use slint::{
     ComponentHandle, LogicalPosition, Model, PhysicalSize, Rgb8Pixel,
@@ -907,5 +908,269 @@ fn android_backup_scopes_require_the_rendered_preview_before_confirmation() {
             (AndroidIntent::BackupConfirm, "rendered-preview".into()),
             (AndroidIntent::BackupCancel, "rendered-preview".into())
         ],
+    );
+}
+
+#[test]
+fn android_import_plugin_views_render_forms_catalog_and_reauth_actions() {
+    let controls = AndroidControls::new(2);
+    controls.adapter.set_size(PhysicalSize::new(740, 1400));
+    let data = controls.window.global::<MobileData>();
+    let view = controls.window.global::<MobileView>();
+
+    // 1) Subscriptions page plugin badge & plugin manager button.
+    controls.window.set_current_page(2);
+    data.set_profiles(
+        Rc::new(slint::VecModel::from(vec![ProfileItem {
+            id: "p-nextin".into(),
+            name: "Nextin Subscription".into(),
+            source: "plugin://ive4.nextin".into(),
+            detail: "10 GiB".into(),
+            active: true,
+            local: false,
+            builtin: false,
+            plugin: true,
+            plugin_label: "插件".into(),
+        }]))
+        .into(),
+    );
+    controls.render();
+    assert!(controls.targets.borrow().contains_key("profile:p-nextin"));
+    assert!(controls.targets.borrow().contains_key("profile-plugins"));
+    controls.click("profile-plugins", None);
+    assert_eq!(controls.window.get_current_detail(), 23);
+    assert!(
+        controls
+            .requests
+            .borrow()
+            .iter()
+            .any(|(intent, _, _)| *intent == MobileIntent::ImportPluginOpen)
+    );
+
+    // 2) Import plugin manager page renders installed catalog cards & dispatches actions.
+    data.set_import_plugins(
+        Rc::new(slint::VecModel::from(vec![MobileImportPluginItem {
+            id: "ive4.nextin".into(),
+            name: "Nextin".into(),
+            version: "0.2.0".into(),
+            description: "Nextin panel importer".into(),
+            enabled: true,
+            before_activate: true,
+            source: "nextin://install-config?".into(),
+            error: "".into(),
+            invalid: false,
+        }]))
+        .into(),
+    );
+    controls.render();
+    controls.requests.borrow_mut().clear();
+    controls.click("import-plugin-toggle:ive4.nextin", None);
+    assert_eq!(
+        controls.requests.borrow().as_slice(),
+        &[(
+            MobileIntent::ImportPluginAction,
+            "toggle".to_owned(),
+            "ive4.nextin".to_owned()
+        )]
+    );
+    controls.requests.borrow_mut().clear();
+    controls.click("import-plugin-remove:ive4.nextin", None);
+    assert_eq!(
+        controls.requests.borrow().as_slice(),
+        &[(
+            MobileIntent::ImportPluginAction,
+            "remove".to_owned(),
+            "ive4.nextin".to_owned()
+        )]
+    );
+    controls.requests.borrow_mut().clear();
+    controls.click("import-plugin-use:ive4.nextin", None);
+    assert_eq!(
+        controls.requests.borrow().as_slice(),
+        &[(
+            MobileIntent::ImportPluginAction,
+            "use".to_owned(),
+            "ive4.nextin".to_owned()
+        )]
+    );
+
+    // 3) Details editor (detail = 3) plugin mode + dynamic Protocol v2 form.
+    view.set_selected_id("".into());
+    view.set_profile_name("".into());
+    controls.window.set_current_detail(3);
+    controls.render();
+    controls.requests.borrow_mut().clear();
+    controls.click("import-mode-plugin", None);
+    assert_eq!(
+        controls.requests.borrow().as_slice(),
+        &[(MobileIntent::ImportMode, "plugin".to_owned(), "".to_owned())]
+    );
+    data.set_import_mode("plugin".into());
+    data.set_import_plugin_options(Rc::new(slint::VecModel::from(vec!["Nextin".into()])).into());
+    data.set_import_plugin_ids(Rc::new(slint::VecModel::from(vec!["ive4.nextin".into()])).into());
+    data.set_import_plugin_selected_id("ive4.nextin".into());
+    data.set_import_plugin_selected_label("Nextin".into());
+    data.set_import_plugin_selected_summary("Nextin panel importer".into());
+    data.set_import_plugin_selected_before_activate(true);
+    data.set_import_plugin_show_input(true);
+    data.set_import_plugin_input_label("导入链接".into());
+    data.set_import_plugin_input_placeholder("nextin://install-config?url=...".into());
+    data.set_import_plugin_has_advanced(true);
+    data.set_import_plugin_expand_advanced(false);
+    data.set_import_plugin_can_submit(true);
+    data.set_import_plugin_fields(
+        Rc::new(slint::VecModel::from(vec![
+            PluginFieldItem {
+                key: "import_mode".into(),
+                label: "导入方式".into(),
+                kind: "select".into(),
+                required: true,
+                placeholder: "".into(),
+                description: "选择导入来源".into(),
+                advanced: false,
+                visible: true,
+                initial_value: "panel_login".into(),
+                checked: false,
+                selected_value: "panel_login".into(),
+                selected_label: "面板账号密码登录".into(),
+                option_values: Rc::new(slint::VecModel::from(vec![
+                    "panel_login".into(),
+                    "link".into(),
+                ]))
+                .into(),
+                option_labels: Rc::new(slint::VecModel::from(vec![
+                    "面板账号密码登录".into(),
+                    "Nextin 导入链接".into(),
+                ]))
+                .into(),
+                has_saved_secret: false,
+                clear_secret: false,
+                reset_revision: 1,
+            },
+            PluginFieldItem {
+                key: "panel_url".into(),
+                label: "面板地址".into(),
+                kind: "text".into(),
+                required: true,
+                placeholder: "https://panel.example.invalid".into(),
+                description: "".into(),
+                advanced: false,
+                visible: true,
+                initial_value: "".into(),
+                checked: false,
+                selected_value: "".into(),
+                selected_label: "".into(),
+                option_values: Default::default(),
+                option_labels: Default::default(),
+                has_saved_secret: false,
+                clear_secret: false,
+                reset_revision: 1,
+            },
+            PluginFieldItem {
+                key: "remember".into(),
+                label: "记住选项".into(),
+                kind: "checkbox".into(),
+                required: false,
+                placeholder: "".into(),
+                description: "".into(),
+                advanced: false,
+                visible: true,
+                initial_value: "".into(),
+                checked: false,
+                selected_value: "".into(),
+                selected_label: "".into(),
+                option_values: Default::default(),
+                option_labels: Default::default(),
+                has_saved_secret: false,
+                clear_secret: false,
+                reset_revision: 1,
+            },
+            PluginFieldItem {
+                key: "get_config_url".into(),
+                label: "GetConfig".into(),
+                kind: "text".into(),
+                required: false,
+                placeholder: "".into(),
+                description: "".into(),
+                advanced: true,
+                visible: true,
+                initial_value: "".into(),
+                checked: false,
+                selected_value: "".into(),
+                selected_label: "".into(),
+                option_values: Default::default(),
+                option_labels: Default::default(),
+                has_saved_secret: false,
+                clear_secret: false,
+                reset_revision: 1,
+            },
+        ]))
+        .into(),
+    );
+    controls.render();
+    assert!(
+        controls
+            .targets
+            .borrow()
+            .contains_key("import-plugin-select")
+    );
+    assert!(
+        controls
+            .targets
+            .borrow()
+            .contains_key("import-plugin-raw-input")
+    );
+    assert!(
+        controls
+            .targets
+            .borrow()
+            .contains_key("plugin-field:import_mode")
+    );
+    assert!(
+        controls
+            .targets
+            .borrow()
+            .contains_key("plugin-field:panel_url")
+    );
+    assert!(
+        !controls
+            .targets
+            .borrow()
+            .contains_key("plugin-field:get_config_url")
+    );
+    controls.click("plugin-toggle-advanced", None);
+    assert!(
+        controls
+            .targets
+            .borrow()
+            .contains_key("plugin-field:get_config_url")
+    );
+    controls.requests.borrow_mut().clear();
+    controls.click("plugin-field:remember", None);
+    assert_eq!(
+        controls.requests.borrow().as_slice(),
+        &[(
+            MobileIntent::ImportPluginField,
+            "remember".to_owned(),
+            "true".to_owned()
+        )]
+    );
+
+    // 4) Notice re-auth button triggers ImportPluginReauth("open").
+    controls.window.set_current_detail(0);
+    view.set_notice_error(true);
+    view.set_notice_critical(false);
+    view.set_notice_reauth_profile("p-nextin".into());
+    controls.window.invoke_notify("会话已失效".into());
+    controls.render();
+    controls.requests.borrow_mut().clear();
+    controls.click("notice-reauth", None);
+    assert_eq!(
+        controls.requests.borrow().as_slice(),
+        &[(
+            MobileIntent::ImportPluginReauth,
+            "p-nextin".to_owned(),
+            "open".to_owned()
+        )]
     );
 }

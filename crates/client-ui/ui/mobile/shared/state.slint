@@ -1,6 +1,6 @@
 // Mobile presentation contract. Native hosts supply data and execute requests.
 // Only domain row types are reused; mobile views never read desktop UiData.
-import { GroupItem, ProfileItem, ConnectionItem, RuleItem, LogItem, CategoryItem, ReportItem, DetailItem, FakeIpExclusionItem, OverviewItem } from "../../models.slint";
+import { GroupItem, ProfileItem, PluginFieldItem, ConnectionItem, RuleItem, LogItem, CategoryItem, ReportItem, DetailItem, FakeIpExclusionItem, OverviewItem } from "../../models.slint";
 import { ControlAccess } from "../../components/control-access.slint";
 import { YamlDocument } from "../../components/yaml-document.slint";
 
@@ -13,6 +13,7 @@ export enum MobileIntent {
     site-start, site-cancel, site-category, site-filter, site-retest, site-probe, site-detail, claude-start, claude-browser-retry, claude-cancel, claude-protection, export-report,
     appearance, appearance-style, theme-choice, accent, text-scale, language, dns-override, ipv6, udp, save-ports, interval, subscription-interval, subscription-group-conflict, subscription-conflict-resolve, update-interval, geo-interval, update-geo, geo-source, check-update, install-update, cancel-update, open-release, update-prereleases, fake-ip, fake-ip-add, fake-ip-remove, fake-ip-restore-defaults, fake-ip-filter-preset, open-guide,
     hide-seasonal-greeting, open-website, import-theme, remove-theme, export-theme-prompt,
+    import-plugin-open, import-plugin-action, import-mode, import-plugin-select, import-plugin-input, import-plugin-field, import-plugin-clear-secret, import-plugin-reauth, edit-profile-open,
     request-diagnostics,
 }
 export global MobileActions {
@@ -41,6 +42,18 @@ export struct RequestDiagnosticsRow {
 export struct SelectOption {
     id: string,
     label: string,
+}
+
+export struct MobileImportPluginItem {
+    id: string,
+    name: string,
+    version: string,
+    description: string,
+    enabled: bool,
+    before-activate: bool,
+    source: string,
+    error: string,
+    invalid: bool,
 }
 
 export global MobileData {
@@ -178,6 +191,34 @@ export global MobileData {
     in-out property <string> subscription-conflict-description;
     in-out property <string> update-interval: "360";
     in-out property <string> geo-interval: "1440";
+    in-out property <[MobileImportPluginItem]> import-plugins;
+    in-out property <bool> import-plugin-busy;
+    in-out property <string> import-plugin-error;
+    in-out property <int> import-plugin-install-reset;
+    in-out property <string> import-mode: "standard";
+    in-out property <[string]> import-plugin-options;
+    in-out property <[string]> import-plugin-ids;
+    in-out property <string> import-plugin-selected-id;
+    in-out property <string> import-plugin-selected-label;
+    in-out property <string> import-plugin-selected-summary;
+    in-out property <bool> import-plugin-selected-before-activate;
+    in-out property <bool> import-plugin-show-input;
+    in-out property <bool> import-plugin-input-required;
+    in-out property <string> import-plugin-input-label;
+    in-out property <string> import-plugin-input-placeholder;
+    in-out property <string> import-plugin-input-description;
+    in-out property <string> import-plugin-input-initial;
+    in-out property <int> import-plugin-input-reset;
+    in-out property <[PluginFieldItem]> import-plugin-fields;
+    in-out property <bool> import-plugin-has-advanced;
+    in-out property <bool> import-plugin-expand-advanced;
+    in-out property <bool> import-plugin-can-submit;
+    in-out property <bool> edit-is-plugin;
+    in-out property <string> edit-plugin-name;
+    in-out property <bool> edit-plugin-missing;
+    in-out property <bool> edit-plugin-has-session;
+    in-out property <bool> edit-plugin-reauth-mode;
+    in-out property <string> edit-plugin-reauth-message;
 }
 
 // Navigation and editing state is separate from both domain and platform state.
@@ -255,6 +296,7 @@ export global MobileView {
     in-out property <bool> notice-error;
     in-out property <bool> notice-critical;
     in-out property <bool> notice-recover-network;
+    in-out property <string> notice-reauth-profile;
     out property <bool> notice-modal: self.notice != "" && self.notice-critical;
     in-out property <int> notice-revision;
     in-out property <float> notice-elapsed;
