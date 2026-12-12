@@ -11397,8 +11397,9 @@ class ReleaseTests(unittest.TestCase):
             files = release.download_package_files(
                 artifact_client, 88, 77, self.commit, version, Path(directory)/'mac-win', platforms='mac-win')
             self.assertEqual(len(files), 8)
+            self.version = version
+            self.tag = tag
             publisher = self.PublisherClient(self)
-            publisher.release = None
             with patch.object(release, 'verify_tag'), patch.object(release, 'find_release', return_value=None):
                 release.publish(publisher, self.commit, tag, notes, files)
             self.assertEqual(publisher.release['name'], f'Peko {version}')
