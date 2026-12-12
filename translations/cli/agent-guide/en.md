@@ -25,7 +25,7 @@ Keep the default credential redaction. Review reports before sharing them, inclu
 
 ## Project links
 
-- [GitHub repository](https://github.com/Fu021/Clash-of-Rust)
-- [Documentation index](https://github.com/Fu021/Clash-of-Rust/blob/main/docs/README.md)
-- [CLI reference](https://github.com/Fu021/Clash-of-Rust/blob/main/docs/cli.md)
+- [GitHub repository](https://github.com/Ive4/Clash-of-Rust)
+- [Documentation index](https://github.com/Ive4/Clash-of-Rust/blob/main/docs/README.md)
+- [CLI reference](https://github.com/Ive4/Clash-of-Rust/blob/main/docs/cli.md)
 - [Issue forms](https://github.com/Fu021/Clash-of-Rust/issues/new/choose)

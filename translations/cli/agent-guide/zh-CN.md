@@ -25,7 +25,7 @@ cor diagnose --offline --json
 
 ## 项目入口
 
-- [GitHub 仓库](https://github.com/Fu021/Clash-of-Rust)
-- [文档导航](https://github.com/Fu021/Clash-of-Rust/blob/main/docs/README.md)
-- [CLI 命令参考](https://github.com/Fu021/Clash-of-Rust/blob/main/docs/cli.md)
+- [GitHub 仓库](https://github.com/Ive4/Clash-of-Rust)
+- [文档导航](https://github.com/Ive4/Clash-of-Rust/blob/main/docs/README.md)
+- [CLI 命令参考](https://github.com/Ive4/Clash-of-Rust/blob/main/docs/cli.md)
 - [Issue 表单](https://github.com/Fu021/Clash-of-Rust/issues/new/choose)

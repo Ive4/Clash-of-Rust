@@ -96,7 +96,7 @@ fn agent_guide_is_discoverable_localized_and_available_offline() {
         let markdown = run(&["--lang", language, "agent", "guide"]);
         assert!(markdown.starts_with(&format!("# Clash of Rust · {heading}\n")));
         assert!(
-            markdown.contains("https://github.com/Fu021/Clash-of-Rust/blob/main/docs/README.md")
+            markdown.contains("https://github.com/Ive4/Clash-of-Rust/blob/main/docs/README.md")
         );
         for format in ["--json", "--jsonl"] {
             let json = run(&["agent", "guide", format, "--lang", language]);
