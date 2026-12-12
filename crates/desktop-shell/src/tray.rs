@@ -195,9 +195,7 @@ impl State {
             self.running,
             self.starting,
             self.reloading,
-            self.proxy.system_proxy,
             self.proxy.tun,
-            self.proxy.pac,
             self.protected,
             self.error,
         )

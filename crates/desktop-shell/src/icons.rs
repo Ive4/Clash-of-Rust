@@ -62,9 +62,7 @@ pub fn status_from_state(
     running: bool,
     starting: bool,
     reloading: bool,
-    system_proxy: bool,
     tun: bool,
-    pac: bool,
     protected: bool,
     error: bool,
 ) -> Status {
@@ -79,7 +77,6 @@ pub fn status_from_state(
     } else if tun {
         Status::Tun
     } else {
-        let _ = (system_proxy, pac);
         Status::Proxy
     }
 }
@@ -178,31 +175,31 @@ mod tests {
     #[test]
     fn status_priority_and_animator_stepping() {
         assert_eq!(
-            status_from_state(false, false, false, false, false, false, false, false),
+            status_from_state(false, false, false, false, false, false),
             Status::Idle
         );
         assert_eq!(
-            status_from_state(false, true, false, false, false, false, true, true),
+            status_from_state(false, true, false, false, true, true),
             Status::Starting
         );
         assert_eq!(
-            status_from_state(true, false, true, false, true, false, false, false),
+            status_from_state(true, false, true, true, false, false),
             Status::Starting
         );
         assert_eq!(
-            status_from_state(true, false, false, false, true, false, true, true),
+            status_from_state(true, false, false, true, true, true),
             Status::Error
         );
         assert_eq!(
-            status_from_state(true, false, false, false, true, false, true, false),
+            status_from_state(true, false, false, true, true, false),
             Status::Guard
         );
         assert_eq!(
-            status_from_state(true, false, false, false, true, false, false, false),
+            status_from_state(true, false, false, true, false, false),
             Status::Tun
         );
         assert_eq!(
-            status_from_state(true, false, false, true, false, false, false, false),
+            status_from_state(true, false, false, false, false, false),
             Status::Proxy
         );
 
