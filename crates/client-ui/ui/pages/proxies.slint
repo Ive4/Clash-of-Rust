@@ -18,10 +18,10 @@ component NodeCard inherits ContentPanel {
     in property <bool> group-active: false;
     callback detail-requested();
     preferred-width: 0px; min-width: 0px; horizontal-stretch: 1;
-    vertical-padding: root.list-view ? 5px : 11px;
-    horizontal-padding: root.list-view ? 12px : 15px;
-    gap: root.list-view ? 2px : 5px;
-    border-radius: 12px;
+    vertical-padding: root.list-view ? 3px : 6px;
+    horizontal-padding: 10px;
+    gap: root.list-view ? 2px : 3px;
+    border-radius: 10px;
     drop-shadow-blur: node.selected && root.group-active ? 12px : 0px;
     drop-shadow-offset-y: node.selected && root.group-active ? 2px : 0px;
     drop-shadow-color: node.selected && root.group-active ? Theme.accent.transparentize(0.82) : transparent;
@@ -30,57 +30,75 @@ component NodeCard inherits ContentPanel {
     border-width: node.selected && root.group-active ? 1.5px : 1px;
     border-color: node.selected && root.group-active ? Theme.accent : node.selected ? Theme.accent.with-alpha(0.35) : Theme.line;
     background: node.selected ? (root.group-active ? Theme.accent-wash : Theme.seasonal ? Theme.raised : Theme.inset) : Theme.seasonal ? Theme.raised : Theme.glass-card;
-    if root.list-view: HorizontalLayout { spacing: Theme.content-gap; cross-axis-alignment: center;
+    if root.list-view: HorizontalLayout { spacing: 6px; cross-axis-alignment: center;
         Rectangle {
             width: 6px; height: 6px; border-radius: 3px;
             horizontal-stretch: 0; vertical-stretch: 0;
             background: Theme.tone-color(root.node.tone);
         }
-        Label { text: root.node.name; preferred-width: 0px; font-size: 14px * Theme.text-scale; font-weight: root.node.selected ? 600 : 500; }
+        Label { text: root.node.name; preferred-width: 0px; font-size: 13px * Theme.text-scale; font-weight: root.node.selected ? 600 : 500; horizontal-alignment: left; }
         if root.node.selected: Badge {
+            compact: true; font-size: 11px * Theme.text-scale;
             text: root.group-active
                 ? (root.selectable ? @tr("当前使用") : @tr("当前命中"))
                 : (root.selectable ? @tr("组内已选") : @tr("自动命中"));
             tone: root.group-active ? 0 : 4;
         }
-        ActionButton { geometry-key: "node-delay:" + root.node.name; text: root.node.delay; width: 78px; compact: true; quiet: true; spinner: root.node.testing; text-color: Theme.tone-color(root.node.tone); enabled: UiData.running && !UiData.working && !root.node.testing;
+        ActionButton { geometry-key: "node-delay:" + root.node.name; text: root.node.delay; width: 68px; dense: true; compact: true; quiet: true; spinner: root.node.testing; text-color: Theme.tone-color(root.node.tone); enabled: UiData.running && !UiData.working && !root.node.testing;
             accessible-label: root.node.testing ? @tr("正在测速 {}", root.node.name) : @tr("测速 {}，{}", root.node.name, root.node.delay);
             clicked => { UiActions.dispatch(Intent.node-delay, root.node.name, ""); }
         }
-        ActionButton { geometry-key: "node-detail:" + root.node.name; text: root.detailed ? @tr("收起") : @tr("详情"); compact: true; quiet: true; clicked => { root.detail-requested(); } }
+        ActionButton { geometry-key: "node-detail:" + root.node.name; text: root.detailed ? @tr("收起") : @tr("详情"); dense: true; compact: true; quiet: true; clicked => { root.detail-requested(); } }
     }
-    if !root.list-view: GridLayout { spacing: Theme.content-gap;
-        HorizontalLayout { col: 0; row: 0; colspan: 3; cross-axis-alignment: center; spacing: Theme.content-gap;
+    if !root.list-view: VerticalLayout { spacing: 3px;
+        HorizontalLayout { cross-axis-alignment: center; spacing: 5px;
             Rectangle {
                 width: 6px; height: 6px; border-radius: 3px;
                 horizontal-stretch: 0; vertical-stretch: 0;
                 background: Theme.tone-color(root.node.tone);
             }
-            Label { text: root.node.name; preferred-width: 0px; font-size: 14px * Theme.text-scale; font-weight: root.node.selected ? 600 : 500; }
+            Label { text: root.node.name; preferred-width: 0px; font-size: 13px * Theme.text-scale; font-weight: root.node.selected ? 600 : 500; horizontal-alignment: left; }
             if root.node.selected: Badge {
+                compact: true; font-size: 11px * Theme.text-scale;
                 text: root.group-active
                     ? (root.selectable ? @tr("当前使用") : @tr("当前命中"))
                     : (root.selectable ? @tr("组内已选") : @tr("自动命中"));
                 tone: root.group-active ? 0 : 4;
             }
         }
-        Rectangle { col: 0; row: 1; min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
-            if !Theme.seasonal: Caption { text: root.node.kind; }
-            if Theme.seasonal: Badge {
-                x: 0px; y: (parent.height - self.height) / 2;
-                text: root.node.kind; tone: 4; width-limit: parent.width;
+        HorizontalLayout { cross-axis-alignment: center; spacing: 3px;
+            kind-slot := Rectangle { min-width: 0px; preferred-width: 0px; horizontal-stretch: 1; height: detail-btn.height;
+                if UiGeometry.enabled: GeometryTarget {
+                    key: "node-kind:" + root.node.name;
+                    bounds: Theme.seasonal
+                        ? [kind-slot.absolute-position.x, kind-slot.absolute-position.y, kind-slot.width, kind-slot.height]
+                        : [kind-caption.absolute-position.x, kind-caption.absolute-position.y, kind-caption.width, kind-caption.height];
+                }
+                kind-caption := Caption {
+                    visible: !Theme.seasonal;
+                    x: 0px; y: 0px; width: parent.width; height: parent.height;
+                    text: root.node.kind;
+                    font-size: 11.5px * Theme.text-scale;
+                    horizontal-alignment: left;
+                }
+                if Theme.seasonal: Badge {
+                    x: 0px; y: (parent.height - self.height) / 2;
+                    text: root.node.kind; tone: 4; compact: true;
+                    font-size: 11px * Theme.text-scale;
+                    width-limit: parent.width;
+                }
+            }
+            detail-btn := ActionButton { geometry-key: "node-detail:" + root.node.name; text: root.detailed ? @tr("收起") : @tr("详情"); dense: true; compact: true; quiet: true; clicked => { root.detail-requested(); } }
+            ActionButton { geometry-key: "node-delay:" + root.node.name; text: root.node.delay; dense: true; compact: true; quiet: true; spinner: root.node.testing; text-color: Theme.tone-color(root.node.tone); enabled: UiData.running && !UiData.working && !root.node.testing;
+                accessible-label: root.node.testing ? @tr("正在测速 {}", root.node.name) : @tr("测速 {}，{}", root.node.name, root.node.delay);
+                clicked => { UiActions.dispatch(Intent.node-delay, root.node.name, ""); }
             }
         }
-        ActionButton { col: 1; row: 1; geometry-key: "node-detail:" + root.node.name; text: root.detailed ? @tr("收起") : @tr("详情"); compact: true; quiet: true; clicked => { root.detail-requested(); } }
-        ActionButton { col: 2; row: 1; geometry-key: "node-delay:" + root.node.name; text: root.node.delay; compact: true; quiet: true; spinner: root.node.testing; text-color: Theme.tone-color(root.node.tone); enabled: UiData.running && !UiData.working && !root.node.testing;
-            accessible-label: root.node.testing ? @tr("正在测速 {}", root.node.name) : @tr("测速 {}，{}", root.node.name, root.node.delay);
-            clicked => { UiActions.dispatch(Intent.node-delay, root.node.name, ""); }
-        }
     }
-    if root.detailed: VerticalLayout { spacing: Theme.content-gap;
-        Caption { text: @tr("完整名称：{}", root.node.name); wrap: word-wrap; }
-        Caption { text: @tr("协议：{}", root.node.kind); wrap: word-wrap; }
-        if root.node.details != "": Caption { text: @tr("当前链路：{}", root.node.details); wrap: word-wrap; }
+    if root.detailed: VerticalLayout { spacing: 3px;
+        Caption { text: @tr("完整名称：{}", root.node.name); font-size: 11.5px * Theme.text-scale; horizontal-alignment: left; vertical-alignment: top; wrap: word-wrap; height: self.preferred-height; }
+        Caption { text: @tr("协议：{}", root.node.kind); font-size: 11.5px * Theme.text-scale; horizontal-alignment: left; vertical-alignment: top; wrap: word-wrap; height: self.preferred-height; }
+        if root.node.details != "": Caption { text: @tr("当前链路：{}", root.node.details); font-size: 11.5px * Theme.text-scale; horizontal-alignment: left; vertical-alignment: top; wrap: word-wrap; height: self.preferred-height; }
     }
 }
 export component ProxiesPage inherits PageSurface {
@@ -122,7 +140,7 @@ export component ProxiesPage inherits PageSurface {
                 content-key: UiData.page-offset + "/" + UiData.query + "/" + UiData.node-sort + "/" + UiData.proxy-sub-filter + "/" + (UiData.groups-paginated ? "paged" : "all");
                 content-y <=> UiData.scroll-proxies;
                 for group in UiData.groups: VerticalLayout {
-                padding-bottom: Theme.page-gap;
+                padding-bottom: 10px;
                 group-card := ContentPanel {
                 property <[NodePair]> closing-nodes;
                 property <string> closing-page;
@@ -137,13 +155,13 @@ export component ProxiesPage inherits PageSurface {
                     // last model briefly; leaving the page releases it too.
                     UiActions.dispatch(Intent.toggle-group, group.id, "");
                 }
-                vertical-padding: 14px; gap: 12px;
+                vertical-padding: 11px; gap: 9px;
                 border-radius: 16px;
                 border-color: group.active-route ? Theme.accent.with-alpha(0.55) : Theme.line;
                 HorizontalLayout { cross-axis-alignment: center; spacing: Theme.content-gap;
                     header := Rectangle {
                         GeometryTarget { key: "group:" + group.id; bounds: [header.absolute-position.x, header.absolute-position.y, header.width, header.height]; }
-                        min-width: 0px; preferred-width: 0px; horizontal-stretch: 1; height: max(Theme.control-height, heading.preferred-height);
+                        min-width: 0px; preferred-width: 0px; horizontal-stretch: 1; height: max(32px, heading.preferred-height);
                         heading := HorizontalLayout { spacing: Theme.content-gap; cross-axis-alignment: center;
                             Chevron { expanded: group-card.expanded; }
                             Heading { text: group.title; preferred-width: 0px; font-size: Theme.body-size; }
@@ -164,18 +182,19 @@ export component ProxiesPage inherits PageSurface {
                 }
                 group-body := Disclosure { expanded: group-card.expanded;
                     if group-body.mounted: VerticalLayout {
-                        spacing: Theme.page-gap;
+                        spacing: 8px;
                         grid := CardGrid {
                             list-view: PageViews.nodes-list;
-                            minimum-card-width: 196px;
+                            minimum-card-width: 147px;
+                            card-spacing: PageViews.nodes-list ? 6px : 8px;
                             available-width: self.width;
-                            property <length> column-width: max(0px, (self.width - (self.columns - 1) * Theme.page-gap) / self.columns);
+                            property <length> column-width: max(0px, (self.width - (self.columns - 1) * self.card-spacing) / self.columns);
                             property <[NodePair]> pairs: group.expanded ? group.nodes : group-card.closing-nodes;
                             property <int> count: self.pairs.length == 0 ? 0 : self.pairs.length * 2 - (self.pairs[self.pairs.length - 1].right.valid ? 0 : 1);
                             pure function node(index: int) -> NodeItem {
                                 return mod(index, 2) == 0 ? self.pairs[floor(index / 2)].left : self.pairs[floor(index / 2)].right;
                             }
-                            for row in floor((grid.count + grid.columns - 1) / grid.columns): HorizontalLayout { cross-axis-alignment: start; spacing: Theme.page-gap;
+                            for row in floor((grid.count + grid.columns - 1) / grid.columns): HorizontalLayout { cross-axis-alignment: start; spacing: grid.card-spacing;
                                 for column in grid.columns: VerticalLayout {
                                     width: grid.column-width; alignment: start;
                                     if row * grid.columns + column < grid.count: NodeCard {

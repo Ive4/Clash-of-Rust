@@ -96,6 +96,7 @@ component TrafficCard inherits MCard {
     }
 }
 component ConnectionFeed inherits HomeConnections {
+    stacked: self.available-width < 600px || Theme.text-scale > 1.25;
     items: MobileData.connections; count: MobileData.connection-count; running: MobileData.core-running;
     enabled: !MobileView.modal && !MobileView.notice-modal;
     title-size: MobileTypography.font-size(16); body-size: MobileTypography.font-size(14);
@@ -115,7 +116,7 @@ export component MobileHome inherits PageSurface {
             StatusCard { } TrafficCard { }
             MobileNetworkInfo { width: root.width; available-width: root.width; }
             MobileServices { width: root.width; available-width: root.width; }
-            ConnectionFeed { width: root.width; }
+            ConnectionFeed { width: root.width; available-width: root.width; }
         }
         if root.wide: HorizontalLayout { spacing: MobileTypography.padding; width: root.width;
             VerticalLayout { width: root.column-width; horizontal-stretch: 0; alignment: start; spacing: MobileTypography.gap;
@@ -124,7 +125,7 @@ export component MobileHome inherits PageSurface {
             }
             VerticalLayout { width: root.column-width; horizontal-stretch: 0; alignment: start; spacing: MobileTypography.gap;
                 MobileServices { available-width: root.column-width; }
-                ConnectionFeed { limit: 4; }
+                ConnectionFeed { available-width: root.column-width; limit: 4; }
             }
         }
     }

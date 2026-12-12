@@ -214,6 +214,7 @@ export component ActionButton inherits Rectangle {
     in property <bool> quiet;
     in property <bool> chrome;
     in property <bool> compact;
+    in property <bool> dense;
     in property <bool> focus-on-click: true;
     in property <length> touch-height;
     in property <color> text-color: root.chrome && Theme.seasonal ? Theme.chrome-detail
@@ -229,12 +230,12 @@ export component ActionButton inherits Rectangle {
     accessible-role: button;
     accessible-label: root.text;
     forward-focus: key-scope;
-    height: max(root.touch-height, root.compact ? max(28px, Theme.detail-size * 1.5 + 8px) : Theme.control-height);
+    height: max(root.touch-height, root.dense ? max(22px, 11.5px * Theme.text-scale * 1.4 + 5px) : root.compact ? max(28px, Theme.detail-size * 1.5 + 8px) : Theme.control-height);
     width: root.icon-only ? max(root.height, 32px)
-        : max(root.compact ? (root.spinner ? 56px * Theme.text-scale : 42px) : 68px, button-label.preferred-width + (root.compact ? 16px : 28px) + (root.dropdown ? 20px : 0px));
+        : max(root.dense ? (root.spinner ? 42px * Theme.text-scale : 26px) : root.compact ? (root.spinner ? 56px * Theme.text-scale : 42px) : 68px, button-label.preferred-width + (root.dense ? 8px : root.compact ? 16px : 28px) + (root.dropdown ? 20px : 0px));
     vertical-stretch: 0;
     horizontal-stretch: 0;
-    border-radius: 9px;
+    border-radius: root.dense ? 7px : 9px;
     background: root.chrome && Theme.seasonal ? (root.pressed ? Theme.chrome-active : root.interactive && area.has-hover ? Theme.chrome-hover : transparent)
         : root.primary ? (root.pressed ? Theme.primary.darker(0.15) : Theme.primary-fill)
         : root.success ? Theme.success-wash : root.selected || root.pressed ? Theme.accent-wash
@@ -257,12 +258,12 @@ export component ActionButton inherits Rectangle {
         text: root.text;
         horizontal-alignment: center;
         color: root.text-color;
-        font-size: root.compact ? Theme.detail-size : Theme.body-size;
+        font-size: root.dense ? 11.5px * Theme.text-scale : root.compact ? Theme.detail-size : Theme.body-size;
     }
     if root.spinner: BusySpinner {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
-        size: (root.compact ? 14px : 16px) * Theme.text-scale;
+        size: (root.dense ? 12px : root.compact ? 14px : 16px) * Theme.text-scale;
         fill: root.primary ? Theme.primary-ink : Theme.accent;
     }
     if root.icon-only: Image {
@@ -310,10 +311,11 @@ export component Badge inherits Rectangle {
     in property <int> loading-kind: 0;
     in property <length> width-limit: 320px;
     in property <length> font-size: Theme.detail-size;
+    in property <bool> compact;
     property <color> fg: root.tone == 1 ? Theme.success : root.tone == 2 ? Theme.warning : root.tone == 3 ? Theme.danger : root.tone == 4 ? Theme.secondary : Theme.accent;
     property <length> spinner-size: max(10px, root.font-size * 0.85);
-    height: max(22px, root.font-size * 1.4 + 4px);
-    width: min(label.preferred-width + (root.loading-kind > 0 ? root.spinner-size + 24px : 18px), root.width-limit);
+    height: root.compact ? max(18px, root.font-size * 1.3 + 4px) : max(22px, root.font-size * 1.4 + 4px);
+    width: min(label.preferred-width + (root.loading-kind > 0 ? root.spinner-size + (root.compact ? 18px : 24px) : (root.compact ? 12px : 18px)), root.width-limit);
     horizontal-stretch: 0;
     border-radius: self.height / 2;
     border-width: 1px;

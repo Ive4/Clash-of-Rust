@@ -1,7 +1,115 @@
 import { Motion } from "motion.slint";
 import { Theme } from "../theme/palette.slint";
 import { ConnectionItem } from "../models.slint";
+import { GeometryTarget, UiGeometry } from "geometry.slint";
 import { Label, Caption, Paragraph, Heading, ContentPanel, ActionButton, Divider } from "controls.slint";
+
+component HomeConnectionRow inherits Rectangle {
+    in property <ConnectionItem> item;
+    in property <int> row-index;
+    in property <bool> stacked;
+    in property <bool> last;
+    in property <bool> enabled: true;
+    in property <length> host-column;
+    in property <length> rule-column;
+    in property <length> speed-column;
+    in property <length> body-size;
+    in property <length> caption-size;
+    in property <length> control-size;
+    callback selected();
+    height: body.preferred-height;
+    background: row-area.has-hover ? Theme.chrome-hover : transparent;
+    animate background { duration: Motion.fast; enabled: Motion.active; }
+    row-area := TouchArea {
+        width: parent.width; height: parent.height;
+        enabled: root.enabled; mouse-cursor: pointer;
+        accessible-role: button; accessible-label: root.item.host;
+        accessible-action-default => { if root.enabled { root.selected(); } }
+        clicked => { root.selected(); }
+    }
+    body := VerticalLayout {
+        x: 0px; y: 0px; width: parent.width; height: self.preferred-height; spacing: 0px;
+        if !root.stacked: Rectangle {
+            height: max(48px, max(root.control-size, tabular-content.preferred-height));
+            tabular-content := HorizontalLayout {
+                alignment: start; cross-axis-alignment: center;
+                padding-left: 12px; padding-right: 12px;
+                padding-top: 7px; padding-bottom: 7px;
+                spacing: 12px;
+                row-host := VerticalLayout {
+                    width: root.host-column; horizontal-stretch: 0; spacing: 4px;
+                    Label { text: root.item.host; font-size: root.body-size; font-weight: 500; horizontal-alignment: left; preferred-width: 0px; }
+                    Caption { text: root.item.detail; font-size: root.caption-size; horizontal-alignment: left; preferred-width: 0px; }
+                }
+                row-chain := VerticalLayout {
+                    width: root.rule-column; horizontal-stretch: 0; spacing: 4px;
+                    Caption { text: root.item.route; font-size: root.body-size; horizontal-alignment: left; preferred-width: 0px; }
+                    Caption { text: root.item.rule; font-size: root.caption-size; color: Theme.muted; horizontal-alignment: left; preferred-width: 0px; }
+                }
+                row-down := VerticalLayout {
+                    width: root.speed-column; horizontal-stretch: 0; spacing: 4px;
+                    Label { text: root.item.down; font-size: root.body-size; horizontal-alignment: left; preferred-width: 0px; }
+                    Caption { text: root.item.download; font-size: root.caption-size; color: Theme.muted; horizontal-alignment: left; preferred-width: 0px; }
+                }
+                row-up := VerticalLayout {
+                    width: root.speed-column; horizontal-stretch: 0; spacing: 4px;
+                    Label { text: root.item.up; font-size: root.body-size; horizontal-alignment: left; preferred-width: 0px; }
+                    Caption { text: root.item.upload; font-size: root.caption-size; color: Theme.muted; horizontal-alignment: left; preferred-width: 0px; }
+                }
+            }
+            if UiGeometry.enabled: GeometryTarget {
+                key: "home-connections-row:" + root.row-index + ":host";
+                bounds: [row-host.absolute-position.x, row-host.absolute-position.y, row-host.width, row-host.height];
+            }
+            if UiGeometry.enabled: GeometryTarget {
+                key: "home-connections-row:" + root.row-index + ":chain";
+                bounds: [row-chain.absolute-position.x, row-chain.absolute-position.y, row-chain.width, row-chain.height];
+            }
+            if UiGeometry.enabled: GeometryTarget {
+                key: "home-connections-row:" + root.row-index + ":down";
+                bounds: [row-down.absolute-position.x, row-down.absolute-position.y, row-down.width, row-down.height];
+            }
+            if UiGeometry.enabled: GeometryTarget {
+                key: "home-connections-row:" + root.row-index + ":up";
+                bounds: [row-up.absolute-position.x, row-up.absolute-position.y, row-up.width, row-up.height];
+            }
+        }
+        if root.stacked: Rectangle {
+            height: max(72px, stacked-content.preferred-height);
+            stacked-content := VerticalLayout {
+                padding-left: 12px; padding-right: 12px;
+                padding-top: 8px; padding-bottom: 8px;
+                spacing: 6px;
+                VerticalLayout {
+                    spacing: 2px;
+                    Label { text: root.item.host; font-size: root.body-size; font-weight: 500; horizontal-alignment: left; preferred-width: 0px; }
+                    Caption { text: root.item.detail; font-size: root.caption-size; horizontal-alignment: left; preferred-width: 0px; }
+                }
+                VerticalLayout {
+                    spacing: 2px;
+                    Caption { text: root.item.route; font-size: root.caption-size; horizontal-alignment: left; preferred-width: 0px; }
+                    Caption { text: root.item.rule; font-size: root.caption-size; color: Theme.muted; horizontal-alignment: left; preferred-width: 0px; }
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    VerticalLayout {
+                        min-width: 0px; preferred-width: 0px; horizontal-stretch: 1; spacing: 2px;
+                        Label { text: "↓ " + root.item.down; font-size: root.caption-size; horizontal-alignment: left; preferred-width: 0px; }
+                        Caption { text: root.item.download; font-size: root.caption-size; color: Theme.muted; horizontal-alignment: left; preferred-width: 0px; }
+                    }
+                    VerticalLayout {
+                        min-width: 0px; preferred-width: 0px; horizontal-stretch: 1; spacing: 2px;
+                        Label { text: "↑ " + root.item.up; font-size: root.caption-size; horizontal-alignment: left; preferred-width: 0px; }
+                        Caption { text: root.item.upload; font-size: root.caption-size; color: Theme.muted; horizontal-alignment: left; preferred-width: 0px; }
+                    }
+                }
+            }
+        }
+    }
+    if !root.last: Divider {
+        y: parent.height - 1px; width: parent.width;
+    }
+}
 
 export component HomeSection inherits ContentPanel {
     min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
@@ -30,10 +138,17 @@ export component HomeConnections inherits HomeSection {
     in property <bool> running;
     in property <bool> enabled: true;
     in property <int> limit: 5;
+    in property <length> available-width: self.width;
+    in property <bool> stacked: root.available-width < 520px;
     in property <length> title-size: 14.5px * Theme.text-scale;
     in property <length> body-size: 13px * Theme.text-scale;
     in property <length> caption-size: 11.5px * Theme.text-scale;
     in property <length> control-size: max(28px, Theme.body-size * 1.4 + 6px);
+    property <int> visible-count: root.running ? min(root.items.length, root.limit) : 0;
+    property <length> table-available: max(0px, root.width - root.horizontal-padding * 2 - 2px - 24px - 36px);
+    property <length> host-column: root.table-available * 0.35;
+    property <length> rule-column: root.table-available * 0.31;
+    property <length> speed-column: root.table-available * 0.17;
     callback open-all();
     callback item-selected(string);
     HomeSectionHeader {
@@ -46,33 +161,63 @@ export component HomeConnections inherits HomeSection {
         }
     }
     Divider { }
-    VerticalLayout {
-        spacing: 0px; alignment: start;
-        for index in (root.running ? min(root.items.length, root.limit) : 0): row := Rectangle {
-            property <ConnectionItem> item: root.items[index];
-            height: max(32px, content.preferred-height + 10px);
-            border-radius: 8px;
-            background: row-area.has-hover ? Theme.chrome-hover : transparent;
-            animate background { duration: Motion.fast; enabled: Motion.active; }
-            content := HorizontalLayout {
-                x: 6px; y: (parent.height - self.height) / 2; width: max(0px, parent.width - 12px); height: self.preferred-height;
-                cross-axis-alignment: center; spacing: 12px;
-                Label { text: row.item.host; font-size: root.body-size; font-weight: 500; horizontal-stretch: 2; }
-                Caption { text: row.item.route + " · " + row.item.rule; font-size: root.caption-size; horizontal-stretch: 2; }
+    if root.visible-count > 0: Rectangle {
+        min-width: 0px; preferred-width: 0px; horizontal-stretch: 1;
+        height: table-content.preferred-height;
+        border-radius: 10px;
+        border-width: 1px;
+        border-color: Theme.subtle-line;
+        clip: true;
+        table-content := VerticalLayout {
+            x: 0px; y: 0px; width: parent.width; height: self.preferred-height;
+            padding: 1px; spacing: 0px; alignment: start;
+            if !root.stacked: table-header := Rectangle {
+                height: max(32px, root.caption-size * 2 + 8px);
+                background: Theme.inset.with-alpha(0.65);
+                Rectangle { y: parent.height - 1px; height: 1px; width: parent.width; background: Theme.line; }
                 HorizontalLayout {
-                    spacing: 10px; horizontal-stretch: 0; cross-axis-alignment: center;
-                    Caption { text: "↓ " + row.item.down; font-size: root.caption-size; color: Theme.ink; horizontal-alignment: right; horizontal-stretch: 0; }
-                    Caption { text: "↑ " + row.item.up; font-size: root.caption-size; color: Theme.muted; horizontal-alignment: right; horizontal-stretch: 0; }
+                    alignment: start; cross-axis-alignment: center;
+                    padding-left: 12px; padding-right: 12px; spacing: 12px;
+                    header-host := Caption { width: root.host-column; horizontal-stretch: 0; text: @tr("主机"); font-size: root.caption-size; horizontal-alignment: left; }
+                    header-chain := Caption { width: root.rule-column; horizontal-stretch: 0; text: @tr("代理链"); font-size: root.caption-size; horizontal-alignment: left; }
+                    header-down := Caption { width: root.speed-column; horizontal-stretch: 0; text: @tr("下载"); font-size: root.caption-size; horizontal-alignment: left; }
+                    header-up := Caption { width: root.speed-column; horizontal-stretch: 0; text: @tr("上传"); font-size: root.caption-size; horizontal-alignment: left; }
+                }
+                if UiGeometry.enabled: GeometryTarget {
+                    key: "home-connections-header:host";
+                    bounds: [header-host.absolute-position.x, header-host.absolute-position.y, header-host.width, header-host.height];
+                }
+                if UiGeometry.enabled: GeometryTarget {
+                    key: "home-connections-header:chain";
+                    bounds: [header-chain.absolute-position.x, header-chain.absolute-position.y, header-chain.width, header-chain.height];
+                }
+                if UiGeometry.enabled: GeometryTarget {
+                    key: "home-connections-header:down";
+                    bounds: [header-down.absolute-position.x, header-down.absolute-position.y, header-down.width, header-down.height];
+                }
+                if UiGeometry.enabled: GeometryTarget {
+                    key: "home-connections-header:up";
+                    bounds: [header-up.absolute-position.x, header-up.absolute-position.y, header-up.width, header-up.height];
                 }
             }
-            if index + 1 < min(root.items.length, root.limit): Divider {
-                x: 6px; y: parent.height - self.height; width: max(0px, parent.width - 12px);
+            for index in root.visible-count: HomeConnectionRow {
+                item: root.items[index];
+                row-index: index;
+                stacked: root.stacked;
+                last: index + 1 >= root.visible-count;
+                enabled: root.enabled;
+                host-column: root.host-column;
+                rule-column: root.rule-column;
+                speed-column: root.speed-column;
+                body-size: root.body-size;
+                caption-size: root.caption-size;
+                control-size: root.control-size;
+                selected => { root.item-selected(root.items[index].id); }
             }
-            row-area := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.item-selected(row.item.id); } }
         }
-        if !root.running || root.items.length == 0: Paragraph {
-            text: !root.running ? @tr("启动内核后查看实时连接") : root.count == "0" ? @tr("暂无活跃连接") : @tr("{} 条活跃连接，查看完整列表", root.count);
-            color: Theme.secondary; font-size: root.caption-size; min-height: 36px;
-        }
+    }
+    if root.visible-count == 0: Paragraph {
+        text: !root.running ? @tr("启动内核后查看实时连接") : root.count == "0" ? @tr("暂无活跃连接") : @tr("{} 条活跃连接，查看完整列表", root.count);
+        color: Theme.secondary; font-size: root.caption-size; min-height: 36px;
     }
 }

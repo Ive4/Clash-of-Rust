@@ -316,7 +316,7 @@ fn proxy_node_columns_keep_the_same_width_across_themes_and_rows() {
             .insert(key.to_string(), bounds.iter().collect::<Vec<_>>());
     });
     window.show().unwrap();
-    for (width, columns) in [(900, 2), (950, 3)] {
+    for (width, columns) in [(900, 3), (950, 4)] {
         adapter.set_size(slint::PhysicalSize::new(width, 700));
         let mut baseline = None;
         for seasonal in [false, true] {
@@ -341,11 +341,58 @@ fn proxy_node_columns_keep_the_same_width_across_themes_and_rows() {
             for (index, card) in cards.iter().enumerate() {
                 assert!((card[2] - cards[0][2]).abs() < 1.);
                 assert!((card[0] - cards[index % columns][0]).abs() < 1.);
+                assert!(
+                    card[3] < 66.,
+                    "compact node card height should stay tight: {card:?}"
+                );
+                let kind = &bounds[&format!("node-kind:node-{}", index + 1)];
+                assert!(
+                    (kind[0] - (card[0] + 10.)).abs() < 1.,
+                    "protocol label must be left-aligned to card inner edge (seasonal={seasonal}): kind={kind:?} card={card:?}"
+                );
+                let detail = &bounds[&format!("node-detail:node-{}", index + 1)];
+                assert!(
+                    kind[0] + kind[2] <= detail[0] + 1.,
+                    "protocol slot must not overlap detail button: kind={kind:?} detail={detail:?}"
+                );
             }
             let last_column = cards[columns - 1];
             assert!((last_column[0] + last_column[2] - (width as f32 - 40.)).abs() < 2.);
         }
     }
+    window.global::<desktop::Theme>().set_seasonal(false);
+    for (width, text_scale, columns) in [
+        (800, 100, 4),
+        (880, 100, 3),
+        (1280, 100, 6),
+        (950, 150, 2),
+        (880, 200, 1),
+    ] {
+        data.set_text_scale(text_scale);
+        adapter.set_size(slint::PhysicalSize::new(width, 700));
+        advance(&clock, Duration::from_millis(300));
+        targets.borrow_mut().clear();
+        geometry.set_revision(geometry.get_revision().wrapping_add(1));
+        frame(&adapter, width as usize, 700);
+        let bounds = targets.borrow();
+        let cards = (1..=5)
+            .map(|index| &bounds[&format!("node:node-{index}")])
+            .collect::<Vec<_>>();
+        for (index, card) in cards.iter().enumerate() {
+            assert!(
+                (card[0] - cards[index % columns][0]).abs() < 1.,
+                "width={width} scale={text_scale} expected {columns} columns: index={index} card={card:?} row0={:?}",
+                cards[index % columns]
+            );
+        }
+        if columns < 5 {
+            assert!(
+                cards[columns][1] > cards[0][1] + cards[0][3],
+                "width={width} scale={text_scale} expected wrap after {columns} columns"
+            );
+        }
+    }
+    data.set_text_scale(100);
     window.hide().unwrap();
 }
 
@@ -2045,6 +2092,167 @@ fn opening_desktop_dialogs_and_notices_does_not_retrigger_window_property_sync()
         adapter.property_updates.get(),
         0,
         "opening or closing dialogs and notices must not dirty AppWindow::layout_info"
+    );
+    window.hide().unwrap();
+}
+
+#[test]
+fn home_connections_align_four_left_columns_matching_connections_page() {
+    use clash_client_ui as desktop;
+
+    let (adapter, clock) = headless(950, 700);
+    let window = desktop::AppWindow::new().unwrap();
+    let data = window.global::<desktop::UiData>();
+    data.set_page(0);
+    data.set_ready(true);
+    data.set_running(true);
+    data.set_connection_count("2".into());
+    data.set_connections(
+        Rc::new(slint::VecModel::from(vec![
+            desktop::ConnectionItem {
+                id: "long-1".into(),
+                host: "very-long-service-subdomain.api.enterprise.example.com:8443".into(),
+                detail: "tcp · 2026-12-12 13:45:00".into(),
+                route: "Proxy → AutoSelect → 🇩🇪 Frankfurt Ultra Long Node Name 01".into(),
+                rule: "DOMAIN-SUFFIX enterprise-super-long-domain.example.com".into(),
+                down: "123.45 MiB/s".into(),
+                download: "987.65 GiB".into(),
+                up: "45.67 MiB/s".into(),
+                upload: "123.45 GiB".into(),
+                process: "browser.exe".into(),
+            },
+            desktop::ConnectionItem {
+                id: "short-2".into(),
+                host: "a.io:443".into(),
+                detail: "tcp · 10:31:20".into(),
+                route: "DIRECT".into(),
+                rule: "MATCH".into(),
+                down: "0 B/s".into(),
+                download: "12 B".into(),
+                up: "0 B/s".into(),
+                upload: "8 B".into(),
+                process: "".into(),
+            },
+        ]))
+        .into(),
+    );
+
+    let targets = Rc::new(RefCell::new(std::collections::BTreeMap::new()));
+    let measured = targets.clone();
+    let geometry = window.global::<desktop::UiGeometry>();
+    geometry.set_enabled(true);
+    geometry.on_measured(move |key, bounds| {
+        measured
+            .borrow_mut()
+            .insert(key.to_string(), bounds.iter().collect::<Vec<_>>());
+    });
+
+    let dispatched = Rc::new(RefCell::new(Vec::new()));
+    let actions = dispatched.clone();
+    window
+        .global::<desktop::UiActions>()
+        .on_dispatch(move |intent, value, _| {
+            actions.borrow_mut().push((intent, value.to_string()));
+        });
+
+    window.show().unwrap();
+
+    let columns = ["host", "chain", "down", "up"];
+    let expected_ratios = [0.35f32, 0.31, 0.17, 0.17];
+    for (width, height) in [(950u32, 700u32), (800, 450)] {
+        adapter.set_size(slint::PhysicalSize::new(width, height));
+        advance(&clock, Duration::from_millis(300));
+        targets.borrow_mut().clear();
+        geometry.set_revision(geometry.get_revision().wrapping_add(1));
+        frame(&adapter, width as usize, height as usize);
+
+        let bounds = targets.borrow();
+        let header: Vec<_> = columns
+            .iter()
+            .map(|col| bounds[&format!("home-connections-header:{col}")].clone())
+            .collect();
+        for index in 0..3 {
+            assert!(
+                header[index][0] < header[index + 1][0],
+                "header column order broken at {width}x{height}: {header:?}"
+            );
+            assert!(
+                header[index][0] + header[index][2] <= header[index + 1][0] + 0.5,
+                "header columns overlap at {width}x{height}: {header:?}"
+            );
+        }
+        assert!(header[0][0] >= 0.0, "{header:?}");
+        assert!(header[3][0] + header[3][2] <= width as f32, "{header:?}");
+
+        let total_width: f32 = header.iter().map(|col| col[2]).sum();
+        assert!(total_width > 100.0, "unexpected total width: {total_width}");
+        for (col, expected_ratio) in header.iter().zip(expected_ratios) {
+            assert!(col[2] > 0.0 && col[3] > 0.0, "empty header col: {col:?}");
+            let ratio = col[2] / total_width;
+            assert!(
+                (ratio - expected_ratio).abs() <= 0.01,
+                "header col ratio {ratio} != {expected_ratio} at {width}x{height}: {col:?}"
+            );
+        }
+
+        for row_index in 0..2 {
+            let row: Vec<_> = columns
+                .iter()
+                .map(|col| bounds[&format!("home-connections-row:{row_index}:{col}")].clone())
+                .collect();
+            for index in 0..4 {
+                assert!(
+                    (row[index][0] - header[index][0]).abs() <= 1.0,
+                    "row {row_index} col {index} x mismatch at {width}x{height}: row={:?} header={:?}",
+                    row[index],
+                    header[index]
+                );
+                assert!(
+                    (row[index][2] - header[index][2]).abs() <= 1.0,
+                    "row {row_index} col {index} width mismatch at {width}x{height}: row={:?} header={:?}",
+                    row[index],
+                    header[index]
+                );
+                assert!(row[index][3] > 0.0, "empty row col: {:?}", row[index]);
+            }
+            assert!(row[0][1] > header[0][1], "row {row_index} above header");
+        }
+    }
+
+    adapter.set_size(slint::PhysicalSize::new(950, 950));
+    advance(&clock, Duration::from_millis(300));
+    targets.borrow_mut().clear();
+    geometry.set_revision(geometry.get_revision().wrapping_add(1));
+    frame(&adapter, 950, 950);
+
+    let row0_host = targets.borrow()["home-connections-row:0:host"].clone();
+    assert!(
+        row0_host[1] >= 0.0 && row0_host[1] + row0_host[3] <= 950.0,
+        "row 0 outside viewport: {row0_host:?}"
+    );
+    let position = LogicalPosition::new(
+        row0_host[0] + row0_host[2] / 2.0,
+        row0_host[1] + row0_host[3] / 2.0,
+    );
+    window
+        .window()
+        .dispatch_event(WindowEvent::PointerMoved { position });
+    window.window().dispatch_event(WindowEvent::PointerPressed {
+        position,
+        button: PointerEventButton::Left,
+    });
+    window
+        .window()
+        .dispatch_event(WindowEvent::PointerReleased {
+            position,
+            button: PointerEventButton::Left,
+        });
+    assert!(
+        dispatched
+            .borrow()
+            .contains(&(desktop::Intent::Navigate, "3".to_string())),
+        "clicking HomeConnections row did not navigate to connections: {:?}",
+        dispatched.borrow()
     );
     window.hide().unwrap();
 }

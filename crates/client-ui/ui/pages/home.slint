@@ -446,6 +446,7 @@ export component HomePage inherits PageSurface {
             }
             NetworkOverview { available-width: root.width - 4px; }
             HomeConnections {
+                available-width: root.width - 4px;
                 items: UiData.connections; count: UiData.connection-count; running: UiData.running;
                 enabled: UiData.modal == 0 && !UiData.notice-modal;
                 open-all => { UiActions.dispatch(Intent.navigate, "3", ""); }

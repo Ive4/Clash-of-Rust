@@ -658,6 +658,18 @@ msgstr "Check services again"
 msgid "活跃连接"
 msgstr "Active connections"
 
+msgid "主机"
+msgstr "Host"
+
+msgid "代理链"
+msgstr "Proxy chain"
+
+msgid "下载"
+msgstr "Download"
+
+msgid "上传"
+msgstr "Upload"
+
 msgid "{} 条 ›"
 msgstr "{} ›"
 
