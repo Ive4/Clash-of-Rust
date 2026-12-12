@@ -8418,7 +8418,7 @@ runpy.run_path(str(script), run_name='__main__')
                 self.assertEqual(len(shortcuts), 1)
                 shortcut = '${' + shortcuts[0] + '}'
                 self.assertIn(f'LangString InstallerUninstallShortcut {lang_id} "{shortcut}"', catalog)
-                self.assertIn(rf'Delete "$SMPROGRAMS\Clash of Rust\{shortcut}.lnk"', source)
+                self.assertIn(rf'Delete "$SMPROGRAMS\Peko\{shortcut}.lnk"', source)
 
     def test_android_ci_waits_for_one_maven_cache_and_builds_each_abi_offline(self):
         workflow = (build.ROOT / '.github/workflows/ci.yml').read_text()

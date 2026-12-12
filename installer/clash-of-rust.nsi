@@ -38,9 +38,9 @@ Unicode true
   !define PRODUCT_HIVE HKLM
   RequestExecutionLevel admin
 
-Name "Clash of Rust"
+Name "Peko"
 OutFile "${OUTPUT_FILE}"
-InstallDir "$PROGRAMFILES64\Clash of Rust"
+InstallDir "$PROGRAMFILES64\Peko"
 InstallDirRegKey ${PRODUCT_HIVE} "${PRODUCT_KEY}" "InstallLocation"
 SetCompressor /SOLID lzma
 !if "${APP_ARCH}" == "arm64"
@@ -53,11 +53,11 @@ ShowUninstDetails show
 VIProductVersion "${APP_NUMERIC_VERSION}"
 
 !macro InstallerVersionInfo LANGUAGE DESCRIPTION
-  VIAddVersionKey "/LANG=${LANGUAGE}" "ProductName" "Clash of Rust"
+  VIAddVersionKey "/LANG=${LANGUAGE}" "ProductName" "Peko"
   VIAddVersionKey "/LANG=${LANGUAGE}" "FileDescription" "${DESCRIPTION}"
   VIAddVersionKey "/LANG=${LANGUAGE}" "FileVersion" "${APP_VERSION}"
   VIAddVersionKey "/LANG=${LANGUAGE}" "ProductVersion" "${APP_VERSION}"
-  VIAddVersionKey "/LANG=${LANGUAGE}" "LegalCopyright" "Clash of Rust contributors · GPL-3.0-only"
+  VIAddVersionKey "/LANG=${LANGUAGE}" "LegalCopyright" "Peko contributors · GPL-3.0-only"
 !macroend
 
 !define MUI_ABORTWARNING
@@ -365,7 +365,13 @@ Function .onInit
     ${EndIf}
   ${If} $ExistingDir != ""
     ${If} $LegacyInstall == 0
-      StrCpy $INSTDIR $ExistingDir
+      ${If} $UpdateMode == 1
+      ${OrIf} $ExistingDir != "$PROGRAMFILES64\Clash of Rust"
+        StrCpy $INSTDIR $ExistingDir
+      ${Else}
+        ; Migrate manual reinstalls from the legacy default directory to Peko.
+        StrCpy $INSTDIR "$PROGRAMFILES64\Peko"
+      ${EndIf}
     ${EndIf}
     ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "ClashOfRust"
     ${If} $0 == '"$ExistingDir\clash-of-rust.exe" --background'
@@ -531,7 +537,7 @@ Function RemoveExisting
   removal_done:
 FunctionEnd
 
-Section "Clash of Rust" MainSection
+Section "Peko" MainSection
   ${If} $UpdateMode == 0
     Call RemoveExisting
   ${EndIf}
@@ -604,9 +610,9 @@ Section "Clash of Rust" MainSection
       ; a Run fallback if scheduling is disabled or unavailable.
       ExecWait '"$INSTDIR\clash-of-rust.exe" --autostart-enable' $0
     ${EndIf}
-  WriteRegStr ${PRODUCT_HIVE} "${PRODUCT_KEY}" "DisplayName" "Clash of Rust"
+  WriteRegStr ${PRODUCT_HIVE} "${PRODUCT_KEY}" "DisplayName" "Peko"
   WriteRegStr ${PRODUCT_HIVE} "${PRODUCT_KEY}" "DisplayVersion" "${APP_VERSION}"
-  WriteRegStr ${PRODUCT_HIVE} "${PRODUCT_KEY}" "Publisher" "Clash of Rust contributors"
+  WriteRegStr ${PRODUCT_HIVE} "${PRODUCT_KEY}" "Publisher" "Peko contributors"
   WriteRegStr ${PRODUCT_HIVE} "${PRODUCT_KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr ${PRODUCT_HIVE} "${PRODUCT_KEY}" "DisplayIcon" "$INSTDIR\resources\clash-of-rust-${APP_VERSION}.ico"
   WriteRegStr ${PRODUCT_HIVE} "${PRODUCT_KEY}" "UninstallString" '$\"$INSTDIR\uninstall.exe$\"'
@@ -739,17 +745,24 @@ Function un.RemoveUserData
 FunctionEnd
 
 !macro DeleteUninstallShortcuts
+  Delete "$SMPROGRAMS\Peko\${INSTALLER_UNINSTALL_SHORTCUT_EN}.lnk"
+  Delete "$SMPROGRAMS\Peko\${INSTALLER_UNINSTALL_SHORTCUT_ZH_CN}.lnk"
   Delete "$SMPROGRAMS\Clash of Rust\${INSTALLER_UNINSTALL_SHORTCUT_EN}.lnk"
   Delete "$SMPROGRAMS\Clash of Rust\${INSTALLER_UNINSTALL_SHORTCUT_ZH_CN}.lnk"
+  Delete "$SMPROGRAMS\Clash of Rust\Uninstall Clash of Rust.lnk"
+  Delete "$SMPROGRAMS\Clash of Rust\卸载 Clash of Rust.lnk"
 !macroend
 
 Function CreateShortcuts
   SetShellVarContext all
-  CreateDirectory "$SMPROGRAMS\Clash of Rust"
-  CreateShortcut "$SMPROGRAMS\Clash of Rust\Clash of Rust.lnk" "$INSTDIR\clash-of-rust.exe" "" "$INSTDIR\resources\clash-of-rust-${APP_VERSION}.ico" 0
+  Delete "$SMPROGRAMS\Clash of Rust\Clash of Rust.lnk"
+  Delete "$DESKTOP\Clash of Rust.lnk"
   !insertmacro DeleteUninstallShortcuts
-  CreateShortcut "$SMPROGRAMS\Clash of Rust\$(InstallerUninstallShortcut).lnk" "$INSTDIR\uninstall.exe" "" "$INSTDIR\resources\clash-of-rust-${APP_VERSION}.ico" 0
-  CreateShortcut "$DESKTOP\Clash of Rust.lnk" "$INSTDIR\clash-of-rust.exe" "" "$INSTDIR\resources\clash-of-rust-${APP_VERSION}.ico" 0
+  RMDir "$SMPROGRAMS\Clash of Rust"
+  CreateDirectory "$SMPROGRAMS\Peko"
+  CreateShortcut "$SMPROGRAMS\Peko\Peko.lnk" "$INSTDIR\clash-of-rust.exe" "" "$INSTDIR\resources\clash-of-rust-${APP_VERSION}.ico" 0
+  CreateShortcut "$SMPROGRAMS\Peko\$(InstallerUninstallShortcut).lnk" "$INSTDIR\uninstall.exe" "" "$INSTDIR\resources\clash-of-rust-${APP_VERSION}.ico" 0
+  CreateShortcut "$DESKTOP\Peko.lnk" "$INSTDIR\clash-of-rust.exe" "" "$INSTDIR\resources\clash-of-rust-${APP_VERSION}.ico" 0
   System::Call 'shell32::SHChangeNotify(l 0x08000000, i 0, p 0, p 0)'
 FunctionEnd
 
@@ -843,11 +856,14 @@ Section "Uninstall"
   Delete "$INSTDIR\LICENSE"
   ; Clean up the README shipped by older versions.
   Delete "$INSTDIR\README.md"
+    Delete "$DESKTOP\Peko.lnk"
     Delete "$DESKTOP\Clash of Rust.lnk"
     DeleteRegKey HKCU "Software\Classes\AppUserModelId\org.clashofrust.desktop"
     DeleteRegKey HKCU "Software\Classes\clash-of-rust-notification"
     ; The runtime's per-user notification shortcut also exists for portable use.
     SetShellVarContext current
+    Delete "$SMPROGRAMS\Peko\Peko.lnk"
+    RMDir "$SMPROGRAMS\Peko"
     Delete "$SMPROGRAMS\Clash of Rust\Clash of Rust.lnk"
     RMDir "$SMPROGRAMS\Clash of Rust"
     SetShellVarContext all
@@ -855,8 +871,10 @@ Section "Uninstall"
     ${If} $0 == '"$INSTDIR\clash-of-rust.exe" --background'
       DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "ClashOfRust"
     ${EndIf}
+    Delete "$SMPROGRAMS\Peko\Peko.lnk"
     Delete "$SMPROGRAMS\Clash of Rust\Clash of Rust.lnk"
     !insertmacro DeleteUninstallShortcuts
+    RMDir "$SMPROGRAMS\Peko"
     RMDir "$SMPROGRAMS\Clash of Rust"
   Call un.RemoveUserData
   DeleteRegKey ${PRODUCT_HIVE} "${PRODUCT_KEY}"

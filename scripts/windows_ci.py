@@ -351,7 +351,7 @@ def installed_gui_smoke(installed, root):
                 def visit(hwnd, _):
                     title = c.create_unicode_buffer(512)
                     if user32.IsWindowVisible(hwnd) and user32.GetWindowTextW(hwnd, title, len(title)):
-                        if title.value.startswith('Clash of Rust'):
+                        if title.value.startswith('Peko'):
                             pid, rect = w.DWORD(), w.RECT()
                             user32.GetWindowThreadProcessId(hwnd, c.byref(pid))
                             if user32.GetWindowRect(hwnd, c.byref(rect)):
@@ -451,6 +451,7 @@ def _verify_installed_package(package, binary, root, installed, smoke):
     _installer_exit(package, ['/S', f'/D={installed}'], 0)
     try:
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key, 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as registration:
+            assert winreg.QueryValueEx(registration, 'DisplayName')[0] == 'Peko'
             assert winreg.QueryValueEx(registration, 'DisplayVersion')[0] == file_version(binary)
             assert winreg.QueryValueEx(registration, 'InstallLocation')[0] == str(installed)
         assert machine_path() == (expected_path, path_kind)
@@ -636,7 +637,7 @@ def package_tests(package, manifest, build):
     (ROOT/'dist').mkdir(exist_ok=True)
     temporary = tempfile.TemporaryDirectory(prefix='installer-test-', dir=ROOT/'dist')
     program_files = Path(os.environ.get('ProgramW6432', os.environ['ProgramFiles']))
-    install_location = tempfile.TemporaryDirectory(prefix='Clash of Rust CI ', dir=program_files)
+    install_location = tempfile.TemporaryDirectory(prefix='Peko CI ', dir=program_files)
     try:
         _verify_installed_package(package.resolve(strict=True), build/'payload/clash-of-rust.exe',
                            Path(temporary.name),

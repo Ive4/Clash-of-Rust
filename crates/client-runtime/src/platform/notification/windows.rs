@@ -186,11 +186,14 @@ fn activation_command(executable: &Path) -> String {
 fn register_shortcut() -> Result<()> {
     let executable = crate::platform::autostart_executable()?;
     let roaming = std::env::var_os("APPDATA").context("无法定位当前用户开始菜单")?;
+    let programs = std::path::PathBuf::from(roaming).join("Microsoft/Windows/Start Menu/Programs");
+    let legacy_directory = programs.join("Clash of Rust");
+    let _ = std::fs::remove_file(legacy_directory.join("Clash of Rust.lnk"));
+    let _ = std::fs::remove_dir(&legacy_directory);
     // Per-user identity also supports the portable package without administrator access.
-    let directory = std::path::PathBuf::from(roaming)
-        .join("Microsoft/Windows/Start Menu/Programs/Clash of Rust");
+    let directory = programs.join("Peko");
     std::fs::create_dir_all(&directory)?;
-    let path = directory.join("Clash of Rust.lnk");
+    let path = directory.join("Peko.lnk");
     let existed = path.exists();
     save_shortcut(&path, &executable)?;
     let destination = wide(&path);

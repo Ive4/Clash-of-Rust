@@ -1,6 +1,12 @@
 import { Theme } from "../theme/palette.slint";
 import { Motion, CoreStartSpinner, CoreReloadSpinner } from "motion.slint";
 
+component PekoHeadPath inherits Path {
+    viewbox-width: 100; viewbox-height: 100;
+    stroke-line-cap: round;
+    commands: "M26.5 75.5 C25.9 72 25.4 69.8 25 68 C20.4 60 20.8 49 25.6 41.8 C24.4 34 25.2 24.5 29.2 24.6 C32.8 24.8 37.8 28.8 40.8 32.4 C46.8 30.8 53.2 30.8 59.2 32.4 C62.2 28.8 67.2 24.8 70.8 24.6 C74.8 24.5 75.6 34 74.4 41.8 C79.2 49 79.6 60 75 68 C74.6 69.8 74.1 72 73.5 75.5 Z";
+}
+
 export component BrandIcon inherits Rectangle {
     in property <int> status: 2;
     in property <color> cat-color: Theme.ink;
@@ -49,13 +55,10 @@ export component BrandIcon inherits Rectangle {
         if root.status != 5: Rectangle {
             x: 0px; y: root.head-offset-y;
             width: root.width; height: root.height;
-            Path {
+            PekoHeadPath {
                 width: parent.width; height: parent.height;
-                viewbox-width: 100; viewbox-height: 100;
                 stroke: root.ink-color; stroke-width: root.stroke-w;
-                stroke-line-cap: round;
                 fill: root.paw-fill;
-                commands: "M26.5 75.5 C25.9 72 25.4 69.8 25 68 C20.4 60 20.8 49 25.6 41.8 C24.4 34 25.2 24.5 29.2 24.6 C32.8 24.8 37.8 28.8 40.8 32.4 C46.8 30.8 53.2 30.8 59.2 32.4 C62.2 28.8 67.2 24.8 70.8 24.6 C74.8 24.5 75.6 34 74.4 41.8 C79.2 49 79.6 60 75 68 C74.6 69.8 74.1 72 73.5 75.5 Z";
             }
             if root.status == 0: Path {
                 width: parent.width; height: parent.height;
@@ -130,13 +133,10 @@ export component BrandIcon inherits Rectangle {
             Rectangle {
                 x: 0px; y: busy.bob;
                 width: root.width; height: root.height;
-                Path {
+                PekoHeadPath {
                     width: parent.width; height: parent.height;
-                    viewbox-width: 100; viewbox-height: 100;
                     stroke: root.ink-color; stroke-width: root.stroke-w;
-                    stroke-line-cap: round;
                     fill: root.paw-fill;
-                    commands: "M26.5 75.5 C25.9 72 25.4 69.8 25 68 C20.4 60 20.8 49 25.6 41.8 C24.4 34 25.2 24.5 29.2 24.6 C32.8 24.8 37.8 28.8 40.8 32.4 C46.8 30.8 53.2 30.8 59.2 32.4 C62.2 28.8 67.2 24.8 70.8 24.6 C74.8 24.5 75.6 34 74.4 41.8 C79.2 49 79.6 60 75 68 C74.6 69.8 74.1 72 73.5 75.5 Z";
                 }
                 Rectangle {
                     x: parent.width * 0.387 + busy.eye-scan - self.width / 2;
