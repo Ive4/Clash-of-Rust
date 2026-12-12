@@ -25,6 +25,8 @@ enum HostEvent {
     Message(Box<Message>),
     Native(native::Call),
     Ui(window::Id, UiEvent),
+    #[cfg(target_os = "macos")]
+    MacTrayAnimate,
     Yaml(
         window::Id,
         i32,
@@ -461,6 +463,8 @@ struct DesktopHost {
     started: bool,
     tick_pending: Arc<AtomicBool>,
     #[cfg(target_os = "macos")]
+    tray_anim_pending: Arc<AtomicBool>,
+    #[cfg(target_os = "macos")]
     pickers:
         BTreeMap<u64, tokio::sync::oneshot::Sender<Result<Option<std::path::PathBuf>, String>>>,
     #[cfg(target_os = "macos")]
@@ -478,6 +482,8 @@ pub(super) fn run(
     #[cfg(not(target_os = "macos"))]
     let (proxy, events) = host_channel();
     let tick_pending = Arc::new(AtomicBool::new(false));
+    #[cfg(target_os = "macos")]
+    let tray_anim_pending = Arc::new(AtomicBool::new(false));
     let worker = Arc::new(
         tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -512,6 +518,8 @@ pub(super) fn run(
         started: false,
         tick_pending: Arc::clone(&tick_pending),
         #[cfg(target_os = "macos")]
+        tray_anim_pending: Arc::clone(&tray_anim_pending),
+        #[cfg(target_os = "macos")]
         pickers: BTreeMap::new(),
         #[cfg(target_os = "macos")]
         next_picker: 0,
@@ -536,6 +544,22 @@ pub(super) fn run(
         }
     });
     #[cfg(target_os = "macos")]
+    let tray_anim_ticker = {
+        let proxy = proxy.clone();
+        let pending = Arc::clone(&tray_anim_pending);
+        worker.spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_millis(160));
+            loop {
+                interval.tick().await;
+                if !pending.swap(true, Ordering::AcqRel)
+                    && proxy.send_event(HostEvent::MacTrayAnimate).is_err()
+                {
+                    break;
+                }
+            }
+        })
+    };
+    #[cfg(target_os = "macos")]
     let result = events.run_app(&mut host).map_err(anyhow::Error::from);
     #[cfg(not(target_os = "macos"))]
     let result: anyhow::Result<()> = {
@@ -551,6 +575,8 @@ pub(super) fn run(
         Ok(())
     };
     ticker.abort();
+    #[cfg(target_os = "macos")]
+    tray_anim_ticker.abort();
     let mut renderers = host.retired;
     if let Some(window) = host.window.take() {
         renderers.push(window);
@@ -1148,6 +1174,13 @@ impl DesktopHost {
                 self.sync();
             }
             HostEvent::Ui(id, event) => self.ui_event(id, event),
+            #[cfg(target_os = "macos")]
+            HostEvent::MacTrayAnimate => {
+                self.tray_anim_pending.store(false, Ordering::Release);
+                if self.app.tray.is_some() {
+                    tray::pump_animation();
+                }
+            }
             HostEvent::Yaml(window_id, id, operation, polling, mut result, opened) => {
                 let was_yaml_reloading = self.app.yaml_reloading;
                 let window = self.window.as_mut().filter(|window| {
@@ -1275,10 +1308,13 @@ impl native::Host for DesktopHost {
                 .ancestors()
                 .any(|path| path.extension().is_some_and(|s| s == "app"))
             {
-                owner
-                    .parent()
-                    .unwrap()
-                    .join("../Helpers/Clash of Rust UI.app/Contents/MacOS/clash-desktop-ui")
+                let helpers = owner.parent().unwrap().join("../Helpers");
+                let peko = helpers.join("Peko UI.app/Contents/MacOS/clash-desktop-ui");
+                if peko.exists() {
+                    peko
+                } else {
+                    helpers.join("Clash of Rust UI.app/Contents/MacOS/clash-desktop-ui")
+                }
             } else {
                 owner.with_file_name("clash-desktop-ui")
             };

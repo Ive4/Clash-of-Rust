@@ -165,6 +165,10 @@ struct State {
     mode: String,
     proxy: ProxySelection,
     running: bool,
+    starting: bool,
+    reloading: bool,
+    protected: bool,
+    error: bool,
     nodes: Option<std::sync::Arc<Nodes>>,
     speed: Option<(u64, u64)>,
 }
@@ -176,12 +180,31 @@ impl State {
             mode: String::new(),
             proxy: ProxySelection::off(),
             running: false,
+            starting: false,
+            reloading: false,
+            protected: false,
+            error: false,
             nodes: None,
             speed: None,
         }
     }
+
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    fn status(&self) -> crate::icons::Status {
+        crate::icons::status_from_state(
+            self.running,
+            self.starting,
+            self.reloading,
+            self.proxy.system_proxy,
+            self.proxy.tun,
+            self.proxy.pac,
+            self.protected,
+            self.error,
+        )
+    }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn tray_icon(kind: crate::icons::Kind) -> Icon {
     Icon::from_rgba(
         crate::icons::pixels(kind).to_vec(),
@@ -191,17 +214,17 @@ fn tray_icon(kind: crate::icons::Kind) -> Icon {
     .expect("committed tray icons must contain valid RGBA pixels")
 }
 
-fn update_icon(icon: &tray_icon::TrayIcon, kind: &mut crate::icons::Kind, state: &State) {
-    let next = crate::icons::tray_kind(state.proxy.uses_system_proxy(), state.proxy.tun);
-    if next != *kind {
-        #[cfg(target_os = "macos")]
-        let result = icon.set_icon_templated(Some(tray_icon(next)));
-        #[cfg(not(target_os = "macos"))]
-        let result = icon.set_icon(Some(tray_icon(next)));
-        if result.is_ok() {
-            *kind = next;
-        }
-    }
+#[cfg(target_os = "macos")]
+fn mac_tray_icon(status: crate::icons::Status, frame: usize) -> Icon {
+    Icon::from_rgba(
+        crate::icons::macos_frame_rgba(status, frame),
+        crate::icons::MACOS_TRAY_SIZE,
+        crate::icons::MACOS_TRAY_SIZE,
+    )
+    .expect("committed macOS tray frames must contain valid RGBA pixels")
+}
+
+fn update_title_and_tooltip(icon: &tray_icon::TrayIcon, state: &State) {
     let title = state
         .speed
         .map(|(up, down)| format!("↑ {}  ↓ {}", speed(up), speed(down)));
@@ -209,12 +232,36 @@ fn update_icon(icon: &tray_icon::TrayIcon, kind: &mut crate::icons::Kind, state:
     #[cfg(target_os = "macos")]
     icon.set_title(title.as_deref());
     #[cfg(target_os = "linux")]
-    icon.set_title(Some(title.as_deref().unwrap_or("Clash of Rust")));
+    icon.set_title(Some(title.as_deref().unwrap_or("Peko")));
     let tooltip = title.as_ref().map_or_else(
-        || "Clash of Rust".into(),
-        |s| format!("Clash of Rust · {s}"),
+        || "Peko".into(),
+        |s| format!("Peko · {s}"),
     );
     let _ = icon.set_tooltip(Some(tooltip));
+}
+
+#[cfg(not(target_os = "macos"))]
+fn update_icon(icon: &tray_icon::TrayIcon, kind: &mut crate::icons::Kind, state: &State) {
+    let next = crate::icons::tray_kind(state.proxy.uses_system_proxy(), state.proxy.tun);
+    if next != *kind {
+        let result = icon.set_icon(Some(tray_icon(next)));
+        if result.is_ok() {
+            *kind = next;
+        }
+    }
+    update_title_and_tooltip(icon, state);
+}
+
+#[cfg(target_os = "macos")]
+fn update_mac_icon(
+    icon: &tray_icon::TrayIcon,
+    animator: &mut crate::icons::MacTrayAnimator,
+    state: &State,
+) {
+    if let Some((status, frame)) = animator.sync(state.status(), Instant::now()) {
+        let _ = icon.set_icon_templated(Some(mac_tray_icon(status, frame)));
+    }
+    update_title_and_tooltip(icon, state);
 }
 
 fn speed(value: u64) -> String {
@@ -248,6 +295,26 @@ impl Guard {
                 false
             } else {
                 state.speed = speed;
+                true
+            }
+        }) {
+            self.wake();
+        }
+    }
+
+    pub fn set_activity(&self, starting: bool, reloading: bool, protected: bool, error: bool) {
+        if self.updates.send_if_modified(|state| {
+            if state.starting == starting
+                && state.reloading == reloading
+                && state.protected == protected
+                && state.error == error
+            {
+                false
+            } else {
+                state.starting = starting;
+                state.reloading = reloading;
+                state.protected = protected;
+                state.error = error;
                 true
             }
         }) {
@@ -623,16 +690,16 @@ fn create_native(
         exit,
     };
     let builder = TrayIconBuilder::new()
-        .with_tooltip("Clash of Rust")
+        .with_tooltip("Peko")
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(false);
     // A text title beside the icon wastes scarce menu-bar space on notched Macs.
     // AppKit template artwork follows the menu bar's light/dark appearance.
     #[cfg(target_os = "macos")]
-    let builder = builder.with_icon_templated(tray_icon(crate::icons::Kind::App));
+    let builder = builder.with_icon_templated(mac_tray_icon(crate::icons::Status::Idle, 0));
     #[cfg(not(target_os = "macos"))]
     let builder = builder
-        .with_title("Clash of Rust")
+        .with_title("Peko")
         .with_icon(tray_icon(crate::icons::Kind::App));
     let icon = builder.build()?;
     #[cfg(target_os = "macos")]
@@ -656,7 +723,7 @@ static MAC_PENDING: std::sync::Mutex<Vec<MacPending>> = std::sync::Mutex::new(Ve
 struct MacNative {
     icon: tray_icon::TrayIcon,
     checks: Checks,
-    kind: crate::icons::Kind,
+    animator: crate::icons::MacTrayAnimator,
     updates: watch::Receiver<State>,
     stop: mpsc::Receiver<()>,
     retry_after: Instant,
@@ -680,8 +747,12 @@ pub fn pump() {
             } else {
                 if value.updates.has_changed().unwrap_or(false) {
                     let state = value.updates.borrow_and_update().clone();
-                    update_icon(&value.icon, &mut value.kind, &state);
+                    update_mac_icon(&value.icon, &mut value.animator, &state);
                     value.checks.update(state);
+                } else if let Some((status, frame)) = value.animator.poll(Instant::now()) {
+                    let _ = value
+                        .icon
+                        .set_icon_templated(Some(mac_tray_icon(status, frame)));
                 }
                 let now = Instant::now();
                 if now >= value.retry_after && !mac_item_healthy(&value.icon) {
@@ -740,6 +811,23 @@ pub fn pump() {
         }
     });
 }
+/// Advances the animated macOS menu-bar cat icon on AppKit's main thread.
+#[cfg(target_os = "macos")]
+pub fn pump_animation() {
+    assert!(
+        unsafe { libc::pthread_main_np() } != 0,
+        "AppKit tray must stay on the main thread"
+    );
+    MAC_NATIVE.with_borrow_mut(|native| {
+        if let Some(value) = native
+            && let Some((status, frame)) = value.animator.poll(Instant::now())
+        {
+            let _ = value
+                .icon
+                .set_icon_templated(Some(mac_tray_icon(status, frame)));
+        }
+    });
+}
 #[cfg(target_os = "macos")]
 fn start(language: Language) -> anyhow::Result<Guard> {
     anyhow::ensure!(
@@ -762,7 +850,10 @@ fn start(language: Language) -> anyhow::Result<Guard> {
         *native = Some(MacNative {
             icon,
             checks,
-            kind: crate::icons::Kind::App,
+            animator: crate::icons::MacTrayAnimator::new(
+                crate::icons::Status::Idle,
+                Instant::now(),
+            ),
             updates: receiver,
             stop: stopped,
             retry_after: Instant::now(),
@@ -837,5 +928,48 @@ mod tests {
             assert!(receiver.has_changed().unwrap());
             assert_eq!(receiver.borrow_and_update().language, language);
         }
+    }
+
+    #[test]
+    fn set_activity_updates_status_and_notifies_receiver() {
+        let (updates, mut receiver) = watch::channel(State::new(Language::English));
+        let guard = Guard {
+            shutdown: None,
+            updates,
+            thread_id: 0,
+        };
+        let mut snapshot = crate::engine::Snapshot::default();
+        assert_eq!(receiver.borrow().status(), crate::icons::Status::Idle);
+
+        guard.set_activity(true, false, false, false);
+        assert!(receiver.has_changed().unwrap());
+        assert_eq!(
+            receiver.borrow_and_update().status(),
+            crate::icons::Status::Starting
+        );
+
+        snapshot.running = true;
+        snapshot.tun = true;
+        guard.update(&snapshot, Language::English);
+        guard.set_activity(false, false, false, false);
+        assert!(receiver.has_changed().unwrap());
+        assert_eq!(
+            receiver.borrow_and_update().status(),
+            crate::icons::Status::Tun
+        );
+
+        guard.set_activity(false, false, true, false);
+        assert!(receiver.has_changed().unwrap());
+        assert_eq!(
+            receiver.borrow_and_update().status(),
+            crate::icons::Status::Guard
+        );
+
+        guard.set_activity(false, false, true, true);
+        assert!(receiver.has_changed().unwrap());
+        assert_eq!(
+            receiver.borrow_and_update().status(),
+            crate::icons::Status::Error
+        );
     }
 }

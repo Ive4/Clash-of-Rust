@@ -5158,7 +5158,7 @@ async fn handle(state: &mut State, request: Request, updates: &mpsc::Sender<Upda
         MobileIntent::SystemNotification => {
             session
                 .native
-                .notify("Clash of Rust", language.text("喵!", "Meow!"), true)?;
+                .notify("Peko", language.text("喵!", "Meow!"), true)?;
         }
         MobileIntent::SiteCategory => {
             state.category = a;

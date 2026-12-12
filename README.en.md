@@ -1,10 +1,10 @@
 <p align="center">
-  <img src="resources/icons/app.png" width="80" height="80" alt="Clash of Rust icon">
+  <img src="resources/icons/app.png" width="80" height="80" alt="Peko icon">
 </p>
 <h1 align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="resources/icons/wordmark-dark.svg">
-    <img src="resources/icons/wordmark-light.svg" width="348" alt="Clash of Rust">
+    <img src="resources/icons/wordmark-light.svg" width="160" alt="Peko">
   </picture>
 </h1>
 
@@ -23,7 +23,7 @@
   <a href="https://cor.fu021.uk/en/download"><img src="resources/icons/download-button-en.svg" width="136" height="44" alt="Download the installer for your platform and architecture"></a>
 </p>
 
-Clash of Rust is a native proxy client built with **Rust, Slint, and Meow-rs**. The desktop GUI, TUI, and `cor` command line share a backend. Android uses the same Meow source through its system VPN.
+Peko (formerly Clash of Rust) is a native proxy client built with **Rust, Slint, and Meow-rs**. The desktop GUI, TUI, and `cor` command line share a backend. Android uses the same Meow source through its system VPN.
 
 The table lists supported installs and tested environments for **stable release 0.7.5**.
 

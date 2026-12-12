@@ -62,7 +62,7 @@ export component AppWindow inherits Window {
     in-out property <int> accent-draft <=> dialog-host.selected-accent;
     out property <bool> notice-mounted: notice-host.mounted;
     out property <[length]> notice-close-target: notice-host.close-target;
-    in-out property <string> app-title: "Clash of Rust";
+    in-out property <string> app-title: "Peko";
     title: root.app-title;
     no-frame: true;
     resize-border-width: root.maximized || root.full-screen ? 0px : 5px;
@@ -184,7 +184,7 @@ export component AppWindow inherits Window {
                     width: 34px; height: 34px;
                     horizontal-stretch: 0; vertical-stretch: 0;
                     accessible-role: text;
-                    accessible-label: "Clash of Rust · " + (UiData.core-starting ? (UiData.ready ? @tr("内核启动中") : @tr("正在初始化"))
+                    accessible-label: "Peko · " + (UiData.core-starting ? (UiData.ready ? @tr("内核启动中") : @tr("正在初始化"))
                         : UiData.core-reloading ? @tr("内核重新加载中")
                         : UiData.running ? @tr("内核运行中")
                         : UiData.ready ? @tr("内核未启动") : @tr("正在初始化"));
@@ -209,7 +209,15 @@ export component AppWindow inherits Window {
                             : Theme.line;
                         animate background, border-color { duration: Motion.control; enabled: Motion.active; }
                         BrandIcon {
-                            x: 6px; y: 6px; width: 20px; height: 20px;
+                            x: 3px; y: 3px; width: 26px; height: 26px;
+                            paw-fill: Theme.surface;
+                            status: UiData.core-starting ? 1
+                                : UiData.core-reloading ? 6
+                                : (UiData.retry-core || UiData.network-alert != "") ? 5
+                                : (UiData.protected || UiData.protection-pending) ? 4
+                                : UiData.running && UiData.proxy-tun ? 3
+                                : UiData.running ? 2
+                                : 0;
                         }
                     }
                     if !UiData.core-starting && !UiData.core-reloading: Rectangle {
@@ -274,26 +282,10 @@ export component AppWindow inherits Window {
             NavigationItem { compact: root.compact-sidebar; text: root.titles[9]; icon: root.icons[9]; selected: UiData.page == 9; clicked => { root.navigate(9); } }
             if !root.compact-sidebar || root.width >= 880px: Rectangle {
                 height: max(32px, UiData.core-version != "" ? 34px * Theme.text-scale : 32px);
-                if !root.compact-sidebar: VerticalLayout {
-                    x: 13px; y: 0px; width: max(0px, parent.width - 52px); height: parent.height;
-                    alignment: center; spacing: 1px;
-                    Caption {
-                        text: UiData.version;
-                        font-size: 11.5px * Theme.text-scale;
-                        color: Theme.chrome-detail;
-                        wrap: no-wrap; overflow: elide;
-                    }
-                    if UiData.core-version != "": Caption {
-                        text: "meow " + UiData.core-version;
-                        font-size: 10px * Theme.text-scale;
-                        color: Theme.chrome-detail.with-alpha(0.75);
-                        wrap: no-wrap; overflow: elide;
-                    }
-                }
                 sidebar-toggle-btn := ActionButton {
                     geometry-key: "sidebar-toggle";
                     chrome: true;
-                    x: root.compact-sidebar ? (parent.width - self.width) / 2 : parent.width - self.width - 4px;
+                    x: root.compact-sidebar ? (parent.width - self.width) / 2 : 6px;
                     y: (parent.height - self.height) / 2; width: 32px; height: 32px;
                     border-radius: 8px;
                     compact: true; quiet: true;
@@ -310,6 +302,24 @@ export component AppWindow inherits Window {
                         viewbox-width: 24; viewbox-height: 24;
                         stroke: Theme.chrome-detail; stroke-width: 1.6px;
                         commands: root.sidebar-collapsed ? "M13 8L17 12L13 16" : "M17 8L13 12L17 16";
+                    }
+                }
+                if !root.compact-sidebar: VerticalLayout {
+                    x: 42px; y: 0px; width: max(0px, parent.width - 55px); height: parent.height;
+                    alignment: center; spacing: 1px;
+                    Caption {
+                        text: UiData.version;
+                        font-size: 11.5px * Theme.text-scale;
+                        color: Theme.chrome-detail;
+                        horizontal-alignment: right;
+                        wrap: no-wrap; overflow: elide;
+                    }
+                    if UiData.core-version != "": Caption {
+                        text: "meow " + UiData.core-version;
+                        font-size: 10px * Theme.text-scale;
+                        color: Theme.chrome-detail.with-alpha(0.75);
+                        horizontal-alignment: right;
+                        wrap: no-wrap; overflow: elide;
                     }
                 }
             }

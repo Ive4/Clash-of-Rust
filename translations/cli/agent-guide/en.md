@@ -1,6 +1,6 @@
-# Clash of Rust · Agent Guide
+# Peko · Agent Guide
 
-Clash of Rust is a proxy client powered by Mihomo. On Windows, macOS, and Linux, the desktop app, terminal UI, and `cor` share subscriptions, settings, and a backend. Run commands as the account that uses the desktop app. If the user runs a separate instance, use its `--data-dir PATH` consistently.
+Peko is a proxy client powered by Mihomo. On Windows, macOS, and Linux, the desktop app, terminal UI, and `cor` share subscriptions, settings, and a backend. Run commands as the account that uses the desktop app. If the user runs a separate instance, use its `--data-dir PATH` consistently.
 
 ## Start with the installed version
 

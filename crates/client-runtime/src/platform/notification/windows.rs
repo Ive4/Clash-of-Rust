@@ -142,7 +142,7 @@ fn check_setting(setting: ::windows::core::Result<NotificationSetting>) -> Resul
         // first toast. This is not the same as the user disabling notifications.
         Err(error) if error.code().0 == 0x80070490u32 as i32 => Ok(()),
         Err(error) => Err(error).context("Windows 无法读取应用通知设置"),
-        Ok(_) => anyhow::bail!("Windows 已禁用应用通知，请在系统设置中允许 Clash of Rust 发送通知"),
+        Ok(_) => anyhow::bail!("Windows 已禁用应用通知，请在系统设置中允许 Peko 发送通知"),
     }
 }
 fn register_identity() -> Result<()> {
@@ -162,13 +162,13 @@ fn register_identity() -> Result<()> {
     }
     let (key, _) = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
         .create_subkey(format!(r"Software\Classes\AppUserModelId\{APP_ID}"))?;
-    key.set_value("DisplayName", &"Clash of Rust")?;
+    key.set_value("DisplayName", &"Peko")?;
     key.set_value("IconUri", &icon.to_string_lossy().as_ref())?;
     key.set_value("ShowInSettings", &1u32)?;
     key.set_value("CustomActivator", &ACTIVATOR_TEXT)?;
     let (protocol, _) = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
         .create_subkey(format!(r"Software\Classes\{PROTOCOL}"))?;
-    protocol.set_value("", &"URL:Clash of Rust notification")?;
+    protocol.set_value("", &"URL:Peko notification")?;
     protocol.set_value("URL Protocol", &"")?;
     let (command, _) = protocol.create_subkey(r"shell\open\command")?;
     command.set_value(
@@ -236,7 +236,7 @@ fn save_shortcut(path: &Path, executable: &Path) -> Result<()> {
     unsafe {
         let shortcut: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
         shortcut.SetPath(PCWSTR(exe.as_ptr()))?;
-        shortcut.SetDescription(::windows::core::w!("Clash of Rust"))?;
+        shortcut.SetDescription(::windows::core::w!("Peko"))?;
         let properties: IPropertyStore = shortcut.cast()?;
         let mut app_id = PROPVARIANT::default();
         PropVariantChangeType(

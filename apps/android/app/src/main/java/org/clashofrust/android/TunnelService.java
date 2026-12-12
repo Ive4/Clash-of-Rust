@@ -586,7 +586,7 @@ public final class TunnelService extends VpnService {
             if (VpnService.prepare(this) != null) throw new IllegalStateException(AppLanguage.current(this).getString(R.string.vpn_permission_expired));
             boolean ipv6 = CoreBridge.ipv6();
             protectedVpn = CoreBridge.vpnProtectedMode(this);
-            Builder builder = new Builder().setSession("Clash of Rust").setMtu(1500)
+            Builder builder = new Builder().setSession("Peko").setMtu(1500)
                 .addAddress("198.18.0.1", 30).addRoute("0.0.0.0", 0).addDnsServer("198.18.0.2");
             if (ipv6) builder.addAddress("fdfe:dcba:9876::1", 126).addRoute("::", 0).addDnsServer("fdfe:dcba:9876::2");
             // Do not allow IPv6 to escape the VPN when disabled: omitting its family blocks it.
@@ -844,7 +844,7 @@ public final class TunnelService extends VpnService {
     private Notification notification(String text) {
         lastStatus = text;
         String[] lines = text.split("\n", 2);
-        String title = lines.length > 1 ? lines[0] : "Clash of Rust";
+        String title = lines.length > 1 ? lines[0] : "Peko";
         String content = lines.length > 1 ? lines[1] : text;
         PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class),
             PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);

@@ -1,6 +1,6 @@
-# Clash of Rust · Agent 指南
+# Peko · Agent 指南
 
-Clash of Rust 是基于 Mihomo 的代理客户端。在 Windows、macOS 和 Linux 上，桌面窗口、终端界面和 `cor` 共用订阅、设置和后台。用桌面客户端所属的账户运行命令。如果用户运行了独立实例，每条命令都使用该实例的 `--data-dir PATH`。
+Peko 是基于 Mihomo 的代理客户端。在 Windows、macOS 和 Linux 上，桌面窗口、终端界面和 `cor` 共用订阅、设置和后台。用桌面客户端所属的账户运行命令。如果用户运行了独立实例，每条命令都使用该实例的 `--data-dir PATH`。
 
 ## 先核对已安装的版本
 

@@ -35,7 +35,7 @@ public final class VpnTileService extends TileService {
         if (tile!=null) {
             boolean recovery = TunnelService.recoveryRequired(this) || TunnelService.forwardingHeld();
             tile.setState(!recovery && (TunnelService.connected() || TunnelService.pending()) ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE);
-            tile.setLabel("Clash of Rust");
+            tile.setLabel("Peko");
             if (Build.VERSION.SDK_INT>=29) tile.setSubtitle(AppLanguage.current(this).getString(
                 recovery ? R.string.protection_unconfirmed : TunnelService.connected() ? R.string.vpn_connected
                     : TunnelService.pending() ? R.string.vpn_connecting : R.string.vpn_disconnected));

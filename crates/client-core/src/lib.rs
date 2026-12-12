@@ -55,7 +55,7 @@ pub mod subscription;
 pub mod support;
 pub mod update;
 
-pub const WINDOW_TITLE: &str = "Clash of Rust";
+pub const WINDOW_TITLE: &str = "Peko";
 
 pub const VERSION: &str = env!("CLASH_OF_RUST_BUILD_VERSION");
 pub const MEOW_VERSION: &str = env!("CLASH_OF_RUST_MEOW_VERSION");

@@ -278,7 +278,7 @@ impl Guard {
 fn notification_text(hosts: &[String], node: &str, language: Language) -> (String, String) {
     match language {
         Language::SimplifiedChinese => (
-            "Clash of Rust · Claude 保护".into(),
+            "Peko · Claude 保护".into(),
             format!(
                 "检测到 Claude 或关联服务偏离保护节点，已尝试关闭对应连接。\n域名：{}\n保护节点：{}\n共享服务可能属于其他应用，请在 A÷检测中查看记录。",
                 hosts.join("、"),
@@ -286,7 +286,7 @@ fn notification_text(hosts: &[String], node: &str, language: Language) -> (Strin
             ),
         ),
         _ => (
-            "Clash of Rust · Claude protection".into(),
+            "Peko · Claude protection".into(),
             format!(
                 "Claude or a related service used a different route. Attempted to close the connection.\nDomains: {}\nProtected node: {}\nSee Claude check for details.",
                 hosts.join(", "),
@@ -778,7 +778,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(closed.load(Ordering::SeqCst));
-        assert_eq!(title, "Clash of Rust · Claude protection");
+        assert_eq!(title, "Peko · Claude protection");
         assert!(message.contains("Protected node: node"));
         assert!(message.contains("claude.ai"));
         assert!(!message.contains("example.org"));

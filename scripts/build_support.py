@@ -59,11 +59,11 @@ def manifest_version(text, revision=None):
     base = manifest.get('package', manifest.get('workspace', {}).get('package', {}))['version']
     if revision is None:
         return base
+    if '-' in base or '+' in base:
+        return validate_version(base)
     revision = revision.strip()
     if not re.fullmatch(r'0|[1-9][0-9]*', revision):
         raise ValueError('fork-revision.txt must contain a non-negative decimal revision without leading zeros')
-    if '-' in base or '+' in base:
-        raise ValueError('Cargo workspace version must be a bare base version')
     return validate_version(f'{base}-f{revision}')
 
 

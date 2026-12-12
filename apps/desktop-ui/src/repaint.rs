@@ -76,13 +76,20 @@ mod windows {
             Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
             WindowsAndMessaging::{
                 DefWindowProcW, GWL_STYLE, GetWindowLongW, GetWindowTextLengthW, GetWindowTextW,
+                HTCAPTION, HTCLIENT, HTCLOSE, HTHELP, HTMAXBUTTON, HTMINBUTTON, HTSYSMENU,
                 IsIconic, KillTimer, SetTimer, SetWindowLongW, WM_ENTERSIZEMOVE, WM_ERASEBKGND,
-                WM_EXITSIZEMOVE, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCPAINT,
+                WM_EXITSIZEMOVE, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST,
+                WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSEHOVER,
+                WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_NCPAINT, WM_NCRBUTTONDOWN, WM_NCRBUTTONUP,
                 WM_SETICON, WM_SETTEXT, WM_TIMER, WS_VISIBLE,
             },
         },
     };
     const DRAG_TIMER: usize = 0x434f5255;
+    // Undocumented UXTheme non-client paint messages sent for windows with WS_CAPTION
+    // when DWM frame composition is inactive (e.g. SetWindowRgn or classic transitions).
+    const WM_NCUAHDRAWCAPTION: u32 = 0x00AE;
+    const WM_NCUAHDRAWFRAME: u32 = 0x00AF;
 
     thread_local! {
         static SUBCLASSED_HWND: Cell<usize> = const { Cell::new(0) };
@@ -177,30 +184,41 @@ mod windows {
     ) -> LRESULT {
         match message {
             WM_NCCALCSIZE => {
-                if wparam != 0 {
-                    // SAFETY: `hwnd` is a live Win32 window handle on the UI thread inside
-                    // `drag_proc`. Iconic frameless windows must delegate `WM_NCCALCSIZE` to
-                    // `DefWindowProcW` so Windows computes a 0x0 client area instead of keeping
-                    // the minimized bounding rect as a non-zero client size.
-                    unsafe {
-                        if IsIconic(hwnd) != 0 {
-                            return DefWindowProcW(hwnd, message, wparam, lparam);
-                        }
+                // SAFETY: `hwnd` is a live Win32 window handle on the UI thread inside `drag_proc`.
+                if unsafe { IsIconic(hwnd) } != 0 {
+                    if wparam != 0 {
+                        // SAFETY: Iconic frameless windows must delegate `WM_NCCALCSIZE` to
+                        // `DefWindowProcW` so Windows computes a 0x0 client area instead of
+                        // keeping the minimized bounding rect as a non-zero client size.
+                        return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
                     }
-                }
-            }
-            WM_NCPAINT => {
-                // SAFETY: `hwnd` is a live Win32 handle on the UI thread; frameless windows
-                // paint their entire surface inside the client area.
-                if unsafe { IsIconic(hwnd) } == 0 {
+                } else if wparam == 0 {
                     return 0;
                 }
+            }
+            WM_NCPAINT | WM_NCUAHDRAWCAPTION | WM_NCUAHDRAWFRAME => {
+                return 0;
             }
             WM_NCACTIVATE => {
                 // SAFETY: `hwnd` is a live Win32 handle on the UI thread; passing `-1` as
                 // `lparam` updates activation state via winit while suppressing classic NC paint.
-                if unsafe { IsIconic(hwnd) } == 0 {
-                    return unsafe { DefSubclassProc(hwnd, message, wparam, -1isize) };
+                return unsafe { DefSubclassProc(hwnd, message, wparam, -1isize) };
+            }
+            WM_NCHITTEST => {
+                // SAFETY: `hwnd` is a live Win32 handle on the UI thread inside `drag_proc`.
+                let hit = unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
+                if matches!(
+                    hit as u32,
+                    HTCAPTION | HTSYSMENU | HTMINBUTTON | HTMAXBUTTON | HTCLOSE | HTHELP
+                ) {
+                    return HTCLIENT as LRESULT;
+                }
+                return hit;
+            }
+            WM_NCMOUSEMOVE | WM_NCLBUTTONDOWN | WM_NCLBUTTONUP | WM_NCLBUTTONDBLCLK
+            | WM_NCRBUTTONDOWN | WM_NCRBUTTONUP | WM_NCMOUSEHOVER | WM_NCMOUSELEAVE => {
+                if matches!(wparam as u32, HTMINBUTTON | HTMAXBUTTON | HTCLOSE | HTHELP) {
+                    return 0;
                 }
             }
             WM_SETTEXT => {

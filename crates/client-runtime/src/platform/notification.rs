@@ -53,8 +53,8 @@ fn english_context(summary: &str) -> Option<&'static str> {
         "桌面未接受系统通知，请检查通知权限" => {
             "The desktop did not accept the notification; check notification permissions"
         }
-        "macOS 系统通知需要从 Clash of Rust.app 启动" => {
-            "Launch Clash of Rust.app to use macOS notifications"
+        "macOS 系统通知需要从 Peko.app 启动" => {
+            "Launch Peko.app to use macOS notifications"
         }
         "macOS 通知设置查询未完成" => {
             "The macOS notification settings query did not complete"
@@ -76,8 +76,8 @@ fn english_context(summary: &str) -> Option<&'static str> {
         "Windows 无法读取应用通知设置" => {
             "Windows could not read the app notification settings"
         }
-        "Windows 已禁用应用通知，请在系统设置中允许 Clash of Rust 发送通知" => {
-            "Windows has disabled app notifications; allow Clash of Rust to send notifications in system settings"
+        "Windows 已禁用应用通知，请在系统设置中允许 Peko 发送通知" => {
+            "Windows has disabled app notifications; allow Peko to send notifications in system settings"
         }
         _ => return None,
     })
@@ -87,7 +87,7 @@ fn english_context(summary: &str) -> Option<&'static str> {
 pub struct PermissionDenied;
 impl std::fmt::Display for PermissionDenied {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("请在系统设置的通知中允许 Clash of Rust 发送通知")
+        formatter.write_str("请在系统设置的通知中允许 Peko 发送通知")
     }
 }
 impl std::error::Error for PermissionDenied {}

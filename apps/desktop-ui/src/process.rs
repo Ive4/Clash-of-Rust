@@ -23,7 +23,14 @@ use std::{
 mod theme_pack;
 #[path = "../../../crates/client-ui/shared/yaml_document.rs"]
 mod yaml_document;
-thread_local! {static FRONTEND:RefCell<Option<Frontend>>=const{RefCell::new(None)};}
+thread_local! {
+    static FRONTEND: RefCell<Option<Frontend>> = const { RefCell::new(None) };
+    static CLOSING: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(super) fn is_closing() -> bool {
+    CLOSING.with(|slot| slot.get())
+}
 
 const CRITICAL_EVENT_LIMIT: usize = 256;
 
@@ -551,9 +558,10 @@ fn appearance(frame: &wire::Frame, window: &AppWindow, root: Option<&std::path::
     }
 }
 pub fn run() -> anyhow::Result<()> {
+    CLOSING.with(|slot| slot.set(false));
     anyhow::ensure!(
         std::env::args_os().any(|a| a == "--desktop-renderer"),
-        "请通过 Clash of Rust 主程序启动界面"
+        "请通过 Peko 主程序启动界面"
     );
     let first = wire::read_frame(&mut io::stdin())?
         .ok_or_else(|| anyhow::anyhow!("桌面宿主未发送初始化数据"))?;
@@ -699,6 +707,8 @@ pub fn run() -> anyhow::Result<()> {
         .window()
         .on_winit_window_event(move |native_window, event| {
             use winit::event::{ElementState, WindowEvent};
+            #[cfg(windows)]
+            let _ = native_window.with_winit_window(repaint::ensure_windows_subclass);
             let Some(window) = weak.upgrade() else {
                 return EventResult::Propagate;
             };
@@ -929,10 +939,22 @@ pub fn run() -> anyhow::Result<()> {
         let Some(window) = weak.upgrade() else {
             return;
         };
-        if visible && let Err(error) = activation::show(&window).await {
-            send(&opened, UiEvent::Error(format!("无法显示窗口：{error}")));
-            let _ = slint::quit_event_loop();
-            return;
+        if visible {
+            if let Err(error) = activation::show(&window).await {
+                send(&opened, UiEvent::Error(format!("无法显示窗口：{error}")));
+                let _ = slint::quit_event_loop();
+                return;
+            }
+        } else {
+            #[cfg(windows)]
+            if let Ok(native_handle) = window.window().winit_window().await {
+                drop(native_handle);
+                let dark = window.global::<Theme>().get_dark();
+                let _ = window.window().with_winit_window(|native| {
+                    repaint::ensure_windows_subclass(native);
+                    activation::apply_window_dark_mode(native, dark);
+                });
+            }
         }
         if let Some(state) = &initial_view {
             view_state::restore(state, &window);
@@ -1049,6 +1071,7 @@ fn packet(bytes: &[u8]) {
             }
             HostPacket::Command(command) => match command {
                 WindowCommand::Destroy => {
+                    CLOSING.with(|slot| slot.set(true));
                     front.window.global::<YamlDocument>().invoke_close();
                     let _ = front.window.hide();
                     let _ = slint::quit_event_loop();

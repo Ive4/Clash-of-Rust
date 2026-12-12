@@ -163,7 +163,7 @@ def verify_cli_path(app, env, home, process):
     if login_shell('command -v cor') != str(link):
         raise RuntimeError('A new zsh login shell did not resolve the installed cor link')
     guide = json.loads(login_shell('cor agent guide --lang=en --json'))['data']
-    if not guide['markdown'].startswith('# Clash of Rust'):
+    if not guide['markdown'].startswith('# Peko'):
         raise RuntimeError('The installed cor did not return the English agent guide')
     status = json.loads(login_shell('cor status --json'))['data']
     if status['running'] is not True:
@@ -244,7 +244,7 @@ let helperTiles = tiles.filter {
     let tile = $0["tile-data"] as? [String: Any] ?? [:]
     let file = tile["file-data"] as? [String: Any] ?? [:]
     let path = (file["_CFURLString"] as? String ?? "").removingPercentEncoding ?? ""
-    return tile["bundle-identifier"] as? String == "org.clashofrust.desktop.renderer" || path.contains("Clash of Rust UI.app")
+    return tile["bundle-identifier"] as? String == "org.clashofrust.desktop.renderer" || path.contains("Peko UI.app") || path.contains("Clash of Rust UI.app")
 }.count
 let result: [String: Any] = ["windows": matching, "candidates": candidates, "screens": screens,
     "activation": policies, "applications": apps, "helper_dock_entries": helperTiles]

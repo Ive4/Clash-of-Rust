@@ -3,16 +3,16 @@ plugins { id("com.android.application") }
 val checkout = rootProject.layout.projectDirectory.dir("../..")
 val baseVersion = providers.fileContents(checkout.file("Cargo.toml")).asText.map { manifest ->
     val workspace = manifest.substringAfter("[workspace.package]").substringBefore("\n[")
-    Regex("""^version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"\s*$""", RegexOption.MULTILINE)
+    Regex("""^version\s*=\s*"([^"]+)"\s*$""", RegexOption.MULTILINE)
         .find(workspace)?.groupValues?.get(1) ?: error("Missing Cargo workspace base version")
 }
 val forkRevision = providers.fileContents(checkout.file("crates/client-core/fork-revision.txt")).asText.map { text ->
     text.trim().also { require(it.matches(Regex("0|[1-9][0-9]*"))) { "Invalid fork revision" } }
 }
 val appVersion = providers.gradleProperty("appVersion")
-    .orElse(baseVersion.zip(forkRevision) { base, revision -> "$base-f$revision" })
+    .orElse(baseVersion.zip(forkRevision) { base, revision -> if (base.contains("-")) base else "$base-f$revision" })
     .get()
-val appVersionCode = providers.gradleProperty("appVersionCode").orElse("605000").get().toInt()
+val appVersionCode = providers.gradleProperty("appVersionCode").orElse("1000000").get().toInt()
 val selectedAbi = providers.gradleProperty("appAbi").orNull
 val selectedNdkVersion = providers.gradleProperty("appNdkVersion").orNull
 

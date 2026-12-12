@@ -1,31 +1,230 @@
 import { Theme } from "../theme/palette.slint";
 import { Motion, CoreStartSpinner, CoreReloadSpinner } from "motion.slint";
 
-export component BrandIcon inherits Image {
-    source: Theme.seasonal ? Theme.pack-cat
-        : @image-url("../../../../resources/icons/app.png");
-    colorize: Theme.seasonal ? transparent : Theme.accent;
-    animate colorize { duration: Motion.appearance; enabled: Motion.active && !Theme.seasonal; }
+export component BrandIcon inherits Rectangle {
+    in property <int> status: 2;
+    in property <color> cat-color: Theme.ink;
+    in property <color> paw-fill: Theme.surface;
+    width: 26px; height: 26px;
+    horizontal-stretch: 0; vertical-stretch: 0;
+    property <bool> animated-busy: !Theme.seasonal && (root.status == 1 || root.status == 6);
+    property <color> ink-color: root.status == 0 ? Theme.muted : root.cat-color;
+    property <color> ledge-color: root.status == 0 ? Theme.muted
+        : root.status == 1 ? Theme.warning
+        : root.status == 6 ? Theme.accent
+        : root.status == 3 ? Theme.success
+        : root.status == 4 ? Theme.accent
+        : root.status == 5 ? Theme.danger
+        : root.ink-color;
+    property <length> stroke-w: max(1.6px, root.width * 0.052);
+    property <length> head-offset-y: root.status == 0 ? root.height * 0.048
+        : root.status == 3 ? -root.height * 0.014
+        : root.status == 4 ? root.height * 0.014
+        : 0px;
+    property <length> paw-offset-y: root.status == 4 ? root.height * 0.006 : 0px;
+    animate ink-color, ledge-color, head-offset-y, paw-offset-y {
+        duration: Motion.control;
+        enabled: Motion.active;
+    }
+
+    if Theme.seasonal: Image {
+        width: parent.width; height: parent.height;
+        source: Theme.pack-cat;
+    }
+
+    // Shield halo for privacy / Claude guard mode.
+    if !Theme.seasonal && root.status == 4: Rectangle {
+        x: parent.width * 0.11; y: parent.height * 0.11;
+        width: parent.width * 0.78; height: parent.height * 0.78;
+        border-radius: self.width / 2;
+        border-width: max(1.2px, root.stroke-w * 0.55);
+        border-color: Theme.accent.with-alpha(0.35);
+    }
+
+    // Clipped head layer above the horizontal ledge line (y = 68.3%).
+    if !Theme.seasonal && !root.animated-busy: Rectangle {
+        x: 0px; y: 0px; width: parent.width; height: parent.height * 0.683;
+        clip: true;
+
+        if root.status != 5: Rectangle {
+            x: 0px; y: root.head-offset-y;
+            width: root.width; height: root.height;
+            Path {
+                width: parent.width; height: parent.height;
+                viewbox-width: 100; viewbox-height: 100;
+                stroke: root.ink-color; stroke-width: root.stroke-w;
+                stroke-line-cap: round;
+                fill: root.paw-fill;
+                commands: "M26.5 75.5 C25.9 72 25.4 69.8 25 68 C20.4 60 20.8 49 25.6 41.8 C24.4 34 25.2 24.5 29.2 24.6 C32.8 24.8 37.8 28.8 40.8 32.4 C46.8 30.8 53.2 30.8 59.2 32.4 C62.2 28.8 67.2 24.8 70.8 24.6 C74.8 24.5 75.6 34 74.4 41.8 C79.2 49 79.6 60 75 68 C74.6 69.8 74.1 72 73.5 75.5 Z";
+            }
+            if root.status == 0: Path {
+                width: parent.width; height: parent.height;
+                viewbox-width: 100; viewbox-height: 100;
+                stroke: root.ink-color; stroke-width: max(1.3px, root.stroke-w * 0.72);
+                stroke-line-cap: round;
+                commands: "M35.2 54.4 Q38.7 57.6 42.2 54.4 M57.8 54.4 Q61.3 57.6 64.8 54.4";
+            }
+            if root.status != 0: Rectangle {
+                x: parent.width * 0.387 - self.width / 2;
+                y: parent.height * 0.536 - self.height / 2;
+                width: max(2.4px, parent.width * (root.status == 4 ? 0.068 : 0.065));
+                height: max(2.2px, parent.height * (root.status == 4 ? 0.056 : 0.065));
+                border-radius: self.width / 2;
+                background: root.ink-color;
+            }
+            if root.status != 0: Rectangle {
+                x: parent.width * 0.613 - self.width / 2;
+                y: parent.height * 0.536 - self.height / 2;
+                width: max(2.4px, parent.width * (root.status == 4 ? 0.068 : 0.065));
+                height: max(2.2px, parent.height * (root.status == 4 ? 0.056 : 0.065));
+                border-radius: self.width / 2;
+                background: root.ink-color;
+            }
+            if root.status == 4: Rectangle {
+                x: parent.width * 0.376 - self.width / 2;
+                y: parent.height * 0.529 - self.height / 2;
+                width: max(1px, parent.width * 0.022); height: self.width;
+                border-radius: self.width / 2;
+                background: root.paw-fill;
+            }
+            if root.status == 4: Rectangle {
+                x: parent.width * 0.602 - self.width / 2;
+                y: parent.height * 0.529 - self.height / 2;
+                width: max(1px, parent.width * 0.022); height: self.width;
+                border-radius: self.width / 2;
+                background: root.paw-fill;
+            }
+        }
+
+        if root.status == 5: Rectangle {
+            x: 0px; y: 0px; width: root.width; height: root.height;
+            Path {
+                width: parent.width; height: parent.height;
+                viewbox-width: 100; viewbox-height: 100;
+                stroke: root.ink-color; stroke-width: root.stroke-w;
+                stroke-line-cap: round;
+                fill: root.paw-fill;
+                commands: "M27.68 80.0 C26.63 76.61 25.85 74.5 25.21 72.76 C19.61 65.43 18.57 54.47 22.39 46.71 C20.18 39.13 20.03 31.89 22.84 31.72 C26.63 31.42 32.79 32.23 36.23 35.41 C41.97 33.04 48.32 32.2 54.47 33.0 C56.98 29.04 62.72 26.67 66.46 25.98 C69.21 25.42 70.94 32.45 70.77 40.34 C76.47 46.85 78.3 57.7 74.79 66.24 C74.62 68.07 74.42 70.32 74.28 73.87 Z";
+            }
+            Path {
+                width: parent.width; height: parent.height;
+                viewbox-width: 100; viewbox-height: 100;
+                stroke: Theme.danger; stroke-width: max(1.3px, root.stroke-w * 0.72);
+                stroke-line-cap: round;
+                commands: "M33.66 54.2 L40.17 59.19 M39.41 53.44 L34.42 59.95 M56.07 51.25 L62.58 56.24 M61.82 50.49 L56.83 57.0";
+            }
+        }
+    }
+
+    // Live animation clock mounted ONLY while Starting (1) or Reloading (6).
+    if !Theme.seasonal && root.animated-busy: busy := Rectangle {
+        property <angle> phase: Motion.active ? mod(animation-tick(), 1600ms) / 1600ms * 360deg : 35deg;
+        property <length> bob: -parent.height * 0.018 * abs(sin(self.phase * 2));
+        property <length> eye-scan: parent.width * 0.032 * sin(self.phase);
+        property <length> scan-x: parent.width * 0.24 * sin(self.phase);
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+
+        Rectangle {
+            x: 0px; y: 0px; width: parent.width; height: parent.height * 0.683;
+            clip: true;
+            Rectangle {
+                x: 0px; y: busy.bob;
+                width: root.width; height: root.height;
+                Path {
+                    width: parent.width; height: parent.height;
+                    viewbox-width: 100; viewbox-height: 100;
+                    stroke: root.ink-color; stroke-width: root.stroke-w;
+                    stroke-line-cap: round;
+                    fill: root.paw-fill;
+                    commands: "M26.5 75.5 C25.9 72 25.4 69.8 25 68 C20.4 60 20.8 49 25.6 41.8 C24.4 34 25.2 24.5 29.2 24.6 C32.8 24.8 37.8 28.8 40.8 32.4 C46.8 30.8 53.2 30.8 59.2 32.4 C62.2 28.8 67.2 24.8 70.8 24.6 C74.8 24.5 75.6 34 74.4 41.8 C79.2 49 79.6 60 75 68 C74.6 69.8 74.1 72 73.5 75.5 Z";
+                }
+                Rectangle {
+                    x: parent.width * 0.387 + busy.eye-scan - self.width / 2;
+                    y: parent.height * 0.536 - self.height / 2;
+                    width: max(2.4px, parent.width * 0.065); height: self.width;
+                    border-radius: self.width / 2;
+                    background: root.ink-color;
+                }
+                Rectangle {
+                    x: parent.width * 0.613 + busy.eye-scan - self.width / 2;
+                    y: parent.height * 0.536 - self.height / 2;
+                    width: max(2.4px, parent.width * 0.065); height: self.width;
+                    border-radius: self.width / 2;
+                    background: root.ink-color;
+                }
+            }
+        }
+        Rectangle {
+            x: parent.width * 0.44 + busy.scan-x;
+            y: parent.height * 0.683 - self.height / 2;
+            width: parent.width * 0.12; height: root.stroke-w * 1.15;
+            border-radius: self.height / 2;
+            background: root.status == 1 ? Theme.warning.brighter(0.35) : Theme.accent.brighter(0.35);
+        }
+    }
+
+    // Horizontal ledge line.
+    if !Theme.seasonal: Rectangle {
+        x: parent.width * 0.145 - root.stroke-w / 2;
+        y: parent.height * 0.683 - root.stroke-w / 2;
+        width: parent.width * 0.71 + root.stroke-w;
+        height: root.stroke-w;
+        border-radius: self.height / 2;
+        background: root.ledge-color;
+    }
+
+    // Proxy mode center accent highlight on the ledge.
+    if !Theme.seasonal && root.status == 2: Rectangle {
+        x: parent.width * 0.43;
+        y: parent.height * 0.683 - root.stroke-w / 2;
+        width: parent.width * 0.14; height: root.stroke-w;
+        border-radius: self.height / 2;
+        background: Theme.accent;
+    }
+
+    // Two plump pill-shaped paws hooking over the ledge.
+    if !Theme.seasonal: Rectangle {
+        x: parent.width * 0.271 - root.stroke-w / 2;
+        y: parent.height * 0.624 - root.stroke-w / 2 + root.paw-offset-y;
+        width: parent.width * 0.098 + root.stroke-w;
+        height: parent.height * 0.128 + root.stroke-w;
+        border-radius: self.width / 2;
+        border-width: root.stroke-w;
+        border-color: root.ink-color;
+        background: root.paw-fill;
+    }
+    if !Theme.seasonal: Rectangle {
+        x: parent.width * 0.631 - root.stroke-w / 2;
+        y: parent.height * 0.624 - root.stroke-w / 2 + root.paw-offset-y;
+        width: parent.width * 0.098 + root.stroke-w;
+        height: parent.height * 0.128 + root.stroke-w;
+        border-radius: self.width / 2;
+        border-width: root.stroke-w;
+        border-color: root.ink-color;
+        background: root.paw-fill;
+    }
 }
 
 export component Wordmark inherits Rectangle {
-    width: 138px; height: 22px;
+    width: 62px; height: 22px;
     horizontal-stretch: 0;
     accessible-role: image;
-    accessible-label: "Clash of Rust";
+    accessible-label: "Peko";
     if !Theme.seasonal: Path {
-        width: parent.width; height: parent.height;
-        viewbox-width: 116; viewbox-height: 19;
-        stroke: Theme.accent; stroke-width: 1.8px;
+        x: 0px; width: min(parent.width, parent.height * 53 / 19); height: parent.height;
+        viewbox-width: 53; viewbox-height: 19;
+        stroke: Theme.ink; stroke-width: 1.8px;
+        stroke-line-cap: round;
         animate stroke { duration: Motion.appearance; enabled: Motion.active; }
-        commands: "M9.6 8.5A5 5 0 1 0 9.6 15.5 M13.4 2V17 M16.8 12a5 5 0 1 0 10 0a5 5 0 1 0 -10 0 M26.8 7V17 M35.8 8.6C34.8 7.1 29.8 6.7 29.8 9.6C29.8 12.2 36.2 11.5 36.2 14.3C36.2 17.6 30.6 17.5 29.4 15.6 M39.6 2V17 M39.6 12a4 4.6 0 0 1 8 0V17 M80.8 7V17 M80.8 11.8a4.6 4.6 0 0 1 5 -4.5 M89.2 7V12a4 4.6 0 0 0 8 0 M97.2 7V17 M106.2 8.6C105.2 7.1 100.2 6.7 100.2 9.6C100.2 12.2 106.6 11.5 106.6 14.3C106.6 17.6 101 17.5 99.8 15.6 M111 3.4V13.6a3 3 0 0 0 3.9 3 M109 8H114.4";
+        commands: "M2.4 17V2H7.2a4.5 4.5 0 0 1 0 9H2.4 M15.2 12H25.2A5 5 0 1 0 23.8 15.5 M29 2V17 M36.8 7L29.4 12.6 M32.2 10.6L37.4 17";
     }
     if !Theme.seasonal: Path {
-        width: parent.width; height: parent.height;
-        viewbox-width: 116; viewbox-height: 19;
-        stroke: Theme.accent; stroke-width: 1.6px;
+        x: 0px; width: min(parent.width, parent.height * 53 / 19); height: parent.height;
+        viewbox-width: 53; viewbox-height: 19;
+        stroke: Theme.accent; stroke-width: 1.8px;
+        stroke-line-cap: round;
         animate stroke { duration: Motion.appearance; enabled: Motion.active; }
-        commands: "M55.2 12a5 5 0 1 0 10 0a5 5 0 1 0 -10 0 M68.8 17V6.2a3.5 3.5 0 0 1 4.4 -3.4 M66.8 8H72";
+        commands: "M40.6 12a5 5 0 1 0 10 0a5 5 0 1 0 -10 0";
     }
     if Theme.seasonal: Image {
         width: parent.width; height: parent.height; image-fit: contain;

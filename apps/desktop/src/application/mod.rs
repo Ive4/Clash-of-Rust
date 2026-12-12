@@ -119,9 +119,9 @@ fn english_desktop_notice(message: &str) -> Option<String> {
         "请先开启 DNS 覆盖，再启用 Fake-IP" => {
             return Some("Enable DNS override before enabling Fake-IP".into());
         }
-        "已打开系统通知设置，请允许 Clash of Rust 发送通知。" => {
+        "已打开系统通知设置，请允许 Peko 发送通知。" => {
             return Some(
-                "Notification settings opened; allow Clash of Rust to send notifications.".into(),
+                "Notification settings opened; allow Peko to send notifications.".into(),
             );
         }
         "端口必须为 1–65535 的整数" => {
@@ -1510,6 +1510,21 @@ impl App {
         }
     }
 
+    fn sync_tray_activity(&self) {
+        if let Some(tray) = &self.tray {
+            let starting = self.core_starting();
+            let reloading = self.core_reloading();
+            let protected =
+                self.settings.claude_protection.is_some() || self.claude.protection_pending.is_some();
+            let error = self.error
+                || matches!(
+                    self.snapshot.core_recovery,
+                    Some(CoreRecoveryStatus::Failed(_))
+                );
+            tray.set_activity(starting, reloading, protected, error);
+        }
+    }
+
     fn update(&mut self, message: Message) -> Task<Message> {
         let startup_source = match &message {
             Message::ShowWindow(_) => "show_window",
@@ -1539,6 +1554,7 @@ impl App {
             Message::Tick | Message::Finished(_) | Message::ShowWindow(_)
         );
         let task = self.update_message(message);
+        self.sync_tray_activity();
         self.trace_startup(startup_source);
         let task = if observe_network {
             Task::batch([task, self.observe_network()])
@@ -1703,7 +1719,7 @@ impl App {
                 return Task::perform(
                     async move {
                         match platform::notification::show(
-                            "Clash of Rust",
+                            "Peko",
                             test_notification_text(language),
                         )
                         .await
@@ -1746,7 +1762,7 @@ impl App {
             }
             Message::NotificationSettingsOpened(result) => match result {
                 Ok(()) => self.show_notice(
-                    "已打开系统通知设置，请允许 Clash of Rust 发送通知。".into(),
+                    "已打开系统通知设置，请允许 Peko 发送通知。".into(),
                     false,
                 ),
                 Err(error) => self.show_notice(format!("通知设置打开失败：{error}"), true),
@@ -3115,6 +3131,7 @@ impl App {
                             tray.update(&self.snapshot, self.presentation_language);
                             tray.speed(&self.snapshot, self.settings.tray_speed);
                             self.tray = Some(tray);
+                            self.sync_tray_activity();
                             if let Some(id) = self.tray_close_requested.take() {
                                 return self.update(Message::Window((
                                     id,

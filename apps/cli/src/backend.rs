@@ -322,8 +322,8 @@ pub async fn run(args: &Args) -> Result<()> {
         eprintln!(
             "{}",
             args.language().text(
-                "Clash of Rust 后台已运行；Ctrl+C 恢复网络后退出",
-                "Clash of Rust backend is running; press Ctrl+C to restore the network and exit",
+                "Peko 后台已运行；Ctrl+C 恢复网络后退出",
+                "Peko backend is running; press Ctrl+C to restore the network and exit",
             )
         );
     }

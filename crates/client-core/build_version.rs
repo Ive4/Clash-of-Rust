@@ -5,6 +5,14 @@ pub fn resolve() -> String {
         return version;
     }
 
+    let base = std::env::var("CARGO_PKG_VERSION").expect("cargo sets CARGO_PKG_VERSION");
+    if base.contains('-') {
+        assert!(
+            !base.contains('+'),
+            "Cargo workspace version must not include build metadata"
+        );
+        return base;
+    }
     let revision = include_str!("fork-revision.txt").trim();
     assert!(
         revision == "0"
@@ -13,10 +21,9 @@ pub fn resolve() -> String {
                 && revision.bytes().all(|byte| byte.is_ascii_digit())),
         "fork-revision.txt must contain a non-negative decimal revision without leading zeros"
     );
-    let base = std::env::var("CARGO_PKG_VERSION").expect("cargo sets CARGO_PKG_VERSION");
     assert!(
-        !base.contains(['-', '+']),
-        "Cargo workspace version must be a bare base version"
+        !base.contains('+'),
+        "Cargo workspace version must not include build metadata"
     );
     format!("{base}-f{revision}")
 }

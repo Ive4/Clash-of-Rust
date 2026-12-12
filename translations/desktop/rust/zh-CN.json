@@ -245,7 +245,7 @@
   "log_details_title": "日志详情",
   "nodes_unreachable": "{context}：{count} 个节点不可达。{detail}",
   "notification_open_settings": "打开通知设置",
-  "notification_permission_detail": "Claude 保护的异常连接提醒需要系统通知权限。请在系统设置中允许 Clash of Rust 发送通知。",
+  "notification_permission_detail": "Claude 保护的异常连接提醒需要系统通知权限。请在系统设置中允许 Peko 发送通知。",
   "notification_permission_title": "允许系统通知",
   "page_range": "{total} 条 · {start}–{end}",
   "proxy_group_detail": "{kind} · {count} 个节点",

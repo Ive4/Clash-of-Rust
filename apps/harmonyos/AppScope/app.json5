@@ -1,9 +1,9 @@
 {
   "app": {
     "bundleName": "org.clashofrust.harmonyos",
-    "vendor": "Clash of Rust",
-    "versionCode": 70500,
-    "versionName": "0.7.5",
+    "vendor": "Peko",
+    "versionCode": 1000000,
+    "versionName": "1.0.0-beta1",
     "label": "$string:app_name",
     "icon": "$media:app_icon"
   }

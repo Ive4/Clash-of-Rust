@@ -317,7 +317,7 @@ public final class MainActivity extends NativeActivity {
                     String text = data.getString("text");
                     java.util.concurrent.FutureTask<Void> copied = new java.util.concurrent.FutureTask<>(() -> {
                         ((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE))
-                            .setPrimaryClip(ClipData.newPlainText("Clash of Rust", text));
+                            .setPrimaryClip(ClipData.newPlainText("Peko", text));
                         return null;
                     });
                     if (Looper.myLooper() == Looper.getMainLooper()) copied.run();
@@ -408,7 +408,7 @@ public final class MainActivity extends NativeActivity {
                 case "acknowledge-incident":
                     IncidentNotifications.acknowledge(this, data.getLong("sequence")); break;
                 case "notify": {
-                    String title = data.optString("title", "Clash of Rust"), message = data.optString("message", AppLanguage.current(this).getString(R.string.notification_test_message));
+                    String title = data.optString("title", "Peko"), message = data.optString("message", AppLanguage.current(this).getString(R.string.notification_test_message));
                     if (!SystemNotifications.permitted(this) && data.optBoolean("request_permission")) {
                         runOnUiThread(() -> {
                             notificationTitle = title; notificationMessage = message;

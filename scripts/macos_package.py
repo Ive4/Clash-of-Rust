@@ -9,9 +9,9 @@ import tempfile
 import time
 from build_support import ROOT, run, sha256, validate_binary_arch, write_json
 
-APP_NAME = 'Clash of Rust.app'
+APP_NAME = 'Peko.app'
 BUNDLE_ID = 'org.clashofrust.desktop'
-UI_APP = Path('Contents/Helpers/Clash of Rust UI.app')
+UI_APP = Path('Contents/Helpers/Peko UI.app')
 UI_BUNDLE_ID = BUNDLE_ID+'.renderer'
 
 
@@ -49,8 +49,8 @@ def build_app(payload, destination, version, arch):
         (binaries/name).chmod(0o755)
     shutil.copytree(payload/'resources', resources/'resources')
     shutil.copy2(payload/'LICENSE', resources/'LICENSE')
-    info = {'CFBundleIdentifier': BUNDLE_ID, 'CFBundleName': 'Clash of Rust',
-            'CFBundleDisplayName': 'Clash of Rust', 'CFBundleExecutable': 'clash-of-rust',
+    info = {'CFBundleIdentifier': BUNDLE_ID, 'CFBundleName': 'Peko',
+            'CFBundleDisplayName': 'Peko', 'CFBundleExecutable': 'clash-of-rust',
             'CFBundlePackageType': 'APPL', 'CFBundleShortVersionString': version.split('-')[0],
             'CFBundleVersion': version.split('-')[0], 'ClashOfRustVersion': version,
             'CFBundleIconFile': 'AppIcon', 'LSMinimumSystemVersion': '14.0',
@@ -70,10 +70,12 @@ def build_app(payload, destination, version, arch):
     (helper/'Contents/Info.plist').write_bytes(plistlib.dumps(helper_info))
     iconset = destination.parent/'AppIcon.iconset'
     iconset.mkdir()
+    macos_icon = ROOT/'resources/icons/app-macos.png'
+    icon_source = macos_icon if macos_icon.is_file() else ROOT/'resources/icons/app.png'
     for size in (16, 32, 128, 256, 512):
         for scale in (1, 2):
             name = f'icon_{size}x{size}'+('@2x' if scale == 2 else '')+'.png'
-            run(['/usr/bin/sips', '-z', size*scale, size*scale, ROOT/'resources/icons/app.png', '--out', iconset/name], stdout=subprocess.DEVNULL)
+            run(['/usr/bin/sips', '-z', size*scale, size*scale, icon_source, '--out', iconset/name], stdout=subprocess.DEVNULL)
     run(['/usr/bin/iconutil', '-c', 'icns', iconset, '-o', resources/'AppIcon.icns'])
     shutil.rmtree(iconset)
     identity = os.environ.get('MACOS_SIGNING_IDENTITY', '-')
@@ -116,7 +118,7 @@ def build_dmg(payload, version, arch):
             image = root/(image_format+'.dmg')
             started = time.monotonic()
             try:
-                disk_image(['create', '-volname', 'Clash of Rust', '-srcfolder', contents,
+                disk_image(['create', '-volname', 'Peko', '-srcfolder', contents,
                             '-fs', 'HFS+', '-format', image_format, *options, '-ov', image],
                            timeout=300)
                 size = image.stat().st_size

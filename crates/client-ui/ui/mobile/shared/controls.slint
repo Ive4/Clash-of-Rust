@@ -17,7 +17,16 @@ export component MAppIcon inherits Rectangle {
     accessible-role: button;
     accessible-label: @tr("发送系统通知");
     accessible-action-default => { if !MobileView.modal && !MobileView.notice-modal { MobileActions.request(MobileIntent.system-notification, "", ""); } }
-    BrandIcon { width: 28px; height: 28px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; }
+    BrandIcon {
+        width: 30px; height: 30px;
+        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+        paw-fill: Theme.chrome-fill;
+        status: MobileData.vpn-pending ? 1
+            : (MobileData.protected || MobileData.protection-pending) ? 4
+            : MobileData.vpn-connected ? 3
+            : MobileData.core-running ? 2
+            : 0;
+    }
     FocusScope {
         width: parent.width; height: parent.height;
         enabled: !MobileView.modal && !MobileView.notice-modal;

@@ -147,9 +147,9 @@ pub(super) fn write(out: &mut dyn Write, args: &Args, value: &Value) -> Result<(
             let arch = text_in(value, "arch", language);
             match language {
                 Language::SimplifiedChinese => {
-                    writeln!(out, "Clash of Rust {version}（{os} / {arch}）")?
+                    writeln!(out, "Peko {version}（{os} / {arch}）")?
                 }
-                _ => writeln!(out, "Clash of Rust {version} ({os} / {arch})")?,
+                _ => writeln!(out, "Peko {version} ({os} / {arch})")?,
             }
             Ok(())
         }

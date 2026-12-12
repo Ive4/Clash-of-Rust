@@ -11,7 +11,7 @@ const PACKAGED_MENU: &str = include_str!(concat!(
 pub(super) fn entry(executable: &Path) -> String {
     let executable = launcher(executable);
     format!(
-        "[Desktop Entry]\nType=Application\nName=Clash of Rust\nExec={executable} --background\nIcon=clash-of-rust\nStartupWMClass=clash-of-rust\nTerminal=false\n"
+        "[Desktop Entry]\nType=Application\nName=Peko\nExec={executable} --background\nIcon=clash-of-rust\nStartupWMClass=clash-of-rust\nTerminal=false\n"
     )
 }
 
@@ -326,7 +326,7 @@ mod tests {
             format!("{legacy}X-GNOME-Autostart-enabled=false\n"),
             legacy.replace("\nExec=", "\nExec=other\nExec="),
             expected.replace(" --background", " --custom"),
-            legacy.replace("Name=Clash of Rust", "Name=Custom"),
+            legacy.replace("Name=Peko", "Name=Custom"),
             legacy.replace("Terminal=false", "Terminal=true"),
             legacy.replace("Exec=\"", "Exec=\"/other"),
             format!("{legacy}[Desktop Action custom]\nExec=other\n"),

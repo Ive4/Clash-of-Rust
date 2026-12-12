@@ -1,10 +1,10 @@
 <p align="center">
-  <img src="resources/icons/app.png" width="80" height="80" alt="Clash of Rust 图标">
+  <img src="resources/icons/app.png" width="80" height="80" alt="Peko 图标">
 </p>
 <h1 align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="resources/icons/wordmark-dark.svg">
-    <img src="resources/icons/wordmark-light.svg" width="348" alt="Clash of Rust">
+    <img src="resources/icons/wordmark-light.svg" width="160" alt="Peko">
   </picture>
 </h1>
 
@@ -23,7 +23,7 @@
   <a href="https://cor.fu021.uk/download"><img src="resources/icons/download-button.svg" width="136" height="44" alt="下载安装：选择平台与架构"></a>
 </p>
 
-Clash of Rust 是基于 **Rust + Slint + Meow-rs** 的原生代理客户端。桌面 GUI、TUI 和 `cor` 命令行共用后台。Android 通过系统 VPN 使用同源 Meow 内核。
+Peko（原 Clash of Rust）是基于 **Rust + Slint + Meow-rs** 的原生代理客户端。桌面 GUI、TUI 和 `cor` 命令行共用后台。Android 通过系统 VPN 使用同源 Meow 内核。
 
 下表列出 **0.7.5 正式版**的安装范围和实测环境。
 

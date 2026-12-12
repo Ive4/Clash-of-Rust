@@ -339,3 +339,229 @@ fn minimizing_keeps_zero_client_rect_and_reopen_preserves_sidebar_state() {
         renderer.stopped();
     }
 }
+
+#[test]
+fn frameless_window_suppresses_native_caption_paint_across_transitions() {
+    use windows::Win32::{
+        Foundation::HWND as WinHwnd,
+        Graphics::Gdi::{
+            BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleBitmap,
+            CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDIBits, GetWindowDC,
+            RDW_FRAME, RDW_INVALIDATE, RedrawWindow, ReleaseDC, SRCCOPY, SelectObject,
+        },
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        HWND_TOP, SW_MINIMIZE, SW_RESTORE, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SendMessageW,
+        SetWindowPos, SetWindowTextW, ShowWindow, WM_NCACTIVATE, WM_NCMOUSEMOVE, WM_NCPAINT,
+        WM_SETICON, WM_SYSCOMMAND,
+    };
+
+    fn assert_no_native_caption_strip(hwnd: HWND, phase: &str) {
+        let mut rect = RECT::default();
+        assert_ne!(unsafe { GetWindowRect(hwnd, &mut rect) }, 0);
+        let width = rect.right - rect.left;
+        let sample_w = 200;
+        let sample_h = 45;
+        let start_x = (width - 210).max(0);
+        let win_hwnd = WinHwnd(hwnd);
+        let hdc = unsafe { GetWindowDC(Some(win_hwnd)) };
+        assert!(!hdc.is_invalid());
+        let mem_dc = unsafe { CreateCompatibleDC(Some(hdc)) };
+        let bmp = unsafe { CreateCompatibleBitmap(hdc, sample_w, sample_h) };
+        let old = unsafe { SelectObject(mem_dc, bmp.into()) };
+        let _ = unsafe {
+            BitBlt(
+                mem_dc,
+                0,
+                0,
+                sample_w,
+                sample_h,
+                Some(hdc),
+                start_x,
+                0,
+                SRCCOPY,
+            )
+        };
+        let mut bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: sample_w,
+                biHeight: -sample_h,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut pixels = vec![0u8; (sample_w * sample_h * 4) as usize];
+        unsafe {
+            GetDIBits(
+                mem_dc,
+                bmp,
+                0,
+                sample_h as u32,
+                Some(pixels.as_mut_ptr().cast()),
+                &mut bmi,
+                DIB_RGB_COLORS,
+            );
+            SelectObject(mem_dc, old);
+            let _ = DeleteObject(bmp.into());
+            let _ = DeleteDC(mem_dc);
+            ReleaseDC(Some(win_hwnd), hdc);
+        }
+        let mut bright = Vec::new();
+        for y in 0..sample_h {
+            for x in 0..sample_w {
+                let idx = ((y * sample_w + x) * 4) as usize;
+                let b = pixels[idx];
+                let g = pixels[idx + 1];
+                let r = pixels[idx + 2];
+                if r > 80 || g > 80 || b > 80 {
+                    bright.push((start_x + x, y, r, g, b));
+                }
+            }
+        }
+        assert!(
+            bright.is_empty(),
+            "native caption strip painted during {phase}: count={}, sample={:?}",
+            bright.len(),
+            &bright[..bright.len().min(8)]
+        );
+    }
+
+    let frame = wire::Frame {
+        appearance: 0,
+        dark: true,
+        ..Default::default()
+    };
+    let mut child = Command::new(env!("CARGO_BIN_EXE_clash-desktop-ui"))
+        .arg("--desktop-renderer")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap();
+    unsafe { AllowSetForegroundWindow(child.id()) };
+    let input = child.stdin.take().unwrap();
+    let mut output = child.stdout.take().unwrap();
+    let (sender, events) = mpsc::channel();
+    thread::spawn(move || {
+        while let Ok(Some(bytes)) = wire::read_frame(&mut output) {
+            let event = wire::decode::<UiEvent>(&bytes).unwrap();
+            if sender.send(event).is_err() {
+                break;
+            }
+        }
+    });
+    let mut renderer = Renderer {
+        child,
+        input,
+        events,
+    };
+    renderer.send(HostPacket::Open {
+        protocol: wire::PROTOCOL,
+        version: clash_client_core::VERSION.into(),
+        language: "en".into(),
+        id: 1,
+        size: wire::Size {
+            width: 950.,
+            height: 700.,
+        },
+        visible: true,
+        view: Some(ViewState {
+            position: Some((60, 60)),
+            ..Default::default()
+        }),
+        frame,
+        view_ready: true,
+    });
+    renderer.event(|event| matches!(event, UiEvent::Opened { .. }));
+    let hwnd = renderer.window();
+    assert_visible_and_responsive(hwnd, false);
+    thread::sleep(Duration::from_millis(150));
+    assert_no_native_caption_strip(hwnd, "initial open");
+
+    unsafe {
+        SendMessageW(hwnd, 0x00AE, 0x001D, 0);
+        assert_no_native_caption_strip(hwnd, "WM_NCUAHDRAWCAPTION");
+        SendMessageW(hwnd, 0x00AF, 0, 0);
+        assert_no_native_caption_strip(hwnd, "WM_NCUAHDRAWFRAME");
+        SendMessageW(hwnd, WM_NCPAINT, 1, 0);
+        assert_no_native_caption_strip(hwnd, "WM_NCPAINT");
+        SendMessageW(hwnd, WM_NCACTIVATE, 0, 0);
+        assert_no_native_caption_strip(hwnd, "WM_NCACTIVATE");
+        for (hit, label) in [(8, "HTMINBUTTON"), (9, "HTMAXBUTTON"), (20, "HTCLOSE")] {
+            SendMessageW(hwnd, WM_NCMOUSEMOVE, hit, 0);
+            assert_no_native_caption_strip(hwnd, label);
+        }
+        let title: Vec<u16> = "Clash of Rust\0".encode_utf16().collect();
+        SetWindowTextW(hwnd, title.as_ptr());
+        assert_no_native_caption_strip(hwnd, "SetWindowTextW same");
+        let title2: Vec<u16> = "Clash of Rust!\0".encode_utf16().collect();
+        SetWindowTextW(hwnd, title2.as_ptr());
+        assert_no_native_caption_strip(hwnd, "SetWindowTextW diff");
+        SendMessageW(hwnd, WM_SETICON, 0, 0);
+        assert_no_native_caption_strip(hwnd, "WM_SETICON");
+        SetWindowPos(
+            hwnd,
+            HWND_TOP,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED,
+        );
+        assert_no_native_caption_strip(hwnd, "SWP_FRAMECHANGED");
+        let _ = RedrawWindow(Some(WinHwnd(hwnd)), None, None, RDW_FRAME | RDW_INVALIDATE);
+        assert_no_native_caption_strip(hwnd, "RDW_FRAME");
+        SendMessageW(hwnd, 0x031A, 0, 0);
+        assert_no_native_caption_strip(hwnd, "WM_THEMECHANGED");
+        SendMessageW(hwnd, 0x00A2, 2, 0);
+        assert_no_native_caption_strip(hwnd, "WM_NCLBUTTONUP");
+        SendMessageW(hwnd, 0x0088, 0, 0);
+        assert_no_native_caption_strip(hwnd, "WM_SYNCPAINT");
+
+        SendMessageW(hwnd, WM_SYSCOMMAND, 0xF030, 0);
+        wait_until(|| IsZoomed(hwnd) != 0);
+        thread::sleep(Duration::from_millis(100));
+        assert_no_native_caption_strip(hwnd, "SC_MAXIMIZE");
+
+        SendMessageW(hwnd, WM_SYSCOMMAND, 0xF120, 0);
+        wait_until(|| IsZoomed(hwnd) == 0);
+        thread::sleep(Duration::from_millis(100));
+        assert_no_native_caption_strip(hwnd, "SC_RESTORE");
+
+        ShowWindow(hwnd, SW_MINIMIZE);
+        wait_until(|| IsIconic(hwnd) != 0);
+        ShowWindow(hwnd, SW_RESTORE);
+        wait_until(|| IsIconic(hwnd) == 0);
+        thread::sleep(Duration::from_millis(100));
+        assert_no_native_caption_strip(hwnd, "SW_MINIMIZE -> SW_RESTORE");
+    }
+
+    renderer.command(WindowCommand::Maximize(true));
+    assert_visible_and_responsive(hwnd, true);
+    thread::sleep(Duration::from_millis(100));
+    assert_no_native_caption_strip(hwnd, "WindowCommand::Maximize(true)");
+
+    renderer.command(WindowCommand::Maximize(false));
+    assert_visible_and_responsive(hwnd, false);
+    thread::sleep(Duration::from_millis(100));
+    assert_no_native_caption_strip(hwnd, "WindowCommand::Maximize(false)");
+
+    unsafe { ShowWindowAsync(hwnd, SW_SHOWMINNOACTIVE) };
+    wait_until(|| unsafe { IsIconic(hwnd) != 0 });
+    renderer.command(WindowCommand::Show);
+    assert_visible_and_responsive(hwnd, false);
+    thread::sleep(Duration::from_millis(100));
+    assert_no_native_caption_strip(hwnd, "Show after minimize");
+
+    renderer.command(WindowCommand::Maximize(true));
+    assert_visible_and_responsive(hwnd, true);
+    thread::sleep(Duration::from_millis(100));
+    assert_no_native_caption_strip(hwnd, "Maximize after Show");
+
+    renderer.command(WindowCommand::Destroy);
+    renderer.stopped();
+}

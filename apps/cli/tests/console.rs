@@ -94,7 +94,7 @@ fn agent_guide_is_discoverable_localized_and_available_offline() {
             assert!(run(&arguments).contains("agent guide"));
         }
         let markdown = run(&["--lang", language, "agent", "guide"]);
-        assert!(markdown.starts_with(&format!("# Clash of Rust · {heading}\n")));
+        assert!(markdown.starts_with(&format!("# Peko · {heading}\n")));
         assert!(
             markdown.contains("https://github.com/Ive4/Clash-of-Rust/blob/main/docs/README.md")
         );
@@ -786,7 +786,7 @@ async fn notify_localizes_the_default_and_preserves_explicit_messages() {
                 "version": "test", "owner": "daemon", "executable": "",
             }}),
             Some("notify") => {
-                assert_eq!(operation["title"], "Clash of Rust");
+                assert_eq!(operation["title"], "Peko");
                 send.send(operation["message"].clone()).unwrap();
                 json!({"result": null})
             }

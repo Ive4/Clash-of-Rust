@@ -4,6 +4,21 @@ use clash_client_ui::AppWindow;
 use slint::{ComponentHandle, winit_030::WinitWindowAccessor};
 
 pub(super) async fn show(window: &AppWindow) -> Result<(), slint::PlatformError> {
+    #[cfg(windows)]
+    {
+        // On Windows, Slint creates the hidden winit window before `show()` maps it.
+        // Subclassing first prevents the initial `ShowWindow` / `SWP_FRAMECHANGED` from
+        // painting classic caption buttons before `reveal` runs.
+        drop(window.window().winit_window().await?);
+        if crate::process::is_closing() {
+            return Ok(());
+        }
+        let dark = window.global::<clash_client_ui::Theme>().get_dark();
+        window.window().with_winit_window(|native| {
+            repaint::ensure_windows_subclass(native);
+            apply_window_dark_mode(native, dark);
+        });
+    }
     window.show()?;
     // Slint may defer native window creation until the event loop is running.
     // Do not retain the returned Arc: that would prevent hide() destroying it.

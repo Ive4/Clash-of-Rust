@@ -1525,7 +1525,7 @@ pub fn localized_help(prefix: &str, language: Language) -> String {
     let usage = messages::help_usage_prefix(language);
     let command = messages::help_command_token(language);
     let options = messages::help_options_token(language);
-    let mut out = format!("Clash of Rust CLI {}\n\n", clash_client_core::VERSION);
+    let mut out = format!("Peko CLI {}\n\n", clash_client_core::VERSION);
     if prefix.is_empty() {
         let common = messages::help_common_commands(language);
         out += &format!("{usage}cor <{command}> [{options}]\n\n{common}\n");

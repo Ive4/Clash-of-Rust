@@ -14,6 +14,9 @@ from build_support import ROOT, opener
 
 def pack_icons():
     from PIL import Image
+    import peko_artwork
+
+    peko_artwork.generate_concepts_and_macos_assets(ROOT)
 
     def resize_icon(image, size):
         dimensions = (size, size)

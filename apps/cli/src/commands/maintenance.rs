@@ -98,7 +98,7 @@ pub(super) async fn execute(args: &Args) -> Result<()> {
             let _: Value = backend::request(
                 args,
                 Command::Notify {
-                    title: "Clash of Rust".into(),
+                    title: "Peko".into(),
                     message: args
                         .positional
                         .first()

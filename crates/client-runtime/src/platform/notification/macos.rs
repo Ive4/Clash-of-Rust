@@ -72,7 +72,7 @@ fn action(settings: Settings) -> Action {
 fn center() -> Result<Retained<UNUserNotificationCenter>> {
     ensure!(
         NSBundle::mainBundle().bundleIdentifier().is_some(),
-        "macOS 系统通知需要从 Clash of Rust.app 启动"
+        "macOS 系统通知需要从 Peko.app 启动"
     );
     let center = UNUserNotificationCenter::currentNotificationCenter();
     let delegate =

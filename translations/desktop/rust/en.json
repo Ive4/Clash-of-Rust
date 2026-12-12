@@ -245,7 +245,7 @@
   "log_details_title": "Log details",
   "nodes_unreachable": "{context}: {count} nodes unreachable. {detail}",
   "notification_open_settings": "Open notification settings",
-  "notification_permission_detail": "Claude protection needs notification permission to report unexpected connections. Allow Clash of Rust notifications in system settings.",
+  "notification_permission_detail": "Claude protection needs notification permission to report unexpected connections. Allow Peko notifications in system settings.",
   "notification_permission_title": "Allow system notifications",
   "page_range": "{total} items · {start}–{end}",
   "proxy_group_detail": "{kind} · {count} nodes",
