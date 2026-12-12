@@ -122,9 +122,7 @@ fn english_desktop_notice(message: &str) -> Option<String> {
             return Some("Enable DNS override before enabling Fake-IP".into());
         }
         "已打开系统通知设置，请允许 Peko 发送通知。" => {
-            return Some(
-                "Notification settings opened; allow Peko to send notifications.".into(),
-            );
+            return Some("Notification settings opened; allow Peko to send notifications.".into());
         }
         "端口必须为 1–65535 的整数" => {
             return Some("Port must be an integer from 1 to 65535".into());
@@ -1574,8 +1572,8 @@ impl App {
         if let Some(tray) = &self.tray {
             let starting = self.core_starting();
             let reloading = self.core_reloading();
-            let protected =
-                self.settings.claude_protection.is_some() || self.claude.protection_pending.is_some();
+            let protected = self.settings.claude_protection.is_some()
+                || self.claude.protection_pending.is_some();
             let error = self.error
                 || matches!(
                     self.snapshot.core_recovery,
@@ -1778,11 +1776,8 @@ impl App {
                 let language = self.presentation_language;
                 return Task::perform(
                     async move {
-                        match platform::notification::show(
-                            "Peko",
-                            test_notification_text(language),
-                        )
-                        .await
+                        match platform::notification::show("Peko", test_notification_text(language))
+                            .await
                         {
                             Err(error)
                                 if error.is::<platform::notification::PermissionDenied>() =>
@@ -1821,10 +1816,9 @@ impl App {
                 self.offer_notification_settings();
             }
             Message::NotificationSettingsOpened(result) => match result {
-                Ok(()) => self.show_notice(
-                    "已打开系统通知设置，请允许 Peko 发送通知。".into(),
-                    false,
-                ),
+                Ok(()) => {
+                    self.show_notice("已打开系统通知设置，请允许 Peko 发送通知。".into(), false)
+                }
                 Err(error) => self.show_notice(format!("通知设置打开失败：{error}"), true),
             },
             Message::NotificationFinished(result) => {

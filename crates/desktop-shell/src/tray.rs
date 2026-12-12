@@ -233,10 +233,9 @@ fn update_title_and_tooltip(icon: &tray_icon::TrayIcon, state: &State) {
     icon.set_title(title.as_deref());
     #[cfg(target_os = "linux")]
     icon.set_title(Some(title.as_deref().unwrap_or("Peko")));
-    let tooltip = title.as_ref().map_or_else(
-        || "Peko".into(),
-        |s| format!("Peko · {s}"),
-    );
+    let tooltip = title
+        .as_ref()
+        .map_or_else(|| "Peko".into(), |s| format!("Peko · {s}"));
     let _ = icon.set_tooltip(Some(tooltip));
 }
 
